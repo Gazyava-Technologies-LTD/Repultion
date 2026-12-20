@@ -1248,14 +1248,42 @@ class QuotaSummaryGroup {
   final List<QuotaBucketInfo> buckets;
   final String description;
 
-  factory QuotaSummaryGroup.fromJson(Map<String, dynamic> json) => QuotaSummaryGroup(
+  factory QuotaSummaryGroup.fromJson(
+    Map<String, dynamic> json, {
+    bool requireFraction = false,
+  }) => QuotaSummaryGroup(
         displayName: json['displayName']?.toString() ?? 'Models',
         description: json['description']?.toString() ?? '',
         buckets: (json['buckets'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
+            .where((bucket) {
+              // Missing data in the switcher must not look like a zero balance.
+              final value = bucket['remainingFraction'];
+              return !requireFraction || (value is num && value.isFinite);
+            })
             .map(QuotaBucketInfo.fromJson)
             .toList(),
       );
+}
+
+/// Last successful quota read for one profile, held only for this session.
+class AccountQuotaSnapshot {
+  const AccountQuotaSnapshot({required this.groups, required this.fetchedAt});
+
+  final List<QuotaSummaryGroup> groups;
+  final DateTime fetchedAt;
+
+  factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json) {
+    final response = (json['response'] as Map<String, dynamic>?) ?? json;
+    final groups = response['groups'] as List? ?? const [];
+    return AccountQuotaSnapshot(
+      groups: [
+        for (final group in groups.whereType<Map<String, dynamic>>())
+          QuotaSummaryGroup.fromJson(group, requireFraction: true),
+      ],
+      fetchedAt: DateTime.now(),
+    );
+  }
 }
 
 class ConversationSummary {

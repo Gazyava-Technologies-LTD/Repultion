@@ -1,0 +1,334 @@
+import 'package:agy_client/core/agy_controller.dart';
+import 'package:agy_client/core/models.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../helpers/fake_backend.dart';
+
+AccountProfile _profile(String id) => AccountProfile(
+  id: id,
+  appDataDir: 'antigravity',
+  email: '$id@example.com',
+  isolated: id != 'default',
+);
+
+class _QuotaBackend extends FakeNativeBackend {
+  _QuotaBackend(List<AccountProfile> profiles)
+    : emails = {for (final profile in profiles) profile.id: profile.email},
+      super(
+        nativeLoaded: false,
+        serverState: 'running',
+        initialSettings: ClientSettings(
+          autoStartServer: false,
+          accounts: profiles,
+        ),
+      );
+
+  final Map<String, String> emails;
+  final titles = <String, String>{};
+  final nestedQuotaProfiles = <String>{};
+  final quotaCalls = <({String id, bool pool, bool forceRefresh})>[];
+  final _events = <CoreEvent>[];
+  int poolStartCalls = 0;
+  String? failingQuotaProfile;
+  String? holdNextQuotaFor;
+  CoreEvent? heldQuota;
+  bool signedIn = true;
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    final id = getClientSettings().activeAccountId;
+    if (method == 'RetrieveUserQuotaSummary') {
+      _quotaReply(requestId, id, body, pool: false);
+      return;
+    }
+    if (method == 'AuthLogout') signedIn = false;
+    _events.add(
+      _reply(requestId, switch (method) {
+        'GetAuthStatus' => {
+          'authResult': {'hasValidAuth': signedIn},
+        },
+        'GetUserStatus' => {
+          'userStatus': {if (signedIn) 'email': emails[id]},
+        },
+        _ => {},
+      }),
+    );
+  }
+
+  @override
+  void poolRpcAsync(
+    String requestId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    expect(method, 'RetrieveUserQuotaSummary');
+    _quotaReply(requestId, profileId, body, pool: true);
+  }
+
+  @override
+  ServerStatus poolStartWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) {
+    poolStartCalls++;
+    return const ServerStatus(state: 'running', port: 9000);
+  }
+
+  void emitWorkerStatus(String id, String state) => _events.add(
+    CoreEvent.fromJson({
+      'type': 'poolWorkerStatus',
+      'profileId': id,
+      'status': {'state': state, 'port': state == 'running' ? 9000 : 0},
+    }),
+  );
+
+  void _quotaReply(
+    String requestId,
+    String id,
+    Map<String, dynamic> body, {
+    required bool pool,
+  }) {
+    quotaCalls.add((
+      id: id,
+      pool: pool,
+      forceRefresh: body['forceRefresh'] == true,
+    ));
+    final data = {
+      'groups': [
+        {
+          'displayName': titles[id] ?? id,
+          'buckets': [
+            {'window': '5h', 'remainingFraction': 0.75},
+          ],
+        },
+      ],
+    };
+    final reply = _reply(
+      requestId,
+      nestedQuotaProfiles.contains(id) ? {'response': data} : data,
+      ok: id != failingQuotaProfile,
+    );
+    if (holdNextQuotaFor == id) {
+      holdNextQuotaFor = null;
+      heldQuota = reply;
+    } else {
+      _events.add(reply);
+    }
+  }
+
+  void deliverHeldQuota() {
+    _events.add(heldQuota!);
+    heldQuota = null;
+  }
+
+  CoreEvent _reply(String id, Map<String, dynamic> data, {bool ok = true}) =>
+      CoreEvent.fromJson({
+        'type': 'rpcResult',
+        'requestId': id,
+        'ok': ok,
+        if (ok) 'data': data else 'error': 'Quota unavailable',
+      });
+
+  @override
+  List<CoreEvent> pollEvents() {
+    final events = _events.toList();
+    _events.clear();
+    return events;
+  }
+}
+
+List<String>? _quotaTitles(AgyController ctrl, AccountProfile account) => ctrl
+    .quotaForAccount(account)
+    ?.groups
+    .map((group) => group.displayName)
+    .toList();
+
+Future<void> _poll(WidgetTester tester, [Future<void>? pending]) async {
+  await tester.pump(const Duration(milliseconds: 450));
+  await pending;
+}
+
+void main() {
+  final primary = _profile('default');
+  final secondary = _profile('secondary');
+
+  Future<AgyController> initialize(
+    WidgetTester tester,
+    _QuotaBackend backend,
+  ) async {
+    final ctrl = AgyController(backend: backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await _poll(tester);
+    return ctrl;
+  }
+
+  test('only explicit balances, including zero, are shown as quota', () {
+    final snapshot = AccountQuotaSnapshot.fromJson({
+      'groups': [
+        {
+          'buckets': [
+            {'window': 'weekly'},
+            {'window': '5h', 'remainingFraction': 'unknown'},
+            {'window': '5h', 'remainingFraction': double.nan},
+            {'window': '5h', 'remainingFraction': 0},
+          ],
+        },
+      ],
+    });
+    final bucket = snapshot.groups.single.buckets.single;
+    expect(bucket.window, '5h');
+    expect(bucket.remainingFraction, 0);
+  });
+
+  testWidgets('automatic and explicit refresh preserve each account quota', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary, secondary]);
+    final ctrl = await initialize(tester, backend);
+    expect(_quotaTitles(ctrl, primary), ['default']);
+    expect(ctrl.quotaForAccount(secondary), isNull);
+
+    backend.titles[primary.id] = 'Updated quota';
+    await _poll(tester, ctrl.refreshQuota());
+    expect(backend.quotaCalls.last, (
+      id: primary.id,
+      pool: false,
+      forceRefresh: true,
+    ));
+    expect(_quotaTitles(ctrl, primary), ['Updated quota']);
+    expect(ctrl.quotaGroups.single.displayName, 'Updated quota');
+    final fetchedAt = ctrl.quotaForAccount(primary)!.fetchedAt;
+
+    await ctrl.switchAccount(secondary.id);
+    await _poll(tester);
+    expect(_quotaTitles(ctrl, primary), ['Updated quota']);
+    expect(ctrl.quotaForAccount(primary)!.fetchedAt, fetchedAt);
+    expect(_quotaTitles(ctrl, secondary), ['secondary']);
+    expect(ctrl.quotaGroups.single.displayName, 'secondary');
+  });
+
+  testWidgets('menu refresh queries running servers and retries failures', (
+    tester,
+  ) async {
+    final nested = _profile('nested');
+    final starting = _profile('starting');
+    final stopped = _profile('stopped');
+    final backend = _QuotaBackend([
+      primary,
+      secondary,
+      nested,
+      starting,
+      stopped,
+    ])..failingQuotaProfile = primary.id;
+    final ctrl = await initialize(tester, backend);
+    expect(ctrl.quotaForAccount(primary), isNull);
+    backend.nestedQuotaProfiles.add(nested.id);
+    backend.failingQuotaProfile = nested.id;
+    backend.emitWorkerStatus(secondary.id, 'running');
+    backend.emitWorkerStatus(nested.id, 'running');
+    backend.emitWorkerStatus(starting.id, 'starting');
+    await _poll(tester);
+    backend.quotaCalls.clear();
+
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(
+      backend.quotaCalls.map((call) => (call.id, call.pool)),
+      unorderedEquals([
+        (primary.id, false),
+        (secondary.id, true),
+        (nested.id, true),
+      ]),
+    );
+    expect(_quotaTitles(ctrl, primary), ['default']);
+    expect(_quotaTitles(ctrl, secondary), ['secondary']);
+    expect(ctrl.quotaForAccount(nested), isNull);
+
+    backend.failingQuotaProfile = null;
+    backend.quotaCalls.clear();
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(backend.quotaCalls.single.id, nested.id);
+    expect(_quotaTitles(ctrl, nested), ['nested']);
+    expect(
+      ctrl
+          .quotaForAccount(nested)!
+          .groups
+          .single
+          .buckets
+          .single
+          .remainingFraction,
+      0.75,
+    );
+    expect(ctrl.quotaForAccount(starting), isNull);
+    expect(ctrl.quotaForAccount(stopped), isNull);
+    expect(ctrl.quotaGroups.single.displayName, 'default');
+    expect(backend.startServerCalls, 0);
+    expect(backend.poolStartCalls, 0);
+  });
+
+  testWidgets('logout clears quota and menu refresh skips the active server', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary]);
+    final ctrl = await initialize(tester, backend);
+    expect(ctrl.quotaForAccount(primary), isNotNull);
+
+    await _poll(tester, ctrl.logout());
+    expect(ctrl.quotaForAccount(primary), isNull);
+    expect(ctrl.quotaGroups, isEmpty);
+
+    backend.quotaCalls.clear();
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(backend.quotaCalls, isEmpty);
+  });
+
+  testWidgets('a changed email invalidates cached and in-flight quota', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary]);
+    final ctrl = await initialize(tester, backend);
+    expect(ctrl.quotaForAccount(primary), isNotNull);
+    backend.holdNextQuotaFor = primary.id;
+    final oldRefresh = ctrl.refreshQuota();
+    expect(backend.heldQuota, isNotNull);
+
+    backend.emails[primary.id] = 'new@example.com';
+    backend.failingQuotaProfile = primary.id;
+    await _poll(tester, ctrl.refreshAuthAndProfile());
+    expect(ctrl.activeAccount.email, 'new@example.com');
+    expect(ctrl.quotaForAccount(primary), isNull);
+    expect(ctrl.quotaForAccount(ctrl.activeAccount), isNull);
+
+    backend.deliverHeldQuota();
+    await _poll(tester, oldRefresh);
+    expect(ctrl.quotaForAccount(ctrl.activeAccount), isNull);
+    expect(ctrl.quotaGroups, isEmpty);
+  });
+
+  testWidgets('late quota from the previous account is ignored', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary, secondary]);
+    final ctrl = await initialize(tester, backend);
+    backend.holdNextQuotaFor = primary.id;
+    backend.titles[primary.id] = 'Stale quota';
+    final oldRefresh = ctrl.refreshQuota();
+    expect(backend.heldQuota, isNotNull);
+
+    await ctrl.switchAccount(secondary.id);
+    backend.deliverHeldQuota();
+    await _poll(tester, oldRefresh);
+    expect(_quotaTitles(ctrl, primary), ['default']);
+    expect(_quotaTitles(ctrl, secondary), ['secondary']);
+    expect(ctrl.quotaGroups.single.displayName, 'secondary');
+  });
+}
