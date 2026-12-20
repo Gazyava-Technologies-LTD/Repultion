@@ -196,13 +196,22 @@ void main() {
       addTearDown(() async {
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
+        PathAccessException? lastError;
         for (var i = 0; i < 20; i++) {
           try {
             if (directory.existsSync()) directory.deleteSync(recursive: true);
             return;
-          } on PathAccessException {
+          } on PathAccessException catch (e) {
+            lastError = e;
             await Future<void>.delayed(const Duration(milliseconds: 25));
           }
+        }
+        if (lastError != null) {
+          throw PathAccessException(
+            directory.path,
+            lastError.osError ?? const OSError(),
+            'Failed to delete temp dir after 20 retries: ${lastError.message}',
+          );
         }
       });
       final image = File('${directory.path}/preview.png')
@@ -212,37 +221,42 @@ void main() {
           ),
         );
       String? opened;
-      await tester.pumpWidget(
-        _app(
-          AgyMarkdownView(
-            data:
-                '[Open file](file:///src/example.dart)\n\n![Preview](${image.uri})',
-            onOpenFile: (value) => opened = value,
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          _app(
+            AgyMarkdownView(
+              data:
+                  '[Open file](file:///src/example.dart)\n\n![Preview](${image.uri})',
+              onOpenFile: (value) => opened = value,
+            ),
           ),
-        ),
-      );
-      await _tabTo(tester, find.widgetWithText(InkWell, 'Open file'));
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      expect(opened, 'file:///src/example.dart');
-      await _tabTo(
-        tester,
-        find.descendant(
-          of: find.byWidgetPredicate(
-            (widget) =>
-                widget is Semantics && widget.properties.label == 'Preview',
-          ),
-          matching: find.byType(InkWell),
-        ),
-      );
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      for (var i = 0; i < 40 && find.byType(Dialog).evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
+        await _tabTo(tester, find.widgetWithText(InkWell, 'Open file'));
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        expect(opened, 'file:///src/example.dart');
+        await _tabTo(
+          tester,
+          find.descendant(
+            of: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics && widget.properties.label == 'Preview',
+            ),
+            matching: find.byType(InkWell),
+          ),
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        for (var i = 0; i < 40 && find.byType(Dialog).evaluate().isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
-      }
-      await tester.pumpAndSettle();
-      expect(find.byType(Dialog), findsOneWidget);
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
     },
   );
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
@@ -367,13 +368,22 @@ void main() {
       addTearDown(() async {
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
+        PathAccessException? lastError;
         for (var i = 0; i < 20; i++) {
           try {
             if (directory.existsSync()) directory.deleteSync(recursive: true);
             return;
-          } on PathAccessException {
+          } on PathAccessException catch (e) {
+            lastError = e;
             await Future<void>.delayed(const Duration(milliseconds: 25));
           }
+        }
+        if (lastError != null) {
+          throw PathAccessException(
+            directory.path,
+            lastError.osError ?? const OSError(),
+            'Failed to delete temp dir after 20 retries: ${lastError.message}',
+          );
         }
       });
       final image = File(p.join(directory.path, 'preview.png'))
@@ -410,6 +420,11 @@ void main() {
             'Open screenshot: Review preview',
           );
           expect(thumbnail, findsOneWidget);
+          final semanticsNode = tester.getSemantics(thumbnail);
+          expect(
+            semanticsNode.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+          );
           final imageWidget = find.descendant(
             of: thumbnail,
             matching: find.byType(Image),

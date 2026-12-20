@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
@@ -867,6 +868,53 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 ?.copyWith(color: scheme.error),
           ),
         );
+        Future<void> openScreenshot() async {
+          final scope = _currentScope;
+          final request = _loadRequest;
+          if (!await file.exists() ||
+              !context.mounted ||
+              !mounted ||
+              scope != _currentScope ||
+              request != _loadRequest) {
+            return;
+          }
+          await showManagedDialog<void>(
+            context: context,
+            builder: (dialogContext) => Dialog(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: InteractiveViewer(
+                      child: Image.file(
+                        file,
+                        fit: BoxFit.contain,
+                        cacheWidth: boundedImageCachePxForDpr(
+                          1920,
+                          MediaQuery.devicePixelRatioOf(
+                            dialogContext,
+                          ),
+                          maxPx: 2560,
+                        ),
+                        errorBuilder: (context, _, _) =>
+                            unavailable(context),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(
+                      '${s.caption} (@${s.author})',
+                      style: Theme.of(dialogContext)
+                          .textTheme
+                          .bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         return Container(
           margin: const EdgeInsets.only(bottom: 10),
           decoration: BoxDecoration(
@@ -881,58 +929,13 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 container: true,
                 button: true,
                 label: 'Open screenshot: ${s.caption}',
+                onTap: () => unawaited(openScreenshot()),
                 excludeSemantics: true,
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
                     focusColor: scheme.primary,
-                    onTap: () async {
-                      final scope = _currentScope;
-                      final request = _loadRequest;
-                      if (!await file.exists() ||
-                          !context.mounted ||
-                          !mounted ||
-                          scope != _currentScope ||
-                          request != _loadRequest) {
-                        return;
-                      }
-                      await showManagedDialog<void>(
-                        context: context,
-                        builder: (dialogContext) => Dialog(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: InteractiveViewer(
-                                  child: Image.file(
-                                    file,
-                                    fit: BoxFit.contain,
-                                    cacheWidth: boundedImageCachePxForDpr(
-                                      1920,
-                                      MediaQuery.devicePixelRatioOf(
-                                        dialogContext,
-                                      ),
-                                      maxPx: 2560,
-                                    ),
-                                    errorBuilder: (context, _, _) =>
-                                        unavailable(context),
-                                  ),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Text(
-                                  '${s.caption} (@${s.author})',
-                                  style: Theme.of(dialogContext)
-                                      .textTheme
-                                      .bodySmall,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+                    onTap: () => unawaited(openScreenshot()),
                     child: Padding(
                       padding: const EdgeInsets.all(3),
                       child: ConstrainedBox(
