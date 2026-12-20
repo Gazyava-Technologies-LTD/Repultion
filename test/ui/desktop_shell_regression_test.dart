@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
@@ -342,7 +344,13 @@ void main() {
     await _pump(tester);
     expect(ctrl.queuedMessages.single.text, 'Queued draft');
 
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+
     Future<void> openDialog(String tooltip, String title) async {
+      await mouse.moveTo(tester.getCenter(find.text('Previous message')));
+      await tester.pump();
       await tester.tap(find.byTooltip(tooltip));
       await tester.pump();
       final dialog = find.widgetWithText(AlertDialog, title);
@@ -481,6 +489,8 @@ void main() {
         expect(attachments, [attachment]);
 
         ctrl.generating = true;
+        ctrl.setDraftText('main', ' ');
+        ctrl.clearDraft('main');
         await ctrl.openSplitConversation('split');
         await _pump(tester);
         final stop = find.byKey(const ValueKey('btn_stop'));
