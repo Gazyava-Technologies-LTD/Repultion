@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:kequi/kequi.dart';
@@ -5,10 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import 'account_quota_rings.dart';
 import 'popover_motion.dart';
 
 /// Bottom-of-sidebar account pill with an anchored fast account switcher popover
-/// highlighting accounts with Pro/Ultra subscriptions.
+/// showing subscription tiers and remaining quota by account.
 class AccountSwitcherPill extends StatefulWidget {
   const AccountSwitcherPill({
     super.key,
@@ -33,6 +35,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
       _portalCtrl.hide();
     } else {
       _portalCtrl.show();
+      unawaited(widget.controller.refreshAccountQuotas());
     }
     setState(() {});
   }
@@ -208,7 +211,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(
                 minWidth: 268,
-                maxWidth: 288,
+                maxWidth: 420,
                 maxHeight: 420,
               ),
               child: Material(
@@ -503,7 +506,51 @@ class _AccountChoices extends StatelessWidget {
         ? scheme.onSecondaryContainer
         : scheme.onSurfaceVariant;
 
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) => Row(
+            children: [
+              Flexible(
+                child: Text(
+                  account.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurface,
+                  ),
+                ),
+              ),
+              if (badge.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                _planPill(
+                  context,
+                  badge,
+                  highlight: account.isPro,
+                  selected: selected,
+                  maxWidth: math.min(84.0, constraints.maxWidth * 0.45),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (account.planName.isNotEmpty)
+          Text(
+            account.planName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: secondary),
+          ),
+      ],
+    );
+
     return Padding(
+      key: ValueKey(account.id),
       padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
@@ -518,76 +565,58 @@ class _AccountChoices extends StatelessWidget {
                 CircleAvatar(
                   radius: 13,
                   backgroundColor: selected
-                      ? scheme.primaryContainer
+                      ? scheme.primary
                       : scheme.surfaceContainerHighest,
                   child: Text(
                     _initials(account.displayTitle),
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       fontWeight: FontWeight.w700,
                       color: selected
-                          ? scheme.onPrimaryContainer
+                          ? scheme.onPrimary
                           : scheme.onSurfaceVariant,
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      LayoutBuilder(
-                        builder: (context, constraints) => Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                account.displayTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      fontWeight: selected
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: selected
-                                          ? scheme.onSecondaryContainer
-                                          : scheme.onSurface,
-                                    ),
-                              ),
-                            ),
-                            if (badge.isNotEmpty) ...[
-                              const SizedBox(width: 6),
-                              _planPill(
-                                context,
-                                badge,
-                                highlight: account.isPro,
-                                maxWidth: math.min(
-                                  84.0,
-                                  constraints.maxWidth * 0.45,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      if (account.planName.isNotEmpty)
-                        Text(
-                          account.planName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: secondary),
-                        ),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final rings = AccountQuotaRings(
+                        snapshot: controller.quotaForAccount(account),
+                        selected: selected,
+                      );
+                      final minDetailsWidth = MediaQuery.textScalerOf(context)
+                          .scale(168);
+                      if (constraints.maxWidth <
+                          minDetailsWidth +
+                              AccountQuotaRings.inlineWidth(context) +
+                              8) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [details, const SizedBox(height: 6), rings],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: details),
+                          const SizedBox(width: 8),
+                          rings,
+                        ],
+                      );
+                    },
                   ),
                 ),
-                if (selected) ...[
-                  const SizedBox(width: 6),
-                  Icon(
-                    Icons.check_rounded,
-                    size: 16,
-                    color: scheme.onSecondaryContainer,
-                  ),
-                ],
+                const SizedBox(width: 6),
+                SizedBox.square(
+                  dimension: 16,
+                  child: selected
+                      ? Icon(
+                          Icons.check_rounded,
+                          size: 16,
+                          color: scheme.onSecondaryContainer,
+                        )
+                      : null,
+                ),
               ],
             ),
           ),
@@ -601,16 +630,20 @@ Widget _planPill(
   BuildContext context,
   String label, {
   required bool highlight,
+  bool selected = false,
   double maxWidth = 84.0,
 }) {
   final scheme = Theme.of(context).colorScheme;
+  final onLightSelection = selected && scheme.brightness == Brightness.light;
   return ConstrainedBox(
     constraints: BoxConstraints(maxWidth: maxWidth),
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
       decoration: BoxDecoration(
         color: highlight
-            ? scheme.primaryContainer
+            ? (onLightSelection
+                  ? scheme.surfaceContainerLowest
+                  : scheme.primaryContainer)
             : scheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(8),
       ),
@@ -621,7 +654,7 @@ Widget _planPill(
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
           fontWeight: FontWeight.w700,
           color: highlight
-              ? scheme.onPrimaryContainer
+              ? (onLightSelection ? scheme.primary : scheme.onPrimaryContainer)
               : scheme.onSurfaceVariant,
         ),
       ),

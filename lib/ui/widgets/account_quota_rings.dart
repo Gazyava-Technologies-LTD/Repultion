@@ -1,0 +1,184 @@
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models.dart';
+
+/// Read-only indicators. The entire row remains a single account switch target.
+class AccountQuotaRings extends StatelessWidget {
+  const AccountQuotaRings({
+    super.key,
+    required this.snapshot,
+    required this.selected,
+  });
+
+  final AccountQuotaSnapshot? snapshot;
+  final bool selected;
+
+  static const _diameter = 28.0;
+  static const _gap = 4.0;
+  static const _numberWidth = 30.0;
+  static const _spacing = 8.0;
+
+  static double _scale(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(11) / 11;
+  static double inlineWidth(BuildContext context) =>
+      2 * (_diameter + _gap + _numberWidth) * _scale(context) + _spacing;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stacked = constraints.maxWidth < inlineWidth(context);
+        return Wrap(
+          spacing: stacked ? 16 : _spacing,
+          runSpacing: 4,
+          children: [
+            _ring(context, now, stacked, weekly: false),
+            _ring(context, now, stacked, weekly: true),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _ring(
+    BuildContext context,
+    DateTime now,
+    bool stacked, {
+    required bool weekly,
+  }) {
+    final window = weekly ? 'weekly' : '5h';
+    final label = weekly ? '7d' : '5h';
+    final title = weekly ? 'Weekly limit' : '5-hour limit';
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final snapshot = this.snapshot;
+    final scale = _scale(context);
+    // The server provides fractions, not the sizes of the individual model
+    // pools. Show the most constrained group and list the others on hover.
+    final limits =
+        [
+          if (snapshot != null)
+            for (final group in snapshot.groups)
+              for (final bucket in group.buckets)
+                if (bucket.window.trim().toLowerCase() == window &&
+                    bucket.remainingFraction.isFinite &&
+                    (bucket.resetTime?.isAfter(now) ?? true))
+                  (group: group.displayName, bucket: bucket),
+        ]..sort(
+          (a, b) =>
+              a.bucket.remainingFraction.compareTo(b.bucket.remainingFraction),
+        );
+    final fraction = limits.firstOrNull?.bucket.remainingFraction.clamp(
+      0.0,
+      1.0,
+    );
+    final value = fraction == null ? '—' : _percent(fraction);
+    final color = switch (fraction) {
+      null => scheme.outline,
+      < 0.12 => scheme.error,
+      < 0.30 => AppTheme.orange(context),
+      _ => scheme.primary,
+    };
+    final localizations = MaterialLocalizations.of(context);
+    final updated = snapshot?.fetchedAt.toLocal();
+    final tooltip = [
+      if (fraction == null)
+        '$title · No data'
+      else
+        '$title · $value left${limits.length > 1 ? ' (lowest)' : ''}',
+      for (final limit in limits)
+        [
+          if (limit.group.isNotEmpty) limit.group,
+          if (limits.length > 1)
+            '${_percent(limit.bucket.remainingFraction)} left',
+          if (limit.bucket.resetTime != null) limit.bucket.resetRelativeLabel,
+        ].join(' · '),
+      if (snapshot == null && !selected)
+        'Switch to this account to check its limits.',
+      if (updated != null)
+        'Last checked ${localizations.formatShortDate(updated)} · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(updated))}',
+    ].join('\n');
+
+    return Tooltip(
+      message: tooltip,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: tooltip,
+        excludeSemantics: true,
+        child: Flex(
+          direction: stacked ? Axis.vertical : Axis.horizontal,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox.square(
+              dimension: _diameter * scale,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(end: fraction ?? 0),
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : ExpressiveMotion.durationDefault,
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    builder: (context, amount, _) => CircularProgressIndicator(
+                      value: amount,
+                      strokeWidth: fraction == null ? 1.5 : 3,
+                      strokeCap: StrokeCap.round,
+                      strokeAlign: CircularProgressIndicator.strokeAlignInside,
+                      padding: EdgeInsets.zero,
+                      color: color,
+                      backgroundColor: color.withValues(
+                        alpha: fraction == null ? 0.45 : 0.22,
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Text(
+                      label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: fraction == 0
+                            ? scheme.error
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(width: _gap * scale, height: 2),
+            SizedBox(
+              width: _numberWidth * scale,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: stacked
+                    ? Alignment.center
+                    : AlignmentDirectional.centerStart,
+                child: Text(
+                  value,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    fontWeight: FontWeight.w600,
+                    color: fraction == null
+                        ? scheme.onSurfaceVariant
+                        : fraction < 0.12
+                        ? scheme.error
+                        : scheme.onSurface,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _percent(double fraction) {
+  if (fraction > 0 && fraction < 0.01) return '<1%';
+  return '${(fraction.clamp(0.0, 1.0) * 100).round()}%';
+}
