@@ -1,10 +1,280 @@
 part of 'inspector_panel.dart';
 
+typedef _ReviewImageKey = ({String path, int mtimeMs, FileDiffItem revision});
+
+class _ReviewImageCache {
+  static const _maxEntries = 16;
+  static const _maxBytes = 8 * 1024 * 1024;
+  final _entries = <_ReviewImageKey, Uint8List>{};
+
+  static Future<Uint8List?> _readFileBytesCapped(File file, int maxBytes) async {
+    Uint8List? singleChunk;
+    BytesBuilder? builder;
+    var total = 0;
+    await for (final chunk in file.openRead()) {
+      total += chunk.length;
+      if (total > maxBytes) return null;
+      if (builder == null && singleChunk == null && chunk is Uint8List) {
+        singleChunk = chunk;
+      } else {
+        builder ??= BytesBuilder(copy: false);
+        if (singleChunk != null) {
+          builder.add(singleChunk);
+          singleChunk = null;
+        }
+        builder.add(chunk);
+      }
+    }
+    return builder?.takeBytes() ?? singleChunk;
+  }
+  int _bytes = 0;
+  int generation = 0;
+
+  void clear() {
+    generation++;
+    _entries.clear();
+    _bytes = 0;
+  }
+
+  void _remove(_ReviewImageKey key) {
+    _bytes -= _entries.remove(key)?.lengthInBytes ?? 0;
+  }
+
+  Future<Uint8List?> load(
+    String path,
+    FileDiffItem revision,
+    bool Function() isCurrent,
+  ) async {
+    try {
+      final file = File(path);
+      final stat = await file.stat();
+      if (!isCurrent()) return null;
+      final key = (
+        path: path,
+        mtimeMs: stat.modified.millisecondsSinceEpoch,
+        revision: revision,
+      );
+      final exists = stat.type == FileSystemEntityType.file;
+      for (final stale
+          in _entries.keys
+              .where((entry) => entry.path == path && (!exists || entry != key))
+              .toList()) {
+        _remove(stale);
+      }
+      if (!exists) return null;
+      final cached = _entries.remove(key);
+      if (cached != null) {
+        _entries[key] = cached;
+        return cached;
+      }
+
+      if (stat.size <= 0 || stat.size > _maxBytes) {
+        _remove(key);
+        return null;
+      }
+
+      final bytes = await _readFileBytesCapped(file, _maxBytes);
+      if (!isCurrent() || bytes == null || bytes.isEmpty) return null;
+      if (bytes.lengthInBytes <= _maxBytes) {
+        _remove(key);
+        while (_entries.length >= _maxEntries ||
+            _bytes + bytes.lengthInBytes > _maxBytes) {
+          _remove(_entries.keys.first);
+        }
+        _entries[key] = bytes;
+        _bytes += bytes.lengthInBytes;
+      }
+      return bytes;
+    } on FileSystemException catch (e) {
+      reportCaughtError('REVIEW_IMAGE', e, null, 'DEBUG');
+      return null;
+    }
+  }
+}
+
+class _ReviewImageCard extends StatefulWidget {
+  const _ReviewImageCard({
+    super.key,
+    required this.filePath,
+    required this.revision,
+    required this.cache,
+    required this.generation,
+    required this.displayDir,
+    required this.onOpenFile,
+    required this.onCollapse,
+  });
+
+  final String filePath;
+  final FileDiffItem revision;
+  final _ReviewImageCache cache;
+  final int generation;
+  final String displayDir;
+  final VoidCallback onOpenFile;
+  final VoidCallback onCollapse;
+
+  @override
+  State<_ReviewImageCard> createState() => _ReviewImageCardState();
+}
+
+class _ReviewImageCardState extends State<_ReviewImageCard> {
+  ScrollPosition? _position;
+  bool _visibilityCheckScheduled = false;
+  Object? _request;
+  Uint8List? _bytes;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final position = Scrollable.maybeOf(context)?.position;
+    if (position != _position) {
+      _position?.removeListener(_scheduleVisibilityCheck);
+      _position = position;
+      _position?.addListener(_scheduleVisibilityCheck);
+    }
+    _scheduleVisibilityCheck();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReviewImageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.revision != widget.revision ||
+        oldWidget.cache != widget.cache ||
+        oldWidget.generation != widget.generation) {
+      _request = null;
+      _bytes = null;
+    }
+    _scheduleVisibilityCheck();
+  }
+
+  @override
+  void dispose() {
+    _position?.removeListener(_scheduleVisibilityCheck);
+    super.dispose();
+  }
+
+  void _scheduleVisibilityCheck() {
+    if (_visibilityCheckScheduled) return;
+    _visibilityCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _visibilityCheckScheduled = false;
+      if (mounted) _loadIfVisible();
+    });
+  }
+
+  Future<void> _loadIfVisible() async {
+    // Review's custom slivers mount their children even outside the viewport.
+    final box = context.findRenderObject();
+    final viewport = RenderAbstractViewport.maybeOf(box);
+    final bounds = box is RenderBox && box.hasSize && viewport != null
+        ? MatrixUtils.transformRect(
+            box.getTransformTo(viewport),
+            box.paintBounds,
+          )
+        : Rect.zero;
+    if (!bounds.isFinite ||
+        viewport == null ||
+        !bounds.overlaps(viewport.paintBounds)) {
+      _request = null;
+      if (_bytes != null) setState(() => _bytes = null);
+      return;
+    }
+    final cache = widget.cache;
+    final generation = cache.generation;
+    if (_request != null) return;
+    final request = _request = Object();
+    bool isCurrent() =>
+        mounted &&
+        identical(request, _request) &&
+        generation == cache.generation;
+    final bytes = await cache.load(widget.filePath, widget.revision, isCurrent);
+    if (isCurrent()) {
+      if (bytes != null) setState(() => _bytes = bytes);
+    } else if (mounted && identical(request, _request)) {
+      _request = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => VisualImageDiffCard(
+    filePath: widget.filePath,
+    fileName: widget.revision.displayName,
+    displayDir: widget.displayDir,
+    afterBytes: _bytes,
+    beforeUnavailable: true,
+    afterLabel: 'On disk',
+    onOpenFile: widget.onOpenFile,
+    onCollapse: widget.onCollapse,
+  );
+}
+
 class _InspectorReviewTab extends StatelessWidget {
   const _InspectorReviewTab(this.ctrl, this.state);
 
   final AgyController ctrl;
   final _InspectorPanelState state;
+
+  void _scheduleVisibleDiffs() {
+    if (state._reviewVisibilityCheckScheduled) return;
+    state._reviewVisibilityCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      state._reviewVisibilityCheckScheduled = false;
+      if (!state.mounted ||
+          state.widget.activeTab != InspectorTab.diffs ||
+          state.widget.controller.isInTray) {
+        return;
+      }
+      final list =
+          state._reviewListKey.currentWidget as VirtualizedReviewDiffList?;
+      final viewport = state._reviewViewport();
+      if (list == null || viewport == null) return;
+
+      final wanted = <String>{};
+      var index = 0;
+      var sliver = viewport.firstChild;
+      if (sliver != null && list.padding.top > 0) {
+        sliver = viewport.childAfter(sliver);
+      }
+      while (sliver != null && index < list.files.length) {
+        if (sliver is RenderSliverToBoxAdapter) {
+          // The list ends each card with an unpadded gap sliver.
+          index++;
+        } else if (sliver.geometry?.visible ?? false) {
+          final file = list.files[index];
+          if (!file.collapsed) wanted.add(file.uri);
+        }
+        sliver = viewport.childAfter(sliver);
+      }
+      final selected = state._selectedDiffUri;
+      if (selected != null &&
+          list.files.any((file) => file.uri == selected && !file.collapsed)) {
+        wanted.add(selected);
+      }
+
+      final pendingBefore = state._diffJobs.length;
+      final oversizedBefore = state._oversizedDiffUris.length;
+      state._diffJobs.removeWhere(
+        (uri, job) => !job.started && !wanted.contains(uri),
+      );
+      state._reviewDiffRequests.retainAll(wanted);
+      state._oversizedDiffUris.retainAll(wanted);
+      var changed =
+          pendingBefore != state._diffJobs.length ||
+          oversizedBefore != state._oversizedDiffUris.length;
+      for (final diff in state.widget.controller.activeDiffs) {
+        if (!wanted.contains(diff.uri) ||
+            diff.originalContent.length + diff.modifiedContent.length <
+                _asyncInspectorDiffThreshold ||
+            AgyController.classifyFilePreviewKind(fileUriToPath(diff.uri)) ==
+                FilePreviewKind.image ||
+            !state._reviewDiffRequests.add(diff.uri)) {
+          continue;
+        }
+        if (state._cachedDiffOrScheduleAsync(diff) == null) changed = true;
+      }
+      if (changed) state._update(() {});
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -48,19 +318,21 @@ class _InspectorReviewTab extends StatelessWidget {
         : turns
               .where((t) => t.stepIndex == state._selectedTurnStepIndex)
               .firstOrNull;
-    final visibleDiffs = selectedTurn == null
+    final diffs = state._selectedTurnStepIndex == null
         ? allDiffs
-        : allDiffs.where((d) {
-            final norm = fileUriToPath(d.uri)
-                .replaceAll('\\', '/')
-                .toLowerCase();
-            return selectedTurn.fileUris.contains(norm);
-          }).toList();
-    final diffs = visibleDiffs.isNotEmpty ? visibleDiffs : allDiffs;
+        : allDiffs
+              .where(
+                (d) =>
+                    selectedTurn?.fileUris.contains(
+                      _reviewPathKey(fileUriToPath(d.uri)),
+                    ) ??
+                    false,
+              )
+              .toList();
 
     final activeUri = diffs.any((d) => d.uri == state._selectedDiffUri)
         ? state._selectedDiffUri!
-        : diffs.first.uri;
+        : diffs.firstOrNull?.uri;
     final allCollapsed = diffs.every(
       (d) => state._collapsedDiffUris.contains(d.uri),
     );
@@ -72,47 +344,72 @@ class _InspectorReviewTab extends StatelessWidget {
           AgyController.classifyFilePreviewKind(fsPath) ==
           FilePreviewKind.image;
       if (isImg) {
-        // The text diff RPC has no exact binary snapshots from the agent edit.
-        Uint8List? diskBytes;
-        try {
-          final f = File(fsPath);
-          if (f.existsSync()) diskBytes = f.readAsBytesSync();
-        } catch (e) {
-          reportCaughtError('REVIEW_IMAGE', e, null, 'DEBUG');
-        }
+        final collapsed = state._collapsedDiffUris.contains(d.uri);
+        final cache = state._reviewImageCache;
         return ReviewDiffFile(
           uri: d.uri,
           filePath: fsPath,
           fileName: d.displayName,
           displayDir: relDir,
           diff: const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
-          collapsed: state._collapsedDiffUris.contains(d.uri),
+          collapsed: collapsed,
           accepted: state._acceptedDiffsByUri.containsKey(d.uri),
-          customCardBuilder: (_) => VisualImageDiffCard(
-            filePath: fsPath,
-            fileName: d.displayName,
-            displayDir: relDir,
-            afterBytes: diskBytes,
-            beforeUnavailable: true,
-            afterLabel: 'On disk',
-            onOpenFile: () {
-              ctrl.openFile(d.uri);
-              state.widget.onTabChanged(InspectorTab.files);
-            },
-          ),
+          customCardBuilder: collapsed
+              ? null
+              : (_) => _ReviewImageCard(
+                  key: ValueKey(d.uri),
+                  filePath: fsPath,
+                  revision: d,
+                  cache: cache,
+                  generation: cache.generation,
+                  displayDir: relDir,
+                  onCollapse: () =>
+                      state._update(() => state._collapsedDiffUris.add(d.uri)),
+                  onOpenFile: () {
+                    ctrl.openFile(d.uri);
+                    state.widget.onTabChanged(InspectorTab.files);
+                  },
+                ),
         );
       }
-      final asyncDiff = state._cachedDiffOrScheduleAsync(d);
+      final collapsed = state._collapsedDiffUris.contains(d.uri);
+      final cachedDiff = state._cachedDiffOrScheduleAsync(d, schedule: false);
+      final failed = state._diffFailed(d.uri);
+      final oversized = state._oversizedDiffUris.contains(d.uri);
+      final evicted =
+          cachedDiff == null &&
+          state._reviewDiffRequests.contains(d.uri) &&
+          !state._diffJobs.containsKey(d.uri);
+      final message = oversized
+          ? 'Diff exceeds the Review size limit. Showing file excerpts.'
+          : failed
+          ? 'Could not compute diff for ${d.displayName}.'
+          : evicted
+          ? 'Collapse and expand this file to reload its diff.'
+          : null;
       return ReviewDiffFile(
         uri: d.uri,
         filePath: fsPath,
         fileName: d.displayName,
         displayDir: relDir,
         diff:
-            asyncDiff ??
-            const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
-        loading: asyncDiff == null,
-        collapsed: state._collapsedDiffUris.contains(d.uri),
+            cachedDiff ??
+            ComputedDiff(
+              // A status row has no line number or hunk actions.
+              rawRows: message == null || collapsed
+                  ? const []
+                  : [
+                      DiffRow(kind: DiffRowKind.context, text: message),
+                      if (oversized) ...[
+                        _diffExcerpt('Before', d.originalContent),
+                        _diffExcerpt('After', d.modifiedContent),
+                      ],
+                    ],
+              addedCount: 0,
+              removedCount: 0,
+            ),
+        loading: !collapsed && state._diffJobs.containsKey(d.uri),
+        collapsed: collapsed,
         accepted: state._acceptedDiffsByUri.containsKey(d.uri),
       );
     }).toList();
@@ -124,7 +421,8 @@ class _InspectorReviewTab extends StatelessWidget {
       reviewTotalRemoved += rf.diff.removedCount;
     }
 
-    return LayoutBuilder(
+    _scheduleVisibleDiffs();
+    final layout = LayoutBuilder(
       builder: (context, constraints) {
         final canShowSidebar = constraints.maxWidth >= 520;
         final showSidebar = state._showReviewSidebar && canShowSidebar;
@@ -134,7 +432,10 @@ class _InspectorReviewTab extends StatelessWidget {
             _toolbar(
               context,
               turns,
-              selectedTurn?.label,
+              selectedTurn?.label ??
+                  (state._selectedTurnStepIndex == null
+                      ? null
+                      : 'Turn unavailable'),
               allDiffs.length,
               reviewTotalAdded,
               reviewTotalRemoved,
@@ -142,27 +443,58 @@ class _InspectorReviewTab extends StatelessWidget {
               allCollapsed,
               canShowSidebar,
             ),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: _diffList(
-                      context,
-                      reviewFiles,
-                      diffs,
-                      snapshotsByUri,
-                      showSidebar,
+            if (activeUri == null)
+              Expanded(
+                child: Center(
+                  child: Text(
+                    'No file diffs match the selected turn.',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
-                  if (showSidebar) _agentEdits(context, diffs, activeUri),
-                ],
+                ),
+              )
+            else
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _diffList(
+                        context,
+                        reviewFiles,
+                        diffs,
+                        snapshotsByUri,
+                        showSidebar,
+                      ),
+                    ),
+                    if (showSidebar) _agentEdits(context, diffs, activeUri),
+                  ],
+                ),
               ),
-            ),
           ],
         );
       },
     );
+    return NotificationListener<Notification>(
+      onNotification: (notification) {
+        if (notification is ScrollNotification ||
+            notification is ScrollMetricsNotification) {
+          _scheduleVisibleDiffs();
+        }
+        return false;
+      },
+      child: layout,
+    );
+  }
+
+  DiffRow _diffExcerpt(String label, String content) {
+    const limit = 160;
+    final excerpt = String.fromCharCodes(content.runes.take(limit));
+    final text = excerpt.replaceAll(RegExp(r'[\r\n]+'), ' ');
+    final suffix = content.length > excerpt.length ? '…' : '';
+    return DiffRow(kind: DiffRowKind.context, text: '$label  $text$suffix');
   }
 
   Widget _toolbar(
@@ -196,41 +528,46 @@ class _InspectorReviewTab extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _commitButton(context),
-              IconButton(
-                tooltip: state._expandAllDiffHunks
-                    ? 'Collapse unchanged lines'
-                    : 'Expand all lines',
-                iconSize: 16,
-                onPressed: () => state._update(
-                  () => state._expandAllDiffHunks = !state._expandAllDiffHunks,
+              if (diffs.isNotEmpty)
+                IconButton(
+                  tooltip: state._expandAllDiffHunks
+                      ? 'Collapse unchanged lines'
+                      : 'Expand all lines',
+                  iconSize: 16,
+                  onPressed: () => state._update(
+                    () =>
+                        state._expandAllDiffHunks = !state._expandAllDiffHunks,
+                  ),
+                  icon: Icon(
+                    state._expandAllDiffHunks
+                        ? Icons.unfold_less_rounded
+                        : Icons.unfold_more_rounded,
+                    color: state._expandAllDiffHunks
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
                 ),
-                icon: Icon(
-                  state._expandAllDiffHunks
-                      ? Icons.unfold_less_rounded
-                      : Icons.unfold_more_rounded,
-                  color: state._expandAllDiffHunks
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant,
+              if (diffs.isNotEmpty)
+                IconButton(
+                  tooltip: allCollapsed
+                      ? 'Expand all files'
+                      : 'Collapse all files',
+                  iconSize: 16,
+                  onPressed: () => state._update(() {
+                    if (allCollapsed) {
+                      state._collapsedDiffUris.clear();
+                    } else {
+                      state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
+                    }
+                  }),
+                  icon: Icon(
+                    allCollapsed
+                        ? Icons.expand_more_rounded
+                        : Icons.expand_less_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
-                iconSize: 16,
-                onPressed: () => state._update(() {
-                  if (allCollapsed) {
-                    state._collapsedDiffUris.clear();
-                  } else {
-                    state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
-                  }
-                }),
-                icon: Icon(
-                  allCollapsed
-                      ? Icons.expand_more_rounded
-                      : Icons.expand_less_rounded,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              if (canShowSidebar)
+              if (canShowSidebar && diffs.isNotEmpty)
                 IconButton(
                   tooltip: state._showReviewSidebar
                       ? 'Hide Agent Edits sidebar'
@@ -430,7 +767,7 @@ class _InspectorReviewTab extends StatelessWidget {
         onRevertFile: (uri) async {
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
           if (target == null) return;
-          final confirmed = await showDialog<bool>(
+          final confirmed = await showManagedDialog<bool>(
             context: context,
             builder: (dCtx) => AlertDialog(
               title: Text('Revert ${target.displayName}?'),
@@ -467,8 +804,15 @@ class _InspectorReviewTab extends StatelessWidget {
         },
         onRevertHunk: (uri, hunkIdx) async {
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
-          if (target == null) return;
-          final patched = revertReviewHunkContent(target, hunkIdx);
+          final rendered = reviewFiles
+              .where((file) => file.uri == uri)
+              .firstOrNull;
+          if (target == null || rendered == null || rendered.loading) return;
+          final patched = revertReviewHunkContent(
+            target,
+            hunkIdx,
+            precomputedDiff: rendered.diff,
+          );
           final ok = await ctrl.revertFileDiff(target, patched: patched);
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -567,6 +911,7 @@ class _InspectorReviewTab extends StatelessWidget {
                         state._update(() {
                           state._selectedDiffUri = d.uri;
                           state._collapsedDiffUris.remove(d.uri);
+                          state._reviewDiffRequests.remove(d.uri);
                         });
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (state.mounted) state._scrollToDiffFile(d.uri);

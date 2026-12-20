@@ -23,6 +23,30 @@ class SmoothScrollController extends ScrollController {
     super.debugLabel,
   });
 
+  bool _thumbDragActive = false;
+  bool get isThumbDragActive => _thumbDragActive;
+
+  void setThumbDragActive(bool active) {
+    _thumbDragActive = active;
+    for (final position in positions.whereType<_SmoothScrollPosition>()) {
+      position._thumbDragActive = active;
+    }
+  }
+
+  void cancelWheel() {
+    for (final position in positions.whereType<_SmoothScrollPosition>()) {
+      position.cancelWheel();
+    }
+  }
+
+  @override
+  void attach(ScrollPosition position) {
+    super.attach(position);
+    if (position is _SmoothScrollPosition) {
+      position._thumbDragActive = _thumbDragActive;
+    }
+  }
+
   @override
   ScrollPosition createScrollPosition(
     ScrollPhysics physics,
@@ -50,17 +74,34 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
     super.debugLabel,
   });
 
-  _SmoothWheelActivity? _wheel;
+  _SmoothWheelActivity? get _wheel => switch (activity) {
+    final _SmoothWheelActivity wheel => wheel,
+    _ => null,
+  };
+  bool _thumbDragActive = false;
+
+  bool get _reducedMotion {
+    final notificationContext = context.notificationContext;
+    return notificationContext != null &&
+        (MediaQuery.maybeDisableAnimationsOf(notificationContext) ?? false);
+  }
+
+  void cancelWheel() {
+    if (_wheel != null) goIdle();
+  }
 
   @override
   void pointerScroll(double delta) {
+    if (_thumbDragActive || activity is DragScrollActivity) return;
     if (delta == 0.0) {
-      _wheel?.cancel();
-      if (hasContentDimensions && hasPixels) {
-        goBallistic(0.0);
-      } else {
-        goIdle();
-      }
+      cancelWheel();
+      return;
+    }
+    if (!hasPixels || !hasContentDimensions) return;
+    if (_reducedMotion) {
+      beginActivity(_ImmediateWheelActivity(this));
+      _applyWheelDelta(delta);
+      goIdle();
       return;
     }
 
@@ -68,19 +109,34 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
       delta > 0.0 ? ScrollDirection.reverse : ScrollDirection.forward,
     );
 
-    if (_wheel != null) {
-      _wheel!.addDelta(delta);
+    final wheel = _wheel;
+    if (wheel != null) {
+      wheel.addDelta(delta);
     } else {
       final activity = _SmoothWheelActivity(
         this,
         initialDelta: delta,
         vsync: context.vsync,
-        onDisposed: () => _wheel = null,
       );
       beginActivity(activity);
-      _wheel = activity;
     }
   }
+
+  void _applyWheelDelta(double delta) {
+    setPixels((pixels + delta).clamp(minScrollExtent, maxScrollExtent));
+  }
+}
+
+// ScrollPositionWithSingleContext requires a scrolling activity for setPixels.
+class _ImmediateWheelActivity extends ScrollActivity {
+  _ImmediateWheelActivity(super.delegate);
+
+  @override
+  bool get shouldIgnorePointer => false;
+  @override
+  bool get isScrolling => true;
+  @override
+  double get velocity => 0;
 }
 
 // относительный остаток, а не абсолютная цель: в ленивых списках maxScrollExtent уточняется на лету
@@ -89,13 +145,11 @@ class _SmoothWheelActivity extends ScrollActivity {
     super.delegate, {
     required double initialDelta,
     required TickerProvider vsync,
-    required this.onDisposed,
   }) : _remaining = initialDelta,
        _lastElapsed = null {
     _ticker = vsync.createTicker(_tick)..start();
   }
 
-  final VoidCallback onDisposed;
   late final Ticker _ticker;
 
   _SmoothScrollPosition get _position => delegate as _SmoothScrollPosition;
@@ -106,27 +160,22 @@ class _SmoothWheelActivity extends ScrollActivity {
 
   void addDelta(double delta) => _remaining += delta;
 
-  void cancel() {
-    _remaining = 0.0;
-    _velocity = 0.0;
-    _lastElapsed = null;
-    _ticker.stop(canceled: true);
-  }
-
   void _tick(Duration elapsed) {
+    if (!_position.hasPixels || !_position.hasContentDimensions) {
+      delegate.goIdle();
+      return;
+    }
+    if (_position._reducedMotion) {
+      _position._applyWheelDelta(_remaining);
+      delegate.goIdle();
+      return;
+    }
     final Duration? previous = _lastElapsed;
     _lastElapsed = elapsed;
     final double dt =
         (elapsed - (previous ?? Duration.zero)).inMicroseconds /
         Duration.microsecondsPerSecond;
     if (dt <= 0) return;
-
-    if (!_position.hasPixels || !_position.hasContentDimensions) {
-      _remaining = 0.0;
-      _velocity = 0.0;
-      delegate.goIdle();
-      return;
-    }
 
     if (_remaining.abs() < 0.5) {
       _velocity = 0.0;
@@ -158,7 +207,6 @@ class _SmoothWheelActivity extends ScrollActivity {
   @override
   void dispose() {
     _lastElapsed = null;
-    onDisposed();
     _ticker.dispose();
     super.dispose();
   }

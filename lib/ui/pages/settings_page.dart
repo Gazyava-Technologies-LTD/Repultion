@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -201,7 +202,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ctrl.settingsChanges,
         _buildBrowserPage,
       ),
-      _SettingsPageId.project => listen(ctrl.sidebarChanges, _buildProjectPage),
+      _SettingsPageId.project => _projectPage(ctrl, _selectedProjectId),
       _SettingsPageId.conversations => _ConversationSettings(
         ctrl,
         _expandedBreakdowns,
@@ -553,16 +554,37 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---------------------------------------------------------------------------
   // 9. Project detail page
   // ---------------------------------------------------------------------------
-  Widget _buildProjectPage(BuildContext context, AgyController ctrl) {
+  Widget _projectPage(AgyController ctrl, String? projectId) {
+    ProjectItem? project() =>
+        ctrl.visibleProjects.where((p) => p.id == projectId).firstOrNull;
+    return _SettingsValueBuilder(
+      changes: ctrl.sidebarChanges,
+      select: () {
+        final proj = project();
+        return (
+          proj?.name,
+          proj?.workspaceUris.firstOrNull,
+          proj?.conversationIds.length,
+        );
+      },
+      builder: (context) =>
+          _buildProjectPage(context, ctrl, projectId, project),
+    );
+  }
+
+  Widget _buildProjectPage(
+    BuildContext context,
+    AgyController ctrl,
+    String? projectId,
+    ProjectItem? Function() project,
+  ) {
     final scheme = Theme.of(context).colorScheme;
-    final proj = ctrl.visibleProjects
-        .where((p) => p.id == _selectedProjectId)
-        .firstOrNull;
+    final proj = project();
     if (proj == null) {
       return _pageShell(
         context,
         page: _SettingsPageId.project,
-        projectId: _selectedProjectId,
+        projectId: projectId,
         title: 'Project',
         subtitle: 'Select a project from the left menu.',
         children: const [],
@@ -575,7 +597,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return _pageShell(
       context,
       page: _SettingsPageId.project,
-      projectId: _selectedProjectId,
+      projectId: projectId,
       title: proj.name,
       subtitle: fsPath.isNotEmpty ? fsPath : 'Project configuration',
       children: [
@@ -589,7 +611,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   : '${proj.conversationIds.length} conversations in this project',
               action: FilledButton.tonal(
                 onPressed: () {
-                  ctrl.startNewConversationInProject(proj);
+                  final current = project();
+                  if (current == null) return;
+                  ctrl.startNewConversationInProject(current);
                   widget.onBackToChat();
                 },
                 child: const Text('New Conversation'),
@@ -714,16 +738,17 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      widget.controller.sidebarChanges,
-      widget.controller.serverChanges,
-    ]),
-    builder: (context, _) => _buildNavigation(context),
-  );
-
-  Widget _buildNavigation(BuildContext context) {
+  Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    return _SettingsValueBuilder(
+      changes: ctrl.sidebarChanges,
+      select: () => [for (final p in ctrl.visibleProjects) (p.id, p.name)],
+      equals: listEquals,
+      builder: (context) => _buildNavigation(context, ctrl),
+    );
+  }
+
+  Widget _buildNavigation(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final q = _searchQuery.toLowerCase();
     final projects = ctrl.visibleProjects;
@@ -822,7 +847,13 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
         ),
         const SizedBox(height: 8),
         // Bottom Account card (opens Accounts & Pro switcher page inside Settings)
-        _buildAccountLink(context),
+        ListenableBuilder(
+          listenable: Listenable.merge([
+            ctrl.serverChanges,
+            ctrl.settingsChanges,
+          ]),
+          builder: (context, _) => _buildAccountLink(context),
+        ),
       ],
     );
   }
@@ -1321,6 +1352,9 @@ class _GeneralSettings extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: PopupMenuButton<String>(
+        popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         enabled: enabled,
         initialValue: value,
         onSelected: onChanged,
@@ -1453,14 +1487,17 @@ class _ApplicationSettings extends StatefulWidget {
 class _ApplicationSettingsState extends State<_ApplicationSettings> {
   AgyController get ctrl => widget.controller;
   _ApplicationDraft get draft => widget.draft;
+  List<String>? _sshHosts;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSshHosts();
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      ctrl.settingsChanges,
-      ctrl.serverChanges,
-      ctrl.sidebarChanges,
-    ]),
+    listenable: Listenable.merge([ctrl.settingsChanges, ctrl.serverChanges]),
     builder: (context, _) => _buildContent(context),
   );
 
@@ -1485,10 +1522,14 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
         const _SettingsHeading('Language Server'),
         _SettingsGroup(
           children: [
-            _buildServerStatus(context),
-            _SettingsTile(
-              child: _BackendUpdateSettings(ctrl, draft),
+            _SettingsValueBuilder(
+              changes: ctrl.sidebarChanges,
+              select: () => ctrl.serverStatus.isRunning
+                  ? ctrl.conversations.length
+                  : null,
+              builder: _buildServerStatus,
             ),
+            _SettingsTile(child: _BackendUpdateSettings(ctrl, draft)),
             ..._buildServerPaths(context),
           ],
         ),
@@ -1877,7 +1918,10 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                     ),
               ),
               action: Text(
-                '2.39.0',
+                const String.fromEnvironment(
+                  'APP_VERSION',
+                  defaultValue: '0.2.0',
+                ),
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontFamily: kCodeFontFamily,
@@ -1940,18 +1984,25 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     }
   }
 
-  List<String> _discoverSshHosts() {
-    final home = Platform.environment['USERPROFILE'] ??
+  Future<void> _loadSshHosts() async {
+    final home =
+        Platform.environment['USERPROFILE'] ??
         Platform.environment['HOME'] ??
         '';
-    if (home.isEmpty) return const [];
-    final cfg = File('$home${Platform.pathSeparator}.ssh${Platform.pathSeparator}config');
-    if (!cfg.existsSync()) return const [];
-    try {
-      return parseSshConfigHosts(cfg.readAsStringSync());
-    } catch (_) {
-      return const [];
+    var hosts = const <String>[];
+    if (home.isNotEmpty) {
+      final cfg = File(
+        '$home${Platform.pathSeparator}.ssh${Platform.pathSeparator}config',
+      );
+      try {
+        if (await cfg.exists()) {
+          hosts = parseSshConfigHosts(await cfg.readAsString());
+        }
+      } catch (e) {
+        reportCaughtError('SSH_CONFIG', e, null, 'DEBUG');
+      }
     }
+    if (mounted) setState(() => _sshHosts = hosts);
   }
 
   Future<void> _launchSshSession(BuildContext context, String host) async {
@@ -1982,13 +2033,15 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     AgyController ctrl,
     ColorScheme scheme,
   ) {
-    final hosts = _discoverSshHosts();
+    final hosts = _sshHosts ?? const [];
     return _SettingsGroup(
       children: [
         _SettingsTile(
           child: _settingsActionRow(
             label: Text(
-              hosts.isEmpty
+              _sshHosts == null
+                  ? 'Loading SSH hosts…'
+                  : hosts.isEmpty
                   ? 'No hosts in ~/.ssh/config'
                   : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -3146,10 +3199,7 @@ class _AccountSettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      ctrl.sidebarChanges,
-      ctrl.serverChanges,
-    ]),
+    listenable: Listenable.merge([ctrl.settingsChanges, ctrl.serverChanges]),
     builder: (context, _) => _buildContent(context),
   );
 
@@ -3419,26 +3469,33 @@ class _AccountSettings extends StatelessWidget {
                     ),
                     if (badge.isNotEmpty) ...[
                       const SizedBox(width: 7),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: acct.isPro
-                              ? scheme.primaryContainer
-                              : scheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          badge,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: acct.isPro
-                                    ? scheme.onPrimaryContainer
-                                    : scheme.onSurfaceVariant,
-                              ),
+                      Flexible(
+                        child: Tooltip(
+                          message: badge,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: acct.isPro
+                                  ? scheme.primaryContainer
+                                  : scheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              badge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: acct.isPro
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -3482,6 +3539,60 @@ class _AccountSettings extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SettingsValueBuilder<T> extends StatefulWidget {
+  const _SettingsValueBuilder({
+    required this.changes,
+    required this.select,
+    required this.builder,
+    this.equals,
+  });
+
+  final Listenable changes;
+  final T Function() select;
+  final WidgetBuilder builder;
+  final bool Function(T, T)? equals;
+
+  @override
+  State<_SettingsValueBuilder<T>> createState() =>
+      _SettingsValueBuilderState<T>();
+}
+
+class _SettingsValueBuilderState<T> extends State<_SettingsValueBuilder<T>> {
+  late T _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.select();
+    widget.changes.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SettingsValueBuilder<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.changes != oldWidget.changes) {
+      oldWidget.changes.removeListener(_changed);
+      widget.changes.addListener(_changed);
+    }
+    _value = widget.select();
+  }
+
+  void _changed() {
+    final value = widget.select();
+    if (widget.equals?.call(_value, value) ?? (_value == value)) return;
+    setState(() => _value = value);
+  }
+
+  @override
+  void dispose() {
+    widget.changes.removeListener(_changed);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
 }
 
 class _SettingsGroup extends StatelessWidget {

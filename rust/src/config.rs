@@ -217,6 +217,15 @@ fn invalid_settings(error: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
+fn settings_as_document(settings: &ClientSettings) -> io::Result<Map<String, Value>> {
+    match serde_json::to_value(settings).map_err(invalid_settings)? {
+        Value::Object(document) => Ok(document),
+        _ => Err(invalid_settings(
+            "client settings must serialize as an object",
+        )),
+    }
+}
+
 fn settings_document(path: &Path) -> io::Result<(Map<String, Value>, ClientSettings)> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -226,8 +235,7 @@ fn settings_document(path: &Path) -> io::Result<(Map<String, Value>, ClientSetti
                 return Err(error);
             }
             let settings = ClientSettings::default();
-            let document = serde_json::to_value(&settings).map_err(invalid_settings)?;
-            return Ok((document.as_object().expect("settings object").clone(), settings));
+            return Ok((settings_as_document(&settings)?, settings));
         }
         Err(error) => return Err(error),
     };
@@ -306,7 +314,9 @@ pub fn save_settings(
     after: &ClientSettings,
 ) -> io::Result<ClientSettings> {
     let path = settings_file_path(override_dir);
-    let parent = path.parent().expect("settings path has a parent");
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid_settings("settings path has no parent"))?;
     fs::create_dir_all(parent)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -320,15 +330,13 @@ pub fn save_settings(
     }
 
     let (mut document, mut settings) = settings_document(&path)?;
-    let before_value = serde_json::to_value(before).map_err(invalid_settings)?;
-    let after_value = serde_json::to_value(after).map_err(invalid_settings)?;
-    let changes = after_value
-        .as_object()
-        .expect("settings serialize as an object")
+    let before_value = settings_as_document(before)?;
+    let after_value = settings_as_document(after)?;
+    let mut changes = after_value
         .iter()
         .filter(|(key, value)| before_value.get(*key) != Some(*value))
-        .collect::<Vec<_>>();
-    if changes.is_empty() {
+        .peekable();
+    if changes.peek().is_none() {
         return Ok(settings);
     }
 
@@ -336,8 +344,13 @@ pub fn save_settings(
         let merged = match key.as_str() {
             "accounts" => merge_accounts(
                 document.get(key),
-                before_value[key].as_array().expect("accounts serialize as an array"),
-                value.as_array().expect("accounts serialize as an array"),
+                before_value
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| invalid_settings("accounts must serialize as an array"))?,
+                value
+                    .as_array()
+                    .ok_or_else(|| invalid_settings("accounts must serialize as an array"))?,
             ),
             "recentWorkspaces" => merge_recent_workspaces(
                 &settings.recent_workspaces,
@@ -776,14 +789,41 @@ fn platform_default_candidates() -> Vec<PathBuf> {
     out
 }
 
+fn is_reserved_windows_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper
+                .as_bytes()
+                .get(3)
+                .is_some_and(|b| matches!(b, b'1'..=b'9')))
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 pub fn profile_gemini_dir(override_dir: Option<&Path>, profile_id: &str) -> PathBuf {
     let base = resolve_data_dir(override_dir);
     let safe_id: String = profile_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-    let folder = if safe_id.is_empty() {
-        "profile".to_string()
+    let needs_disambiguation =
+        safe_id.is_empty() || safe_id != profile_id || is_reserved_windows_name(&safe_id);
+    let folder = if needs_disambiguation {
+        let prefix = if safe_id.is_empty() || is_reserved_windows_name(&safe_id) {
+            "profile"
+        } else {
+            &safe_id
+        };
+        format!("{prefix}-{:016x}", fnv1a_64(profile_id.as_bytes()))
     } else {
         safe_id
     };
@@ -883,5 +923,23 @@ mod tests {
         }
         let picked = discover_managed_language_server(dir.path()).unwrap();
         assert!(picked.parent().unwrap().ends_with("2.41.1"));
+    }
+
+    #[test]
+    fn profile_gemini_dir_prevents_collisions_and_reserved_names() {
+        let base = Path::new("C:/tmp/agy");
+        assert_eq!(
+            profile_gemini_dir(Some(base), "acc_1"),
+            base.join("profiles").join("acc_1")
+        );
+        let slash = profile_gemini_dir(Some(base), "a/b");
+        let plain = profile_gemini_dir(Some(base), "ab");
+        assert_ne!(slash, plain);
+        let trav = profile_gemini_dir(Some(base), "../x");
+        assert_ne!(trav, profile_gemini_dir(Some(base), "x"));
+        assert!(trav.starts_with(base.join("profiles")));
+        let con = profile_gemini_dir(Some(base), "CON");
+        let con_name = con.file_name().unwrap().to_string_lossy();
+        assert!(con_name.starts_with("profile-"));
     }
 }

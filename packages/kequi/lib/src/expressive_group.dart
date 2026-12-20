@@ -243,6 +243,13 @@ class ExpressiveActionTile extends StatelessWidget {
       iconFg = accent.onContainer(scheme);
       titleColor = scheme.onSurface;
     }
+    final selectionIndicator = selected
+        ? Icon(
+            Icons.check_rounded,
+            size: ExpressiveIconSize.medium,
+            color: onSelected,
+          )
+        : const SizedBox.square(dimension: ExpressiveIconSize.medium);
 
     return Semantics(
       selected: selected ? true : null,
@@ -266,18 +273,15 @@ class ExpressiveActionTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: ExpressiveSpacing.medium),
-            AnimatedSwitcher(
-              duration: ExpressiveMotion.durationFast,
-              switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-              switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-              child: selected
-                  ? Icon(
-                      Icons.check_rounded,
-                      size: ExpressiveIconSize.medium,
-                      color: onSelected,
-                    )
-                  : const SizedBox.square(dimension: ExpressiveIconSize.medium),
-            ),
+            if (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+              selectionIndicator
+            else
+              AnimatedSwitcher(
+                duration: ExpressiveMotion.durationFast,
+                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                child: selectionIndicator,
+              ),
           ],
         ),
       ),
@@ -364,16 +368,25 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
     vsync: this,
   );
   Timer? _release;
+  bool _pressed = false;
 
   bool get _enabled => widget.onTap != null || widget.onLongPress != null;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _release?.cancel();
+      _press.value = _pressed && _enabled ? 1 : 0;
+    }
+  }
 
   @override
   void didUpdateWidget(covariant ExpressiveGroupTile oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_enabled &&
         (oldWidget.onTap != null || oldWidget.onLongPress != null)) {
-      _release?.cancel();
-      _springTo(0);
+      _highlightChanged(false);
     }
   }
 
@@ -395,9 +408,12 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
 
   void _highlightChanged(bool pressed) {
     _release?.cancel();
-    if (pressed) {
+    _pressed = pressed;
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _press.value = pressed ? 1 : 0;
+    } else if (pressed) {
       _springTo(1);
-    } else if (_press.isAnimating && _press.value < 0.25) {
+    } else if (_enabled && _press.isAnimating && _press.value < 0.25) {
       _release = Timer(const Duration(milliseconds: 48), () => _springTo(0));
     } else {
       _springTo(0);
@@ -558,10 +574,22 @@ class _ExpressiveListSegmentState extends State<ExpressiveListSegment>
   late final Listenable _merged = Listenable.merge([_shape, _tint]);
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _shape.value = _tint.value = widget.selected ? 1 : 0;
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant ExpressiveListSegment oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selected == widget.selected) return;
     final target = widget.selected ? 1.0 : 0.0;
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _shape.value = _tint.value = target;
+      return;
+    }
     ExpressiveMotion.springTo(
       _shape,
       target,

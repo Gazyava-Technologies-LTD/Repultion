@@ -27,9 +27,13 @@ class ShapeLoadingIndicator extends StatefulWidget {
 
 class _ShapeLoadingIndicatorState extends State<ShapeLoadingIndicator>
     with TickerProviderStateMixin {
-  late final ShapeMorphCycle _cycle = ShapeMorphCycle(vsync: this);
+  late final ShapeMorphCycle _cycle = ShapeMorphCycle(
+    vsync: this,
+    asleep: _reduceMotion || !onScreen(_ticking),
+  );
   late final AppLifecycleListener _lifecycle;
   ValueListenable<TickerModeData>? _ticking;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
@@ -49,6 +53,7 @@ class _ShapeLoadingIndicatorState extends State<ShapeLoadingIndicator>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _followTickerMode();
   }
 
@@ -58,7 +63,7 @@ class _ShapeLoadingIndicatorState extends State<ShapeLoadingIndicator>
     _followTickerMode();
   }
 
-  void _sync() => _cycle.asleep = !onScreen(_ticking);
+  void _sync() => _cycle.asleep = _reduceMotion || !onScreen(_ticking);
 
   @override
   void dispose() {
@@ -75,11 +80,16 @@ class _ShapeLoadingIndicatorState extends State<ShapeLoadingIndicator>
       dimension: widget.size,
       child: RepaintBoundary(
         child: CustomPaint(
-          painter: MorphPainter.cycle(
-            cycle: _cycle,
-            scale: ShapeLoadingIndicator.activeScale,
-            color: color,
-          ),
+          painter: _reduceMotion
+              ? MorphPainter.still(
+                  scale: ShapeLoadingIndicator.activeScale,
+                  color: color,
+                )
+              : MorphPainter.cycle(
+                  cycle: _cycle,
+                  scale: ShapeLoadingIndicator.activeScale,
+                  color: color,
+                ),
         ),
       ),
     );

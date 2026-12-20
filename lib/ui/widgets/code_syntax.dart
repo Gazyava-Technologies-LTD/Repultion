@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -125,10 +124,10 @@ class _SyntaxPalette {
     return const _SyntaxPalette(
       plain: Color(0xFF1F2328),
       keyword: Color(0xFF0000FF),
-      typeName: Color(0xFF267F99),
+      typeName: Color(0xFF206B81),
       string: Color(0xFFA31515),
-      comment: Color(0xFF008000),
-      number: Color(0xFF098658),
+      comment: Color(0xFF007000),
+      number: Color(0xFF08744C),
       preprocessor: Color(0xFFAF00DB),
       functionName: Color(0xFF795E26),
     );
@@ -144,9 +143,21 @@ final RegExp _kTokenRe = RegExp(
 
 final RegExp _kNumberRe = RegExp(r'^(?:0[xX][0-9a-fA-F_]+|\d)');
 
-final LinkedHashMap<String, List<TextSpan>> _syntaxLineCache =
-    LinkedHashMap<String, List<TextSpan>>();
-const int _kSyntaxLineCacheMax = 4096;
+final _syntaxLineCache = <String, ({List<TextSpan> spans, int bytes})>{};
+const _syntaxLineCacheMaxEntries = 2048;
+const _syntaxLineCacheMaxBytes = 2 * 1024 * 1024;
+var _syntaxLineCacheBytes = 0;
+
+void clearSyntaxLineCache() {
+  _syntaxLineCache.clear();
+  _syntaxLineCacheBytes = 0;
+}
+
+@visibleForTesting
+int get syntaxLineCacheEntryCount => _syntaxLineCache.length;
+
+@visibleForTesting
+int get syntaxLineCacheBytes => _syntaxLineCacheBytes;
 
 /// Cached version of [highlightCodeLine] keyed by line, language, brightness,
 /// and font size so scrolling/hovering/resizing performs zero regex work.
@@ -172,7 +183,7 @@ List<TextSpan> highlightCodeLineCached(
   final cached = _syntaxLineCache.remove(key);
   if (cached != null) {
     _syntaxLineCache[key] = cached;
-    return cached;
+    return cached.spans;
   }
   final spans = highlightCodeLine(
     line,
@@ -180,10 +191,19 @@ List<TextSpan> highlightCodeLineCached(
     baseStyle: baseStyle,
     language: language,
   );
-  if (_syntaxLineCache.length >= _kSyntaxLineCacheMax) {
-    _syntaxLineCache.remove(_syntaxLineCache.keys.first);
+  final bytes = spans.fold(
+    64 + 2 * key.length,
+    (total, span) => total + 128 + 2 * (span.text?.length ?? 0),
+  );
+  if (bytes <= _syntaxLineCacheMaxBytes) {
+    while (_syntaxLineCache.length >= _syntaxLineCacheMaxEntries ||
+        _syntaxLineCacheBytes + bytes > _syntaxLineCacheMaxBytes) {
+      final oldest = _syntaxLineCache.remove(_syntaxLineCache.keys.first)!;
+      _syntaxLineCacheBytes -= oldest.bytes;
+    }
+    _syntaxLineCache[key] = (spans: spans, bytes: bytes);
+    _syntaxLineCacheBytes += bytes;
   }
-  _syntaxLineCache[key] = spans;
   return spans;
 }
 
@@ -1430,6 +1450,10 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
       if (!mounted || !_scrollCtrl.hasClients) return;
       final desired = ((targetLine - 4).clamp(0, 1000000) * _lineHeight);
       final clamped = desired.clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _scrollCtrl.jumpTo(clamped);
+        return;
+      }
       _scrollCtrl.animateTo(
         clamped,
         duration: const Duration(milliseconds: 220),
@@ -1969,8 +1993,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       offset += _kFileGap;
     }
     final maxExtent = _scrollCtrl.position.maxScrollExtent;
+    final target = offset.clamp(0.0, maxExtent);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scrollCtrl.jumpTo(target);
+      return;
+    }
     _scrollCtrl.animateTo(
-      offset.clamp(0.0, maxExtent),
+      target,
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
     );

@@ -17,6 +17,7 @@ import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
+import '../widgets/chat_timeline_view.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
 import '../widgets/conversation_delete_dialog.dart';
@@ -51,17 +52,51 @@ class ChatPage extends StatefulWidget {
   final VoidCallback? onOpenPlugins;
 
   @override
-  State<ChatPage> createState() => _ChatPageState();
+  State<ChatPage> createState() => _ChatPageHostState();
 }
 
-class _ChatPageState extends State<ChatPage> {
+class _ChatPageHostState extends State<ChatPage> {
+  // The shell still listens to the shared conversation slice.
+  _ChatPageContent? _content;
+
+  @override
+  void didUpdateWidget(covariant ChatPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.sidebarCollapsed != widget.sidebarCollapsed ||
+        oldWidget.inspectorOpen != widget.inspectorOpen ||
+        oldWidget.inspectorTab != widget.inspectorTab) {
+      _content = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _content ??= _ChatPageContent(
+    controller: widget.controller,
+    currentPage: () => widget,
+  );
+}
+
+class _ChatPageContent extends StatefulWidget {
+  const _ChatPageContent({required this.controller, required this.currentPage});
+
+  final AgyController controller;
+  final ChatPage Function() currentPage;
+
+  @override
+  State<_ChatPageContent> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<_ChatPageContent> {
+  ChatPage get _page => widget.currentPage();
   final TextEditingController _inputCtrl = TextEditingController();
   final TextEditingController _chatSearchCtrl = TextEditingController();
   final FocusNode _chatSearchFocusNode = FocusNode();
+  FocusNode? _focusBeforeChatSearch;
   bool _chatSearchOpen = false;
   String _chatSearchQuery = '';
   late final FocusNode _inputFocusNode;
-  final ScrollController _scrollCtrl = SmoothScrollController();
+  final _scrollCtrl = SmoothScrollController(keepScrollOffset: false);
   final _composerStatusScrollCtrl = ScrollController(keepScrollOffset: false);
   final _mentionScrollCtrl = ScrollController(keepScrollOffset: false);
   final _slashScrollCtrl = ScrollController(keepScrollOffset: false);
@@ -77,10 +112,18 @@ class _ChatPageState extends State<ChatPage> {
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
-  bool _showScrollToBottom = false;
+  final _showScrollToBottom = ValueNotifier<bool>(false);
+  int _conversationSelectionRevision = 0;
+  int _userScrollRevision = 0;
   final Set<int> _expandedTurnChangeSteps = {};
   List<ChatStep>? _cachedTimelineSteps;
-  List<_TimelineEntry> _cachedTimelineEntries = const [];
+  List<ChatTimelineEntry> _cachedTimelineEntries = const [];
+  Map<ChatTimelineEntry, String> _timelineIds = const {};
+  final _stepSearchFields = Expando<List<String>>();
+  final _entrySearchFields = Expando<List<String>>();
+  List<ChatStep>? _turnChangeSteps;
+  Map<int, _TurnChanges> _turnChangesByStep = const {};
+  static final _changeStatPattern = RegExp(r'\+(\d+)\s*-(\d+)');
 
   static const List<SlashCommandItem> _builtinSlashCommands = [
     SlashCommandItem(
@@ -199,19 +242,22 @@ class _ChatPageState extends State<ChatPage> {
     _inputCtrl.addListener(_onInputChanged);
     _scrollCtrl.addListener(_onScrollChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
-    ctrl.addListener(_syncDraft);
+    ctrl.mainConversationChanges.addListener(_syncDraft);
     ctrl.draftChanges.addListener(_syncDraft);
     _dropChannel.setMethodCallHandler(_handleNativeDrop);
   }
 
   @override
-  void didUpdateWidget(covariant ChatPage oldWidget) {
+  void didUpdateWidget(covariant _ChatPageContent oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller == widget.controller) return;
-    oldWidget.controller.removeListener(_syncDraft);
+    oldWidget.controller.mainConversationChanges.removeListener(_syncDraft);
     oldWidget.controller.draftChanges.removeListener(_syncDraft);
-    widget.controller.addListener(_syncDraft);
+    widget.controller.mainConversationChanges.addListener(_syncDraft);
     widget.controller.draftChanges.addListener(_syncDraft);
+    _conversationSelectionRevision++;
+    _showScrollToBottom.value = false;
+    _clearTimelineCache();
     _syncDraft();
   }
 
@@ -224,19 +270,15 @@ class _ChatPageState extends State<ChatPage> {
     _lastCascadeId = id;
     _lastNewDraftRevision = revision;
     if (changedConversation) {
+      _conversationSelectionRevision++;
+      _clearTimelineCache();
+      _showScrollToBottom.value = false;
+      _focusBeforeChatSearch = null;
       setState(() {
         _chatSearchOpen = false;
         _chatSearchQuery = '';
-        _showScrollToBottom = false;
-        _expandedTurnChangeSteps.clear();
       });
       _chatSearchCtrl.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && ctrl.activeCascadeId == id &&
-            ctrl.newDraftRevision == revision) {
-          _scrollToBottom(animate: false);
-        }
-      });
     }
     final text = ctrl.getDraftText(id);
     if (text != _inputCtrl.text) {
@@ -271,32 +313,44 @@ class _ChatPageState extends State<ChatPage> {
     if (call.method != 'onFilesDropped') return;
     final raw = call.arguments;
     if (raw is! List) return;
+    final ctrl = widget.controller;
+    final draft = ctrl.captureChatDraft();
+    final cascadeId = ctrl.activeCascadeId;
     final filePaths = <String>[];
+    final folderMentions = StringBuffer();
     for (final item in raw) {
       final path = item?.toString().trim() ?? '';
       if (path.isEmpty) continue;
-      if (Directory(path).existsSync()) {
-        _insertInputPrefix('@$path ');
-      } else if (File(path).existsSync()) {
+      final type = await FileSystemEntity.type(path);
+      if (!mounted || !identical(widget.controller, ctrl)) return;
+      if (type == FileSystemEntityType.directory) {
+        folderMentions.write('@$path ');
+      } else if (type == FileSystemEntityType.file) {
         filePaths.add(path);
       }
     }
+    if (folderMentions.isNotEmpty &&
+        ctrl.appendToChatDraft(folderMentions.toString(), target: draft) &&
+        ctrl.activeCascadeId == cascadeId) {
+      _inputFocusNode.requestFocus();
+    }
     if (filePaths.isNotEmpty) {
-      await _attachFilePaths(filePaths);
+      final attachments = await readPendingAttachmentsFromPaths(filePaths);
+      if (!mounted || !identical(widget.controller, ctrl)) return;
+      ctrl.addChatDraftAttachments(draft, attachments);
     }
   }
 
   void _onScrollChanged() {
-    if (!_scrollCtrl.hasClients) return;
-    final show = _scrollCtrl.offset > 220;
-    if (show != _showScrollToBottom) {
-      setState(() => _showScrollToBottom = show);
-    }
+    if (_scrollCtrl.positions.length != 1) return;
+    _showScrollToBottom.value = _scrollCtrl.offset > 220;
   }
 
-  void _scrollToBottom({bool animate = true}) {
-    if (!_scrollCtrl.hasClients) return;
-    if (animate && !MediaQuery.disableAnimationsOf(context)) {
+  void _scrollToBottom() {
+    if (_scrollCtrl.positions.length != 1 || _scrollCtrl.isThumbDragActive) {
+      return;
+    }
+    if (!MediaQuery.disableAnimationsOf(context)) {
       _scrollCtrl.animateTo(
         0.0,
         duration: const Duration(milliseconds: 240),
@@ -704,7 +758,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     _dropChannel.setMethodCallHandler(null);
-    widget.controller.removeListener(_syncDraft);
+    widget.controller.mainConversationChanges.removeListener(_syncDraft);
     widget.controller.draftChanges.removeListener(_syncDraft);
     _inputCtrl.removeListener(_onInputChanged);
     _scrollCtrl.removeListener(_onScrollChanged);
@@ -713,6 +767,7 @@ class _ChatPageState extends State<ChatPage> {
     _chatSearchFocusNode.dispose();
     _inputFocusNode.dispose();
     _scrollCtrl.dispose();
+    _showScrollToBottom.dispose();
     _composerStatusScrollCtrl.dispose();
     _mentionScrollCtrl.dispose();
     _slashScrollCtrl.dispose();
@@ -745,12 +800,18 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     final conversation = _lastCascadeId;
+    final selectionRevision = _conversationSelectionRevision;
+    final userScrollRevision = _userScrollRevision;
     await ctrl.sendMessage(text, attachments: staged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && ctrl.activeCascadeId == conversation) {
-        _scrollToBottom(animate: true);
+      if (mounted &&
+          ctrl.activeCascadeId == conversation &&
+          _conversationSelectionRevision == selectionRevision &&
+          _userScrollRevision == userScrollRevision) {
+        _scrollToBottom();
       }
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> _pickFolderContext() async {
@@ -871,19 +932,22 @@ class _ChatPageState extends State<ChatPage> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
-    final showTools = ctrl.settings.showToolSteps && !ctrl.isKnowledgeLayout;
-    final steps = ctrl.activeSteps.where((s) {
-      if (s.isInternalStep) return false;
-      if (!showTools &&
-          s.kind != ChatStepKind.userInput &&
-          s.kind != ChatStepKind.plannerResponse &&
-          s.kind != ChatStepKind.notifyUser &&
-          s.kind != ChatStepKind.error &&
-          !s.waitingForInteraction) {
-        return false;
-      }
-      return true;
-    }).toList();
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        ctrl.mainConversationChanges,
+        ctrl.serverChanges,
+        ctrl.settingsChanges,
+        ctrl.workspaceChanges,
+        ctrl.extensionsChanges,
+        if (ctrl.activeCascadeId == null) ctrl.sidebarChanges,
+      ]),
+      builder: (context, _) => _buildPage(ctrl),
+    );
+  }
+
+  Widget _buildPage(AgyController ctrl) {
+    final steps = ctrl.activeVisibleSteps;
+    if (steps.isEmpty) _clearTimelineCache();
 
     final isEmptyDraft =
         ctrl.activeCascadeId == null && steps.isEmpty && !ctrl.loadingConversation;
@@ -892,20 +956,19 @@ class _ChatPageState extends State<ChatPage> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
           if (!isEmptyDraft) {
-            setState(() => _chatSearchOpen = true);
+            if (!_chatSearchOpen) {
+              _focusBeforeChatSearch = FocusManager.instance.primaryFocus;
+              setState(() => _chatSearchOpen = true);
+            }
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              _chatSearchFocusNode.requestFocus();
+              if (mounted && _chatSearchOpen) {
+                _chatSearchFocusNode.requestFocus();
+              }
             });
           }
         },
         if (_chatSearchOpen)
-          const SingleActivator(LogicalKeyboardKey.escape): () {
-            setState(() {
-              _chatSearchOpen = false;
-              _chatSearchQuery = '';
-              _chatSearchCtrl.clear();
-            });
-          },
+          const SingleActivator(LogicalKeyboardKey.escape): _closeChatSearch,
       },
       child: LayoutBuilder(
         builder: (context, constraints) => _buildChatBody(
@@ -917,6 +980,25 @@ class _ChatPageState extends State<ChatPage> {
         ),
       ),
     );
+  }
+
+  void _closeChatSearch() {
+    final previousFocus = _focusBeforeChatSearch;
+    _focusBeforeChatSearch = null;
+    setState(() {
+      _chatSearchOpen = false;
+      _chatSearchQuery = '';
+      _chatSearchCtrl.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          !_chatSearchOpen &&
+          previousFocus != null &&
+          previousFocus.context?.mounted == true &&
+          previousFocus.canRequestFocus) {
+        previousFocus.requestFocus();
+      }
+    });
   }
 
   Widget _buildChatBody(
@@ -964,11 +1046,7 @@ class _ChatPageState extends State<ChatPage> {
                           const SizedBox(width: 4),
                           IconButton(
                             tooltip: 'Close search (Esc)',
-                            onPressed: () => setState(() {
-                              _chatSearchOpen = false;
-                              _chatSearchQuery = '';
-                              _chatSearchCtrl.clear();
-                            }),
+                            onPressed: _closeChatSearch,
                             icon: const Icon(Icons.close_rounded, size: 16),
                           ),
                         ],
@@ -981,7 +1059,16 @@ class _ChatPageState extends State<ChatPage> {
         Expanded(
           child: isEmptyDraft
               ? _buildEmptyHero(context, ctrl)
-              : _buildTimeline(context, ctrl, steps, horizontalInset),
+              : _buildTimeline(
+                  context,
+                  ctrl,
+                  steps,
+                  horizontalInset,
+                  math.min(
+                    contentWidth,
+                    constraints.maxWidth - 2 * horizontalInset,
+                  ),
+                ),
         ),
         Padding(
           padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 16),
@@ -1009,7 +1096,7 @@ class _ChatPageState extends State<ChatPage> {
     required bool isEmptyDraft,
   }) {
     if (isEmptyDraft) {
-      if (!widget.sidebarCollapsed) {
+      if (!_page.sidebarCollapsed) {
         return const SizedBox(height: 8);
       }
       return Padding(
@@ -1018,7 +1105,7 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             IconButton(
               tooltip: 'Expand sidebar (Ctrl+B)',
-              onPressed: widget.onToggleSidebar,
+              onPressed: () => _page.onToggleSidebar(),
               icon: const Icon(Icons.view_sidebar_outlined, size: 19),
             ),
           ],
@@ -1059,10 +1146,10 @@ class _ChatPageState extends State<ChatPage> {
               constraints.maxWidth >= 450 + 380 * labelScale;
           return Row(
             children: [
-              if (widget.sidebarCollapsed)
+              if (_page.sidebarCollapsed)
                 IconButton(
                   tooltip: 'Expand sidebar (Ctrl+B)',
-                  onPressed: widget.onToggleSidebar,
+                  onPressed: () => _page.onToggleSidebar(),
                   icon: const Icon(Icons.view_sidebar_outlined, size: 19),
                 ),
               Expanded(
@@ -1086,9 +1173,8 @@ class _ChatPageState extends State<ChatPage> {
                       context,
                       icon: icon,
                       tooltip: label,
-                      active:
-                          widget.inspectorOpen && widget.inspectorTab == tab,
-                      onTap: () => widget.onOpenInspectorTab(tab),
+                      active: _page.inspectorOpen && _page.inspectorTab == tab,
+                      onTap: () => _page.onOpenInspectorTab(tab),
                     ),
                   ),
                 ],
@@ -1097,10 +1183,10 @@ class _ChatPageState extends State<ChatPage> {
                   showTools: showTools && compact,
                   hasConversation: cascadeId != null,
                   tools: tools,
-                  activeTab: widget.inspectorOpen ? widget.inspectorTab : null,
+                  activeTab: _page.inspectorOpen ? _page.inspectorTab : null,
                   onSelected: (action) async {
                     if (action is InspectorTab) {
-                      widget.onOpenInspectorTab(action);
+                      _page.onOpenInspectorTab(action);
                     } else if (cascadeId != null) {
                       if (action == 'fork') {
                         await ctrl.forkConversation(cascadeId);
@@ -1273,20 +1359,20 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  List<_TimelineEntry> _buildTimelineEntries(List<ChatStep> steps) {
+  List<ChatTimelineEntry> _buildTimelineEntries(List<ChatStep> steps) {
     // Match Antigravity 2.0 (1:1):
     // - Every `update_focus` starts a new collapsible work phase (`Worked for Xm >`
     //   when done, or `<focus>  1m 24s v` when active).
     // - `update_steps` renders only the latest live checklist card for each turn.
     // - Visible assistant plannerResponses, userInputs, notifyUser, and errors stay outside.
-    final entries = <_TimelineEntry>[];
+    final entries = <ChatTimelineEntry>[];
     var workBuf = <ChatStep>[];
     String? activeFocus;
     int? turnChecklistEntryIdx;
 
     void flushWork() {
       if (workBuf.isNotEmpty) {
-        entries.add(_TimelineEntry.workGroup(
+        entries.add(ChatTimelineEntry.workGroup(
           List<ChatStep>.unmodifiable(workBuf),
           focusTitle: activeFocus,
         ));
@@ -1299,10 +1385,10 @@ class _ChatPageState extends State<ChatPage> {
         flushWork();
         if (turnChecklistEntryIdx != null &&
             turnChecklistEntryIdx < entries.length) {
-          entries[turnChecklistEntryIdx] = _TimelineEntry.single(step);
+          entries[turnChecklistEntryIdx] = ChatTimelineEntry.single(step);
         } else {
           turnChecklistEntryIdx = entries.length;
-          entries.add(_TimelineEntry.single(step));
+          entries.add(ChatTimelineEntry.single(step));
         }
         continue;
       }
@@ -1330,11 +1416,35 @@ class _ChatPageState extends State<ChatPage> {
           activeFocus = null;
           turnChecklistEntryIdx = null;
         }
-        entries.add(_TimelineEntry.single(step));
+        entries.add(ChatTimelineEntry.single(step));
       }
     }
     flushWork();
     return entries;
+  }
+
+  List<String> _searchFieldsForStep(ChatStep step) =>
+      _stepSearchFields[step] ??= [
+        step.text.toLowerCase(),
+        step.title.toLowerCase(),
+      ];
+
+  List<String> _searchFieldsFor(ChatTimelineEntry entry) =>
+      _entrySearchFields[entry] ??= switch (entry.step) {
+        final step? => _searchFieldsForStep(step),
+        null => [
+          if (entry.focusTitle case final title?) title.toLowerCase(),
+          for (final step in entry.workGroup!) ..._searchFieldsForStep(step),
+        ],
+      };
+
+  void _clearTimelineCache() {
+    _cachedTimelineSteps = null;
+    _cachedTimelineEntries = const [];
+    _timelineIds = const {};
+    _turnChangeSteps = null;
+    _turnChangesByStep = const {};
+    _expandedTurnChangeSteps.clear();
   }
 
   Widget _buildTimeline(
@@ -1342,6 +1452,7 @@ class _ChatPageState extends State<ChatPage> {
     AgyController ctrl,
     List<ChatStep> steps,
     double horizontalInset,
+    double contentWidth,
   ) {
     if (steps.isEmpty) {
       return _TimelineEmptyState(loading: ctrl.loadingConversation);
@@ -1350,34 +1461,47 @@ class _ChatPageState extends State<ChatPage> {
     if (!identical(_cachedTimelineSteps, steps)) {
       _cachedTimelineSteps = steps;
       _cachedTimelineEntries = _buildTimelineEntries(steps);
+      _timelineIds = ChatTimelineEntry.idsFor(_cachedTimelineEntries);
     }
-    final entries = _chatSearchQuery.isEmpty
+    final allSteps = ctrl.activeSteps;
+    if (!identical(_turnChangeSteps, allSteps)) {
+      _turnChangeSteps = allSteps;
+      _turnChangesByStep = _buildTurnChangeStats(allSteps);
+    }
+    final query = _chatSearchQuery;
+    final entries = query.isEmpty
         ? _cachedTimelineEntries
-        : _cachedTimelineEntries.where((e) {
-            final q = _chatSearchQuery;
-            if (e.step != null) {
-              return e.step!.text.toLowerCase().contains(q) ||
-                  e.step!.title.toLowerCase().contains(q);
-            }
-            if (e.workGroup != null) {
-              return (e.focusTitle?.toLowerCase().contains(q) ?? false) ||
-                  e.workGroup!.any(
-                    (w) =>
-                        w.text.toLowerCase().contains(q) ||
-                        w.title.toLowerCase().contains(q),
-                  );
-            }
-            return false;
-          }).toList();
+        : _cachedTimelineEntries
+              .where(
+                (entry) =>
+                    _searchFieldsFor(entry)
+                        .any((field) => field.contains(query)),
+              )
+              .toList();
 
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    bool isFinalTurnResponse(int entryIndex) =>
+        entries[entryIndex].step?.kind == ChatStepKind.plannerResponse &&
+        (entryIndex == entries.length - 1 ||
+            entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
     return Stack(
       children: [
-        ListView.separated(
-          controller: _scrollCtrl,
-          reverse: true,
+        ChatTimelineView(
+          scopeId: (ctrl.activeCascadeId, _conversationSelectionRevision),
+          scrollController: _scrollCtrl,
           padding: EdgeInsets.fromLTRB(horizontalInset, 14, horizontalInset, 16),
-          itemCount: entries.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 10),
+          maxContentWidth: ctrl.settings.conversationMaxWidth,
+          entryIds: [for (final entry in entries.reversed) _timelineIds[entry]!],
+          estimateExtent: (index) {
+            final entryIndex = entries.length - 1 - index;
+            return entries[entryIndex].estimateExtent(
+              width: contentWidth,
+              textScale: textScale,
+              isActiveTurn: index == 0 && ctrl.activeIsRunning,
+              showActionBar: isFinalTurnResponse(entryIndex),
+            );
+          },
+          onUserScrollGesture: () => _userScrollRevision++,
           itemBuilder: (context, index) {
             final entryIndex = entries.length - 1 - index;
             final entry = entries[entryIndex];
@@ -1386,12 +1510,9 @@ class _ChatPageState extends State<ChatPage> {
             // Revert, Tokens) only on the final response of a turn (right before
             // the next user message or at the end of the conversation), not under
             // every short intermediate progress message.
-            final isFinalTurnResponse = entry.step != null &&
-                entry.step!.kind == ChatStepKind.plannerResponse &&
-                (entryIndex == entries.length - 1 ||
-                    entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
-            final turnChanges = isFinalTurnResponse
-                ? _turnChangeStatsForStep(ctrl, entry.step!.index)
+            final showActionBar = isFinalTurnResponse(entryIndex);
+            final turnChanges = showActionBar
+                ? _turnChangesByStep[entry.step!.index]
                 : null;
             return RepaintBoundary(
               child: Center(
@@ -1403,7 +1524,6 @@ class _ChatPageState extends State<ChatPage> {
                     width: double.infinity,
                     child: entry.workGroup != null
                         ? WorkStepsGroupCard(
-                            key: ValueKey('work_${entry.workGroup!.first.index}'),
                             steps: entry.workGroup!,
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
@@ -1411,16 +1531,15 @@ class _ChatPageState extends State<ChatPage> {
                             focusTitle: entry.focusTitle,
                             onOpenFile: (uri) {
                               ctrl.openFile(uri);
-                              widget.onOpenInspectorTab(InspectorTab.files);
+                              _page.onOpenInspectorTab(InspectorTab.files);
                             },
                           )
                         : ChatStepCard(
-                            key: ValueKey('step_${entry.step!.index}'),
                             step: entry.step!,
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
-                            showActionBar: isFinalTurnResponse,
-                            tokenUsage: isFinalTurnResponse
+                            showActionBar: showActionBar,
+                            tokenUsage: showActionBar
                                 ? ctrl.turnTokenUsageForStep(entry.step!.index)
                                 : null,
                             turnFooter: turnChanges != null && turnChanges.files > 0
@@ -1431,7 +1550,7 @@ class _ChatPageState extends State<ChatPage> {
                                 : null,
                             onOpenFile: (uri) {
                               ctrl.openFile(uri);
-                              widget.onOpenInspectorTab(InspectorTab.files);
+                              _page.onOpenInspectorTab(InspectorTab.files);
                             },
                             onAddToChat: (quote) {
                               final quoted = quote
@@ -1470,10 +1589,12 @@ class _ChatPageState extends State<ChatPage> {
             );
           },
         ),
-        if (_showScrollToBottom)
-          _ScrollToLatestButton(
-            onPressed: () => _scrollToBottom(animate: true),
-          ),
+        ValueListenableBuilder<bool>(
+          valueListenable: _showScrollToBottom,
+          child: _ScrollToLatestButton(onPressed: _scrollToBottom),
+          builder: (context, show, child) =>
+              show ? child! : const SizedBox.shrink(),
+        ),
       ],
     );
   }
@@ -1609,88 +1730,72 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _handleInteraction(AgyController ctrl, ChatStep step, {required bool allow}) {
-    final payload = switch (step.kind) {
-      ChatStepKind.runCommand => {
-          'runCommand': {'confirm': allow},
-        },
-      ChatStepKind.mcpTool => {
-          'mcp': {'confirm': allow},
-        },
-      _ => {
-          'permission': {'allow': allow},
-        },
-    };
-    ctrl.respondToInteraction(stepIndex: step.index, interactionPayload: payload);
+    ctrl.respondToInteraction(
+      stepIndex: step.index,
+      interactionPayload: chatInteractionDecision(step.kind, allow),
+    );
   }
 
-  _TurnChanges _turnChangeStatsForStep(AgyController ctrl, int endStepIndex) {
-    final steps = ctrl.activeSteps;
-    var endPos = -1;
-    for (var i = 0; i < steps.length; i++) {
-      if (steps[i].index == endStepIndex) {
-        endPos = i;
-        break;
-      }
-    }
-    if (endPos < 0) {
-      return (files: 0, added: 0, removed: 0, entries: const []);
-    }
-    var turnUserPos = -1;
-    for (var i = endPos - 1; i >= 0; i--) {
-      if (steps[i].kind == ChatStepKind.userInput) {
-        turnUserPos = i;
-        break;
-      }
-    }
+  Map<int, _TurnChanges> _buildTurnChangeStats(List<ChatStep> steps) {
+    final stats = <int, _TurnChanges>{};
     final byKey = <String, _TurnFileChange>{};
     var added = 0;
     var removed = 0;
-    final statRe = RegExp(r'\+(\d+)\s*-(\d+)');
-    for (var i = turnUserPos + 1; i <= endPos; i++) {
-      final s = steps[i];
-      if (s.kind == ChatStepKind.codeAction && !s.isArtifact) {
-        final uri = (s.fileUri != null && s.fileUri!.isNotEmpty) ? s.fileUri! : '';
-        final key = uri.isNotEmpty ? uri.toLowerCase() : s.text.toLowerCase();
+    _TurnChanges? turnChanges;
+    for (final step in steps) {
+      if (step.kind == ChatStepKind.userInput) {
+        byKey.clear();
+        added = 0;
+        removed = 0;
+        turnChanges = null;
+      } else if (step.kind == ChatStepKind.plannerResponse &&
+          byKey.isNotEmpty) {
+        // Search can make an intermediate response the last visible one in a turn.
+        stats[step.index] = turnChanges ??= (
+          files: byKey.length,
+          added: added,
+          removed: removed,
+          entries: byKey.values.toList(growable: false),
+        );
+      } else if (step.kind == ChatStepKind.codeAction && !step.isArtifact) {
+        final uri = step.fileUri ?? '';
+        final key = (uri.isNotEmpty ? uri : step.text).toLowerCase();
         if (key.isEmpty) continue;
-        var a = 0;
-        var r = 0;
-        final m = statRe.firstMatch(s.subtitle);
-        if (m != null) {
-          a = int.tryParse(m.group(1)!) ?? 0;
-          r = int.tryParse(m.group(2)!) ?? 0;
-          added += a;
-          removed += r;
-        }
-        final prev = byKey[key];
-        if (prev != null) {
+
+        final match = _changeStatPattern.firstMatch(step.subtitle);
+        final stepAdded = int.tryParse(match?.group(1) ?? '') ?? 0;
+        final stepRemoved = int.tryParse(match?.group(2) ?? '') ?? 0;
+        added += stepAdded;
+        removed += stepRemoved;
+        turnChanges = null;
+
+        final previous = byKey[key];
+        if (previous != null) {
           byKey[key] = (
-            uri: prev.uri,
-            fileName: prev.fileName,
-            dirPath: prev.dirPath,
-            added: prev.added + a,
-            removed: prev.removed + r,
+            uri: previous.uri,
+            fileName: previous.fileName,
+            dirPath: previous.dirPath,
+            added: previous.added + stepAdded,
+            removed: previous.removed + stepRemoved,
           );
         } else {
-          final fsPath = uri.isNotEmpty
-              ? fileUriToPath(uri).replaceAll('\\', '/')
-              : s.text.replaceAll('\\', '/');
-          final parts = fsPath.split('/').where((seg) => seg.isNotEmpty).toList();
-          final fileName = parts.isNotEmpty ? parts.last : s.text;
-          final dirPath = parts.length > 1
-              ? parts.sublist(0, parts.length - 1).join('/')
-              : '';
+          final path = (uri.isNotEmpty ? fileUriToPath(uri) : step.text)
+              .replaceAll(r'\', '/');
+          final parts = path
+              .split('/')
+              .where((part) => part.isNotEmpty)
+              .toList();
           byKey[key] = (
             uri: uri,
-            fileName: fileName,
-            dirPath: dirPath,
-            added: a,
-            removed: r,
+            fileName: parts.isEmpty ? step.text : parts.last,
+            dirPath: parts.take(parts.isEmpty ? 0 : parts.length - 1).join('/'),
+            added: stepAdded,
+            removed: stepRemoved,
           );
         }
       }
     }
-    final entries = byKey.values.toList();
-    return (files: entries.length, added: added, removed: removed, entries: entries);
+    return stats;
   }
 
   Widget _buildTurnFilesChangedCard({
@@ -1708,13 +1813,13 @@ class _ChatPageState extends State<ChatPage> {
           _expandedTurnChangeSteps.add(stepIndex);
         }
       }),
-      onReview: () => widget.onOpenInspectorTab(InspectorTab.diffs),
+      onReview: () => _page.onOpenInspectorTab(InspectorTab.diffs),
       onOpenFile: (uri) {
-        final openReviewFile = widget.onOpenReviewFile;
+        final openReviewFile = _page.onOpenReviewFile;
         if (uri.isNotEmpty && openReviewFile != null) {
           openReviewFile(uri);
         } else {
-          widget.onOpenInspectorTab(InspectorTab.diffs);
+          _page.onOpenInspectorTab(InspectorTab.diffs);
         }
       },
     );
@@ -2123,7 +2228,7 @@ class _ChatPageState extends State<ChatPage> {
                             onInsertAction: () => _insertInputPrefix('/'),
                             onInsertBrowser: () =>
                                 _insertInputPrefix('/browser '),
-                            onSetupDrive: () => widget.onOpenPlugins?.call(),
+                            onSetupDrive: () => _page.onOpenPlugins?.call(),
                           ),
                           ModelPickerButton(
                             compact: compact,
@@ -2363,7 +2468,15 @@ class _ChatPageState extends State<ChatPage> {
                       minScale: 0.5,
                       maxScale: 6.0,
                       child: Center(
-                        child: Image.memory(bytes, fit: BoxFit.contain),
+                        child: Image.memory(
+                          bytes,
+                          fit: BoxFit.contain,
+                          cacheWidth: boundedImageCachePxForDpr(
+                            1920,
+                            MediaQuery.devicePixelRatioOf(dialogCtx),
+                            maxPx: 2560,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -2413,17 +2526,6 @@ class _AntigravityEmblemPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _AntigravityEmblemPainter oldDelegate) =>
       topColor != oldDelegate.topColor || bottomColor != oldDelegate.bottomColor;
-}
-
-class _TimelineEntry {
-  const _TimelineEntry.single(this.step)
-      : workGroup = null,
-        focusTitle = null;
-  const _TimelineEntry.workGroup(this.workGroup, {this.focusTitle}) : step = null;
-
-  final ChatStep? step;
-  final List<ChatStep>? workGroup;
-  final String? focusTitle;
 }
 
 class _MentionCandidate {
@@ -3554,6 +3656,10 @@ class _ComposerAttachments extends StatelessWidget {
                               child: Image.memory(
                                 imgBytes,
                                 fit: BoxFit.cover,
+                                cacheHeight: boundedImageCachePxForDpr(
+                                  size - 4,
+                                  MediaQuery.devicePixelRatioOf(context),
+                                ),
                                 gaplessPlayback: true,
                               ),
                             ),

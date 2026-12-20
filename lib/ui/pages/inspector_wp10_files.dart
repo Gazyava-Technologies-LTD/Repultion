@@ -7,6 +7,9 @@ class _WorkspaceFileTree extends ChangeNotifier {
 
   // The pane can be removed while the same workspace remains open.
   static final _trees = Expando<_WorkspaceFileTree>();
+  static final _listeningControllers = Expando<bool>();
+  static const _maxCollapsedDirectories = 32;
+  static const _maxCollapsedEntries = 4096;
 
   static String? _workspaceRoot(AgyController ctrl) {
     final workspace = ctrl.settings.activeWorkspaceUri;
@@ -23,6 +26,10 @@ class _WorkspaceFileTree extends ChangeNotifier {
     }
     final cached = _trees[ctrl];
     if (cached != null && cached.isCurrent(ctrl)) return cached;
+    if (_listeningControllers[ctrl] != true) {
+      _listeningControllers[ctrl] = true;
+      ctrl.cacheEvictionSignal.addListener(() => _trees[ctrl] = null);
+    }
     return _trees[ctrl] = _WorkspaceFileTree(root, ctrl.workspaceGeneration);
   }
 
@@ -32,9 +39,12 @@ class _WorkspaceFileTree extends ChangeNotifier {
   final _expanded = <String>{};
   final _requests = <String, Object>{};
   final _failed = <String>{};
+  List<WorkspaceEntry>? _rowsRoot;
+  List<_FileTreeRow>? _rows;
   bool refreshing = false;
 
   bool isCurrent(AgyController ctrl) =>
+      identical(_trees[ctrl], this) &&
       ctrl.workspaceGeneration == _generation &&
       _workspaceRoot(ctrl) == rootUri;
 
@@ -43,6 +53,8 @@ class _WorkspaceFileTree extends ChangeNotifier {
   bool hasFailed(String uri) => _failed.contains(uri);
 
   bool needsRootLoad(AgyController ctrl) =>
+      isCurrent(ctrl) &&
+      !ctrl.isInTray &&
       ctrl.currentDirUri != rootUri &&
       ctrl.serverStatus.isRunning &&
       !_children.containsKey(rootUri) &&
@@ -54,8 +66,11 @@ class _WorkspaceFileTree extends ChangeNotifier {
     final root = ctrl.currentDirUri == rootUri
         ? ctrl.dirEntries
         : _children[rootUri] ?? const <WorkspaceEntry>[];
+    final cached = _rows;
+    if (cached != null && identical(root, _rowsRoot)) return cached;
     final rows = <_FileTreeRow>[];
     final ancestors = <String>{rootUri};
+    final visibleDirectories = <String>{rootUri};
 
     void addChildren(
       String directory,
@@ -69,6 +84,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
             !ancestors.add(entry.uri)) {
           continue;
         }
+        visibleDirectories.add(entry.uri);
         final children = _children[entry.uri];
         if (children == null || children.isEmpty) {
           rows.add((entry: null, directory: entry.uri, depth: depth + 1));
@@ -80,7 +96,33 @@ class _WorkspaceFileTree extends ChangeNotifier {
     }
 
     addChildren(rootUri, root, 0);
-    return rows;
+    _pruneCollapsed(visibleDirectories);
+    _rowsRoot = root;
+    return _rows = rows;
+  }
+
+  void _pruneCollapsed(Set<String> visibleDirectories) {
+    final collapsed = _children.keys
+        .where((uri) => !visibleDirectories.contains(uri))
+        .toList();
+    var dirs = collapsed.length;
+    var entries = collapsed.fold(
+      0,
+      (total, uri) => total + _children[uri]!.length,
+    );
+    for (final uri in collapsed) {
+      if (dirs <= _maxCollapsedDirectories && entries <= _maxCollapsedEntries) {
+        break;
+      }
+      entries -= _children.remove(uri)!.length;
+      _expanded.remove(uri);
+      dirs--;
+    }
+    _failed.removeWhere((uri) {
+      if (visibleDirectories.contains(uri)) return false;
+      _expanded.remove(uri);
+      return true;
+    });
   }
 
   void openEntry(AgyController ctrl, WorkspaceEntry entry) {
@@ -89,15 +131,20 @@ class _WorkspaceFileTree extends ChangeNotifier {
       ctrl.openFile(entry.uri);
       return;
     }
+    _rows = null;
     if (!_expanded.remove(entry.uri)) {
       _expanded.add(entry.uri);
+      final cached = _children.remove(entry.uri);
+      if (cached != null) _children[entry.uri] = cached;
       load(ctrl, entry.uri);
     }
+    rows(ctrl);
     notifyListeners();
   }
 
   Future<void> load(AgyController ctrl, String directory) async {
     if (!isCurrent(ctrl) ||
+        ctrl.isInTray ||
         !ctrl.serverStatus.isRunning ||
         _children.containsKey(directory) ||
         isLoading(directory)) {
@@ -127,10 +174,12 @@ class _WorkspaceFileTree extends ChangeNotifier {
                 right.name.toLowerCase(),
               );
             });
+      _rows = null;
+      rows(ctrl);
     } catch (error) {
       if (!isCurrent(ctrl) || _requests[directory] != request) return;
       reportCaughtError('WORKSPACE_TREE_READ_DIR', error, null, 'DEBUG');
-      _failed.add(directory);
+      if (directory == rootUri || isExpanded(directory)) _failed.add(directory);
     } finally {
       if (_requests[directory] == request) {
         _requests.remove(directory);
@@ -145,6 +194,8 @@ class _WorkspaceFileTree extends ChangeNotifier {
     _expanded.clear();
     _requests.clear();
     _failed.clear();
+    _rows = null;
+    _rowsRoot = null;
     refreshing = true;
     notifyListeners();
     try {
@@ -171,6 +222,8 @@ class _InspectorFilesTab extends StatelessWidget {
       ctrl.conversationChanges,
       ctrl.settingsChanges,
       ctrl.serverChanges,
+      ctrl.cacheEvictionSignal,
+      ctrl.trayMode,
     ]),
     builder: (context, _) {
       final tree = _WorkspaceFileTree.forController(ctrl);
@@ -1290,7 +1343,14 @@ class _NotebookCell extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 8),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: Image.memory(bytes, fit: BoxFit.contain),
+                  child: Image.memory(
+                    bytes,
+                    fit: BoxFit.contain,
+                    cacheWidth: boundedImageCachePxForDpr(
+                      960,
+                      MediaQuery.devicePixelRatioOf(context),
+                    ),
+                  ),
                 ),
               ),
           ],

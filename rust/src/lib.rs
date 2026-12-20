@@ -194,6 +194,17 @@ pub unsafe extern "C" fn agy_core_rpc_async(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn agy_core_cancel_rpc(request_id: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_cancel_rpc", err_json, || {
+        let request_id = read_c_str(request_id);
+        match get_service() {
+            Ok(service) => ok_json(service.cancel_rpc(&request_id)),
+            Err(error) => err_json(error),
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn agy_core_stop_server() -> *mut c_char {
     ffi_boundary("agy_core_stop_server", err_json, || {
         match get_service().and_then(|s| s.stop_server().map_err(|e| e.to_string())) {
@@ -318,6 +329,22 @@ pub extern "C" fn agy_core_poll_events() -> *mut c_char {
         Ok(s) => ok_json(s.poll_events()),
         Err(e) => err_json(e),
     })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_has_pending_events() -> u8 {
+    u8::from(SERVICE.get().is_some_and(AgyService::has_pending_events))
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_set_event_wakeup(callback: Option<extern "C" fn()>) {
+    if let Err(payload) = catch_unwind(|| {
+        if let Some(service) = SERVICE.get() {
+            service.set_event_wakeup(callback);
+        }
+    }) {
+        std::mem::forget(payload);
+    }
 }
 
 #[no_mangle]
@@ -532,6 +559,18 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&response).unwrap(),
             json!({"ok": false, "error": "internal error in agy_core_test"})
+        );
+    }
+
+    #[test]
+    fn ffi_cancel_rpc_returns_false_for_an_unknown_request() {
+        let request = CString::new("unknown").unwrap();
+        let ptr = unsafe { agy_core_cancel_rpc(request.as_ptr()) };
+        let response = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap(),
+            json!({"ok": true, "data": false})
         );
     }
 

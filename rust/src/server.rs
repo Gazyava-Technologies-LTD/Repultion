@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+#[cfg(target_os = "windows")]
+use std::os::windows::io::{BorrowedHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -10,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use crate::config::{build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE};
 use crate::connect::ConnectClient;
@@ -99,10 +102,38 @@ pub struct RunningServer {
     pub csrf_token: String,
     pub binary_path: PathBuf,
     pub client: ConnectClient,
+    readers: PipeReaders,
     #[cfg(unix)]
     pub(crate) process_group: Option<ProcessGroup>,
     #[cfg(target_os = "windows")]
     _job_guard: Option<WinJobGuard>,
+    #[cfg(target_os = "windows")]
+    process_handle: Option<OwnedHandle>,
+}
+
+#[derive(Default)]
+struct PipeReaders(Vec<JoinHandle<()>>);
+
+impl PipeReaders {
+    async fn stop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), async {
+            for task in self.0.drain(..) {
+                let _ = task.await;
+            }
+        })
+        .await;
+    }
+}
+
+impl Drop for PipeReaders {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -126,6 +157,15 @@ impl Drop for WinJobGuard {
             }
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn retain_process_handle(child: &Child) -> Option<OwnedHandle> {
+    let handle = child.raw_handle()?;
+    // Keep the process object alive so a reaped child's PID cannot refer to a new process.
+    unsafe { BorrowedHandle::borrow_raw(handle) }
+        .try_clone_to_owned()
+        .ok()
 }
 
 /// Attaches a spawned child process to a Win32 Job Object configured with
@@ -234,12 +274,15 @@ impl RunningServer {
         let child = command.spawn().unwrap();
         let pid = child.id();
         Self {
+            #[cfg(target_os = "windows")]
+            process_handle: retain_process_handle(&child),
             child,
             pid,
             port: 12345,
             csrf_token: "test".to_string(),
             binary_path: command.as_std().get_program().into(),
             client: ConnectClient::new(12345, "test".to_string()).unwrap(),
+            readers: PipeReaders::default(),
             #[cfg(unix)]
             process_group: pid.and_then(ProcessGroup::new),
             #[cfg(target_os = "windows")]
@@ -250,10 +293,13 @@ impl RunningServer {
     pub async fn terminate(&mut self) {
         terminate_child(
             &mut self.child,
+            #[cfg(target_os = "windows")]
+            self.pid.filter(|_| self.process_handle.is_some()),
             #[cfg(unix)]
             &mut self.process_group,
         )
         .await;
+        self.readers.stop().await;
     }
 }
 
@@ -302,12 +348,9 @@ impl ProcessGroup {
 
     async fn wait_until_gone(&self, child: &mut Child, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, async {
-            loop {
-                // Reap the direct child so it stops counting as a member of the group.
-                let _ = child.try_wait();
-                if !self.exists() {
-                    break;
-                }
+            let _ = child.wait().await;
+            // Descendants can outlive the direct child and have no Child handle to wait on.
+            while self.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -325,7 +368,11 @@ impl Drop for ProcessGroup {
     }
 }
 
-async fn terminate_child(child: &mut Child, #[cfg(unix)] process_group: &mut Option<ProcessGroup>) {
+async fn terminate_child(
+    child: &mut Child,
+    #[cfg(target_os = "windows")] spawn_pid: Option<u32>,
+    #[cfg(unix)] process_group: &mut Option<ProcessGroup>,
+) {
     #[cfg(unix)]
     if let Some(mut group) = process_group.take() {
         let _ = group.signal(libc::SIGTERM);
@@ -343,16 +390,17 @@ async fn terminate_child(child: &mut Child, #[cfg(unix)] process_group: &mut Opt
         group.kill_on_drop = false;
     }
     #[cfg(target_os = "windows")]
-    if let Some(pid) = child.id() {
+    if let Some(pid) = child.id().or(spawn_pid) {
         let mut cmd = Command::new("taskkill");
         cmd.args(["/pid", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
     }
     let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    let _ = child.wait().await;
 }
 
 pub(crate) const MAX_LOG_BYTES: usize = 16 * 1024;
@@ -585,6 +633,8 @@ where
     })?;
 
     let pid = child.id();
+    #[cfg(target_os = "windows")]
+    let process_handle = retain_process_handle(&child);
     #[cfg(unix)]
     let mut process_group = pid.and_then(ProcessGroup::new);
 
@@ -600,14 +650,19 @@ where
     // Desktop local mode: close stdin immediately so language_server does not block waiting for stdin metadata.
     drop(child.stdin.take());
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| CoreError::Transport("failed to capture stdout".to_string()))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| CoreError::Transport("failed to capture stderr".to_string()))?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        terminate_child(
+            &mut child,
+            #[cfg(target_os = "windows")]
+            pid.filter(|_| process_handle.is_some()),
+            #[cfg(unix)]
+            &mut process_group,
+        )
+        .await;
+        return Err(CoreError::Transport(
+            "failed to capture server output".to_string(),
+        ));
+    };
 
     let (port_tx, port_rx) = oneshot::channel::<ListeningEndpoint>();
     let port_tx = Arc::new(Mutex::new(Some(port_tx)));
@@ -633,15 +688,17 @@ where
                 }
                 on_event(ServerEvent::LogLine(line.to_owned()));
             }
-        });
+        })
     };
 
-    spawn_reader(
-        Box::new(stdout),
-        Arc::clone(&port_tx),
-        Arc::clone(&on_event),
-    );
-    spawn_reader(Box::new(stderr), port_tx, on_event);
+    let mut readers = PipeReaders(vec![
+        spawn_reader(
+            Box::new(stdout),
+            Arc::clone(&port_tx),
+            Arc::clone(&on_event),
+        ),
+        spawn_reader(Box::new(stderr), port_tx, on_event),
+    ]);
 
     // Wait until the reported HTTP/HTTPS listener actually accepts ConnectRPC calls (bridges
     // the gap between port binding and SQLite/plugin startup migrations).
@@ -667,10 +724,13 @@ where
     if startup.is_err() {
         terminate_child(
             &mut child,
+            #[cfg(target_os = "windows")]
+            pid.filter(|_| process_handle.is_some()),
             #[cfg(unix)]
             &mut process_group,
         )
         .await;
+        readers.stop().await;
     }
     let (port, client) = startup?;
 
@@ -681,10 +741,13 @@ where
         csrf_token,
         binary_path,
         client,
+        readers,
         #[cfg(unix)]
         process_group,
         #[cfg(target_os = "windows")]
         _job_guard: job_guard,
+        #[cfg(target_os = "windows")]
+        process_handle,
     })
 }
 
@@ -881,5 +944,26 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(!zero_group.exists());
         drop(zero_group);
+    }
+
+    #[tokio::test]
+    async fn pipe_reader_tasks_are_cancelled_on_stop_and_drop() {
+        for stop in [true, false] {
+            let (send, receive) = oneshot::channel::<()>();
+            let reader = tokio::spawn(async move {
+                let _send = send;
+                std::future::pending::<()>().await;
+            });
+            let mut readers = PipeReaders(vec![reader]);
+            if stop {
+                readers.stop().await;
+                assert!(readers.0.is_empty());
+            }
+            drop(readers);
+            assert!(tokio::time::timeout(Duration::from_secs(2), receive)
+                .await
+                .unwrap()
+                .is_err());
+        }
     }
 }

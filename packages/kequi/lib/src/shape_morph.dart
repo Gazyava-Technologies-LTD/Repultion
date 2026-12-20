@@ -7,14 +7,14 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 
 class ShapeMorphCycle extends ChangeNotifier {
-  ShapeMorphCycle({required TickerProvider vsync}) {
+  ShapeMorphCycle({required TickerProvider vsync, this._asleep = false}) {
     _morph = AnimationController.unbounded(vsync: vsync)
       ..addListener(notifyListeners);
     _rotation = AnimationController(
       vsync: vsync,
       duration: const Duration(milliseconds: _globalRotationDurationMillis),
     )..addListener(notifyListeners);
-    _start();
+    if (!_asleep) _start();
   }
 
   static const _morphIntervalMillis = 650;
@@ -105,7 +105,7 @@ class ShapeMorphCycle extends ChangeNotifier {
     }
   }
 
-  var _asleep = false;
+  bool _asleep;
 
   // Ð½ÐµÐ²Ð¸Ð´Ð¸Ð¼Ñ‹Ð¹ Ð¸Ð½Ð´Ð¸ÐºÐ°Ñ‚Ð¾Ñ€ ÑÐ¿Ð¸Ñ‚: Ñ‚Ð°Ð¹Ð¼ÐµÑ€ ÑˆÐ°Ð³Ð° Ð±ÑƒÐ´Ð¸Ð» Ð¿Ñ€Ð¾Ñ†ÐµÑÑ Ð¸ Ð½Ð° Ñ‡ÑƒÐ¶Ð¾Ð¹ Ð²ÐºÐ»Ð°Ð´ÐºÐµ, Ð¸ Ð² ÑÐ²Ñ‘Ñ€Ð½ÑƒÑ‚Ð¾Ð¼ Ð¿Ñ€Ð¸Ð»Ð¾Ð¶ÐµÐ½Ð¸Ð¸
   set asleep(bool value) {
@@ -179,6 +179,12 @@ class MorphPainter extends CustomPainter {
     required this.scale,
     required this.color,
   }) : _cycle = null;
+
+  MorphPainter.still({required this.scale, required this.color})
+    : _cycle = null,
+      _morph = ShapeMorphCycle.morphs.first,
+      _progress = 0,
+      _degrees = 0;
 
   const MorphPainter.cycle({
     required ShapeMorphCycle cycle,

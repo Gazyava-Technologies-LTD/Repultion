@@ -220,6 +220,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       child: Text('Select all (${accounts.length})'),
                     ),
                   PopupMenuButton<int>(
+                    popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                        ? AnimationStyle.noAnimation
+                        : null,
                     tooltip: 'Auto-sleep idle pool workers',
                     initialValue: _harness.autoSleepMinutes,
                     onSelected: _harness.setAutoSleepMinutes,

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/diag_reporter.dart';
+import '../../core/models.dart' show boundedImageCachePxForDpr;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 
@@ -26,9 +27,38 @@ class CodeEditingController extends TextEditingController {
   String language;
   String searchQuery;
 
-  RegExp? get searchPattern => searchQuery.isEmpty
-      ? null
-      : RegExp(RegExp.escape(searchQuery), caseSensitive: false);
+  (String, String)? _searchInput;
+  _EditorSearchPattern? _searchPattern;
+  (String, String, Brightness, TextStyle)? _syntaxInput;
+  TextSpan? _syntaxSpan;
+  (String, Color)? _highlightInput;
+  TextSpan? _highlightedSpan;
+  (TextSpan, TextRange)? _composingInput;
+  TextSpan? _composingSpan;
+
+  void clearRenderCache() {
+    _searchInput = null;
+    _searchPattern = null;
+    _syntaxInput = null;
+    _syntaxSpan = null;
+    _highlightInput = null;
+    _highlightedSpan = null;
+    _composingInput = null;
+    _composingSpan = null;
+  }
+
+  Pattern? get searchPattern => _currentSearchPattern;
+
+  _EditorSearchPattern? get _currentSearchPattern {
+    final input = (text, searchQuery);
+    if (_searchInput != input) {
+      _searchInput = input;
+      _searchPattern = searchQuery.isEmpty
+          ? null
+          : _EditorSearchPattern(text, searchQuery);
+    }
+    return _searchPattern;
+  }
 
   static const Map<String, String> _autoClosePairs = {
     '(': ')',
@@ -218,46 +248,72 @@ class CodeEditingController extends TextEditingController {
     required bool withComposing,
   }) {
     final brightness = Theme.of(context).brightness;
-    final baseStyle = (style ?? const TextStyle(fontFamily: kCodeFontFamily)).copyWith(
-      fontFamily: kCodeFontFamily,
-    );
-    final pattern = searchPattern;
-    final matchBg = Theme.of(context).colorScheme.primary.withValues(alpha: 0.32);
-    final showComposing = withComposing &&
-        value.isComposingRangeValid &&
-        !value.composing.isCollapsed;
-    final composingStart = showComposing ? value.composing.start : -1;
-    final composingEnd = showComposing ? value.composing.end : -1;
-
-    final lines = text.split('\n');
-    final children = <InlineSpan>[];
-    var lineOffset = 0;
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
-      var spans = highlightCodeLineCached(
-        line,
-        brightness: brightness,
-        baseStyle: baseStyle,
-        language: language,
+    final baseStyle = (style ?? const TextStyle(fontFamily: kCodeFontFamily))
+        .copyWith(fontFamily: kCodeFontFamily);
+    final syntaxInput = (text, language, brightness, baseStyle);
+    if (_syntaxInput != syntaxInput) {
+      final lines = text.split('\n');
+      _syntaxInput = syntaxInput;
+      _syntaxSpan = TextSpan(
+        style: baseStyle,
+        children: [
+          for (final (index, line) in lines.indexed) ...[
+            if (index > 0) TextSpan(text: '\n', style: baseStyle),
+            ...highlightCodeLineCached(
+              line,
+              brightness: brightness,
+              baseStyle: baseStyle,
+              language: language,
+            ),
+          ],
+        ],
       );
-      if (pattern != null) {
-        spans = _highlightSearchMatches(spans, line, pattern, matchBg);
-      }
-      if (showComposing &&
-          composingEnd > lineOffset &&
-          composingStart < lineOffset + line.length) {
-        final localStart = math.max(0, composingStart - lineOffset);
-        final localEnd = math.min(line.length, composingEnd - lineOffset);
-        spans = _underlineComposingRange(spans, localStart, localEnd);
-      }
-      children.addAll(spans);
-      lineOffset += line.length;
-      if (i + 1 < lines.length) {
-        children.add(TextSpan(text: '\n', style: baseStyle));
-        lineOffset += 1;
-      }
+      _highlightInput = null;
     }
-    return TextSpan(style: baseStyle, children: children);
+    var span = _syntaxSpan!;
+    final pattern = _currentSearchPattern;
+    if (pattern != null) {
+      final matchBg = Theme.of(context).colorScheme.primary
+          .withValues(alpha: 0.32);
+      final highlightInput = (searchQuery, matchBg);
+      if (_highlightInput != highlightInput) {
+        _highlightInput = highlightInput;
+        _highlightedSpan = TextSpan(
+          style: baseStyle,
+          children: _highlightSearchMatches(
+            span.children!.cast<TextSpan>(),
+            pattern.matches,
+            matchBg,
+          ),
+        );
+      }
+      span = _highlightedSpan!;
+    } else {
+      _highlightInput = null;
+      _highlightedSpan = null;
+    }
+    final composing = value.composing;
+    if (!withComposing ||
+        !value.isComposingRangeValid ||
+        composing.isCollapsed) {
+      _composingInput = null;
+      _composingSpan = null;
+      return span;
+    }
+    final composingInput = (span, composing);
+    if (!identical(_composingInput?.$1, span) ||
+        _composingInput?.$2 != composing) {
+      _composingInput = composingInput;
+      _composingSpan = TextSpan(
+        style: baseStyle,
+        children: _underlineComposingRange(
+          span.children!.cast<TextSpan>(),
+          composing.start,
+          composing.end,
+        ),
+      );
+    }
+    return _composingSpan!;
   }
 
   List<TextSpan> _underlineComposingRange(
@@ -297,14 +353,13 @@ class CodeEditingController extends TextEditingController {
 
   List<TextSpan> _highlightSearchMatches(
     List<TextSpan> spans,
-    String line,
-    RegExp pattern,
+    List<Match> ranges,
     Color matchBg,
   ) {
-    final ranges = pattern.allMatches(line).toList();
     if (ranges.isEmpty) return spans;
     final out = <TextSpan>[];
     var cursor = 0;
+    var rangeIndex = 0;
     for (final sp in spans) {
       final t = sp.text ?? '';
       final spStart = cursor;
@@ -315,8 +370,12 @@ class CodeEditingController extends TextEditingController {
         continue;
       }
       var localPos = 0;
-      for (final r in ranges) {
-        if (r.end <= spStart || r.start >= spEnd) continue;
+      while (rangeIndex < ranges.length && ranges[rangeIndex].end <= spStart) {
+        rangeIndex++;
+      }
+      for (var i = rangeIndex; i < ranges.length; i++) {
+        final r = ranges[i];
+        if (r.start >= spEnd) break;
         final hiStart = math.max(r.start, spStart) - spStart;
         final hiEnd = math.min(r.end, spEnd) - spStart;
         if (hiStart > localPos) {
@@ -334,6 +393,23 @@ class CodeEditingController extends TextEditingController {
     }
     return out;
   }
+}
+
+class _EditorSearchPattern implements Pattern {
+  _EditorSearchPattern(this.text, String query)
+    : _regex = RegExp(RegExp.escape(query), caseSensitive: false);
+
+  final String text;
+  final RegExp _regex;
+  late final List<Match> matches = _regex.allMatches(text).toList();
+
+  @override
+  Iterable<Match> allMatches(String string, [int start = 0]) =>
+      start == 0 && string == text ? matches : _regex.allMatches(string, start);
+
+  @override
+  Match? matchAsPrefix(String string, [int start = 0]) =>
+      _regex.matchAsPrefix(string, start);
 }
 
 // =============================================================================
@@ -520,7 +596,10 @@ String revertSingleHunk(
   if (targetHunkIndex < 0 || targetHunkIndex >= hunks.length) {
     return modified;
   }
-  final target = hunks[targetHunkIndex];
+  return revertComputedHunk(diff, hunks[targetHunkIndex]);
+}
+
+String revertComputedHunk(ComputedDiff diff, DiffHunk target) {
   final outLines = <String>[];
   for (var i = 0; i < diff.rawRows.length; i++) {
     final row = diff.rawRows[i];
@@ -556,6 +635,7 @@ class VisualImageDiffCard extends StatefulWidget {
     this.afterBytes,
     this.onOpenFile,
     this.onRevertFile,
+    this.onCollapse,
     this.beforeUnavailable = false,
     this.afterLabel = 'After',
   });
@@ -567,6 +647,7 @@ class VisualImageDiffCard extends StatefulWidget {
   final Uint8List? afterBytes;
   final VoidCallback? onOpenFile;
   final VoidCallback? onRevertFile;
+  final VoidCallback? onCollapse;
   final bool beforeUnavailable;
   final String afterLabel;
 
@@ -596,6 +677,14 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Row(
               children: [
+                if (widget.onCollapse != null)
+                  IconButton(
+                    tooltip: 'Collapse image diff',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    onPressed: widget.onCollapse,
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                  ),
                 Icon(Icons.image_outlined, size: 15, color: scheme.primary),
                 const SizedBox(width: 7),
                 Expanded(
@@ -677,7 +766,14 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
               SizedBox(
                 height: 220,
                 child: bytes != null
-                    ? Image.memory(bytes, fit: BoxFit.contain)
+                    ? Image.memory(
+                        bytes,
+                        fit: BoxFit.contain,
+                        cacheWidth: boundedImageCachePxForDpr(
+                          640,
+                          MediaQuery.devicePixelRatioOf(context),
+                        ),
+                      )
                     : Center(
                         child: Text(
                           emptyText,
@@ -702,7 +798,12 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
           widget.beforeUnavailable ? 'Snapshot unavailable' : 'Not present',
         ),
         const SizedBox(width: 10),
-        pane(widget.afterLabel, widget.afterBytes, const Color(0xFF4CAF50), 'Not present'),
+        pane(
+          widget.afterLabel,
+          widget.afterBytes,
+          scheme.onSurface,
+          'Not present',
+        ),
       ],
     );
   }
@@ -716,6 +817,10 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
             builder: (context, constraints) {
               final w = constraints.maxWidth;
               final splitX = w * _sliderPos;
+              final cacheWidth = boundedImageCachePxForDpr(
+                w,
+                MediaQuery.devicePixelRatioOf(context),
+              );
               return GestureDetector(
                 onHorizontalDragUpdate: (d) {
                   setState(() {
@@ -725,10 +830,18 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Image.memory(widget.afterBytes!, fit: BoxFit.contain),
+                    Image.memory(
+                      widget.afterBytes!,
+                      fit: BoxFit.contain,
+                      cacheWidth: cacheWidth,
+                    ),
                     ClipRect(
                       clipper: _LeftClipper(splitX),
-                      child: Image.memory(widget.beforeBytes!, fit: BoxFit.contain),
+                      child: Image.memory(
+                        widget.beforeBytes!,
+                        fit: BoxFit.contain,
+                        cacheWidth: cacheWidth,
+                      ),
                     ),
                     Positioned(
                       left: splitX - 1,

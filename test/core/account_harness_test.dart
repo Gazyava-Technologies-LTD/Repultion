@@ -546,6 +546,13 @@ void main() {
       );
 
       await harness.cleanupWorktrees();
+      expect(harness.hasActiveWorktrees, isTrue);
+      expect(
+        gitCalls.where((c) => c.contains('worktree') && c.contains('remove')),
+        isEmpty,
+      );
+
+      await harness.cleanupWorktrees(force: true);
       expect(harness.hasActiveWorktrees, isFalse);
       expect(
         gitCalls.where((c) => c.contains('worktree') && c.contains('remove')).length,

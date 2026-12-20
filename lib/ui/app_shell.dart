@@ -218,18 +218,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
               borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
             ),
             clipBehavior: Clip.antiAlias,
-            child: ListenableBuilder(
-              listenable: Listenable.merge([
-                widget.controller.settingsChanges,
-                widget.controller.serverChanges,
-                widget.controller.sidebarChanges,
-                widget.controller.extensionsChanges,
-              ]),
-              builder: (context, _) => SettingsPage(
-                controller: widget.controller,
-                initialOpenAccount: openAccount,
-                onBackToChat: close,
-              ),
+            child: SettingsPage(
+              controller: widget.controller,
+              initialOpenAccount: openAccount,
+              onBackToChat: close,
             ),
           ),
         );
@@ -389,35 +381,31 @@ class _AgyAppShellState extends State<AgyAppShell> {
       child: Focus(
         autofocus: true,
         onKeyEvent: _handleShellKeyEvent,
-        child: TickerMode(
-          enabled: !ctrl.isInTray,
-          child: Scaffold(
-            backgroundColor: scheme.surfaceContainerLow,
-            body: Column(
-              children: [
-                if (theme.platform == TargetPlatform.windows)
-                  _buildDesktopTitleBar(context, ctrl),
-                _ShellBanner(ctrl),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) =>
-                          ValueListenableBuilder<double?>(
-                            valueListenable: _inspectorWidthNotifier,
-                            builder: (context, draggedWidth, _) =>
-                                _buildWorkspace(
-                                  context,
-                                  ctrl,
-                                  constraints.maxWidth,
-                                  draggedWidth,
-                                ),
+        child: Scaffold(
+          backgroundColor: scheme.surfaceContainerLow,
+          body: Column(
+            children: [
+              if (theme.platform == TargetPlatform.windows)
+                _buildDesktopTitleBar(context, ctrl),
+              _ShellBanner(ctrl),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) =>
+                        ValueListenableBuilder<double?>(
+                          valueListenable: _inspectorWidthNotifier,
+                          builder: (context, draggedWidth, _) => _buildWorkspace(
+                            context,
+                            ctrl,
+                            constraints.maxWidth,
+                            draggedWidth,
                           ),
-                    ),
+                        ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1143,6 +1131,24 @@ class _MainWorkspace extends StatelessWidget {
           duration: _motionDuration(context),
           switchInCurve: ExpressiveMotion.emphasizedDecelerate,
           switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+          layoutBuilder: (current, previous) {
+            Widget section(Widget child, {required bool isOutgoing}) =>
+                ExcludeFocus(
+                  key: child.key,
+                  excluding: isOutgoing,
+                  child: ExcludeSemantics(
+                    excluding: isOutgoing,
+                    child: IgnorePointer(ignoring: isOutgoing, child: child),
+                  ),
+                );
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                for (final child in previous) section(child, isOutgoing: true),
+                if (current != null) section(current, isOutgoing: false),
+              ],
+            );
+          },
           transitionBuilder: (child, anim) {
             final slide = Tween<Offset>(
               begin: const Offset(0, 0.015),
@@ -1185,6 +1191,8 @@ class _MainWorkspace extends StatelessWidget {
                   controller: ctrl,
                   sidebarCollapsed: showSidebarExpand,
                   initialTab: shell._extensionsTab,
+                  onTabChanged: (tab) =>
+                      shell._updateShell(() => shell._extensionsTab = tab),
                   onToggleSidebar: shell._toggleSidebar,
                   onBackToChat: () => shell._updateShell(
                     () => shell._section = _ShellSection.chat,
@@ -1267,42 +1275,35 @@ class _InspectorWorkspace extends StatelessWidget {
         children: [
           switcher,
           Expanded(
-            child: ListenableBuilder(
-              listenable: Listenable.merge([
-                ctrl.conversationChanges,
-                ctrl.workspaceChanges,
-                ctrl.terminalChanges,
-              ]),
-              builder: (context, _) => InspectorPanel(
-                controller: ctrl,
-                activeTab: shell._inspectorTab,
-                isTerminalVisible: shell._isTerminalVisible,
-                focusDiffUri: shell._focusDiffUri,
-                isExpandedWidth: shell._inspectorExpanded,
-                onToggleExpandWidth: () => shell._updateShell(
-                  () => shell._inspectorExpanded = !shell._inspectorExpanded,
-                ),
-                onTabChanged: (tab) =>
-                    shell._updateShell(() => shell._inspectorTab = tab),
-                onOpenPlugins: () => shell._updateShell(() {
-                  shell._section = _ShellSection.tools;
-                  shell._extensionsTab = 1;
-                }),
-                onOpenSideQuestion: (cascadeId) => shell._openSplitConversation(
-                  ctrl,
-                  cascadeId,
-                  isSideQuestion: true,
-                ),
-                onNewSideQuestion: () {
-                  shell._updateShell(() {
-                    shell._section = _ShellSection.chat;
-                    shell._inspectorPreferredSplitId = null;
-                  });
-                  ctrl.askSideQuestion('');
-                },
-                onClose: () =>
-                    shell._updateShell(() => shell._inspectorOpen = false),
+            child: InspectorPanel(
+              controller: ctrl,
+              activeTab: shell._inspectorTab,
+              isTerminalVisible: shell._isTerminalVisible,
+              focusDiffUri: shell._focusDiffUri,
+              isExpandedWidth: shell._inspectorExpanded,
+              onToggleExpandWidth: () => shell._updateShell(
+                () => shell._inspectorExpanded = !shell._inspectorExpanded,
               ),
+              onTabChanged: (tab) =>
+                  shell._updateShell(() => shell._inspectorTab = tab),
+              onOpenPlugins: () => shell._updateShell(() {
+                shell._section = _ShellSection.tools;
+                shell._extensionsTab = 1;
+              }),
+              onOpenSideQuestion: (cascadeId) => shell._openSplitConversation(
+                ctrl,
+                cascadeId,
+                isSideQuestion: true,
+              ),
+              onNewSideQuestion: () {
+                shell._updateShell(() {
+                  shell._section = _ShellSection.chat;
+                  shell._inspectorPreferredSplitId = null;
+                });
+                ctrl.askSideQuestion('');
+              },
+              onClose: () =>
+                  shell._updateShell(() => shell._inspectorOpen = false),
             ),
           ),
         ],
@@ -1474,6 +1475,9 @@ class _SidebarToolbar extends StatelessWidget {
                   ),
                 ),
               PopupMenuButton<String>(
+                popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                    ? AnimationStyle.noAnimation
+                    : null,
                 tooltip: 'Filter conversations',
                 icon: Icon(
                   Icons.filter_list_rounded,
@@ -1689,6 +1693,9 @@ class _SidebarProjects extends StatelessWidget {
               icon: const Icon(Icons.create_new_folder_outlined),
             ),
             PopupMenuButton<String>(
+              popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                  ? AnimationStyle.noAnimation
+                  : null,
               tooltip: 'Project display options',
               padding: EdgeInsets.zero,
               iconSize: 16,

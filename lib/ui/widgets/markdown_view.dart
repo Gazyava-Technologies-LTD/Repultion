@@ -1,4 +1,4 @@
-import 'dart:collection';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -6,29 +6,60 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart' show launchSafeExternalUri;
+import '../../core/models.dart' show boundedImageCachePxForDpr;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'file_icon.dart';
 import 'rich_renderers.dart';
 
-final LinkedHashMap<String, List<_MdBlock>> _mdBlockCache =
-    LinkedHashMap<String, List<_MdBlock>>();
-const int _kMdBlockCacheMaxEntries = 128;
+final _mdBlockCache = <String, ({List<_MdBlock> blocks, int bytes})>{};
+const _mdBlockCacheMaxEntries = 96;
+const _mdBlockCacheMaxBytes = 2 * 1024 * 1024;
+var _mdBlockCacheBytes = 0;
 
-List<_MdBlock> _parseBlocksCached(String data) {
+void clearMarkdownBlockCache() {
+  _mdBlockCache.clear();
+  _mdBlockCacheBytes = 0;
+  clearRichRendererCaches();
+}
+
+@visibleForTesting
+int get markdownBlockCacheEntryCount => _mdBlockCache.length;
+
+@visibleForTesting
+int get markdownBlockCacheBytes => _mdBlockCacheBytes;
+
+List<_MdBlock> _parseBlocksCached(String data, {required bool isStreaming}) {
   if (data.length > 32768) {
     return _parseBlocks(data);
   }
   final cached = _mdBlockCache.remove(data);
   if (cached != null) {
     _mdBlockCache[data] = cached;
-    return cached;
+    return cached.blocks;
   }
   final parsed = _parseBlocks(data);
-  if (_mdBlockCache.length >= _kMdBlockCacheMaxEntries) {
-    _mdBlockCache.remove(_mdBlockCache.keys.first);
+  if (isStreaming || parsed.isEmpty) return parsed;
+  var bytes = 64 + 2 * data.length;
+  for (final block in parsed) {
+    bytes +=
+        96 + 2 * (block.text.length + block.language.length + block.prefix.length);
+    for (final row in block.tableRows) {
+      bytes += 32;
+      for (final cell in row) {
+        bytes += 32 + 2 * cell.length;
+      }
+    }
   }
-  _mdBlockCache[data] = parsed;
+  if (bytes <= _mdBlockCacheMaxBytes) {
+    while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
+        _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
+      final oldest = _mdBlockCache.remove(_mdBlockCache.keys.first)!;
+      _mdBlockCacheBytes -= oldest.bytes;
+    }
+    _mdBlockCache[data] = (blocks: parsed, bytes: bytes);
+    _mdBlockCacheBytes += bytes;
+  }
   return parsed;
 }
 
@@ -42,19 +73,21 @@ class AgyMarkdownView extends StatelessWidget {
   const AgyMarkdownView({
     super.key,
     required this.data,
+    this.isStreaming = false,
     this.codeFontSize = 12.5,
     this.onOpenFile,
     this.onAddToChat,
   });
 
   final String data;
+  final bool isStreaming;
   final double codeFontSize;
   final ValueChanged<String>? onOpenFile;
   final ValueChanged<String>? onAddToChat;
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _parseBlocksCached(data);
+    final blocks = _parseBlocksCached(data, isStreaming: isStreaming);
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -175,21 +208,27 @@ class AgyMarkdownView extends StatelessWidget {
                 ? '•'
                 : (block.indentLevel == 1 ? '◦' : '▪'))
             : block.prefix;
+        final markerStyle = textTheme.bodyMedium?.copyWith(
+          color: isBullet ? scheme.onSurfaceVariant : scheme.onSurface,
+          fontWeight: isBullet ? FontWeight.w700 : FontWeight.w500,
+          height: 1.55,
+        );
+        final markerWidth = TextPainter.computeWidth(
+          text: TextSpan(text: marker, style: markerStyle),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        ).ceilToDouble();
         return Padding(
           padding: EdgeInsets.only(left: indentPx),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: isBullet ? 18 : 24,
-                child: Text(
-                  marker,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: isBullet ? scheme.onSurfaceVariant : scheme.onSurface,
-                    fontWeight: isBullet ? FontWeight.w700 : FontWeight.w500,
-                    height: 1.55,
-                  ),
+                width: (markerWidth + 4).clamp(
+                  isBullet ? 18.0 : 24.0,
+                  double.infinity,
                 ),
+                child: Text(marker, style: markerStyle),
               ),
               Expanded(
                 child: Text.rich(
@@ -397,9 +436,10 @@ class AgyMarkdownView extends StatelessWidget {
       child: Tooltip(
         message: isFile ? Uri.decodeFull(target.replaceFirst('file:///', '')) : target,
         waitDuration: const Duration(milliseconds: 450),
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
+        child: Semantics(
+          link: true,
+          child: InkWell(
+            mouseCursor: SystemMouseCursors.click,
             onTap: () => _handleLinkTap(target),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -545,7 +585,8 @@ List<_MdBlock> _parseBlocks(String input) {
     }
 
     // Markdown pipe table
-    if (trimmed.startsWith('|') &&
+    if (trimmed.length > 1 &&
+        trimmed.startsWith('|') &&
         trimmed.endsWith('|') &&
         idx < lines.length &&
         RegExp(r'^\|[\s:|-]+\|$').hasMatch(lines[idx].trim())) {
@@ -554,7 +595,11 @@ List<_MdBlock> _parseBlocks(String input) {
       idx++; // skip separator row
       while (idx < lines.length) {
         final nextTrim = lines[idx].trim();
-        if (!nextTrim.startsWith('|') || !nextTrim.endsWith('|')) break;
+        if (nextTrim.length <= 1 ||
+            !nextTrim.startsWith('|') ||
+            !nextTrim.endsWith('|')) {
+          break;
+        }
         tableRows.add(_splitTableRow(nextTrim));
         idx++;
       }
@@ -633,6 +678,7 @@ List<_MdBlock> _parseBlocks(String input) {
 }
 
 List<String> _splitTableRow(String line) {
+  if (line.length <= 1) return const [];
   final inner = line.substring(1, line.length - 1);
   return inner.split('|').map((c) => c.trim()).toList();
 }
@@ -834,23 +880,30 @@ class _MarkdownImageCard extends StatelessWidget {
     final isRemote = source.startsWith('http://') || source.startsWith('https://');
     final localPath = isRemote ? null : resolveMarkdownImagePath(source);
     final file = localPath != null ? File(localPath) : null;
-    final exists = file != null && file.existsSync();
 
-    Widget imageWidget;
-    if (isRemote) {
-      imageWidget = Image.network(
-        source,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
+    Widget buildImage(BuildContext context, {bool zoomable = false}) {
+      final cacheWidth = boundedImageCachePxForDpr(
+        zoomable ? 1920 : 960,
+        MediaQuery.devicePixelRatioOf(context),
+        maxPx: zoomable ? 2560 : 1920,
       );
-    } else if (exists) {
-      imageWidget = Image.file(
-        file,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => _brokenPlaceholder(context, localPath!),
-      );
-    } else {
-      imageWidget = _brokenPlaceholder(context, localPath ?? source);
+      if (isRemote) {
+        return Image.network(
+          source,
+          fit: BoxFit.contain,
+          cacheWidth: cacheWidth,
+          errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
+        );
+      }
+      if (file != null) {
+        return Image.file(
+          file,
+          fit: BoxFit.contain,
+          cacheWidth: cacheWidth,
+          errorBuilder: (_, _, _) => _brokenPlaceholder(context, localPath!),
+        );
+      }
+      return _brokenPlaceholder(context, localPath ?? source);
     }
 
     return Material(
@@ -860,14 +913,18 @@ class _MarkdownImageCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          GestureDetector(
-            onTap: (isRemote || exists)
-                ? () => showDialog<void>(
+          ChatImagePreview(
+            label: alt.isNotEmpty ? alt : source,
+            onTap: (isRemote || file != null)
+                ? () async {
+                    if (file != null && !await file.exists()) return;
+                    if (!context.mounted) return;
+                    await showDialog<void>(
                       context: context,
                       animationStyle: MediaQuery.disableAnimationsOf(context)
                           ? AnimationStyle.noAnimation
                           : null,
-                      builder: (_) => Dialog(
+                      builder: (dialogContext) => Dialog(
                         backgroundColor: scheme.surface,
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -876,7 +933,7 @@ class _MarkdownImageCard extends StatelessWidget {
                               child: InteractiveViewer(
                                 minScale: 0.5,
                                 maxScale: 4.0,
-                                child: imageWidget,
+                                child: buildImage(dialogContext, zoomable: true),
                               ),
                             ),
                             Padding(
@@ -908,11 +965,12 @@ class _MarkdownImageCard extends StatelessWidget {
                           ],
                         ),
                       ),
-                    )
+                    );
+                  }
                 : null,
-            child: ConstrainedBox(
+            image: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 340),
-              child: imageWidget,
+              child: buildImage(context),
             ),
           ),
           if (alt.isNotEmpty || (onOpenFile != null && localPath != null))
@@ -980,6 +1038,38 @@ class _MarkdownImageCard extends StatelessWidget {
   }
 }
 
+class ChatImagePreview extends StatelessWidget {
+  const ChatImagePreview({
+    super.key,
+    required this.image,
+    required this.label,
+    required this.onTap,
+  });
+
+  final Widget image;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: onTap != null,
+    label: label,
+    child: Stack(
+      fit: StackFit.passthrough,
+      children: [
+        image,
+        if (onTap != null)
+          Positioned.fill(
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(onTap: onTap),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
 class _QuietCopyButton extends StatefulWidget {
   const _QuietCopyButton({required this.text});
 
@@ -991,15 +1081,22 @@ class _QuietCopyButton extends StatefulWidget {
 
 class _QuietCopyButtonState extends State<_QuietCopyButton> {
   bool _copied = false;
+  Timer? _copyReset;
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: widget.text));
     if (!mounted) return;
     setState(() => _copied = true);
-    await Future<void>.delayed(const Duration(milliseconds: 1600));
-    if (mounted) {
+    _copyReset?.cancel();
+    _copyReset = Timer(const Duration(milliseconds: 1600), () {
       setState(() => _copied = false);
-    }
+    });
+  }
+
+  @override
+  void dispose() {
+    _copyReset?.cancel();
+    super.dispose();
   }
 
   @override
@@ -1064,6 +1161,30 @@ class _MarkdownCodeBlock extends StatelessWidget {
   final _MdBlock block;
   final double codeFontSize;
 
+  TextSpan _highlightedCode(Brightness brightness, TextStyle style) {
+    final lines = block.text.split('\n');
+    final language = block.language.toLowerCase();
+    return TextSpan(
+      style: style,
+      children: [
+        for (var i = 0; i < lines.length; i++) ...[
+          if (i > 0) const TextSpan(text: '\n'),
+          for (final span in highlightCodeLineCached(
+            lines[i],
+            brightness: brightness,
+            baseStyle: const TextStyle(),
+            language: language,
+          ))
+            // The shared cache supplies token colors. The block owns typography.
+            TextSpan(
+              text: span.text,
+              style: TextStyle(color: span.style?.color),
+            ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -1086,15 +1207,19 @@ class _MarkdownCodeBlock extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             child: Row(
               children: [
-                Text(
-                  block.language.isEmpty ? 'code' : block.language,
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontFamily: kCodeFontFamily,
-                    fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Text(
+                    block.language.isEmpty ? 'code' : block.language,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFamily: kCodeFontFamily,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 _QuietCopyButton(text: block.text),
               ],
             ),
@@ -1103,11 +1228,9 @@ class _MarkdownCodeBlock extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(14),
             child: Text.rich(
-              highlightCodeBlock(
-                block.text,
-                brightness: Theme.of(context).brightness,
-                language: block.language.toLowerCase(),
-                baseStyle: TextStyle(
+              _highlightedCode(
+                Theme.of(context).brightness,
+                TextStyle(
                   fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize,
                   height: 1.5,

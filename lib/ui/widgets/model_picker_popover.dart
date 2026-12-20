@@ -514,8 +514,13 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget _buildFamilyRow(BuildContext context, ModelFamilyGroup group) {
     final scheme = Theme.of(context).colorScheme;
     final isSelectedFamily = widget.selected?.familyName == group.familyName;
-    final isExpanded = _expandedFamily == group.familyName && group.variants.length > 1;
-    final activeVariant = isSelectedFamily ? widget.selected! : group.defaultVariant;
+    final isExpanded =
+        _expandedFamily == group.familyName && group.variants.length > 1;
+    final disabled =
+        group.variants.length == 1 && group.variants.first.disabled;
+    final activeVariant = isSelectedFamily
+        ? widget.selected!
+        : group.defaultVariant;
 
     return MouseRegion(
       onEnter: (_) {
@@ -534,67 +539,78 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              InkWell(
-                onTap: () {
-                  if (group.variants.length <= 1) {
-                    _closePopover();
-                    widget.onSelected(group.variants.first);
-                  } else {
-                    setState(() {
-                      _expandedFamily =
-                          _expandedFamily == group.familyName ? null : group.familyName;
-                    });
-                  }
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 5,
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 20,
-                        child: Center(
-                          child: ModelProviderGlyph(
-                            familyName: group.familyName,
-                            provider: group.provider,
-                            size: 16.5,
-                          ),
-                        ),
+              Semantics(
+                button: true,
+                enabled: !disabled,
+                child: InkWell(
+                  onTap: disabled
+                      ? null
+                      : () {
+                          if (group.variants.length <= 1) {
+                            _closePopover();
+                            widget.onSelected(group.variants.first);
+                          } else {
+                            setState(() {
+                              _expandedFamily =
+                                  _expandedFamily == group.familyName
+                                  ? null
+                                  : group.familyName;
+                            });
+                          }
+                        },
+                  child: Opacity(
+                    opacity: disabled ? 0.38 : 1,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _ModelFamilyLabel(
-                          group: group,
-                          activeVariant: activeVariant,
-                          selected: isSelectedFamily,
-                        ),
-                      ),
-                      if (isSelectedFamily) ...[
-                        Icon(
-                          Icons.check_rounded,
-                          size: 16,
-                          color: scheme.onSecondaryContainer,
-                        ),
-                        const SizedBox(width: 3),
-                      ],
-                      if (group.variants.length > 1)
-                        AnimatedRotation(
-                          turns: isExpanded ? 0.25 : 0.0,
-                          duration: MediaQuery.disableAnimationsOf(context)
-                              ? Duration.zero
-                              : ExpressiveMotion.durationFast,
-                          curve: ExpressiveMotion.emphasizedDecelerate,
-                          child: Icon(
-                            Icons.chevron_right_rounded,
-                            size: 15,
-                            color: isSelectedFamily
-                                ? scheme.onSecondaryContainer
-                                : scheme.onSurfaceVariant,
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 20,
+                            child: Center(
+                              child: ModelProviderGlyph(
+                                familyName: group.familyName,
+                                provider: group.provider,
+                                size: 16.5,
+                              ),
+                            ),
                           ),
-                        ),
-                    ],
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ModelFamilyLabel(
+                              group: group,
+                              activeVariant: activeVariant,
+                              selected: isSelectedFamily,
+                            ),
+                          ),
+                          if (isSelectedFamily) ...[
+                            Icon(
+                              Icons.check_rounded,
+                              size: 16,
+                              color: scheme.onSecondaryContainer,
+                            ),
+                            const SizedBox(width: 3),
+                          ],
+                          if (group.variants.length > 1)
+                            AnimatedRotation(
+                              turns: isExpanded ? 0.25 : 0.0,
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : ExpressiveMotion.durationFast,
+                              curve: ExpressiveMotion.emphasizedDecelerate,
+                              child: Icon(
+                                Icons.chevron_right_rounded,
+                                size: 15,
+                                color: isSelectedFamily
+                                    ? scheme.onSecondaryContainer
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),

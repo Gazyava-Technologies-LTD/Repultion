@@ -226,4 +226,139 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
+
+  testWidgets(
+    'thumb ownership blocks wheel and inertia from attach until release',
+    (tester) async {
+      final controller = SmoothScrollController()..setThumbDragActive(true);
+      addTearDown(controller.dispose);
+      await _mountWheelList(tester, controller);
+
+      _wheel(tester, 180);
+      _cancelInertia(tester);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.offset, 0);
+      expect(controller.position.isScrollingNotifier.value, isFalse);
+
+      controller.setThumbDragActive(false);
+      _wheel(tester, 180);
+      await tester.pumpAndSettle();
+      expect(controller.offset, closeTo(180, 0.5));
+
+      _wheel(tester, 180);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      controller.cancelWheel();
+      controller.setThumbDragActive(true);
+      final frozen = controller.offset;
+      _wheel(tester, 180);
+      _cancelInertia(tester);
+      await tester.pumpAndSettle();
+      expect(controller.offset, frozen);
+    },
+  );
+
+  testWidgets('wheel cancellation leaves a touch drag in control', (
+    tester,
+  ) async {
+    final controller = SmoothScrollController();
+    addTearDown(controller.dispose);
+    await _mountWheelList(tester, controller);
+    final drag = await tester.startGesture(
+      tester.getCenter(find.byType(ListView)),
+    );
+    await drag.moveBy(const Offset(0, -80));
+    await tester.pump();
+    final before = controller.offset;
+    expect(before, greaterThan(0));
+    expect(controller.position.isScrollingNotifier.value, isTrue);
+
+    controller.cancelWheel();
+    _cancelInertia(tester);
+    _wheel(tester, 180);
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(controller.offset, before);
+    expect(controller.position.isScrollingNotifier.value, isTrue);
+    await drag.moveBy(const Offset(0, -60));
+    await tester.pump();
+    expect(controller.offset, closeTo(before + 60, 0.01));
+    await drag.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'reduced motion applies new and pending wheel deltas without a ticker',
+    (tester) async {
+      final controller = SmoothScrollController();
+      final reducedMotion = ValueNotifier(false);
+      addTearDown(controller.dispose);
+      addTearDown(reducedMotion.dispose);
+      await _mountWheelList(tester, controller, reducedMotion: reducedMotion);
+
+      _wheel(tester, 180);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(controller.offset, inExclusiveRange(0, 180));
+      reducedMotion.value = true;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(controller.offset, closeTo(180, 0.01));
+      expect(controller.position.isScrollingNotifier.value, isFalse);
+
+      _wheel(tester, 120);
+      expect(controller.offset, closeTo(300, 0.01));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(controller.offset, closeTo(300, 0.01));
+      expect(controller.position.isScrollingNotifier.value, isFalse);
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+}
+
+Future<void> _mountWheelList(
+  WidgetTester tester,
+  SmoothScrollController controller, {
+  ValueNotifier<bool>? reducedMotion,
+}) async {
+  final list = ListView.builder(
+    controller: controller,
+    itemCount: 50,
+    itemExtent: 40,
+    itemBuilder: (_, index) => Text('Item $index'),
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: reducedMotion == null
+            ? list
+            : ValueListenableBuilder<bool>(
+                valueListenable: reducedMotion,
+                child: list,
+                builder: (context, value, child) => MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(disableAnimations: value),
+                  child: child!,
+                ),
+              ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void _wheel(WidgetTester tester, double delta) {
+  tester.binding.handlePointerEvent(
+    PointerScrollEvent(
+      position: tester.getCenter(find.byType(ListView)),
+      scrollDelta: Offset(0, delta),
+    ),
+  );
+}
+
+void _cancelInertia(WidgetTester tester) {
+  tester.binding.handlePointerEvent(
+    PointerScrollInertiaCancelEvent(
+      position: tester.getCenter(find.byType(ListView)),
+    ),
+  );
 }

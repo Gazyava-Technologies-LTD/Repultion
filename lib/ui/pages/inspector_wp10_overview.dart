@@ -8,7 +8,10 @@ class _InspectorOverviewTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.conversationChanges,
+    listenable: Listenable.merge([
+      ctrl.conversationChanges,
+      ctrl.workspaceChanges,
+    ]),
     builder: (context, _) => _buildContent(context),
   );
 
@@ -376,7 +379,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () {
-                                showDialog<void>(
+                                showManagedDialog<void>(
                                   context: context,
                                   builder: (dCtx) => AlertDialog(
                                     title: Text(task.title),

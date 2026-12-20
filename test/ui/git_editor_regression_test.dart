@@ -534,7 +534,12 @@ void main() {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await tester.pump();
+      for (var i = 0; i < 40 && controller.writes.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
       expect(file.readAsStringSync(), 'edited');
       expect(controller.writes, ['edited']);
 
@@ -576,7 +581,16 @@ void main() {
         await controller.refreshActiveDiffs();
       });
       await pumpPanel(tester, InspectorTab.diffs, width: 340);
-      await tester.pump();
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        final current = tester.widget<VisualImageDiffCard>(
+          find.byType(VisualImageDiffCard),
+        );
+        if (current.afterBytes != null) break;
+      }
       final card = tester.widget<VisualImageDiffCard>(
         find.byType(VisualImageDiffCard),
       );
