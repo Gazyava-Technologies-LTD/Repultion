@@ -563,7 +563,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
             ),
           )
         : null;
-    final inspector = showInspector
+    final overviewMerged =
+        showInspector && !showSplit && _inspectorTab == InspectorTab.overview;
+    final overviewFloating =
+        showInspector && _inspectorTab == InspectorTab.overview;
+    final inspectorContent = showInspector
         ? Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -573,6 +577,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 inspectorMin,
                 inspectorMax,
                 _handleWidth,
+                quietIdle: overviewMerged,
               ),
               _InspectorWorkspace(
                 this,
@@ -583,6 +588,20 @@ class _AgyAppShellState extends State<AgyAppShell> {
             ],
           )
         : null;
+    final inspector = inspectorContent == null
+        ? null
+        : (overviewFloating
+              ? Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  borderRadius: overviewMerged
+                      ? BorderRadiusDirectional.horizontal(
+                          end: Radius.circular(ExpressiveShape.medium),
+                        )
+                      : ExpressiveShape.radius(ExpressiveShape.medium),
+                  clipBehavior: Clip.hardEdge,
+                  child: inspectorContent,
+                )
+              : inspectorContent);
 
     // Interpolate the widths together to keep the middle pane usable while
     // the sidebar and auxiliary panes enter or leave at the same time.
@@ -595,6 +614,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
         ctrl,
         showInspector: showInspector,
         showSidebarExpand: hideSidebar && canShowSidebar,
+        mergeRightEdge: overviewMerged,
       ),
       builder: (context, current, main) => Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -628,8 +648,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
     double effectiveW,
     double minW,
     double maxW,
-    double width,
-  ) {
+    double width, {
+    bool quietIdle = false,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     return MouseRegion(
       cursor: SystemMouseCursors.resizeColumn,
@@ -697,7 +718,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
                       ? scheme.primary
                       : (hs.hover
                             ? scheme.primary.withValues(alpha: 0.75)
-                            : scheme.outlineVariant),
+                            : (quietIdle
+                                  ? Colors.transparent
+                                  : scheme.outlineVariant)),
                   borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
                 ),
               ),
@@ -1147,9 +1170,11 @@ class _MainWorkspace extends StatelessWidget {
     this.ctrl, {
     required this.showInspector,
     required this.showSidebarExpand,
+    this.mergeRightEdge = false,
   });
 
   final bool showSidebarExpand;
+  final bool mergeRightEdge;
 
   final _AgyAppShellState shell;
   final AgyController ctrl;
@@ -1161,7 +1186,11 @@ class _MainWorkspace extends StatelessWidget {
     return RepaintBoundary(
       child: Material(
         color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        borderRadius: mergeRightEdge
+            ? BorderRadiusDirectional.horizontal(
+                start: Radius.circular(ExpressiveShape.medium),
+              )
+            : ExpressiveShape.radius(ExpressiveShape.medium),
         clipBehavior: Clip.hardEdge,
         child: AnimatedSwitcher(
           duration: _motionDuration(context),

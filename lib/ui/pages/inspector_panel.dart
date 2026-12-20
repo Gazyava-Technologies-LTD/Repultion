@@ -997,26 +997,29 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (widget.activeTab == InspectorTab.overview) {
       return Align(
         alignment: Alignment.topCenter,
-        child: Material(
-          key: const ValueKey('overview-floating-card'),
-          color: scheme.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.45),
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeader(context, ctrl),
-              Flexible(
-                fit: FlexFit.loose,
-                child: _InspectorOverviewTab(ctrl, this),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
+          child: Material(
+            key: const ValueKey('overview-floating-card'),
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
               ),
-            ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(context, ctrl),
+                Flexible(
+                  fit: FlexFit.loose,
+                  child: _InspectorOverviewTab(ctrl, this),
+                ),
+              ],
+            ),
           ),
         ),
       );
