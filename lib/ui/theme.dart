@@ -22,9 +22,7 @@ InputDecoration agyFieldDecoration(
   final scheme = Theme.of(context).colorScheme;
   final border = OutlineInputBorder(
     borderRadius: BorderRadius.circular(8),
-    borderSide: BorderSide(
-      color: scheme.outlineVariant.withValues(alpha: 0.65),
-    ),
+    borderSide: BorderSide(color: scheme.outline),
   );
   return InputDecoration(
     hintText: hintText,

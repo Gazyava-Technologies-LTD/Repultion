@@ -1321,6 +1321,9 @@ class _GeneralSettings extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: PopupMenuButton<String>(
+        popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         enabled: enabled,
         initialValue: value,
         onSelected: onChanged,
@@ -1877,7 +1880,10 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                     ),
               ),
               action: Text(
-                '2.39.0',
+                const String.fromEnvironment(
+                  'APP_VERSION',
+                  defaultValue: '0.2.0',
+                ),
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontFamily: kCodeFontFamily,
@@ -3419,26 +3425,33 @@ class _AccountSettings extends StatelessWidget {
                     ),
                     if (badge.isNotEmpty) ...[
                       const SizedBox(width: 7),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: acct.isPro
-                              ? scheme.primaryContainer
-                              : scheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          badge,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: acct.isPro
-                                    ? scheme.onPrimaryContainer
-                                    : scheme.onSurfaceVariant,
-                              ),
+                      Flexible(
+                        child: Tooltip(
+                          message: badge,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: acct.isPro
+                                  ? scheme.primaryContainer
+                                  : scheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              badge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: acct.isPro
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                            ),
+                          ),
                         ),
                       ),
                     ],

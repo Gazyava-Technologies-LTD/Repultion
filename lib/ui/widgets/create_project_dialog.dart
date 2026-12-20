@@ -101,6 +101,19 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
   bool _picking = false;
   bool _submitting = false;
   String? _error;
+  ProjectItem? _createdProject;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of<Object?>(context);
+    final project = _createdProject;
+    if (project != null && (route?.isCurrent ?? false)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _popCreatedProject(route, project);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -179,14 +192,17 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       _error = null;
     });
 
+    final route = ModalRoute.of<Object?>(context);
     final result = await widget.controller.createProject(
       folderPathsOrUris: _isRemote ? const [] : List<String>.of(_folders),
       name: trimmedName.isEmpty ? null : trimmedName,
       isRemote: _isRemote,
     );
     if (!mounted) return;
-    if (result.ok && result.project != null) {
-      Navigator.of(context).pop(CreateProjectDialogOutcome.created(result.project!));
+    final project = result.project;
+    if (result.ok && project != null) {
+      _createdProject = project;
+      _popCreatedProject(route, project);
       return;
     }
     setState(() {
@@ -195,8 +211,19 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     });
   }
 
+  void _popCreatedProject(ModalRoute<Object?>? route, ProjectItem project) {
+    if (mounted && (route?.isCurrent ?? false)) {
+      Navigator.of(context).pop(CreateProjectDialogOutcome.created(project));
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_submitting,
+    child: _buildDialog(context),
+  );
+
+  Widget _buildDialog(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final canCreate = _isRemote

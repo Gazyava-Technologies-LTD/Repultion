@@ -170,7 +170,7 @@ abstract final class TvFocus {
         );
       }
       if (canScroll) {
-        _scrollBy(pos, signedStep);
+        _scrollBy(scrollable, signedStep);
         return true;
       }
       return focus.focusInDirection(direction);
@@ -195,17 +195,22 @@ abstract final class TvFocus {
       }
     }
     if (canScroll) {
-      _scrollBy(pos, signedStep);
+      _scrollBy(scrollable, signedStep);
       return true;
     }
     return focus.focusInDirection(direction);
   }
 
-  static void _scrollBy(ScrollPosition pos, double delta) {
+  static void _scrollBy(ScrollableState scrollable, double delta) {
+    final pos = scrollable.position;
     final target = (pos.pixels + delta).clamp(
       pos.minScrollExtent,
       pos.maxScrollExtent,
     );
+    if (MediaQuery.maybeDisableAnimationsOf(scrollable.context) ?? false) {
+      pos.jumpTo(target);
+      return;
+    }
     pos.moveTo(
       target,
       duration: const Duration(milliseconds: 140),
@@ -755,6 +760,14 @@ class _TvFocusHighlightState extends State<TvFocusHighlight>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _lift?.value = _shown ? 1 : 0;
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant TvFocusHighlight oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.suppressed != widget.suppressed ||
@@ -812,6 +825,10 @@ class _TvFocusHighlightState extends State<TvFocusHighlight>
         _subtreeFocused && !widget.suppressed && !_delegatedToInnerOwn();
     if (want == _shown) return;
     setState(() => _shown = want);
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      lift.value = want ? 1 : 0;
+      return;
+    }
     ExpressiveMotion.springTo(
       lift,
       want ? 1 : 0,

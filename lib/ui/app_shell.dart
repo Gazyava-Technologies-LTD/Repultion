@@ -1143,6 +1143,24 @@ class _MainWorkspace extends StatelessWidget {
           duration: _motionDuration(context),
           switchInCurve: ExpressiveMotion.emphasizedDecelerate,
           switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+          layoutBuilder: (current, previous) {
+            Widget section(Widget child, {required bool isOutgoing}) =>
+                ExcludeFocus(
+                  key: child.key,
+                  excluding: isOutgoing,
+                  child: ExcludeSemantics(
+                    excluding: isOutgoing,
+                    child: IgnorePointer(ignoring: isOutgoing, child: child),
+                  ),
+                );
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                for (final child in previous) section(child, isOutgoing: true),
+                if (current != null) section(current, isOutgoing: false),
+              ],
+            );
+          },
           transitionBuilder: (child, anim) {
             final slide = Tween<Offset>(
               begin: const Offset(0, 0.015),
@@ -1185,6 +1203,8 @@ class _MainWorkspace extends StatelessWidget {
                   controller: ctrl,
                   sidebarCollapsed: showSidebarExpand,
                   initialTab: shell._extensionsTab,
+                  onTabChanged: (tab) =>
+                      shell._updateShell(() => shell._extensionsTab = tab),
                   onToggleSidebar: shell._toggleSidebar,
                   onBackToChat: () => shell._updateShell(
                     () => shell._section = _ShellSection.chat,
@@ -1474,6 +1494,9 @@ class _SidebarToolbar extends StatelessWidget {
                   ),
                 ),
               PopupMenuButton<String>(
+                popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                    ? AnimationStyle.noAnimation
+                    : null,
                 tooltip: 'Filter conversations',
                 icon: Icon(
                   Icons.filter_list_rounded,
@@ -1689,6 +1712,9 @@ class _SidebarProjects extends StatelessWidget {
               icon: const Icon(Icons.create_new_folder_outlined),
             ),
             PopupMenuButton<String>(
+              popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                  ? AnimationStyle.noAnimation
+                  : null,
               tooltip: 'Project display options',
               padding: EdgeInsets.zero,
               iconSize: 16,

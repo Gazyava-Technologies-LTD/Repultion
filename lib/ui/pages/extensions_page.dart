@@ -22,6 +22,7 @@ class ExtensionsPage extends StatefulWidget {
     required this.onToggleSidebar,
     required this.onBackToChat,
     this.initialTab = 1,
+    this.onTabChanged,
   });
 
   final AgyController controller;
@@ -29,6 +30,7 @@ class ExtensionsPage extends StatefulWidget {
   final VoidCallback onToggleSidebar;
   final VoidCallback onBackToChat;
   final int initialTab;
+  final ValueChanged<int>? onTabChanged;
 
   @override
   State<ExtensionsPage> createState() => _ExtensionsPageState();
@@ -124,7 +126,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   @override
   void didUpdateWidget(covariant ExtensionsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialTab != widget.initialTab) {
+    if (oldWidget.initialTab != widget.initialTab && _tab != widget.initialTab) {
       _tab = widget.initialTab;
       if (_tab == 2) _localCustomizations = _loadLocalCustomizations();
       _revealTab();
@@ -362,6 +364,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 _tab = idx;
                 if (idx == 2) _localCustomizations = _loadLocalCustomizations();
               });
+              widget.onTabChanged?.call(idx);
               _revealTab(animate: true);
             }
             if (idx == 4) {

@@ -100,10 +100,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
       ctrl.settings.activeWorkspaceUri == workspace;
 
   void _syncEditorIfNeeded(AgyController ctrl) {
-    if (_lastSyncedFileUri != ctrl.openedFileUri) {
-      _lastSyncedFileUri = ctrl.openedFileUri;
-      _editorCtrl.text = ctrl.openedFileContent;
+    final uri = ctrl.openedFileUri;
+    if (_lastSyncedFileUri == uri &&
+        (ctrl.openedFileDirty || _editorCtrl.text == ctrl.openedFileContent)) {
+      return;
     }
+    _lastSyncedFileUri = uri;
+    _editorCtrl.text = ctrl.openedFileContent;
   }
 
   @override
