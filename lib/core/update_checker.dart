@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -22,6 +23,8 @@ const String kAntigravityStorageOrigin =
 
 const int _maxAsarHeaderBytes = 16 * 1024 * 1024;
 const int _maxPackageJsonBytes = 256 * 1024;
+const int _maxUpdateMetadataBytes = 2 * 1024 * 1024;
+const int _maxInstallerBytes = 1024 * 1024 * 1024;
 
 String antigravityDownloadUrlForPlatform() {
   if (Platform.isWindows) return '$kAntigravitySiteOrigin/download/?os=windows';
@@ -634,17 +637,60 @@ String _resolveSiteUrl(String raw) {
 
 Future<String> _httpGetText(String url, {Duration timeout = const Duration(seconds: 12)}) async {
   final client = HttpClient()..connectionTimeout = timeout;
+  final elapsed = Stopwatch()..start();
+  final uri = Uri.parse(url);
   try {
-    final request = await client.getUrl(Uri.parse(url)).timeout(timeout);
+    final request = await client.getUrl(uri).timeout(timeout);
     request.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
-    final response = await request.close().timeout(timeout);
-    final body = await response.transform(utf8.decoder).join().timeout(timeout);
+    final response = await request.close().timeout(timeout - elapsed.elapsed);
     if (response.statusCode != HttpStatus.ok) {
-      throw HttpException('HTTP ${response.statusCode}', uri: Uri.parse(url));
+      throw HttpException('HTTP ${response.statusCode}', uri: uri);
     }
-    return body;
+    final body = BytesBuilder(copy: false);
+    await for (final chunk in _boundedResponse(
+      response, uri, _maxUpdateMetadataBytes, elapsed, timeout, timeout,
+    )) {
+      body.add(chunk);
+    }
+    return utf8.decode(body.takeBytes());
   } finally {
     client.close(force: true);
+  }
+}
+
+Stream<List<int>> _boundedResponse(
+  HttpClientResponse response,
+  Uri uri,
+  int maxBytes,
+  Stopwatch elapsed,
+  Duration deadline,
+  Duration idleTimeout,
+) async* {
+  if (response.contentLength > maxBytes) {
+    throw HttpException('Download exceeds $maxBytes bytes', uri: uri);
+  }
+  final chunks = StreamIterator(response);
+  var received = 0;
+  try {
+    while (true) {
+      final remaining = deadline - elapsed.elapsed;
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('Download deadline exceeded', deadline);
+      }
+      if (!await chunks.moveNext().timeout(
+        remaining < idleTimeout ? remaining : idleTimeout,
+      )) {
+        return;
+      }
+      final chunk = chunks.current;
+      received += chunk.length;
+      if (received > maxBytes) {
+        throw HttpException('Download exceeds $maxBytes bytes', uri: uri);
+      }
+      yield chunk;
+    }
+  } finally {
+    await chunks.cancel();
   }
 }
 
@@ -656,12 +702,14 @@ Future<BackendUpdateStatus> checkAntigravityBackendUpdates({
   Directory? managedRootOverride,
   Duration timeout = const Duration(seconds: 12),
 }) async {
-  final currentVersion = detectInstalledAntigravityVersion(binaryPath);
-  final installedBackends = scanInstalledBackends(
-    activeBinaryPath: binaryPath,
-    discoveredBinaryPath: discoveredBinaryPath,
-    managedRootOverride: managedRootOverride,
-  );
+  final (currentVersion, installedBackends) = await Isolate.run(() => (
+    detectInstalledAntigravityVersion(binaryPath),
+    scanInstalledBackends(
+      activeBinaryPath: binaryPath,
+      discoveredBinaryPath: discoveredBinaryPath,
+      managedRootOverride: managedRootOverride,
+    ),
+  ));
 
   final releasesJsonFuture = _httpGetText(kAntigravityReleasesApiUrl, timeout: timeout);
   final executionIdsFuture = _httpGetText(kAntigravityHubUpdaterReleasesUrl, timeout: timeout)
@@ -843,16 +891,34 @@ typedef SignatureCommandRunner = Future<ProcessResult> Function(
 
 Future<void> _backendInstallCommit = Future.value();
 
-Future<void> _verifyBackendBinary(
-  File binary,
-  SignatureCommandRunner runCommand,
-) async {
-  _validateExtractedBinary(binary);
+Future<void> verifyInstalledLanguageServer(
+  String path, {
+  SignatureCommandRunner runCommand = Process.run,
+}) async {
+  final binary = File(path).absolute;
+  if (await FileSystemEntity.type(binary.path, followLinks: false) !=
+      FileSystemEntityType.file) {
+    throw FileSystemException('Expected a regular language_server executable', path);
+  }
+  final resolved = await binary.resolveSymbolicLinks();
+  final before = await binary.stat();
+  if (!Platform.isWindows && (before.mode & 0x49) == 0) {
+    throw FileSystemException('language_server is not executable', path);
+  }
+  await _validateExtractedBinary(binary);
   await verifyLanguageServerSignature(
-    binary.absolute.path,
+    binary.path,
     operatingSystem: Platform.operatingSystem,
     runCommand: runCommand,
   );
+  final after = await binary.stat();
+  if (after.size != before.size || after.modified != before.modified ||
+      after.changed != before.changed || after.mode != before.mode ||
+      await FileSystemEntity.type(binary.path, followLinks: false) !=
+          FileSystemEntityType.file ||
+      !p.equals(resolved, await binary.resolveSymbolicLinks())) {
+    throw FileSystemException('language_server changed during verification', path);
+  }
 }
 
 Future<bool> _isVerifiedManagedBackendReady(
@@ -860,9 +926,9 @@ Future<bool> _isVerifiedManagedBackendReady(
   File binary,
   SignatureCommandRunner runCommand,
 ) async {
-  if (!_isManagedBackendReady(dir)) return false;
+  if (!await _checkManagedBackendReady(dir)) return false;
   try {
-    await _verifyBackendBinary(binary, runCommand);
+    await verifyInstalledLanguageServer(binary.path, runCommand: runCommand);
     return true;
   } on Exception {
     return false;
@@ -870,6 +936,21 @@ Future<bool> _isVerifiedManagedBackendReady(
     return false;
   }
 }
+
+Future<bool> _checkManagedBackendReady(Directory dir) =>
+    Isolate.run(() => _isManagedBackendReady(dir));
+
+Future<void> _checkInstallTargets(Directory destDir, List<String> names) =>
+    Isolate.run(() => _assertNoSymlinkedInstallTargets(destDir, names));
+
+Future<void> _publishPreparedBackend(
+  Directory prepared, Directory destDir, String binName, Directory root,
+) => Isolate.run(() => commitPreparedBackend(
+  prepared: prepared,
+  destDir: destDir,
+  binName: binName,
+  backupParent: root,
+));
 
 /// Downloads the official Antigravity release archive for [release] and extracts
 /// ONLY `language_server(.exe)` into AgyClient's managed backends directory,
@@ -897,7 +978,7 @@ Future<String> installLanguageServerVersion(
   final finalBin = File(p.join(destDir.path, binName));
   final targetNames = <String>[binName, '.install-size', 'version.txt'];
 
-  _assertNoSymlinkedInstallTargets(destDir, targetNames);
+  await _checkInstallTargets(destDir, targetNames);
 
   // Already extracted locally.
   if (await _isVerifiedManagedBackendReady(
@@ -908,7 +989,7 @@ Future<String> installLanguageServerVersion(
     return finalBin.path;
   }
 
-  final sevenZip = Platform.isWindows ? _findSevenZipWindows() : null;
+  final sevenZip = Platform.isWindows ? await Isolate.run(_findSevenZipWindows) : null;
   if (Platform.isWindows && sevenZip == null) {
     throw StateError(
       '7-Zip (7z.exe) is required on Windows to extract language_server.exe without running the Electron installer. '
@@ -916,8 +997,9 @@ Future<String> installLanguageServerVersion(
     );
   }
 
-  final tmpDir = Directory.systemTemp.createTempSync('agy_ls_install_');
-  final archiveName = p.basename(Uri.parse(packageUrl).path);
+  final tmpDir = await Directory.systemTemp.createTemp('agy_ls_install_');
+  final uri = Uri.parse(packageUrl);
+  final archiveName = p.basename(uri.path);
   final archiveFile = File(p.join(tmpDir.path, archiveName));
 
   final client = HttpClient()
@@ -929,24 +1011,27 @@ Future<String> installLanguageServerVersion(
       'Downloading Antigravity v${release.version} package…',
       0.0,
     );
-    final req = await client
-        .getUrl(Uri.parse(packageUrl))
-        .timeout(const Duration(seconds: 30));
+    const idleTimeout = Duration(seconds: 30);
+    const deadline = Duration(minutes: 15);
+    final elapsed = Stopwatch()..start();
+    final req = await client.getUrl(uri).timeout(idleTimeout);
     req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
-    final resp = await req.close().timeout(const Duration(seconds: 30));
+    final resp = await req.close().timeout(idleTimeout);
     if (resp.statusCode != HttpStatus.ok) {
       throw HttpException(
         'Failed to download package (HTTP ${resp.statusCode})',
-        uri: Uri.parse(packageUrl),
+        uri: uri,
       );
     }
 
     final totalBytes = resp.contentLength;
     var receivedBytes = 0;
-    final sink = archiveFile.openWrite();
+    final archive = await archiveFile.open(mode: FileMode.write);
     try {
-      await for (final chunk in resp.timeout(const Duration(seconds: 30))) {
-        sink.add(chunk);
+      await for (final chunk in _boundedResponse(
+        resp, uri, _maxInstallerBytes, elapsed, deadline, idleTimeout,
+      )) {
+        await archive.writeFrom(chunk);
         receivedBytes += chunk.length;
         if (totalBytes > 0) {
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
@@ -963,9 +1048,8 @@ Future<String> installLanguageServerVersion(
           );
         }
       }
-      await sink.flush();
     } finally {
-      await sink.close();
+      await archive.close();
     }
     if (receivedBytes == 0 ||
         (totalBytes >= 0 && receivedBytes != totalBytes)) {
@@ -973,10 +1057,9 @@ Future<String> installLanguageServerVersion(
     }
 
     onProgress?.call('Extracting $binName only (skipping Electron app)…', null);
-    root.createSync(recursive: true);
-    staging = root.createTempSync('.agy-backend-');
-    final prepared = Directory(p.join(staging.path, release.version))
-      ..createSync();
+    await root.create(recursive: true);
+    staging = await root.createTemp('.agy-backend-');
+    final prepared = await Directory(p.join(staging.path, release.version)).create();
 
     if (sevenZip != null) {
       await _extractWindowsLanguageServer(
@@ -994,11 +1077,11 @@ Future<String> installLanguageServerVersion(
     }
 
     final binary = File(p.join(prepared.path, binName));
-    await _verifyBackendBinary(binary, signatureCommandRunner);
-    File(p.join(prepared.path, '.install-size'))
-        .writeAsStringSync('${binary.lengthSync()}', flush: true);
-    File(p.join(prepared.path, 'version.txt'))
-        .writeAsStringSync(release.version, flush: true);
+    await verifyInstalledLanguageServer(binary.path, runCommand: signatureCommandRunner);
+    await File(p.join(prepared.path, '.install-size'))
+        .writeAsString('${await binary.length()}', flush: true);
+    await File(p.join(prepared.path, 'version.txt'))
+        .writeAsString(release.version, flush: true);
 
     // POSIX file locks are process-wide, so also serialize commits in this isolate.
     final previousCommit = _backendInstallCommit;
@@ -1006,11 +1089,11 @@ Future<String> installLanguageServerVersion(
     _backendInstallCommit = commitDone.future;
     await previousCommit;
     try {
-      final lock = File(p.join(root.path, '.agy-install.lock'))
-          .openSync(mode: FileMode.append);
+      final lock = await File(p.join(root.path, '.agy-install.lock'))
+          .open(mode: FileMode.append);
       try {
         await lock.lock(FileLock.blockingExclusive);
-        _assertNoSymlinkedInstallTargets(destDir, targetNames);
+        await _checkInstallTargets(destDir, targetNames);
         if (await _isVerifiedManagedBackendReady(
           destDir,
           finalBin,
@@ -1018,14 +1101,9 @@ Future<String> installLanguageServerVersion(
         )) {
           return finalBin.path;
         }
-        commitPreparedBackend(
-          prepared: prepared,
-          destDir: destDir,
-          binName: binName,
-          backupParent: root,
-        );
+        await _publishPreparedBackend(prepared, destDir, binName, root);
       } finally {
-        lock.closeSync();
+        await lock.close();
       }
     } finally {
       commitDone.complete();
@@ -1034,14 +1112,12 @@ Future<String> installLanguageServerVersion(
   } finally {
     client.close(force: true);
     try {
-      if (tmpDir.existsSync()) {
-        tmpDir.deleteSync(recursive: true);
-      }
+      await tmpDir.delete(recursive: true);
     } catch (e) {
       reportCaughtError('UPDATE_CLEANUP', e, null, 'DEBUG');
     }
     try {
-      staging?.deleteSync(recursive: true);
+      await staging?.delete(recursive: true);
     } catch (e) {
       reportCaughtError('UPDATE_CLEANUP', e, null, 'DEBUG');
     }
@@ -1248,10 +1324,10 @@ void commitPreparedBackend({
   }
 }
 
-void _validateExtractedBinary(File file) {
-  final binary = file.openSync();
+Future<void> _validateExtractedBinary(File file) async {
+  final binary = await file.open();
   try {
-    final bytes = binary.readSync(64);
+    final bytes = await binary.read(64);
     final header = ByteData.sublistView(bytes);
     final arm = _normalizedCpuArch() == 'arm64';
     var valid = false;
@@ -1259,9 +1335,9 @@ void _validateExtractedBinary(File file) {
         Platform.isWindows &&
         header.getUint16(0) == 0x4d5a) {
       final offset = header.getUint32(60, Endian.little);
-      if (offset >= 64 && offset + 24 <= binary.lengthSync()) {
-        binary.setPositionSync(offset);
-        final pe = ByteData.sublistView(binary.readSync(24));
+      if (offset >= 64 && offset + 24 <= await binary.length()) {
+        await binary.setPosition(offset);
+        final pe = ByteData.sublistView(await binary.read(24));
         valid =
             pe.lengthInBytes == 24 &&
             pe.getUint32(0) == 0x50450000 &&
@@ -1289,12 +1365,12 @@ void _validateExtractedBinary(File file) {
         final entrySize = magic == 0xcafebabf ? 32 : 20;
         if (count > 0 &&
             count <= 32 &&
-            8 + count * entrySize < binary.lengthSync()) {
-          binary.setPositionSync(8);
+            8 + count * entrySize < await binary.length()) {
+          await binary.setPosition(8);
           final entries = ByteData.sublistView(
-            binary.readSync(count * entrySize),
+            await binary.read(count * entrySize),
           );
-          for (var index = 0; index < count; index++) {
+          for (var index = 0; index < entries.lengthInBytes ~/ entrySize; index++) {
             if (entries.getUint32(index * entrySize) == cpu) valid = true;
           }
         }
@@ -1306,7 +1382,7 @@ void _validateExtractedBinary(File file) {
       );
     }
   } finally {
-    binary.closeSync();
+    await binary.close();
   }
 }
 
@@ -1436,7 +1512,7 @@ Future<void> _extractWindowsLanguageServer(
   Directory tmpDir,
   Directory destDir,
 ) async {
-  final stage1 = Directory(p.join(tmpDir.path, 'stage1'))..createSync();
+  final stage1 = await Directory(p.join(tmpDir.path, 'stage1')).create();
   // Step 1: Extract embedded .7z payload (e.g. $PLUGINSDIR/app-64.7z) or direct language_server.exe.
   final res1 = await Process.run(sevenZip, [
     'e',
@@ -1452,18 +1528,18 @@ Future<void> _extractWindowsLanguageServer(
   }
 
   final directBin = File(p.join(stage1.path, 'language_server.exe'));
-  if (directBin.existsSync() && directBin.lengthSync() > 0) {
-    directBin.copySync(p.join(destDir.path, 'language_server.exe'));
+  if (await FileSystemEntity.type(directBin.path, followLinks: false) ==
+          FileSystemEntityType.file && await directBin.length() > 0) {
+    await directBin.copy(p.join(destDir.path, 'language_server.exe'));
     return;
   }
 
   final payloadName = _normalizedCpuArch() == 'arm64'
       ? 'app-arm64.7z'
       : 'app-64.7z';
-  final payloads = stage1
-      .listSync()
-      .whereType<File>()
-      .where((f) => f.path.toLowerCase().endsWith('.7z'))
+  final payloads = await stage1
+      .list(followLinks: false)
+      .where((f) => f is File && f.path.toLowerCase().endsWith('.7z'))
       .toList();
   final payload =
       payloads
@@ -1524,7 +1600,7 @@ Future<void> _extractLinuxLanguageServer(
   Directory tmpDir,
   Directory destDir,
 ) async {
-  final stage = Directory(p.join(tmpDir.path, 'extract'))..createSync();
+  final stage = await Directory(p.join(tmpDir.path, 'extract')).create();
   final res = await Process.run('tar', [
     '-xzf',
     tarGzFile.path,
@@ -1536,12 +1612,12 @@ Future<void> _extractLinuxLanguageServer(
   if (res.exitCode != 0) {
     throw StateError('tar failed to extract language_server: ${res.stderr}');
   }
-  final found = findExtractedLanguageServer(stage);
+  final found = await Isolate.run(() => findExtractedLanguageServer(stage));
   if (found == null) {
     throw StateError('language_server not found inside Linux archive');
   }
   final outPath = p.join(destDir.path, 'language_server');
-  found.copySync(outPath);
+  await found.copy(outPath);
   await _makeExecutable(outPath);
 }
 
@@ -1550,7 +1626,7 @@ Future<void> _extractMacOsLanguageServer(
   Directory tmpDir,
   Directory destDir,
 ) async {
-  final mountPoint = Directory(p.join(tmpDir.path, 'mnt'))..createSync();
+  final mountPoint = await Directory(p.join(tmpDir.path, 'mnt')).create();
   final attach = await Process.run('hdiutil', [
     'attach',
     '-nobrowse',
@@ -1563,15 +1639,15 @@ Future<void> _extractMacOsLanguageServer(
     throw StateError('hdiutil attach failed: ${attach.stderr}');
   }
   try {
-    final found = findExtractedLanguageServer(
+    final found = await Isolate.run(() => findExtractedLanguageServer(
       mountPoint,
       macOsBundleLayout: true,
-    );
+    ));
     if (found == null) {
       throw StateError('language_server not found inside macOS DMG');
     }
     final outPath = p.join(destDir.path, 'language_server');
-    found.copySync(outPath);
+    await found.copy(outPath);
     await _makeExecutable(outPath);
   } finally {
     try {

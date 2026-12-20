@@ -275,18 +275,31 @@ class _ChatPageState extends State<ChatPage> {
     if (call.method != 'onFilesDropped') return;
     final raw = call.arguments;
     if (raw is! List) return;
+    final ctrl = widget.controller;
+    final draft = ctrl.captureChatDraft();
+    final cascadeId = ctrl.activeCascadeId;
     final filePaths = <String>[];
+    final folderMentions = StringBuffer();
     for (final item in raw) {
       final path = item?.toString().trim() ?? '';
       if (path.isEmpty) continue;
-      if (Directory(path).existsSync()) {
-        _insertInputPrefix('@$path ');
-      } else if (File(path).existsSync()) {
+      final type = await FileSystemEntity.type(path);
+      if (!mounted || !identical(widget.controller, ctrl)) return;
+      if (type == FileSystemEntityType.directory) {
+        folderMentions.write('@$path ');
+      } else if (type == FileSystemEntityType.file) {
         filePaths.add(path);
       }
     }
+    if (folderMentions.isNotEmpty &&
+        ctrl.appendToChatDraft(folderMentions.toString(), target: draft) &&
+        ctrl.activeCascadeId == cascadeId) {
+      _inputFocusNode.requestFocus();
+    }
     if (filePaths.isNotEmpty) {
-      await _attachFilePaths(filePaths);
+      final attachments = await readPendingAttachmentsFromPaths(filePaths);
+      if (!mounted || !identical(widget.controller, ctrl)) return;
+      ctrl.addChatDraftAttachments(draft, attachments);
     }
   }
 

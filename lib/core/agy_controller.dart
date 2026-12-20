@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -143,7 +145,12 @@ class AgyController extends ChangeNotifier {
   final AgyCoreBackend _backend;
   final DateTime Function() _quotaNow;
   final File? _geminiConfigOverride;
-  Future<void> _geminiSettingsWrite = Future.value();
+  static Future<void> _geminiSettingsWrite = Future.value();
+  ({Map<String, dynamic> after, Set<String> edited, Completer<void> done})?
+      _queuedGeminiSettings;
+  ({ClientSettings next, Completer<bool> done, bool notify})? _queuedClientSettings;
+  bool _writingClientSettings = false;
+  int _backendSwitchRequest = 0;
 
   Timer? _pollTimer;
   bool _pollingEvents = false;
@@ -305,6 +312,8 @@ class AgyController extends ChangeNotifier {
   final _fileEdits =
       <String, ({int revision, String text, List<int>? base, String? target, bool remote})>{};
   final _fileConflicts = <String, ({List<int>? disk, String target, bool remote})>{};
+  static const _maxTextPreviewBytes = 2 * 1024 * 1024;
+  static const _maxImagePreviewBytes = 16 * 1024 * 1024;
   final _savingFiles = <String>{};
   final _savingTargets = <String>{};
   bool _gitWorkingTreeBusy = false;
@@ -890,7 +899,7 @@ class AgyController extends ChangeNotifier {
     return uri == null ? null : _fileConflicts[_fileKey(uri)];
   }
 
-  String _fileKey(String uri) {
+  static String _fileKey(String uri) {
     final path = p.normalize(p.absolute(fileUriToPath(uri)));
     return Platform.isWindows ? path.toLowerCase() : path;
   }
@@ -1029,6 +1038,11 @@ class AgyController extends ChangeNotifier {
       managedRootOverride: managedBackendsOverrideDir,
     );
     final currentVersion = _serverStatus.isError ? '' : detectInstalledAntigravityVersion(activePath);
+    _applyLocalBackends(currentVersion, installed);
+    refreshAlphaGateState();
+  }
+
+  void _applyLocalBackends(String currentVersion, List<InstalledBackendVersion> installed) {
     final latest = _backendUpdateStatus.latestVersion;
     final updateAvailable = currentVersion.isNotEmpty &&
         latest.isNotEmpty &&
@@ -1038,12 +1052,14 @@ class AgyController extends ChangeNotifier {
       updateAvailable: updateAvailable,
       installedBackends: installed,
     );
-    refreshAlphaGateState();
   }
 
   void refreshAlphaGateState() {
     if (!_backend.isNativeLoaded) return;
-    final info = _backend.getAlphaGateState();
+    _applyAlphaGateState(_backend.getAlphaGateState());
+  }
+
+  void _applyAlphaGateState(Map<String, dynamic> info) {
     _alphaGateState = info['state']?.toString() ?? 'unknown';
     _alphaGateCanRestore = info['canRestore'] == true;
   }
@@ -1105,32 +1121,55 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> switchBackendBinary(String binaryPath) async {
+    await _switchBackendBinary(binaryPath, verify: _backend is AgyCoreFfi);
+  }
+
+  Future<bool> _switchBackendBinary(String binaryPath, {required bool verify}) async {
     final trimmed = binaryPath.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty || _disposed) return false;
+    final request = ++_backendSwitchRequest;
+    try {
+      if (verify) await verifyInstalledLanguageServer(trimmed);
+    } catch (e) {
+      if (!_disposed && request == _backendSwitchRequest) {
+        _lastError = 'Failed to verify language_server: $e';
+        _notify({_Slice.server});
+      }
+      return false;
+    }
+    if (_disposed || request != _backendSwitchRequest) return false;
+    final saved = await _saveClientSettings(
+      _settings.copyWith(languageServerPath: trimmed),
+    );
+    if (!saved ||
+        _disposed ||
+        request != _backendSwitchRequest ||
+        _settings.languageServerPath != trimmed) {
+      return false;
+    }
     final wasRunning = _serverStatus.isRunning || _serverStatus.isStarting;
-    if (!_saveClientSettings(_settings.copyWith(languageServerPath: trimmed))) return;
     if (wasRunning && _backend.isNativeLoaded) {
       _switchingBackendPath = trimmed;
       startServer(binaryPath: trimmed);
     } else {
       _setInAppNotice('Updated language_server binary path.');
     }
+    return true;
   }
 
   Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) async {
     if (_applyingBackendUpdate) return;
     final existing = _backendUpdateStatus.installedByVersion(release.version);
-    if (existing != null) {
-      await switchBackendBinary(existing.binaryPath);
-      return;
-    }
-
     _applyingBackendUpdate = true;
     _installingBackendVersion = release.version;
     _backendInstallStage = 'Preparing v${release.version}…';
     _backendInstallProgress = 0.0;
     _notify({_Slice.server});
     try {
+      if (existing != null) {
+        await _switchBackendBinary(existing.binaryPath, verify: true);
+        return;
+      }
       final installedPath = await installLanguageServerVersion(
         release,
         managedRootOverride: managedBackendsOverrideDir,
@@ -1141,8 +1180,7 @@ class AgyController extends ChangeNotifier {
           _notify({_Slice.server});
         },
       );
-      if (_disposed) return;
-      await switchBackendBinary(installedPath);
+      if (!await _switchBackendBinary(installedPath, verify: true)) return;
       _setInAppNotice(
         'Installed standalone language_server v${release.version} (without Electron app).',
       );
@@ -1265,7 +1303,7 @@ class AgyController extends ChangeNotifier {
     return File('$home$sep.gemini${sep}config${sep}config.json');
   }
 
-  Map<String, dynamic> _readGeminiConfig(File file) {
+  static Map<String, dynamic> _readGeminiConfig(File file) {
     try {
       final decoded = jsonDecode(file.readAsStringSync());
       if (decoded is! Map<String, dynamic>) {
@@ -1287,7 +1325,8 @@ class AgyController extends ChangeNotifier {
     try {
       final file = _geminiConfigFile();
       if (file == null) return;
-      final config = _readGeminiConfig(file);
+      final config = await _loadGeminiConfig(file);
+      if (_disposed) return;
       _adoptGeminiUserSettings(GeminiUserSettings.fromJson(
         config['userSettings'] as Map<String, dynamic>? ?? const {},
       ));
@@ -1296,6 +1335,9 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  static Future<Map<String, dynamic>> _loadGeminiConfig(File file) =>
+      Isolate.run(() => _readGeminiConfig(file));
+
   void _adoptGeminiUserSettings(GeminiUserSettings settings) {
     if (jsonEncode(settings.toJsonPatch()) == jsonEncode(_geminiUserSettings.toJsonPatch())) return;
     _geminiUserSettings = settings;
@@ -1303,14 +1345,36 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> updateGeminiUserSettings(GeminiUserSettings next) {
+    if (_disposed) return Future.value();
     final previous = _geminiUserSettings.toJsonPatch();
     final after = next.toJsonPatch();
     final edited = {...previous.keys, ...after.keys}.where(
       (key) => jsonEncode(previous[key]) != jsonEncode(after[key]),
     ).toList();
     if (edited.isEmpty) return Future.value();
-    return _geminiSettingsWrite =
-        _geminiSettingsWrite.then((_) => _writeGeminiUserSettings(after, edited));
+    final queued = _queuedGeminiSettings ?? (
+      after: <String, dynamic>{}, edited: <String>{}, done: Completer<void>(),
+    );
+    for (final key in edited) {
+      queued.edited.add(key);
+      if (after.containsKey(key)) {
+        queued.after[key] = after[key];
+      } else {
+        queued.after.remove(key);
+      }
+    }
+    if (_queuedGeminiSettings == null) {
+      _queuedGeminiSettings = queued;
+      _geminiSettingsWrite = _geminiSettingsWrite.then((_) async {
+        _queuedGeminiSettings = null;
+        try {
+          await _writeGeminiUserSettings(queued.after, queued.edited.toList());
+        } finally {
+          queued.done.complete();
+        }
+      });
+    }
+    return queued.done.future;
   }
 
   Future<void> _writeGeminiUserSettings(
@@ -1321,50 +1385,61 @@ class AgyController extends ChangeNotifier {
     try {
       final file = _geminiConfigFile();
       if (file == null) throw StateError('Gemini config path is unavailable');
-      file.parent.createSync(recursive: true);
-      final temporary = file.parent.createTempSync('.agy-gemini-');
-      GeminiUserSettings saved;
-      try {
-        final staged = File(p.join(temporary.path, 'config.json'))..createSync();
-        // Set permissions before writing data or taking the config lock.
-        if (!Platform.isWindows) {
-          final permissions = await Process.run('chmod', ['600', staged.path]);
-          if (permissions.exitCode != 0) {
-            throw FileSystemException('Could not set Gemini config permissions', staged.path);
-          }
-        }
-        if (_disposed) return;
-        final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
-        try {
-          lock.lockSync(FileLock.blockingExclusive);
-          final root = _readGeminiConfig(file);
-          if (FileSystemEntity.isLinkSync(file.path)) {
-            throw const FileSystemException('Cannot replace a Gemini config symlink');
-          }
-          final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
-          GeminiUserSettings.fromJson(userSettings);
-          for (final key in edited) {
-            if (after.containsKey(key)) {
-              userSettings[key] = after[key];
-            } else {
-              userSettings.remove(key);
-            }
-          }
-          saved = GeminiUserSettings.fromJson(userSettings);
-          root['userSettings'] = userSettings;
-          staged.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(root), flush: true);
-          staged.renameSync(file.path);
-        } finally {
-          lock.closeSync();
-        }
-      } finally {
-        temporary.deleteSync(recursive: true);
-      }
-      _adoptGeminiUserSettings(saved);
+      final saved = await _persistGeminiConfig(file, after, edited);
+      if (!_disposed) _adoptGeminiUserSettings(saved);
     } catch (e) {
       if (_disposed) return;
       _lastError = 'Failed to save ~/.gemini/config/config.json: $e';
       _notify({});
+    }
+  }
+
+  static Future<GeminiUserSettings> _persistGeminiConfig(
+    File file,
+    Map<String, dynamic> after,
+    List<String> edited,
+  ) => Isolate.run(() => _saveGeminiConfig(file, after, edited));
+
+  static GeminiUserSettings _saveGeminiConfig(
+    File file,
+    Map<String, dynamic> after,
+    List<String> edited,
+  ) {
+    file.parent.createSync(recursive: true);
+    final temporary = file.parent.createTempSync('.agy-gemini-');
+    try {
+      final staged = File(p.join(temporary.path, 'config.json'))..createSync();
+      // Set permissions before writing data or taking the config lock.
+      if (!Platform.isWindows &&
+          Process.runSync('chmod', ['600', staged.path]).exitCode != 0) {
+        throw FileSystemException('Could not set Gemini config permissions', staged.path);
+      }
+      final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
+      try {
+        lock.lockSync(FileLock.blockingExclusive);
+        final root = _readGeminiConfig(file);
+        if (FileSystemEntity.isLinkSync(file.path)) {
+          throw const FileSystemException('Cannot replace a Gemini config symlink');
+        }
+        final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
+        GeminiUserSettings.fromJson(userSettings);
+        for (final key in edited) {
+          if (after.containsKey(key)) {
+            userSettings[key] = after[key];
+          } else {
+            userSettings.remove(key);
+          }
+        }
+        final saved = GeminiUserSettings.fromJson(userSettings);
+        root['userSettings'] = userSettings;
+        staged.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(root), flush: true);
+        staged.renameSync(file.path);
+        return saved;
+      } finally {
+        lock.closeSync();
+      }
+    } finally {
+      temporary.deleteSync(recursive: true);
     }
   }
 
@@ -1716,19 +1791,128 @@ class AgyController extends ChangeNotifier {
   }
 
   void updateClientSettings(ClientSettings next) {
-    _saveClientSettings(next);
+    unawaited(_saveClientSettings(next));
   }
 
-  bool _saveClientSettings(ClientSettings next, {bool notify = true}) {
+  Future<bool> _saveClientSettings(ClientSettings next, {bool notify = true}) {
+    if (_disposed) return Future.value(false);
+    if (_backend is AgyCoreFfi) {
+      final previous = _settings;
+      final queued = _queuedClientSettings;
+      final done = queued?.done ?? Completer<bool>();
+      _queuedClientSettings = (next: next, done: done, notify: notify || queued?.notify == true);
+      final startWriter = !_writingClientSettings;
+      _writingClientSettings = true;
+      _adoptClientSettings(next, localContext: next, notify: notify, refreshBackends: false);
+      if (startWriter) unawaited(_drainClientSettingsWrites(previous));
+      return done.future;
+    }
     try {
       final saved = _backend.saveClientSettingsChanges(_settings, next);
       _adoptClientSettings(saved, localContext: next, notify: notify);
-      return true;
+      return Future.value(true);
     } catch (e) {
       _lastError = e.toString();
       _notify({});
-      return false;
+      return Future.value(false);
     }
+  }
+
+  static Future<ClientSettings> _persistClientSettings(ClientSettings before, ClientSettings next) =>
+      Isolate.run(() {
+        final backend = AgyCoreFfi.loadOrMock();
+        if (backend is! AgyCoreFfi) throw StateError(backend.loadError ?? 'Native core unavailable');
+        return backend.saveClientSettingsChanges(before, next);
+      });
+
+  Future<void> _drainClientSettingsWrites(ClientSettings previous) async {
+    assert(_writingClientSettings);
+    var refreshBackends = false;
+    var persisted = previous;
+    while (true) {
+      final queued = _queuedClientSettings;
+      if (queued == null) break;
+      _queuedClientSettings = null;
+      final next = queued.next;
+      try {
+        final saved = await _persistClientSettings(previous, next);
+        refreshBackends = refreshBackends ||
+            persisted.managedBackendsDir != saved.managedBackendsDir ||
+            persisted.languageServerPath != saved.languageServerPath ||
+            persisted.alphaChannelOverride != saved.alphaChannelOverride;
+        previous = next;
+        persisted = saved;
+      } catch (e) {
+        queued.done.complete(false);
+        if (!_disposed) {
+          _lastError = e.toString();
+          if (_queuedClientSettings == null) {
+            _adoptClientSettings(persisted, localContext: previous, refreshBackends: false);
+          }
+          _notify({});
+        }
+        continue;
+      }
+      if (!_disposed && _queuedClientSettings == null) {
+        _adoptClientSettings(
+          persisted, localContext: next, notify: queued.notify, refreshBackends: false,
+        );
+        if (refreshBackends) {
+          try {
+            await _refreshBackendsAfterSettingsWrite(queued.notify);
+          } catch (e) {
+            _reportCaught('UPDATE_LOCAL_BACKENDS', e);
+          }
+          if (_queuedClientSettings == null) refreshBackends = false;
+        }
+      }
+      queued.done.complete(true);
+    }
+    _writingClientSettings = false;
+  }
+
+  static Future<({
+    String? discovered,
+    String version,
+    List<InstalledBackendVersion> installed,
+    Map<String, dynamic> alpha,
+  })> _readNativeBackends(
+    String? runningPath,
+    String? configuredPath,
+    bool serverError,
+    Directory? managedRoot,
+  ) => Isolate.run(() {
+    final backend = AgyCoreFfi.loadOrMock();
+    if (backend is! AgyCoreFfi) {
+      throw StateError(backend.loadError ?? 'Native core unavailable');
+    }
+    final discovered = backend.discoverBinary();
+    final activePath = runningPath ?? configuredPath ?? discovered;
+    return (
+      discovered: discovered,
+      version: serverError ? '' : detectInstalledAntigravityVersion(activePath),
+      installed: scanInstalledBackends(
+        activeBinaryPath: activePath,
+        discoveredBinaryPath: discovered,
+        managedRootOverride: managedRoot,
+      ),
+      alpha: backend.getAlphaGateState(),
+    );
+  });
+
+  Future<void> _refreshBackendsAfterSettingsWrite(bool notify) async {
+    final status = _serverStatus;
+    final local = await _readNativeBackends(
+      status.binaryPath, _settings.languageServerPath, status.isError, managedBackendsOverrideDir,
+    );
+    if (_disposed || _queuedClientSettings != null) return;
+    _discoveredBinaryPath = local.discovered;
+    if (status.binaryPath == _serverStatus.binaryPath &&
+        status.isError == _serverStatus.isError) {
+      _applyLocalBackends(local.version, local.installed);
+      _applyAlphaGateState(local.alpha);
+    }
+    if (notify) _notify({_Slice.settings, _Slice.server});
   }
 
   File _clientSettingsFile(String? dataDir) {
@@ -1797,7 +1981,7 @@ class AgyController extends ChangeNotifier {
   }
 
   void _reloadClientSettings() {
-    if (_disposed) return;
+    if (_disposed || _writingClientSettings) return;
     try {
       _adoptClientSettings(_backend.getClientSettings(), localContext: _settings);
     } catch (e) {
@@ -1812,6 +1996,7 @@ class AgyController extends ChangeNotifier {
     ClientSettings saved, {
     required ClientSettings localContext,
     bool notify = true,
+    bool refreshBackends = true,
   }) {
     final selectedId = localContext.activeAccountId;
     final knownSelected = localContext.accounts.where((profile) => profile.id == selectedId).firstOrNull;
@@ -1842,12 +2027,16 @@ class AgyController extends ChangeNotifier {
       _quotaRaw = const {};
       _quotaGroups = quotaForAccount(active)?.currentGroups(_quotaNow()) ?? const [];
     }
-    _discoveredBinaryPath = _backend.discoverBinary();
     if (backendPathsChanged) {
       _invalidateBackendUpdateCheck();
-      _refreshLocalBackendsState();
-    } else {
-      refreshAlphaGateState();
+    }
+    if (refreshBackends) {
+      _discoveredBinaryPath = _backend.discoverBinary();
+      if (backendPathsChanged) {
+        _refreshLocalBackendsState();
+      } else {
+        refreshAlphaGateState();
+      }
     }
     if (notify) {
       _notify({_Slice.settings, if (backendPathsChanged) _Slice.server});
@@ -2344,7 +2533,11 @@ class AgyController extends ChangeNotifier {
       // Open active workspace if available.
       final ws = _settings.activeWorkspaceUri ??
           (_trackedWorkspaces.isNotEmpty ? _trackedWorkspaces.first : null);
-      if (workspaceGeneration == _workspaceGeneration && ws != null && ws.isNotEmpty) {
+      if (workspaceGeneration == _workspaceGeneration &&
+          ws != null &&
+          ws.isNotEmpty &&
+          (_currentDirUri == null ||
+              _fileKey(_currentDirUri!) != _fileKey(pathToFileUri(ws)))) {
         unawaited(openWorkspace(ws));
       }
     } catch (e) {
@@ -2654,7 +2847,7 @@ class AgyController extends ChangeNotifier {
         updated.isPro != existing.isPro;
 
     if (changed) {
-      _saveClientSettings(_settings.copyWith(accounts: list));
+      unawaited(_saveClientSettings(_settings.copyWith(accounts: list)));
     }
   }
 
@@ -2668,12 +2861,16 @@ class AgyController extends ChangeNotifier {
         (_serverStatus.isStarting && target.id == _startingProfileId)) {
       return;
     }
-    _switchProfile(_settings.copyWith(activeAccountId: target.id));
+    await _switchProfile(_settings.copyWith(activeAccountId: target.id));
   }
 
-  void _switchProfile(ClientSettings next, {String? loginFrom}) {
+  Future<void> _switchProfile(ClientSettings next, {String? loginFrom}) async {
     final previousActiveId = activeAccount.id;
-    if (!_saveClientSettings(next, notify: false)) return;
+    if (!await _saveClientSettings(next, notify: false) ||
+        _disposed ||
+        _settings.activeAccountId != next.activeAccountId) {
+      return;
+    }
     logDiag('INFO', 'PROFILE', 'switch to=${next.activeAccountId} loginFrom=${loginFrom ?? ""}');
     _recordBreadcrumb('switch_profile:${next.activeAccountId}');
     _loginReturnProfileId = loginFrom;
@@ -2779,7 +2976,7 @@ class AgyController extends ChangeNotifier {
     );
     final previous = activeAccount.id;
     final nextList = [..._settings.accounts, profile];
-    _switchProfile(
+    await _switchProfile(
       _settings.copyWith(activeAccountId: id, accounts: nextList),
       loginFrom: previous,
     );
@@ -2808,9 +3005,9 @@ class AgyController extends ChangeNotifier {
     final nextActive = wasActive ? (canReturn ? returnTo! : 'default') : activeAccount.id;
     final next = _settings.copyWith(activeAccountId: nextActive, accounts: nextList);
     if (wasActive) {
-      _switchProfile(next);
+      await _switchProfile(next);
     } else {
-      _saveClientSettings(next);
+      await _saveClientSettings(next);
     }
   }
 
@@ -5214,13 +5411,12 @@ class AgyController extends ChangeNotifier {
     return roots;
   }
 
-  File _validateReviewTargetFile(String uri) {
+  static File _validateReviewTargetFile(String uri, List<String> roots) {
     final rawPath = fileUriToPath(uri);
     if (rawPath.isEmpty) {
       throw StateError('Invalid file path');
     }
     final filePath = p.normalize(p.absolute(rawPath));
-    final roots = _reviewWorkspaceRoots();
     if (roots.isEmpty) {
       throw StateError('No active workspace for review revert');
     }
@@ -5243,7 +5439,7 @@ class AgyController extends ChangeNotifier {
           break;
         }
       } on FileSystemException {
-        // Ignore unresolvable workspace roots while checking candidates.
+        continue;
       }
     }
     if (matchedRoot == null) {
@@ -5278,12 +5474,146 @@ class AgyController extends ChangeNotifier {
     return File(filePath);
   }
 
+  static void _checkReviewBase(File file, File? pin, List<int> expected) {
+    final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+    if (pin == null && type == FileSystemEntityType.notFound && expected.isEmpty) return;
+    if (pin != null && type == FileSystemEntityType.file &&
+        FileSystemEntity.identicalSync(file.path, pin.path)) {
+      final input = file.openSync();
+      try {
+        if (input.lengthSync() == expected.length) {
+          var offset = 0;
+          while (offset < expected.length) {
+            final part = input.readSync(min(64 * 1024, expected.length - offset));
+            if (part.isEmpty) break;
+            for (final byte in part) {
+              if (byte != expected[offset]) {
+                throw StateError('File changed on disk. Refresh Review first.');
+              }
+              offset++;
+            }
+          }
+          if (offset == expected.length &&
+              input.readByteSync() == -1 &&
+              FileSystemEntity.identicalSync(file.path, pin.path)) {
+            return;
+          }
+        }
+      } finally {
+        input.closeSync();
+      }
+    }
+    throw StateError('File changed on disk. Refresh Review first.');
+  }
+
+  static Future<void> _cleanReviewFiles(List<File?> files) async {
+    for (final file in files.nonNulls) {
+      try {
+        await file.delete();
+      } on PathNotFoundException {
+        continue;
+      } catch (e) {
+        reportCaughtError('REVIEW_CLEANUP', e);
+      }
+    }
+  }
+
+  static Future<({File? pin, File? staged})> _prepareReviewChange(
+    String uri,
+    List<String> roots,
+    List<int> expected,
+    List<int>? replacement,
+  ) => Isolate.run(() async {
+    final file = _validateReviewTargetFile(uri, roots);
+    final exists = FileSystemEntity.typeSync(file.path, followLinks: false) ==
+        FileSystemEntityType.file;
+    final id = Random.secure().nextInt(1 << 32).toRadixString(16);
+    final prefix = p.join(file.parent.path, '.agy-review-$pid-$id');
+    File? pin;
+    File? staged;
+    try {
+      if (exists) {
+        final original = File('$prefix.original');
+        linkFileExclusive(file, original);
+        pin = original;
+      }
+      _checkReviewBase(file, pin, expected);
+      if (replacement != null) {
+        file.parent.createSync(recursive: true);
+        _validateReviewTargetFile(uri, roots);
+        staged = File('$prefix.tmp')..createSync(exclusive: true);
+        final output = staged.openSync(mode: FileMode.write);
+        try {
+          if (exists && !Platform.isWindows) {
+            final mode = file.statSync().mode & 0x1ff;
+            final permissions = await Process.run('chmod', [mode.toRadixString(8), staged.path]);
+            if (permissions.exitCode != 0) {
+              throw FileSystemException('Cannot preserve file permissions', file.path);
+            }
+          }
+          output.writeFromSync(replacement);
+          output.flushSync();
+        } finally {
+          output.closeSync();
+        }
+      }
+      return (pin: pin, staged: staged);
+    } catch (_) {
+      await _cleanReviewFiles([staged, pin]);
+      rethrow;
+    }
+  });
+
+  static Future<void> _commitReviewChange(
+    String uri,
+    List<String> roots,
+    List<int> expected,
+    ({File? pin, File? staged}) change,
+  ) => Isolate.run(() {
+    final file = _validateReviewTargetFile(uri, roots);
+    final (:pin, :staged) = change;
+    final before = stampDiscardFile(file.path);
+    _checkReviewBase(file, pin, expected);
+    _validateReviewTargetFile(uri, roots);
+    if (stampDiscardFile(file.path) != before ||
+        (pin != null && !FileSystemEntity.identicalSync(file.path, pin.path))) {
+      throw StateError('File was changed during review revert');
+    }
+    if (staged == null) {
+      if (pin != null) file.deleteSync();
+    } else if (pin == null) {
+      linkFileExclusive(staged, file);
+    } else {
+      staged.renameSync(file.path);
+    }
+  });
+
   Future<bool> _applyReviewChange(
     FileDiffItem diff, {
-    required List<int>? expected,
+    required List<int> expected,
     required List<int>? replacement,
     String? text,
   }) async {
+    final uri = diff.uri;
+    final target = _fileKey(uri);
+    final generation = _workspaceGeneration;
+    final serverContext = _serverContext;
+    ({File? pin, File? staged})? prepared;
+    var reserved = false;
+    void checkReview() {
+      if (_disposed ||
+          generation != _workspaceGeneration ||
+          serverContext != _serverContext ||
+          _gitWorkingTreeBusy ||
+          !_activeDiffs.contains(diff) ||
+          classifyFilePreviewKind(uri) == FilePreviewKind.image ||
+          isFileDirty(uri) ||
+          _savingFiles.contains(target) ||
+          (!reserved && _savingTargets.contains(target)) ||
+          _fileEdits.values.any((edit) => edit.target == target)) {
+        throw StateError('File or review changed. Save edits and refresh Review first.');
+      }
+    }
     try {
       if (_disposed || _gitWorkingTreeBusy) {
         throw StateError(
@@ -5292,38 +5622,22 @@ class AgyController extends ChangeNotifier {
               : 'Controller is disposed.',
         );
       }
-      final file = _validateReviewTargetFile(diff.uri);
-      final currentType = FileSystemEntity.typeSync(file.path, followLinks: false);
-      final current = currentType == FileSystemEntityType.file
-          ? file.readAsBytesSync()
-          : null;
-      final target = _fileTargetKey(file.path);
-      // Keep the final checks and mutation together. A dialog, stream event,
-      // editor change or conversation switch can invalidate the displayed diff.
-      final restoringMissingFile =
-          current == null && text != null && expected?.isEmpty == true;
+      checkReview();
+      _savingTargets.add(target);
+      reserved = true;
+      final roots = _reviewWorkspaceRoots();
+      final change = await _prepareReviewChange(uri, roots, expected, replacement);
+      prepared = change;
+      checkReview();
+      await _commitReviewChange(uri, roots, expected, change);
       if (_disposed ||
-          _gitWorkingTreeBusy ||
-          !_activeDiffs.contains(diff) ||
-          classifyFilePreviewKind(file.path) == FilePreviewKind.image ||
-          isFileDirty(diff.uri) ||
-          _savingFiles.contains(_fileKey(diff.uri)) ||
-          _savingTargets.contains(target) ||
-          _fileEdits.values.any((edit) => edit.target == target) ||
-          (!restoringMissingFile && !listEquals(current, expected))) {
-        throw StateError('File or review changed. Save edits and refresh Review first.');
+          generation != _workspaceGeneration ||
+          serverContext != _serverContext) {
+        return true;
       }
-      if (replacement == null) {
-        if (current != null) file.deleteSync();
-      } else {
-        if (current == null && !file.parent.existsSync()) {
-          file.parent.createSync(recursive: true);
-        }
-        file.writeAsBytesSync(replacement);
-      }
-      if (_lastOpenKey == _fileKey(diff.uri)) _workingTreeRevision++;
-      if (_openedFileUri != null &&
-          _fileKey(_openedFileUri!) == _fileKey(diff.uri)) {
+      if (_lastOpenKey == target) _workingTreeRevision++;
+      if (_openedFileUri != null && _fileKey(_openedFileUri!) == target &&
+          !_fileEdits.containsKey(target)) {
         if (replacement == null) {
           _openedFileUri = null;
           _openedFileContent = '';
@@ -5343,9 +5657,19 @@ class AgyController extends ChangeNotifier {
       await refreshActiveDiffs();
       return true;
     } catch (e) {
-      _lastError = 'Failed to revert ${diff.displayName}: $e';
-      _notify({});
+      if (!_disposed) {
+        _lastError = 'Failed to revert ${diff.displayName}: $e';
+        _notify({});
+      }
       return false;
+    } finally {
+      if (prepared case final change?) {
+        await _cleanReviewFiles([change.staged, change.pin]);
+      }
+      if (reserved) {
+        _savingTargets.remove(target);
+        if (!_disposed) _notify({_Slice.workspace});
+      }
     }
   }
 
@@ -5516,69 +5840,35 @@ class AgyController extends ChangeNotifier {
     _lastOpenKey = key;
     final fsPath = fileUriToPath(normalizedUri);
     var kind = classifyFilePreviewKind(fsPath);
-    int? sizeBytes;
-
-    try {
-      final localFile = File(fsPath);
-      if (await localFile.exists()) {
-        sizeBytes = await localFile.length();
-        if (kind == FilePreviewKind.text) {
-          final raf = await localFile.open();
-          try {
-            final sample = await raf.read(4096);
-            if (isLikelyBinaryBytes(sample)) {
-              kind = FilePreviewKind.binary;
-            }
-          } finally {
-            await raf.close();
-          }
-        }
-      }
-    } catch (e) {
-      _reportCaught('FILE_PREVIEW', e, null, 'DEBUG');
-    }
-
-    if (_disposed || request != _openRequest) return;
-    if (workingTreeRevision != _workingTreeRevision) {
-      return openFile(fileUri, recordHistory: false);
-    }
-    if (!_fileEdits.containsKey(key) &&
-        (kind == FilePreviewKind.image || kind == FilePreviewKind.binary)) {
-      _openedFileUri = normalizedUri;
-      _openedFileContent = '';
-      _openedFileBase = null;
-      _openedFileTarget = null;
-      _openedFileRemote = false;
-      _openedFileKind = kind;
-      _openedFileSizeBytes = sizeBytes;
-      _notify({_Slice.workspace});
-      return;
-    }
-
     final serverContext = _serverContext;
     var usedServer = false;
     try {
-      final edit = _fileEdits[key];
+      final localFile = File(fsPath);
+      final target = await _fileTargetKey(fsPath);
+      final stat = await localFile.stat();
+      final sizeBytes = stat.type == FileSystemEntityType.file ? stat.size : null;
+      final tooLarge = sizeBytes != null && sizeBytes >
+          (kind == FilePreviewKind.image ? _maxImagePreviewBytes : _maxTextPreviewBytes);
+      if (tooLarge) kind = FilePreviewKind.binary;
+      if (_disposed || request != _openRequest) return;
+
+      List<int>? disk;
       List<int>? base;
-      var target = _fileTargetKey(fsPath);
-      var remote = false;
-      String text;
-      if (edit != null) {
-        kind = classifyFilePreviewKind(fsPath);
-        text = edit.text;
-        base = edit.base;
-        target = edit.target ?? target;
-        remote = edit.remote;
-      } else if (_serverStatus.isRunning) {
-        usedServer = true;
-        base = await _readServerFile(normalizedUri);
-        remote = base != null && sizeBytes == null && !File(fsPath).existsSync();
-        text = base == null ? '' : utf8.decode(base, allowMalformed: true);
-      } else {
-        final localFile = File(fsPath);
-        base = await localFile.exists() ? await localFile.readAsBytes() : null;
-        text = base == null ? '' : utf8.decode(base, allowMalformed: true);
+      if (kind != FilePreviewKind.image && kind != FilePreviewKind.binary) {
+        disk = await _readWorkingFile(localFile);
+        base = disk;
+        if (disk == null && stat.type == FileSystemEntityType.notFound &&
+            !_fileEdits.containsKey(key) && _serverStatus.isRunning) {
+          usedServer = true;
+          base = await _readServerFile(normalizedUri);
+        }
+        if (base != null && kind == FilePreviewKind.text &&
+            isLikelyBinaryBytes(base.take(4096).toList())) {
+          kind = FilePreviewKind.binary;
+          base = null;
+        }
       }
+      final diskTarget = await _fileTargetKey(fsPath);
       if (_disposed ||
           request != _openRequest ||
           (usedServer && serverContext != _serverContext)) {
@@ -5587,18 +5877,21 @@ class AgyController extends ChangeNotifier {
       if (workingTreeRevision != _workingTreeRevision) {
         return await openFile(fileUri, recordHistory: false);
       }
+      if (diskTarget != target) throw StateError('File target changed while opening');
       final latestEdit = _fileEdits[key];
+      final remote = usedServer && base != null;
+      final text = base == null ? '' : utf8.decode(base, allowMalformed: true);
       _openedFileUri = normalizedUri;
       _openedFileContent = latestEdit?.text ?? text;
       _openedFileBase = latestEdit == null ? base : latestEdit.base;
       _openedFileTarget = latestEdit == null ? target : latestEdit.target;
       _openedFileRemote = latestEdit?.remote ?? remote;
       if (latestEdit != null) {
-        final disk = _readWorkingFile(File(fsPath));
-        final diskTarget = _fileTargetKey(fsPath);
+        final editKind = classifyFilePreviewKind(fsPath);
+        if (!tooLarge || editKind != FilePreviewKind.image) kind = editKind;
         // A server-only file is checked with ReadFile before the next write.
-        if (!latestEdit.remote || disk != null) {
-          if (!latestEdit.remote &&
+        if (!latestEdit.remote || stat.type != FileSystemEntityType.notFound) {
+          if (!tooLarge && !latestEdit.remote &&
               diskTarget == latestEdit.target &&
               listEquals(disk, latestEdit.base)) {
             _fileConflicts.remove(key);
@@ -5608,7 +5901,7 @@ class AgyController extends ChangeNotifier {
         }
       }
       _openedFileKind = kind;
-      _openedFileSizeBytes = sizeBytes ?? text.length;
+      _openedFileSizeBytes = sizeBytes ?? base?.length;
       _notify({_Slice.workspace});
     } catch (e) {
       if (_disposed ||
@@ -5643,6 +5936,7 @@ class AgyController extends ChangeNotifier {
     final edit = _fileEdits[key];
     final writeTarget = edit?.target;
     if (edit == null || writeTarget == null ||
+        _savingTargets.contains(key) ||
         _savingTargets.contains(writeTarget) || !_savingFiles.add(key)) {
       return;
     }
@@ -5652,23 +5946,31 @@ class AgyController extends ChangeNotifier {
     try {
       final path = fileUriToPath(uri);
       final file = File(path);
-      var target = _fileTargetKey(path);
-      var disk = _readWorkingFile(file);
+      var target = await _fileTargetKey(path);
+      var disk = await _readWorkingFile(file);
       var remote = false;
       if (edit.remote && disk == null) {
         final serverBytes = await _readServerFile(uri);
-        if (_disposed || serverContext != _serverContext) return;
-        target = _fileTargetKey(path);
-        disk = _readWorkingFile(file);
+        if (_disposed || serverContext != _serverContext) {
+          return;
+        }
+        target = await _fileTargetKey(path);
+        disk = await _readWorkingFile(file);
         remote = disk == null;
         disk ??= serverBytes;
       }
-      if (remote != edit.remote || target != edit.target || !listEquals(disk, edit.base)) {
+      final currentTarget = await _fileTargetKey(path);
+      if (_disposed || serverContext != _serverContext) {
+        return;
+      }
+      if (currentTarget != target || remote != edit.remote ||
+          target != edit.target || !listEquals(disk, edit.base)) {
         _fileConflicts[key] = (disk: disk, target: target, remote: remote);
         _lastError = 'File changed on disk. Compare with your edits before saving.';
         return;
       }
       await rpc('WriteFile', {'uri': uri, 'content': edit.text});
+      if (_disposed || serverContext != _serverContext) return;
       if (_lastOpenKey == key) _workingTreeRevision++;
       final base = utf8.encode(edit.text);
       if (_openedFileUri != null && _fileKey(_openedFileUri!) == key) {
@@ -5690,41 +5992,62 @@ class AgyController extends ChangeNotifier {
       }
       _fileConflicts.remove(key);
     } catch (e) {
-      _lastError = e.toString();
+      if (!_disposed && serverContext == _serverContext) _lastError = e.toString();
     } finally {
       _savingFiles.remove(key);
       _savingTargets.remove(writeTarget);
-      _notify({_Slice.workspace});
+      if (!_disposed) _notify({_Slice.workspace});
     }
   }
 
-  List<int>? _readWorkingFile(File file) {
-    final type = FileSystemEntity.typeSync(file.path);
+  static Future<List<int>?> _readWorkingFile(File file, {int limit = _maxTextPreviewBytes}) async {
+    final type = await FileSystemEntity.type(file.path);
     if (type == FileSystemEntityType.notFound) return null;
     if (type != FileSystemEntityType.file) {
       throw FileSystemException('Expected a regular file', file.path);
     }
-    return file.readAsBytesSync();
+    final input = await file.open();
+    try {
+      final length = await input.length();
+      if (length <= limit) {
+        final bytes = await input.read(length + 1);
+        if (bytes.length <= length) return bytes;
+        throw FileSystemException('File grew while it was being read', file.path);
+      }
+      throw FileSystemException('File exceeds the $limit byte limit', file.path);
+    } finally {
+      await input.close();
+    }
   }
 
   Future<List<int>?> _readServerFile(String uri) async {
     final response = await rpc('ReadFile', {'uri': uri, 'userInitiated': true});
     final content = response['content']?.toString();
     if (content == null) return null;
-    try {
-      return base64.decode(content);
-    } on FormatException {
-      return utf8.encode(content);
+    if (content.length > (_maxTextPreviewBytes + 2) ~/ 3 * 4) {
+      throw const FormatException('File exceeds the preview byte limit');
     }
+    final List<int> bytes;
+    try {
+      bytes = base64.decode(content);
+    } on FormatException {
+      final text = utf8.encode(content);
+      if (text.length <= _maxTextPreviewBytes) return text;
+      throw const FormatException('File exceeds the preview byte limit');
+    }
+    if (bytes.length > _maxTextPreviewBytes) {
+      throw const FormatException('File exceeds the preview byte limit');
+    }
+    return bytes;
   }
 
-  String _fileTargetKey(String path) {
+  static Future<String> _fileTargetKey(String path) async {
     final file = File(path);
     try {
-      return _fileKey(file.resolveSymbolicLinksSync());
+      return _fileKey(await file.resolveSymbolicLinks());
     } on FileSystemException {
       try {
-        return _fileKey(p.join(file.parent.resolveSymbolicLinksSync(), p.basename(path)));
+        return _fileKey(p.join(await file.parent.resolveSymbolicLinks(), p.basename(path)));
       } on FileSystemException {
         return _fileKey(path);
       }
@@ -5909,8 +6232,8 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  Future<String?> _resolveGitRoot(String workspace) async {
-    final resolvedWorkspace = _resolveWorkspacePath(workspace);
+  Future<String?> _resolveGitRoot(String workspace, {String? resolved}) async {
+    final resolvedWorkspace = resolved ?? _resolveWorkspacePath(workspace);
     if (resolvedWorkspace == null) return null;
     final cached = _gitRoots[resolvedWorkspace];
     if (cached != null) return cached;
@@ -5925,11 +6248,12 @@ class AgyController extends ChangeNotifier {
           ));
       if (result.exitCode != 0) return null;
       final root = (result.stdout as String).replaceFirst(RegExp(r'\r?\n$'), '');
-      final resolved = await Directory(root).resolveSymbolicLinks();
+      final resolvedRoot = await Directory(root).resolveSymbolicLinks();
+      final currentWorkspace = await Directory(workspace).resolveSymbolicLinks();
       if (!_disposed &&
           generation == _workspaceGeneration &&
-          p.equals(_resolveWorkspacePath(workspace) ?? '', resolvedWorkspace)) {
-        return _gitRoots[resolvedWorkspace] = resolved;
+          p.equals(currentWorkspace, resolvedWorkspace)) {
+        return _gitRoots[resolvedWorkspace] = resolvedRoot;
       }
     } catch (e) {
       _reportCaught('GIT_ROOT', e, null, 'DEBUG');
@@ -5937,23 +6261,24 @@ class AgyController extends ChangeNotifier {
     return null;
   }
 
-  Future<String?> _gitRootForSnapshot(VcsState snapshot) async {
+  Future<String?> _gitRootForSnapshot(VcsState snapshot, {String? resolved}) async {
     if (!isCurrentVcsSnapshot(snapshot)) return null;
     final workspace = _activeRepoFsPath;
     if (workspace == null) return null;
     final generation = _workspaceGeneration;
-    final root = await _resolveGitRoot(workspace);
-    if (root == null) return null;
-    bool isCurrent() =>
-        generation == _workspaceGeneration &&
-        isCurrentVcsSnapshot(snapshot) &&
-        p.equals(_gitRoots[_resolveWorkspacePath(workspace)] ?? '', root);
-    if (!isCurrent()) return null;
-    if (snapshot.repoPath.isEmpty) return root;
     try {
-      final declared = await Directory(fileUriToPath(snapshot.repoPath)).resolveSymbolicLinks();
-      return isCurrent() && p.equals(root, declared) ? root : null;
-    } catch (_) {
+      final resolvedWorkspace = resolved ?? await Directory(workspace).resolveSymbolicLinks();
+      if (generation != _workspaceGeneration || !isCurrentVcsSnapshot(snapshot)) return null;
+      final root = await _resolveGitRoot(workspace, resolved: resolvedWorkspace);
+      if (root == null) return null;
+      if (snapshot.repoPath.isNotEmpty) {
+        final declared = await Directory(fileUriToPath(snapshot.repoPath)).resolveSymbolicLinks();
+        if (!p.equals(root, declared)) return null;
+      }
+      final currentWorkspace = await Directory(workspace).resolveSymbolicLinks();
+      return generation == _workspaceGeneration && isCurrentVcsSnapshot(snapshot) &&
+          p.equals(_gitRoots[currentWorkspace] ?? '', root) ? root : null;
+    } on FileSystemException {
       return null;
     }
   }
@@ -6002,7 +6327,7 @@ class AgyController extends ChangeNotifier {
   Future<({bool ok, String output})> _runWorkingTreeGit(List<String> args) async {
     final workspace = _activeRepoFsPath;
     if (_disposed || workspace == null) return (ok: false, output: 'No active Git repository');
-    if (_gitWorkingTreeBusy || _savingFiles.isNotEmpty) {
+    if (_gitWorkingTreeBusy || _savingTargets.isNotEmpty) {
       return (ok: false, output: 'Wait for the current file or Git operation to finish');
     }
     final context = _serverContext;
@@ -6031,7 +6356,7 @@ class AgyController extends ChangeNotifier {
         return (ok: false, output: 'The Git repository changed');
       }
       _workingTreeRevision++;
-      _refreshFileAfterGit(repo);
+      await _refreshFileAfterGit(repo);
       await refreshActiveDiffs();
       return result;
     } finally {
@@ -6042,43 +6367,58 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  void _refreshFileAfterGit(String repo, {String? onlyKey}) {
+  Future<void> _refreshFileAfterGit(String repo, {String? onlyKey}) async {
     final uri = _openedFileUri;
     if (uri == null) return;
     final key = _fileKey(uri);
     final path = fileUriToPath(uri);
-    final target = _fileTargetKey(path);
-    if (!p.isWithin(_fileKey(repo), target)) return;
-    if (onlyKey != null && onlyKey != key && onlyKey != target) return;
+    final request = _openRequest;
+    final generation = _workspaceGeneration;
+    final revision = _workingTreeRevision;
+    bool isCurrent() => !_disposed && _openedFileUri == uri && request == _openRequest &&
+        generation == _workspaceGeneration && revision == _workingTreeRevision;
     try {
-      final bytes = _readWorkingFile(File(path));
+      final target = await _fileTargetKey(path);
+      if (!p.isWithin(_fileKey(repo), target)) return;
+      if (onlyKey != null && onlyKey != key && onlyKey != target) return;
+      final file = File(path);
+      final stat = await file.stat();
+      final exists = stat.type == FileSystemEntityType.file;
+      var kind = classifyFilePreviewKind(path);
+      final oversized = exists && stat.size >
+          (kind == FilePreviewKind.image ? _maxImagePreviewBytes : _maxTextPreviewBytes);
+      if (oversized) kind = FilePreviewKind.binary;
+      final bytes = exists && kind != FilePreviewKind.image && kind != FilePreviewKind.binary
+          ? await _readWorkingFile(file)
+          : null;
+      if (await _fileTargetKey(path) != target || !isCurrent()) return;
       final edit = _fileEdits[key];
       if (edit != null) {
-        if (edit.remote && bytes == null) return;
-        if (!edit.remote && target == edit.target && listEquals(bytes, edit.base)) {
+        if (edit.remote && !exists) return;
+        if (!oversized && !edit.remote && target == edit.target && listEquals(bytes, edit.base)) {
           _fileConflicts.remove(key);
         } else {
           _fileConflicts[key] = (disk: bytes, target: target, remote: false);
         }
         return;
       }
-      var kind = classifyFilePreviewKind(path);
-      if (bytes != null && isLikelyBinaryBytes(bytes)) {
-        if (kind != FilePreviewKind.image) kind = FilePreviewKind.binary;
+      if (bytes != null && kind == FilePreviewKind.text &&
+          isLikelyBinaryBytes(bytes.take(4096).toList())) {
+        kind = FilePreviewKind.binary;
       }
-      _openedFileUri = bytes == null ? null : uri;
-      _openedFileBase = bytes;
+      _openedFileUri = exists ? uri : null;
+      _openedFileBase = kind == FilePreviewKind.binary ? null : bytes;
       _openedFileTarget = target;
       _openedFileRemote = false;
       _openedFileKind = kind;
-      _openedFileSizeBytes = bytes?.length;
+      _openedFileSizeBytes = exists ? stat.size : null;
       _openedFileContent = bytes == null ||
           kind == FilePreviewKind.image ||
           kind == FilePreviewKind.binary
           ? ''
           : utf8.decode(bytes, allowMalformed: true);
     } catch (e) {
-      _lastError = 'Could not refresh ${p.basename(path)}: $e';
+      if (isCurrent()) _lastError = 'Could not refresh ${p.basename(path)}: $e';
     }
   }
 
@@ -6105,54 +6445,46 @@ class AgyController extends ChangeNotifier {
       final path = p.normalize(p.join(candidateRoot, relPath));
       if (p.isAbsolute(relPath) || parts.contains('..') ||
           parts.any((part) => part.toLowerCase() == '.git') ||
-          !p.isWithin(candidateRoot, path) ||
-          _hasSymlinkedAncestorWithin(candidateRoot, path)) {
+          !p.isWithin(candidateRoot, path)) {
         return (ok: false, output: 'Expected a file inside the active workspace');
       }
-      final file = File(path);
-      final type = FileSystemEntity.typeSync(path, followLinks: false);
-      if (type != FileSystemEntityType.file && type != FileSystemEntityType.notFound) {
+      final before = stampDiscardFile(path);
+      if (before.type != FileSystemEntityType.file && before.type != FileSystemEntityType.notFound) {
         return (ok: false, output: 'Only regular files can be discarded');
       }
-      final beforeStat = file.statSync();
-      final before = type == FileSystemEntityType.file ? file.readAsBytesSync() : null;
       final repo = snapshot == null
-          ? await _resolveGitRoot(workspace)
-          : await _gitRootForSnapshot(snapshot);
-      if (repo == null || !_isDiscardContextCurrent(workspace, generation, repo) ||
-          !p.equals(candidateRoot, repo) ||
-          (snapshot != null && !isCurrentVcsSnapshot(snapshot))) {
+          ? await _resolveGitRoot(workspace, resolved: resolvedWorkspace)
+          : await _gitRootForSnapshot(snapshot, resolved: resolvedWorkspace);
+      if (repo == null || !p.equals(candidateRoot, repo)) {
         return (ok: false, output: 'The Git repository changed');
       }
-      final afterType = FileSystemEntity.typeSync(path, followLinks: false);
-      if (_hasSymlinkedAncestorWithin(repo, path) || afterType != type) {
-        return (ok: false, output: 'File changed during discard');
-      }
-      final afterStat = file.statSync();
-      if (afterStat.changed != beforeStat.changed ||
-          afterStat.modified != beforeStat.modified || afterStat.mode != beforeStat.mode ||
-          (before != null && !listEquals(before, file.readAsBytesSync()))) {
-        return (ok: false, output: 'File changed during discard');
-      }
       final key = _fileKey(pathToFileUri(path));
-      bool canCommit() => _isDiscardContextCurrent(workspace, generation, repo) &&
-          !_fileEdits.containsKey(key) && !_savingFiles.contains(key) &&
-          !_savingTargets.contains(key) &&
-          !_fileEdits.values.any((edit) => edit.target == key);
+      Future<bool> canCommit() async {
+        final currentWorkspace = await Directory(workspace).resolveSymbolicLinks();
+        return !_disposed && generation == _workspaceGeneration &&
+            _activeRepoFsPath == workspace && !_gitWorkingTreeBusy &&
+            p.equals(currentWorkspace, resolvedWorkspace) &&
+            p.equals(_gitRoots[resolvedWorkspace] ?? '', repo) &&
+            (snapshot == null || isCurrentVcsSnapshot(snapshot)) &&
+            !_fileEdits.containsKey(key) && !_savingFiles.contains(key) &&
+            !_savingTargets.contains(key) &&
+            !_fileEdits.values.any((edit) => edit.target == key);
+      }
       final deleted = await discardGitFile(
         repo: repo,
         relativePath: relPath,
         canCommit: canCommit,
         confirmDelete: confirmDelete,
+        initialStamp: before,
       );
       if (!_disposed) {
         // An in-flight ReadFile for the discarded file must read again.
         if (_lastOpenKey == key) _workingTreeRevision++;
-        _refreshFileAfterGit(repo, onlyKey: key);
-        _notify({_Slice.workspace});
+        await _refreshFileAfterGit(repo, onlyKey: key);
+        if (!_disposed) _notify({_Slice.workspace});
       }
       await refreshActiveDiffs();
-      if (deleted && FileSystemEntity.typeSync(path, followLinks: false) !=
+      if (deleted && await FileSystemEntity.type(path, followLinks: false) !=
           FileSystemEntityType.notFound) {
         return (ok: false, output: 'File still exists after discard');
       }
@@ -6175,11 +6507,6 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  bool _isDiscardContextCurrent(String workspace, int generation, String repo) =>
-      !_disposed && generation == _workspaceGeneration &&
-      _activeRepoFsPath == workspace && !_gitWorkingTreeBusy &&
-      p.equals(_gitRoots[_resolveWorkspacePath(workspace)] ?? '', repo);
-
   Future<String> gitShowHeadFile(String relPath) async {
     final bytes = await gitShowHeadBytes(relPath);
     return bytes == null ? '' : utf8.decode(bytes, allowMalformed: true);
@@ -6192,30 +6519,51 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<Uint8List?> _gitBlob(String repo, String revision, String relPath) async {
+    final limit = classifyFilePreviewKind(relPath) == FilePreviewKind.image
+        ? _maxImagePreviewBytes : _maxTextPreviewBytes;
     try {
       final norm = p.posix.joinAll(p.split(relPath));
-      final res = await Process.run(
+      final process = await Process.start(
         'git',
         ['show', '$revision:$norm'],
         workingDirectory: repo,
-        stdoutEncoding: null,
       );
-      if (res.exitCode == 0 && res.stdout is List<int>) {
-        return Uint8List.fromList(res.stdout as List<int>);
+      final stderr = process.stderr.drain<void>();
+      final bytes = BytesBuilder(copy: false);
+      try {
+        await for (final chunk in process.stdout) {
+          if (bytes.length + chunk.length > limit) {
+            throw FileSystemException('Git file exceeds the $limit byte limit', relPath);
+          }
+          bytes.add(chunk);
+        }
+        return await process.exitCode == 0 ? bytes.takeBytes() : null;
+      } catch (_) {
+        process.kill();
+        rethrow;
+      } finally {
+        await stderr;
+        await process.exitCode;
       }
+    } on FileSystemException {
+      rethrow;
     } catch (e) {
       _reportCaught('GIT_SHOW_HEAD', e, null, 'DEBUG');
     }
     return null;
   }
 
-  bool _hasSymlinkedAncestorWithin(String root, String filePath) {
+  Future<bool> _hasSymlinkedAncestorWithin(String root, String filePath) async {
+    if (await FileSystemEntity.type(root, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return true;
+    }
     var dir = p.dirname(filePath);
     while (!p.equals(dir, root)) {
       if (!p.isWithin(root, dir)) return true;
-      final dirType = FileSystemEntity.typeSync(dir, followLinks: false);
+      final dirType = await FileSystemEntity.type(dir, followLinks: false);
       if (dirType == FileSystemEntityType.link ||
-          FileSystemEntity.isLinkSync(dir)) {
+          await FileSystemEntity.isLink(dir)) {
         return true;
       }
       if (dirType != FileSystemEntityType.directory &&
@@ -6240,26 +6588,35 @@ class AgyController extends ChangeNotifier {
     final rel = change.path;
     final path = p.normalize(p.join(repo, rel));
     if (p.isAbsolute(rel) ||
-        p.split(rel).contains('..') ||
+        p.split(rel).any((part) => part == '..' || part.toLowerCase() == '.git') ||
         !p.isWithin(repo, path) ||
-        _hasSymlinkedAncestorWithin(repo, path)) {
+        await _hasSymlinkedAncestorWithin(repo, path)) {
       return null;
     }
     final index = await _gitBlob(repo, '', rel);
     final original = change.staged ? await _gitBlob(repo, 'HEAD', rel) : index;
     if (_disposed ||
         _workspaceGeneration != generation ||
-        _hasSymlinkedAncestorWithin(repo, path)) {
+        await _hasSymlinkedAncestorWithin(repo, path)) {
       return null;
     }
-    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    final type = await FileSystemEntity.type(path, followLinks: false);
     final modified = change.staged
         ? index
         : switch (type) {
-            FileSystemEntityType.file => File(path).readAsBytesSync(),
-            FileSystemEntityType.link => utf8.encode(Link(path).targetSync()),
+            FileSystemEntityType.file => await _readWorkingFile(
+                File(path),
+                limit: classifyFilePreviewKind(path) == FilePreviewKind.image
+                    ? _maxImagePreviewBytes : _maxTextPreviewBytes,
+              ),
+            FileSystemEntityType.link => utf8.encode(await Link(path).target()),
             _ => null,
           };
+    if (await _hasSymlinkedAncestorWithin(repo, path) ||
+        (!change.staged && await FileSystemEntity.type(path, followLinks: false) != type) ||
+        _disposed || generation != _workspaceGeneration || !isCurrentVcsSnapshot(snapshot)) {
+      return null;
+    }
     return (original: original, modified: modified);
   }
 

@@ -879,7 +879,6 @@ class _MarkdownImageCard extends StatelessWidget {
     final isRemote = source.startsWith('http://') || source.startsWith('https://');
     final localPath = isRemote ? null : resolveMarkdownImagePath(source);
     final file = localPath != null ? File(localPath) : null;
-    final exists = file != null && file.existsSync();
 
     Widget buildImage(BuildContext context, {bool zoomable = false}) {
       final cacheWidth = boundedImageCachePxForDpr(
@@ -895,7 +894,7 @@ class _MarkdownImageCard extends StatelessWidget {
           errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
         );
       }
-      if (exists) {
+      if (file != null) {
         return Image.file(
           file,
           fit: BoxFit.contain,
@@ -915,8 +914,11 @@ class _MarkdownImageCard extends StatelessWidget {
         children: [
           ChatImagePreview(
             label: alt.isNotEmpty ? alt : source,
-            onTap: (isRemote || exists)
-                ? () => showDialog<void>(
+            onTap: (isRemote || file != null)
+                ? () async {
+                    if (file != null && !await file.exists()) return;
+                    if (!context.mounted) return;
+                    await showDialog<void>(
                       context: context,
                       animationStyle: MediaQuery.disableAnimationsOf(context)
                           ? AnimationStyle.noAnimation
@@ -962,7 +964,8 @@ class _MarkdownImageCard extends StatelessWidget {
                           ],
                         ),
                       ),
-                    )
+                    );
+                  }
                 : null,
             image: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 340),

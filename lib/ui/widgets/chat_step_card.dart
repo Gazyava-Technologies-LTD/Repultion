@@ -551,8 +551,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
     Uint8List? bytes,
   ) async {
     final path = att.filePath;
-    final hasFile = bytes == null && path != null && File(path).existsSync();
-    if (bytes == null && !hasFile) return;
+    final file = path == null ? null : File(path);
+    if (bytes == null && (file == null || !await file.exists())) return;
+    if (!context.mounted) return;
     await showDialog<void>(
       context: context,
       animationStyle: MediaQuery.disableAnimationsOf(context)
@@ -619,9 +620,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
                                   cacheWidth: cacheWidth,
                                 )
                               : Image.file(
-                                  File(path!),
+                                  file!,
                                   fit: BoxFit.contain,
                                   cacheWidth: cacheWidth,
+                                  errorBuilder: (_, _, _) =>
+                                      const Text('Image unavailable.'),
                                 ),
                         ),
                       ),
@@ -659,7 +662,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         cacheHeight: cacheHeight,
         gaplessPlayback: true,
       );
-    } else if (path != null && File(path).existsSync()) {
+    } else if (path != null) {
       img = Image.file(
         File(path),
         width: size,
@@ -667,6 +670,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         fit: BoxFit.cover,
         cacheHeight: cacheHeight,
         gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
       );
     }
     if (img == null) return const SizedBox.shrink();

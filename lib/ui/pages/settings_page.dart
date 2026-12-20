@@ -1456,6 +1456,13 @@ class _ApplicationSettings extends StatefulWidget {
 class _ApplicationSettingsState extends State<_ApplicationSettings> {
   AgyController get ctrl => widget.controller;
   _ApplicationDraft get draft => widget.draft;
+  List<String>? _sshHosts;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSshHosts();
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -1946,18 +1953,25 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     }
   }
 
-  List<String> _discoverSshHosts() {
-    final home = Platform.environment['USERPROFILE'] ??
+  Future<void> _loadSshHosts() async {
+    final home =
+        Platform.environment['USERPROFILE'] ??
         Platform.environment['HOME'] ??
         '';
-    if (home.isEmpty) return const [];
-    final cfg = File('$home${Platform.pathSeparator}.ssh${Platform.pathSeparator}config');
-    if (!cfg.existsSync()) return const [];
-    try {
-      return parseSshConfigHosts(cfg.readAsStringSync());
-    } catch (_) {
-      return const [];
+    var hosts = const <String>[];
+    if (home.isNotEmpty) {
+      final cfg = File(
+        '$home${Platform.pathSeparator}.ssh${Platform.pathSeparator}config',
+      );
+      try {
+        if (await cfg.exists()) {
+          hosts = parseSshConfigHosts(await cfg.readAsString());
+        }
+      } catch (e) {
+        reportCaughtError('SSH_CONFIG', e, null, 'DEBUG');
+      }
     }
+    if (mounted) setState(() => _sshHosts = hosts);
   }
 
   Future<void> _launchSshSession(BuildContext context, String host) async {
@@ -1988,13 +2002,15 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     AgyController ctrl,
     ColorScheme scheme,
   ) {
-    final hosts = _discoverSshHosts();
+    final hosts = _sshHosts ?? const [];
     return _SettingsGroup(
       children: [
         _SettingsTile(
           child: _settingsActionRow(
             label: Text(
-              hosts.isEmpty
+              _sshHosts == null
+                  ? 'Loading SSH hosts…'
+                  : hosts.isEmpty
                   ? 'No hosts in ~/.ssh/config'
                   : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(

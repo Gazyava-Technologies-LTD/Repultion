@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
+import 'package:flutter/rendering.dart'
+    show MatrixUtils, RenderAbstractViewport, RenderBox;
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -187,6 +190,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   static const _diffCacheMaxEntries = 64;
   static const _diffCacheMaxBytes = 8 * 1024 * 1024;
   final _diffCache = <String, _ReviewDiffCacheEntry>{};
+  final _reviewImageCache = _ReviewImageCache();
   int _diffCacheBytes = 0;
   List<FileDiffItem>? _diffInputs;
   bool _asyncDiffsFitInCache = true;
@@ -271,6 +275,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     widget.controller.settingsChanges.removeListener(_syncScopes);
     widget.controller.conversationChanges.removeListener(_syncReviewScope);
     widget.controller.cacheEvictionSignal.removeListener(_clearDiffCache);
+    _reviewImageCache.clear();
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
     _searchCtrl.dispose();
@@ -382,6 +387,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   void _clearDiffCache() {
     _diffCache.clear();
+    _reviewImageCache.clear();
     _diffCacheBytes = 0;
     _diffInputs = null;
   }
@@ -1154,46 +1160,34 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final file = File(fsPath);
-    final exists = file.existsSync();
     final sizeLabel = _formatBytes(sizeBytes);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: exists
-              ? InteractiveViewer(
-                  minScale: 0.25,
-                  maxScale: 5.0,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Image.file(
-                        file,
-                        fit: BoxFit.contain,
-                        cacheWidth: boundedImageCachePxForDpr(
-                          1920,
-                          MediaQuery.devicePixelRatioOf(context),
-                          maxPx: 2560,
-                        ),
-                        errorBuilder: (_, _, _) => Text(
-                          'Unable to decode image.',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: scheme.error,
-                          ),
-                        ),
-                      ),
-                    ),
+          child: InteractiveViewer(
+            minScale: 0.25,
+            maxScale: 5.0,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Image.file(
+                  file,
+                  fit: BoxFit.contain,
+                  cacheWidth: boundedImageCachePxForDpr(
+                    1920,
+                    MediaQuery.devicePixelRatioOf(context),
+                    maxPx: 2560,
                   ),
-                )
-              : Center(
-                  child: Text(
-                    'File not found on disk.',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                  errorBuilder: (_, _, _) => Text(
+                    'Unable to load image.',
+                    style: textTheme.bodySmall?.copyWith(color: scheme.error),
                   ),
                 ),
+              ),
+            ),
+          ),
         ),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

@@ -301,6 +301,7 @@ void main() {
           'modifiedContent': 'agent',
         },
       ];
+      await ctrl.openWorkspace(root.path);
       await ctrl.selectConversation('A');
       await ctrl.refreshActiveDiffs();
       final diff = ctrl.activeDiffs.single;
@@ -438,6 +439,7 @@ void main() {
           'isNewFile': true,
         },
       ];
+      await ctrl.openWorkspace(root.path);
       await ctrl.selectConversation('A');
       await ctrl.refreshActiveDiffs();
       expect(await ctrl.revertFileDiff(ctrl.activeDiffs.first), isFalse);
@@ -529,6 +531,7 @@ void main() {
           'isNewFile': false,
         },
       ];
+      await ctrl.openWorkspace(root.path);
       await ctrl.selectConversation('A');
       await ctrl.refreshActiveDiffs();
 
@@ -576,6 +579,7 @@ void main() {
           'isNewFile': true,
         },
       ];
+      await ctrl.openWorkspace(root.path);
       await ctrl.selectConversation('A');
       await ctrl.refreshActiveDiffs();
 
@@ -606,9 +610,14 @@ void main() {
       );
       list.onRevertHunk!(created.uri.toString(), 0);
       await tester.pump();
-      await tester.pump(const Duration(seconds: 3));
+      for (var i = 0; i < 200 && created.existsSync() && ctrl.lastError == null; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
 
-      expect(created.existsSync(), isFalse);
+      expect(created.existsSync(), isFalse, reason: 'lastError=${ctrl.lastError}');
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       ctrl.dispose();

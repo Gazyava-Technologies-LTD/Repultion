@@ -1,5 +1,7 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -195,10 +197,10 @@ class SwarmSnapshot {
       );
     }
 
-    final messages = <SwarmBoardMessage>[];
-    final screenshots = <SwarmScreenshotEntry>[];
-    if (boardJsonl != null && boardJsonl.trim().isNotEmpty) {
-      for (final rawLine in boardJsonl.split('\n')) {
+    const maxMessages = 500;
+    final messages = ListQueue<SwarmBoardMessage>();
+    if (boardJsonl != null) {
+      for (final rawLine in LineSplitter.split(boardJsonl)) {
         final line = rawLine.trim();
         if (line.isEmpty) continue;
         try {
@@ -246,17 +248,19 @@ class SwarmSnapshot {
                 timestamp: ts,
               );
               msgShots.add(entry);
-              screenshots.add(entry);
             }
           }
 
-          messages.add(SwarmBoardMessage(
-            author: author,
-            body: body,
-            timestamp: ts,
-            mentions: mentions,
-            screenshots: msgShots,
-          ));
+          if (messages.length == maxMessages) messages.removeFirst();
+          messages.addLast(
+            SwarmBoardMessage(
+              author: author,
+              body: body,
+              timestamp: ts,
+              mentions: mentions,
+              screenshots: msgShots,
+            ),
+          );
         } catch (e) {
           reportCaughtError('SWARM_BOARD_LINE', e, null, 'DEBUG');
         }
@@ -269,11 +273,24 @@ class SwarmSnapshot {
       goalLine: goalLine,
       workers: workersByName.values.toList(),
       threads: threads,
-      messages: messages,
-      screenshots: screenshots,
+      messages: messages.toList(),
+      screenshots: [for (final message in messages) ...message.screenshots],
     );
   }
 }
+
+Future<SwarmSnapshot> _parseSwarmBoard(
+  String boardPath,
+  Map<String, dynamic>? swarmJson,
+  Map<String, dynamic>? planJson,
+) => Isolate.run(() async {
+  final file = File(boardPath);
+  return SwarmSnapshot.parse(
+    swarmJson: swarmJson,
+    planJson: planJson,
+    boardJsonl: await file.exists() ? await file.readAsString() : null,
+  );
+});
 
 /// Native Swarm UI pane displaying Overview (goal + threads + worker roster),
 /// Message Board (`board.jsonl`), and Screenshot Timeline.
@@ -292,6 +309,7 @@ class SwarmPanel extends StatefulWidget {
 class _SwarmPanelState extends State<SwarmPanel> {
   int _subTab = 0; // 0 = Overview, 1 = Board, 2 = Timeline
   String? _loadedForId;
+  int _loadRequest = 0;
   bool _loading = false;
   SwarmSnapshot _snapshot = const SwarmSnapshot();
   String _filterWorker = '';
@@ -305,13 +323,15 @@ class _SwarmPanelState extends State<SwarmPanel> {
   @override
   void didUpdateWidget(covariant SwarmPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.controller.activeCascadeId != _loadedForId) {
+    if (widget.controller != oldWidget.controller ||
+        widget.controller.activeCascadeId != _loadedForId) {
       _loadSwarmData();
     }
   }
 
-  Directory? _resolveSwarmDir(String cascadeId) {
-    final home = Platform.environment['USERPROFILE'] ??
+  Future<Directory?> _resolveSwarmDir(String cascadeId) async {
+    final home =
+        Platform.environment['USERPROFILE'] ??
         Platform.environment['HOME'] ??
         '';
     if (home.isEmpty) return null;
@@ -321,24 +341,29 @@ class _SwarmPanelState extends State<SwarmPanel> {
       Directory(p.join(brainDir, 'swarm')),
     ];
     for (final dir in candidates) {
-      if (dir.existsSync()) return dir;
+      if (await dir.exists()) return dir;
     }
     return null;
   }
 
   Future<void> _loadSwarmData() async {
+    final request = ++_loadRequest;
     final cid = widget.controller.activeCascadeId;
     _loadedForId = cid;
     if (cid == null || cid.isEmpty) {
-      if (mounted) setState(() => _snapshot = const SwarmSnapshot());
+      setState(() {
+        _snapshot = const SwarmSnapshot();
+        _loading = false;
+      });
       return;
     }
     setState(() => _loading = true);
     try {
-      final dir = _resolveSwarmDir(cid);
+      final dir = await _resolveSwarmDir(cid);
+      if (!mounted || request != _loadRequest) return;
       Map<String, dynamic>? swarmJson;
       Map<String, dynamic>? planJson;
-      String? boardJsonl;
+      SwarmSnapshot? parsed;
 
       if (dir != null) {
         final swarmFile = File(p.join(dir.path, 'swarm.json'));
@@ -359,29 +384,30 @@ class _SwarmPanelState extends State<SwarmPanel> {
             reportCaughtError('SWARM_PLAN', e, null, 'DEBUG');
           }
         }
-        final boardFile = File(p.join(dir.path, 'board.jsonl'));
-        if (await boardFile.exists()) {
-          try {
-            boardJsonl = await boardFile.readAsString();
-          } catch (e) {
-            reportCaughtError('SWARM_BOARD', e, null, 'DEBUG');
-          }
+        if (!mounted || request != _loadRequest) return;
+        try {
+          parsed = await _parseSwarmBoard(
+            p.join(dir.path, 'board.jsonl'),
+            swarmJson,
+            planJson,
+          );
+        } on FileSystemException catch (e) {
+          reportCaughtError('SWARM_BOARD', e, null, 'DEBUG');
         }
       }
 
-      final parsed = SwarmSnapshot.parse(
-        swarmJson: swarmJson,
-        planJson: planJson,
-        boardJsonl: boardJsonl,
-      );
-      if (mounted && _loadedForId == cid) {
+      final snapshot =
+          parsed ??
+          SwarmSnapshot.parse(swarmJson: swarmJson, planJson: planJson);
+      if (mounted && request == _loadRequest) {
         setState(() {
-          _snapshot = parsed;
+          _snapshot = snapshot;
           _loading = false;
         });
       }
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+    } catch (e) {
+      reportCaughtError('SWARM_LOAD', e, null, 'DEBUG');
+      if (mounted && request == _loadRequest) setState(() => _loading = false);
     }
   }
 
@@ -799,7 +825,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
       itemBuilder: (context, idx) {
         final s = snap.screenshots[idx];
         final file = File(s.path);
-        final exists = file.existsSync();
+        Widget unavailable(BuildContext context) => Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text(
+            'Unable to load image: ${s.path}',
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: scheme.error),
+          ),
+        );
         return Container(
           margin: const EdgeInsets.only(bottom: 10),
           decoration: BoxDecoration(
@@ -810,9 +843,10 @@ class _SwarmPanelState extends State<SwarmPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (exists)
-                GestureDetector(
-                  onTap: () => showDialog<void>(
+              GestureDetector(
+                onTap: () async {
+                  if (!await file.exists() || !context.mounted) return;
+                  await showDialog<void>(
                     context: context,
                     animationStyle: MediaQuery.disableAnimationsOf(context)
                         ? AnimationStyle.noAnimation
@@ -831,6 +865,8 @@ class _SwarmPanelState extends State<SwarmPanel> {
                                   MediaQuery.devicePixelRatioOf(dialogContext),
                                   maxPx: 2560,
                                 ),
+                                errorBuilder: (context, _, _) =>
+                                    unavailable(context),
                               ),
                             ),
                           ),
@@ -844,29 +880,21 @@ class _SwarmPanelState extends State<SwarmPanel> {
                         ],
                       ),
                     ),
-                  ),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 180),
-                    child: Image.file(
-                      file,
-                      fit: BoxFit.cover,
-                      cacheHeight: boundedImageCachePxForDpr(
-                        180,
-                        MediaQuery.devicePixelRatioOf(context),
-                      ),
+                  );
+                },
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: Image.file(
+                    file,
+                    fit: BoxFit.cover,
+                    cacheHeight: boundedImageCachePxForDpr(
+                      180,
+                      MediaQuery.devicePixelRatioOf(context),
                     ),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(
-                    'Missing file: ${s.path}',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.error,
-                        ),
+                    errorBuilder: (context, _, _) => unavailable(context),
                   ),
                 ),
+              ),
               Padding(
                 padding: const EdgeInsets.all(8),
                 child: Wrap(
