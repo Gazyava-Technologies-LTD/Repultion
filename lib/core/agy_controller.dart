@@ -166,8 +166,11 @@ class AgyController extends ChangeNotifier {
   final _dirtyWhileInTray = <_Slice>{};
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
   int _rpcSeq = 0;
-  final Map<String, ({Completer<Map<String, dynamic>> completer, Timer timer})>
-      _pendingRpcs = {};
+  final Map<String, ({
+    Completer<Map<String, dynamic>> completer,
+    Timer timer,
+    String? quotaWorkerId,
+  })> _pendingRpcs = {};
   final Map<String, ({ServerStatus status, String? email})> _poolWorkers = {};
   final Map<
       String,
@@ -1524,7 +1527,8 @@ class AgyController extends ChangeNotifier {
     _openElsewhereDismissed = false;
     _loadingConversation = false;
     _busy = false;
-    _quotaRequests.clear();
+    final id = _serverProfileId ?? _startingProfileId ?? activeAccount.id;
+    _quotaRequests.removeWhere((key, _) => key.id == id);
     _gitWorkingTreeOp++;
     _gitWorkingTreeBusy = false;
     for (final entry in _streamedSummaries.entries.toList()) {
@@ -1556,6 +1560,8 @@ class AgyController extends ChangeNotifier {
         profileId: active.id,
         isolated: active.isolated,
       );
+      // The native service retires the worker when it becomes the primary.
+      _removePoolWorker(active.id);
       _serverContext++;
       _clearWatches();
       _loginAttempt++;
@@ -1849,7 +1855,7 @@ class AgyController extends ChangeNotifier {
         );
       }
     });
-    _pendingRpcs[rid] = (completer: completer, timer: timer);
+    _pendingRpcs[rid] = (completer: completer, timer: timer, quotaWorkerId: null);
 
     try {
       _backend.rpcAsync(rid, service, method, body);
@@ -1873,9 +1879,15 @@ class AgyController extends ChangeNotifier {
     return _poolWorkers[trimmed]?.status ?? const ServerStatus();
   }
 
+  void _removePoolWorker(String id) {
+    if (_poolWorkers.remove(id) == null) return;
+    if (id != _serverProfileId) _quotaRequests.removeWhere((key, _) => key.id == id);
+    _clearPendingRpcs('Worker stopped', quotaWorkerId: id);
+  }
+
   void _updatePoolWorker(String id, ServerStatus status) {
     if (status.state == 'stopped') {
-      _poolWorkers.remove(id);
+      _removePoolWorker(id);
       return;
     }
     // A profile may be signed in with a different email in another window.
@@ -1883,6 +1895,7 @@ class AgyController extends ChangeNotifier {
     final previous = _poolWorkers[id];
     final sameSession = previous != null &&
         (previous.status.isStarting || previous.status.sameRunningProcess(status));
+    if (!sameSession && previous != null) _removePoolWorker(id);
     final email = sameSession
         ? previous.email
         : accounts.where((account) => account.id == id).firstOrNull?.email;
@@ -1915,13 +1928,15 @@ class AgyController extends ChangeNotifier {
     final trimmed = profileId.trim();
     if (trimmed.isEmpty || trimmed == activeAccount.id) return;
     _backend.poolStopWorker(trimmed);
-    _poolWorkers.remove(trimmed);
+    _removePoolWorker(trimmed);
     harness.onWorkerStatusChanged();
   }
 
   void stopAllPoolWorkers() {
     _backend.poolStopAll();
-    _poolWorkers.clear();
+    for (final id in _poolWorkers.keys.toList()) {
+      _removePoolWorker(id);
+    }
     harness.onWorkerStatusChanged();
   }
 
@@ -1949,7 +1964,11 @@ class AgyController extends ChangeNotifier {
         );
       }
     });
-    _pendingRpcs[rid] = (completer: completer, timer: timer);
+    _pendingRpcs[rid] = (
+      completer: completer,
+      timer: timer,
+      quotaWorkerId: method == 'RetrieveUserQuotaSummary' ? trimmed : null,
+    );
 
     try {
       _backend.poolRpcAsync(rid, trimmed, service, method, body);
@@ -2102,8 +2121,16 @@ class AgyController extends ChangeNotifier {
     final streamGenerations = Map<String, int>.of(_streamGenerations);
     try {
       final events = await _backend.pollEventsAsync();
-      if (!_disposed && context == _serverContext) {
+      if (_disposed) return;
+      if (context == _serverContext) {
         _applyPolledEvents(events, streamGenerations);
+      } else {
+        // The native queue was drained before the profile switch. Keep replies
+        // owned by surviving workers, without replaying old primary events.
+        final replies = events.where((event) =>
+            event.type == 'rpcResult' &&
+            _pendingRpcs[event.raw['requestId']]?.quotaWorkerId != null);
+        _applyPolledEvents(replies.toList(), streamGenerations);
       }
     } finally {
       _pollingEvents = false;
@@ -2606,6 +2633,7 @@ class AgyController extends ChangeNotifier {
   }
 
   void _switchProfile(ClientSettings next, {String? loginFrom}) {
+    final previousActiveId = activeAccount.id;
     if (!_saveClientSettings(next, notify: false)) return;
     logDiag('INFO', 'PROFILE', 'switch to=${next.activeAccountId} loginFrom=${loginFrom ?? ""}');
     _recordBreadcrumb('switch_profile:${next.activeAccountId}');
@@ -2633,7 +2661,7 @@ class AgyController extends ChangeNotifier {
     _loginInProgress = false;
     _models = const [];
     _modelModes = const [];
-    _quotaRequests.clear();
+    _quotaRequests.removeWhere((key, _) => key.id == previousActiveId);
     _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _localPermissionPreset = null;
     _permissionSettingsRaw = const {};
@@ -7020,14 +7048,16 @@ class AgyController extends ChangeNotifier {
       });
   }
 
-  void _clearPendingRpcs(String reason) {
-    for (final pending in _pendingRpcs.values) {
+  void _clearPendingRpcs(String reason, {String? quotaWorkerId}) {
+    _pendingRpcs.removeWhere((_, pending) {
+      // Worker quota reads have a separate lifetime from the primary server.
+      if (!_disposed && pending.quotaWorkerId != quotaWorkerId) return false;
       pending.timer.cancel();
       if (!pending.completer.isCompleted) {
         pending.completer.completeError(StateError(reason));
       }
-    }
-    _pendingRpcs.clear();
+      return true;
+    });
   }
 
   static ({String status, bool idle})? _runState(

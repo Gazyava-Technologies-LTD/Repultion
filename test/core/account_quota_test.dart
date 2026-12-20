@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,7 +35,19 @@ class _QuotaBackend extends FakeNativeBackend {
   String? failingQuotaProfile;
   String? holdNextQuotaFor;
   CoreEvent? heldQuota;
+  Completer<void>? holdNextPoll;
   bool signedIn = true;
+
+  @override
+  ServerStatus getServerStatus() {
+    final status = super.getServerStatus();
+    if (!status.isRunning) return status;
+    return ServerStatus(
+      state: status.state,
+      port: status.port,
+      pid: status.pid! + startServerCalls,
+    );
+  }
 
   @override
   void rpcAsync(
@@ -148,6 +162,17 @@ class _QuotaBackend extends FakeNativeBackend {
   List<CoreEvent> pollEvents() {
     final events = _events.toList();
     _events.clear();
+    return events;
+  }
+
+  @override
+  Future<List<CoreEvent>> pollEventsAsync() async {
+    final events = pollEvents();
+    final release = holdNextPoll;
+    if (release != null && events.isNotEmpty) {
+      holdNextPoll = null;
+      await release.future;
+    }
     return events;
   }
 }
@@ -302,6 +327,42 @@ void main() {
     },
   );
 
+  for (final switchAccount in [true, false]) {
+    final action = switchAccount
+        ? 'switching accounts'
+        : 'stopping the active server';
+    testWidgets('background quota survives $action', (tester) async {
+      final next = _profile('next');
+      final backend = _QuotaBackend([primary, secondary, next]);
+      final ctrl = await initialize(tester, backend);
+      backend.emitWorkerStatus(secondary.id, 'running');
+      await _poll(tester);
+      backend.holdNextQuotaFor = secondary.id;
+      final refresh = ctrl.refreshAccountQuotas();
+      expect(backend.heldQuota, isNotNull);
+
+      if (switchAccount) {
+        final releasePoll = backend.holdNextPoll = Completer<void>();
+        backend.deliverHeldQuota();
+        await _poll(tester);
+        expect(backend.holdNextPoll, isNull);
+        await ctrl.switchAccount(next.id);
+        expect(ctrl.quotaGroups, isEmpty);
+        releasePoll.complete();
+      } else {
+        ctrl.stopServer();
+        expect(ctrl.serverStatus.isRunning, isFalse);
+        backend.deliverHeldQuota();
+      }
+      await _poll(tester);
+      expect(_quotaTitles(ctrl, secondary), [secondary.id]);
+      if (switchAccount) {
+        expect(ctrl.quotaGroups.single.displayName, next.id);
+      }
+      await refresh;
+    });
+  }
+
   testWidgets('menu retries empty responses and preserves valid quota', (
     tester,
   ) async {
@@ -427,6 +488,35 @@ void main() {
     await _poll(tester);
     expect(ctrl.quotaGroups.single.displayName, 'New quota');
   });
+
+  for (final stopAll in [true, false]) {
+    final action = stopAll ? 'stopping all workers' : 'stopping one worker';
+    testWidgets('a restarted worker refreshes quota after $action', (
+      tester,
+    ) async {
+      final backend = _QuotaBackend([primary, secondary]);
+      final ctrl = await initialize(tester, backend);
+      ctrl.startPoolWorker(secondary.id);
+      backend.holdNextQuotaFor = secondary.id;
+      final oldRefresh = ctrl.refreshAccountQuotas();
+      expect(backend.heldQuota, isNotNull);
+
+      if (stopAll) {
+        ctrl.stopAllPoolWorkers();
+      } else {
+        ctrl.stopPoolWorker(secondary.id);
+      }
+      expect(ctrl.poolWorkerStatusFor(secondary.id).isRunning, isFalse);
+      ctrl.startPoolWorker(secondary.id);
+      backend.titles[secondary.id] = 'Restarted worker quota';
+      await _poll(tester, ctrl.refreshAccountQuotas());
+      expect(_quotaTitles(ctrl, secondary), ['Restarted worker quota']);
+
+      backend.deliverHeldQuota();
+      await _poll(tester, oldRefresh);
+      expect(_quotaTitles(ctrl, secondary), ['Restarted worker quota']);
+    });
+  }
 
   testWidgets('a worker cannot supply quota for a different sign-in', (
     tester,
