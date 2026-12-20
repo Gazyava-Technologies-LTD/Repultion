@@ -152,7 +152,7 @@ class _ClusterBackend extends FakeNativeBackend {
             {
               'displayName': 'Gemini Models',
               'buckets': [
-                {'label': '5h limit', 'remainingFraction': 0.85},
+                {'window': '5h', 'label': '5h limit', 'remainingFraction': 0.85},
               ],
             },
           ],
@@ -573,6 +573,12 @@ void main() {
       expect(harness1.phase, HarnessPhase.completed);
       // Pool workers were automatically powered off after completion.
       expect(backend.workers, isEmpty);
+      final worker = ctrl.accounts.firstWhere((a) => a.id == 'acc_2');
+      final bucket = ctrl.quotaForAccount(worker)!.groups.single.buckets.single;
+      expect(bucket.window, '5h');
+      expect(bucket.remainingFraction, 0.85);
+      expect(backend.rpcLog.where((rpc) => rpc.profileId == worker.id &&
+          rpc.method == 'RetrieveUserQuotaSummary'), hasLength(1));
       expect(histFile.existsSync(), isTrue);
       expect(harness1.runHistory, hasLength(1));
 

@@ -50,6 +50,9 @@ class ServerStatus {
   bool get isStarting => state == 'starting';
   bool get isError => state == 'error';
 
+  bool sameRunningProcess(ServerStatus? other) =>
+      isRunning && other != null && other.isRunning && pid == other.pid && port == other.port;
+
   factory ServerStatus.fromJson(Map<String, dynamic> json) => ServerStatus(
         state: json['state'] as String? ?? 'stopped',
         port: (json['port'] as num?)?.toInt() ?? 0,
@@ -1224,6 +1227,7 @@ class QuotaBucketInfo {
     final mins = diff.inMinutes % 60;
     if (days > 0) return 'Resets in ${days}d ${hours}h';
     if (hours > 0) return 'Resets in ${hours}h ${mins}m';
+    if (mins == 0) return 'Resets in <1m';
     return 'Resets in ${mins}m';
   }
 
@@ -1248,14 +1252,59 @@ class QuotaSummaryGroup {
   final List<QuotaBucketInfo> buckets;
   final String description;
 
-  factory QuotaSummaryGroup.fromJson(Map<String, dynamic> json) => QuotaSummaryGroup(
+  factory QuotaSummaryGroup.fromJson(
+    Map<String, dynamic> json, {
+    bool requireFraction = false,
+  }) => QuotaSummaryGroup(
         displayName: json['displayName']?.toString() ?? 'Models',
         description: json['description']?.toString() ?? '',
         buckets: (json['buckets'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
+            .where((bucket) {
+              // Missing data in the switcher must not look like a zero balance.
+              final value = bucket['remainingFraction'];
+              return !requireFraction || (value is num && value.isFinite);
+            })
             .map(QuotaBucketInfo.fromJson)
             .toList(),
       );
+}
+
+/// Last successful quota read for one profile, held only for this session.
+class AccountQuotaSnapshot {
+  const AccountQuotaSnapshot({required this.groups, required this.fetchedAt});
+
+  final List<QuotaSummaryGroup> groups;
+  final DateTime fetchedAt;
+
+  /// A cached group can have a new five-hour window but a valid weekly one.
+  List<QuotaSummaryGroup> currentGroups(DateTime now) {
+    final current = <QuotaSummaryGroup>[];
+    for (final group in groups) {
+      final buckets = group.buckets.where((b) => b.resetTime?.isAfter(now) ?? true).toList();
+      if (buckets.isEmpty) continue;
+      current.add(buckets.length == group.buckets.length
+          ? group
+          : QuotaSummaryGroup(
+              displayName: group.displayName,
+              description: group.description,
+              buckets: buckets,
+            ));
+    }
+    return current;
+  }
+
+  factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json, {DateTime? fetchedAt}) {
+    final response = (json['response'] as Map<String, dynamic>?) ?? json;
+    final groups = response['groups'] as List? ?? const [];
+    return AccountQuotaSnapshot(
+      groups: [
+        for (final group in groups.whereType<Map<String, dynamic>>())
+          QuotaSummaryGroup.fromJson(group, requireFraction: true),
+      ],
+      fetchedAt: fetchedAt ?? DateTime.now(),
+    );
+  }
 }
 
 class ConversationSummary {
