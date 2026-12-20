@@ -7370,6 +7370,7 @@ class AgyController extends ChangeNotifier {
     String relPath, {
     VcsState? snapshot,
     Future<bool> Function()? confirmDelete,
+    @visibleForTesting FutureOr<void> Function()? debugBeforeIndexCheck,
   }) async {
     final workspace = _activeRepoFsPath;
     if (workspace == null || _disposed ||
@@ -7410,6 +7411,7 @@ class AgyController extends ChangeNotifier {
         canCommit: canCommit,
         confirmDelete: confirmDelete,
         initialStamp: before,
+        beforeIndexCheck: debugBeforeIndexCheck,
       );
       if (!_disposed) {
         // An in-flight ReadFile for the discarded file must read again.

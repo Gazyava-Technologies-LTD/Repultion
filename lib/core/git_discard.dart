@@ -139,6 +139,7 @@ Future<bool> discardGitFile({
   required FutureOr<bool> Function() canCommit,
   required Future<bool> Function()? confirmDelete,
   DiscardFileStamp? initialStamp,
+  FutureOr<void> Function()? beforeIndexCheck,
 }) async {
   final parts = p.split(relativePath);
   if (relativePath.isEmpty ||
@@ -248,6 +249,7 @@ Future<bool> discardGitFile({
     if (exists && await _readStamp(pin.path) != pinned) {
       throw StateError('File changed while discard was reading it');
     }
+    if (beforeIndexCheck != null) await beforeIndexCheck();
     final entry = await indexEntry();
     final delete = entry.isEmpty;
     if (delete) {
