@@ -2,6 +2,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:agy_client/core/models.dart';
 
 void main() {
+  test('quota reset labels distinguish the last minute from a past reset', () {
+    String label(int seconds) => QuotaBucketInfo(
+      bucketId: 'limit',
+      window: '5h',
+      displayName: '5h',
+      remainingFraction: 0,
+      resetTime: DateTime.now().add(Duration(seconds: seconds)),
+    ).resetRelativeLabel;
+
+    expect(label(30), 'Resets in <1m');
+    expect(label(90), 'Resets in 1m');
+    expect(label(-30), 'Resets soon');
+  });
+
   group('ServerStatus matrix', () {
     for (final state in ['stopped', 'starting', 'running', 'error', 'unknown']) {
       test('flags for state=$state', () {

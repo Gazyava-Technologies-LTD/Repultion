@@ -1224,6 +1224,7 @@ class QuotaBucketInfo {
     final mins = diff.inMinutes % 60;
     if (days > 0) return 'Resets in ${days}d ${hours}h';
     if (hours > 0) return 'Resets in ${hours}h ${mins}m';
+    if (mins == 0) return 'Resets in <1m';
     return 'Resets in ${mins}m';
   }
 
