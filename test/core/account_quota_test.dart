@@ -275,6 +275,29 @@ void main() {
     expect(backend.poolStartCalls, 0);
   });
 
+  testWidgets('a worker cannot supply quota for a different sign-in', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary, secondary]);
+    final ctrl = await initialize(tester, backend);
+    backend.emitWorkerStatus(secondary.id, 'running');
+    await _poll(tester);
+    final replacement = secondary.copyWith(email: 'new@example.com');
+    ctrl.updateClientSettings(
+      ctrl.settings.copyWith(accounts: [primary, replacement]),
+    );
+    backend.emitWorkerStatus(secondary.id, 'running');
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(ctrl.quotaForAccount(replacement), isNull);
+
+    backend.emitWorkerStatus(secondary.id, 'stopped');
+    backend.emitWorkerStatus(secondary.id, 'running');
+    await _poll(tester);
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(_quotaTitles(ctrl, replacement), [secondary.id]);
+    expect(ctrl.quotaForAccount(secondary), isNull);
+  });
+
   testWidgets('logout clears quota and menu refresh skips the active server', (
     tester,
   ) async {

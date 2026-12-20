@@ -166,7 +166,7 @@ class AgyController extends ChangeNotifier {
   int _rpcSeq = 0;
   final Map<String, ({Completer<Map<String, dynamic>> completer, Timer timer})>
       _pendingRpcs = {};
-  final Map<String, ServerStatus> _poolWorkerStatuses = {};
+  final Map<String, ({ServerStatus status, String? email})> _poolWorkers = {};
   final Map<
       String,
       ({
@@ -1855,14 +1855,31 @@ class AgyController extends ChangeNotifier {
   }
 
   Map<String, ServerStatus> get poolWorkerStatuses =>
-      Map.unmodifiable(_poolWorkerStatuses);
+      Map.unmodifiable(_poolWorkers.map((id, worker) => MapEntry(id, worker.status)));
 
   ServerStatus poolWorkerStatusFor(String profileId) {
     final trimmed = profileId.trim();
     if (trimmed.isEmpty || trimmed == activeAccount.id) {
       return _serverStatus;
     }
-    return _poolWorkerStatuses[trimmed] ?? const ServerStatus();
+    return _poolWorkers[trimmed]?.status ?? const ServerStatus();
+  }
+
+  void _updatePoolWorker(String id, ServerStatus status) {
+    if (status.state == 'stopped') {
+      _poolWorkers.remove(id);
+      return;
+    }
+    // A profile may be signed in with a different email in another window.
+    // Keep the worker bound to the identity it was started with.
+    final previous = _poolWorkers[id];
+    final sameSession = previous != null &&
+        (previous.status.isStarting || (previous.status.isRunning &&
+            previous.status.pid == status.pid && previous.status.port == status.port));
+    final email = sameSession
+        ? previous.email
+        : accounts.where((account) => account.id == id).firstOrNull?.email;
+    _poolWorkers[id] = (status: status, email: email);
   }
 
   ServerStatus startPoolWorker(String profileId) {
@@ -1882,7 +1899,7 @@ class AgyController extends ChangeNotifier {
       appDataDir: 'antigravity',
       isolated: trimmed != 'default',
     );
-    _poolWorkerStatuses[trimmed] = status;
+    _updatePoolWorker(trimmed, status);
     harness.onWorkerStatusChanged();
     return status;
   }
@@ -1891,13 +1908,13 @@ class AgyController extends ChangeNotifier {
     final trimmed = profileId.trim();
     if (trimmed.isEmpty || trimmed == activeAccount.id) return;
     _backend.poolStopWorker(trimmed);
-    _poolWorkerStatuses.remove(trimmed);
+    _poolWorkers.remove(trimmed);
     harness.onWorkerStatusChanged();
   }
 
   void stopAllPoolWorkers() {
     _backend.poolStopAll();
-    _poolWorkerStatuses.clear();
+    _poolWorkers.clear();
     harness.onWorkerStatusChanged();
   }
 
@@ -1980,7 +1997,7 @@ class AgyController extends ChangeNotifier {
       activeIsRunning: activeIsRunning || harness.isRunning,
       hasPendingRpcs: _pendingRpcs.isNotEmpty,
       isStarting: _serverStatus.isStarting ||
-          _poolWorkerStatuses.values.any((s) => s.isStarting),
+          _poolWorkers.values.any((worker) => worker.status.isStarting),
       loadingConversation: _loadingConversation,
       hasTerminals: _terminals.isNotEmpty,
     );
@@ -2107,11 +2124,7 @@ class AgyController extends ChangeNotifier {
           final rawStatus = ev.raw['status'] as Map<String, dynamic>? ?? const {};
           if (profileId.isNotEmpty) {
             final next = ServerStatus.fromJson(rawStatus);
-            if (next.state == 'stopped') {
-              _poolWorkerStatuses.remove(profileId);
-            } else {
-              _poolWorkerStatuses[profileId] = next;
-            }
+            _updatePoolWorker(profileId, next);
             harness.onWorkerStatusChanged();
           }
 
@@ -2327,6 +2340,7 @@ class AgyController extends ChangeNotifier {
     final active = id == activeAccount.id;
     final server = poolWorkerStatusFor(id);
     final key = (id: id, email: account.email);
+    if (!active && _poolWorkers[id]?.email != account.email) return;
     final pending = _quotaRequests[key];
     // An explicit refresh can supersede an older read from the server cache.
     if (!server.isRunning || (pending != null && (!forceRefresh || pending.forced))) return;
