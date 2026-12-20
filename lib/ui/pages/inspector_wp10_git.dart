@@ -1,5 +1,19 @@
 part of 'inspector_panel.dart';
 
+sealed class _BranchMenuAction {
+  const _BranchMenuAction();
+}
+
+final class _CreateBranch extends _BranchMenuAction {
+  const _CreateBranch();
+}
+
+final class _SwitchBranch extends _BranchMenuAction {
+  const _SwitchBranch(this.name);
+
+  final String name;
+}
+
 class _InspectorGitTab extends StatelessWidget {
   const _InspectorGitTab(this.ctrl, this.state);
 
@@ -64,7 +78,7 @@ class _InspectorGitTab extends StatelessWidget {
           color: scheme.onSurfaceVariant,
         ),
         Expanded(
-          child: PopupMenuButton<String>(
+          child: PopupMenuButton<_BranchMenuAction>(
             tooltip: 'Switch or manage branches',
             position: PopupMenuPosition.under,
             enabled: vcs.currentRef.isNotEmpty && !state._gitBusy,
@@ -75,20 +89,21 @@ class _InspectorGitTab extends StatelessWidget {
                   ctrl.vcsState.currentRef.isEmpty) {
                 return;
               }
-              if (val == '__create__') {
-                await state._showCreateBranchDialog(context, scope);
-              } else {
-                await state._runGitAction(
-                  context,
-                  scope,
-                  'Checkout $val',
-                  (_) => ctrl.gitCheckoutBranch(val),
-                );
+              switch (val) {
+                case _CreateBranch():
+                  await state._showCreateBranchDialog(context, scope);
+                case _SwitchBranch(:final name):
+                  await state._runGitAction(
+                    context,
+                    scope,
+                    'Checkout $name',
+                    (_) => ctrl.gitCheckoutBranch(name),
+                  );
               }
             },
             itemBuilder: (_) => [
               const PopupMenuItem(
-                value: '__create__',
+                value: _CreateBranch(),
                 child: Row(
                   children: [
                     Icon(Icons.add_rounded, size: 16),
@@ -100,7 +115,7 @@ class _InspectorGitTab extends StatelessWidget {
               const PopupMenuDivider(),
               for (final b in state._gitBranches)
                 PopupMenuItem(
-                  value: b.name,
+                  value: _SwitchBranch(b.name),
                   child: Row(
                     children: [
                       Icon(
@@ -311,10 +326,7 @@ class _InspectorGitTab extends StatelessWidget {
               IconButton(
                 tooltip: 'Close inline diff',
                 iconSize: 16,
-                onPressed: () => state._update(() {
-                  state._gitInlineDiffRequest++;
-                  state._gitInlineDiffPath = null;
-                }),
+                onPressed: () => state._update(state._invalidateGitInlineDiff),
                 icon: const Icon(Icons.close_rounded),
               ),
             ],
@@ -403,31 +415,34 @@ class _InspectorGitTab extends StatelessWidget {
       context,
       scope,
       'Discard ${p.basename(change.path)}',
-      (isCurrent) => ctrl.gitDiscardFile(
-        change.path,
-        snapshot: vcs,
-        confirmDelete: () async {
-          if (!isCurrent() || !context.mounted) return false;
-          final confirmed = await showDialog<bool>(
-            context: context,
-            builder: (dialog) => AlertDialog(
-              title: const Text('Delete untracked file?'),
-              content: Text('Git cannot restore ${change.path}.'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialog, false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(dialog, true),
-                  child: const Text('Delete'),
-                ),
-              ],
-            ),
-          );
-          return confirmed == true && isCurrent();
-        },
-      ),
+      (isCurrent) {
+        state._update(state._invalidateGitInlineDiff);
+        return ctrl.gitDiscardFile(
+          change.path,
+          snapshot: vcs,
+          confirmDelete: () async {
+            if (!isCurrent() || !context.mounted) return false;
+            final confirmed = await showManagedDialog<bool>(
+              context: context,
+              builder: (dialog) => AlertDialog(
+                title: const Text('Delete untracked file?'),
+                content: Text('Git cannot restore ${change.path}.'),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialog, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialog, true),
+                    child: const Text('Delete'),
+                  ),
+                ],
+              ),
+            );
+            return confirmed == true && isCurrent();
+          },
+        );
+      },
     );
   }
 
@@ -473,6 +488,7 @@ class _InspectorGitTab extends StatelessWidget {
   }) async {
     if (!ctrl.serverStatus.isRunning) return;
     await state._withGitAction(scope, (isCurrent) async {
+      state._update(state._invalidateGitInlineDiff);
       final error = await runGitActionForFeedback(
         ctrl,
         stage ? 'Stage' : 'Unstage',

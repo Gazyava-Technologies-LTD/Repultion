@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart' show boundedImageCachePxForDpr;
+import 'dialog_lifecycle.dart';
 
 class SwarmWorkerInfo {
   const SwarmWorkerInfo({
@@ -308,7 +309,8 @@ class SwarmPanel extends StatefulWidget {
 
 class _SwarmPanelState extends State<SwarmPanel> {
   int _subTab = 0; // 0 = Overview, 1 = Board, 2 = Timeline
-  String? _loadedForId;
+  (AgyController, int, String?, String?)? _loadedScope;
+  late Listenable _scopeChanges;
   int _loadRequest = 0;
   bool _loading = false;
   SwarmSnapshot _snapshot = const SwarmSnapshot();
@@ -317,16 +319,46 @@ class _SwarmPanelState extends State<SwarmPanel> {
   @override
   void initState() {
     super.initState();
-    _loadSwarmData();
+    _listenToScope();
   }
 
   @override
   void didUpdateWidget(covariant SwarmPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.controller != oldWidget.controller ||
-        widget.controller.activeCascadeId != _loadedForId) {
-      _loadSwarmData();
+    if (widget.controller != oldWidget.controller) {
+      _scopeChanges.removeListener(_syncScope);
+      _listenToScope();
+    } else {
+      _syncScope();
     }
+  }
+
+  @override
+  void dispose() {
+    _scopeChanges.removeListener(_syncScope);
+    super.dispose();
+  }
+
+  (AgyController, int, String?, String?) get _currentScope => (
+    widget.controller,
+    widget.controller.workspaceGeneration,
+    widget.controller.settings.activeWorkspaceUri,
+    widget.controller.activeCascadeId,
+  );
+
+  void _listenToScope() {
+    final controller = widget.controller;
+    _scopeChanges = Listenable.merge([
+      controller.workspaceChanges,
+      controller.settingsChanges,
+      controller.conversationChanges,
+    ]);
+    _scopeChanges.addListener(_syncScope);
+    _syncScope();
+  }
+
+  void _syncScope() {
+    if (_currentScope != _loadedScope) _loadSwarmData();
   }
 
   Future<Directory?> _resolveSwarmDir(String cascadeId) async {
@@ -348,19 +380,22 @@ class _SwarmPanelState extends State<SwarmPanel> {
 
   Future<void> _loadSwarmData() async {
     final request = ++_loadRequest;
-    final cid = widget.controller.activeCascadeId;
-    _loadedForId = cid;
-    if (cid == null || cid.isEmpty) {
-      setState(() {
+    final scope = _currentScope;
+    final cid = scope.$4;
+    bool isCurrent() =>
+        mounted && scope == _currentScope && request == _loadRequest;
+    setState(() {
+      if (scope != _loadedScope) {
         _snapshot = const SwarmSnapshot();
-        _loading = false;
-      });
-      return;
-    }
-    setState(() => _loading = true);
+        _filterWorker = '';
+        _loadedScope = scope;
+      }
+      _loading = cid != null && cid.isNotEmpty;
+    });
+    if (cid == null || cid.isEmpty) return;
     try {
       final dir = await _resolveSwarmDir(cid);
-      if (!mounted || request != _loadRequest) return;
+      if (!isCurrent()) return;
       Map<String, dynamic>? swarmJson;
       Map<String, dynamic>? planJson;
       SwarmSnapshot? parsed;
@@ -384,7 +419,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
             reportCaughtError('SWARM_PLAN', e, null, 'DEBUG');
           }
         }
-        if (!mounted || request != _loadRequest) return;
+        if (!isCurrent()) return;
         try {
           parsed = await _parseSwarmBoard(
             p.join(dir.path, 'board.jsonl'),
@@ -399,7 +434,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
       final snapshot =
           parsed ??
           SwarmSnapshot.parse(swarmJson: swarmJson, planJson: planJson);
-      if (mounted && request == _loadRequest) {
+      if (isCurrent()) {
         setState(() {
           _snapshot = snapshot;
           _loading = false;
@@ -407,7 +442,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
       }
     } catch (e) {
       reportCaughtError('SWARM_LOAD', e, null, 'DEBUG');
-      if (mounted && request == _loadRequest) setState(() => _loading = false);
+      if (isCurrent()) setState(() => _loading = false);
     }
   }
 
@@ -812,9 +847,8 @@ class _SwarmPanelState extends State<SwarmPanel> {
       return Center(
         child: Text(
           'No flagged screenshots in board messages.',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       );
     }
@@ -843,55 +877,77 @@ class _SwarmPanelState extends State<SwarmPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              GestureDetector(
-                onTap: () async {
-                  if (!await file.exists() || !context.mounted) return;
-                  await showDialog<void>(
-                    context: context,
-                    animationStyle: MediaQuery.disableAnimationsOf(context)
-                        ? AnimationStyle.noAnimation
-                        : null,
-                    builder: (dialogContext) => Dialog(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: InteractiveViewer(
-                              child: Image.file(
-                                file,
-                                fit: BoxFit.contain,
-                                cacheWidth: boundedImageCachePxForDpr(
-                                  1920,
-                                  MediaQuery.devicePixelRatioOf(dialogContext),
-                                  maxPx: 2560,
+              Semantics(
+                container: true,
+                button: true,
+                label: 'Open screenshot: ${s.caption}',
+                excludeSemantics: true,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    focusColor: scheme.primary,
+                    onTap: () async {
+                      final scope = _currentScope;
+                      final request = _loadRequest;
+                      if (!await file.exists() ||
+                          !context.mounted ||
+                          !mounted ||
+                          scope != _currentScope ||
+                          request != _loadRequest) {
+                        return;
+                      }
+                      await showManagedDialog<void>(
+                        context: context,
+                        builder: (dialogContext) => Dialog(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: InteractiveViewer(
+                                  child: Image.file(
+                                    file,
+                                    fit: BoxFit.contain,
+                                    cacheWidth: boundedImageCachePxForDpr(
+                                      1920,
+                                      MediaQuery.devicePixelRatioOf(
+                                        dialogContext,
+                                      ),
+                                      maxPx: 2560,
+                                    ),
+                                    errorBuilder: (context, _, _) =>
+                                        unavailable(context),
+                                  ),
                                 ),
-                                errorBuilder: (context, _, _) =>
-                                    unavailable(context),
                               ),
-                            ),
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Text(
+                                  '${s.caption} (@${s.author})',
+                                  style: Theme.of(dialogContext)
+                                      .textTheme
+                                      .bodySmall,
+                                ),
+                              ),
+                            ],
                           ),
-                          Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Text(
-                              '${s.caption} (@${s.author})',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
+                        ),
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 180),
+                        child: Image.file(
+                          file,
+                          fit: BoxFit.cover,
+                          cacheHeight: boundedImageCachePxForDpr(
+                            180,
+                            MediaQuery.devicePixelRatioOf(context),
                           ),
-                        ],
+                          errorBuilder: (context, _, _) => unavailable(context),
+                        ),
                       ),
                     ),
-                  );
-                },
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 180),
-                  child: Image.file(
-                    file,
-                    fit: BoxFit.cover,
-                    cacheHeight: boundedImageCachePxForDpr(
-                      180,
-                      MediaQuery.devicePixelRatioOf(context),
-                    ),
-                    errorBuilder: (context, _, _) => unavailable(context),
                   ),
                 ),
               ),
@@ -902,12 +958,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(s.caption, style: Theme.of(context).textTheme.labelMedium),
+                    Text(
+                      s.caption,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
                     Text(
                       '@${s.author}',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.primary,
-                          ),
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: scheme.primary),
                     ),
                   ],
                 ),

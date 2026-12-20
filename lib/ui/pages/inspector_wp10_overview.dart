@@ -376,7 +376,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () {
-                                showDialog<void>(
+                                showManagedDialog<void>(
                                   context: context,
                                   builder: (dCtx) => AlertDialog(
                                     title: Text(task.title),

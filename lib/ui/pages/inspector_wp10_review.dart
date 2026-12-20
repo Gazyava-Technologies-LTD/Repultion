@@ -101,6 +101,7 @@ class _ReviewImageCard extends StatefulWidget {
     required this.generation,
     required this.displayDir,
     required this.onOpenFile,
+    required this.onCollapse,
   });
 
   final String filePath;
@@ -109,6 +110,7 @@ class _ReviewImageCard extends StatefulWidget {
   final int generation;
   final String displayDir;
   final VoidCallback onOpenFile;
+  final VoidCallback onCollapse;
 
   @override
   State<_ReviewImageCard> createState() => _ReviewImageCardState();
@@ -201,6 +203,7 @@ class _ReviewImageCardState extends State<_ReviewImageCard> {
     beforeUnavailable: true,
     afterLabel: 'On disk',
     onOpenFile: widget.onOpenFile,
+    onCollapse: widget.onCollapse,
   );
 }
 
@@ -252,19 +255,21 @@ class _InspectorReviewTab extends StatelessWidget {
         : turns
               .where((t) => t.stepIndex == state._selectedTurnStepIndex)
               .firstOrNull;
-    final visibleDiffs = selectedTurn == null
+    final diffs = state._selectedTurnStepIndex == null
         ? allDiffs
-        : allDiffs.where((d) {
-            final norm = fileUriToPath(d.uri)
-                .replaceAll('\\', '/')
-                .toLowerCase();
-            return selectedTurn.fileUris.contains(norm);
-          }).toList();
-    final diffs = visibleDiffs.isNotEmpty ? visibleDiffs : allDiffs;
+        : allDiffs
+              .where(
+                (d) =>
+                    selectedTurn?.fileUris.contains(
+                      _reviewPathKey(fileUriToPath(d.uri)),
+                    ) ??
+                    false,
+              )
+              .toList();
 
     final activeUri = diffs.any((d) => d.uri == state._selectedDiffUri)
         ? state._selectedDiffUri!
-        : diffs.first.uri;
+        : diffs.firstOrNull?.uri;
     final allCollapsed = diffs.every(
       (d) => state._collapsedDiffUris.contains(d.uri),
     );
@@ -295,6 +300,8 @@ class _InspectorReviewTab extends StatelessWidget {
                   cache: cache,
                   generation: cache.generation,
                   displayDir: relDir,
+                  onCollapse: () =>
+                      state._update(() => state._collapsedDiffUris.add(d.uri)),
                   onOpenFile: () {
                     ctrl.openFile(d.uri);
                     state.widget.onTabChanged(InspectorTab.files);
@@ -334,7 +341,10 @@ class _InspectorReviewTab extends StatelessWidget {
             _toolbar(
               context,
               turns,
-              selectedTurn?.label,
+              selectedTurn?.label ??
+                  (state._selectedTurnStepIndex == null
+                      ? null
+                      : 'Turn unavailable'),
               allDiffs.length,
               reviewTotalAdded,
               reviewTotalRemoved,
@@ -342,23 +352,36 @@ class _InspectorReviewTab extends StatelessWidget {
               allCollapsed,
               canShowSidebar,
             ),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: _diffList(
-                      context,
-                      reviewFiles,
-                      diffs,
-                      snapshotsByUri,
-                      showSidebar,
+            if (activeUri == null)
+              Expanded(
+                child: Center(
+                  child: Text(
+                    'No file diffs match the selected turn.',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
-                  if (showSidebar) _agentEdits(context, diffs, activeUri),
-                ],
+                ),
+              )
+            else
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _diffList(
+                        context,
+                        reviewFiles,
+                        diffs,
+                        snapshotsByUri,
+                        showSidebar,
+                      ),
+                    ),
+                    if (showSidebar) _agentEdits(context, diffs, activeUri),
+                  ],
+                ),
               ),
-            ),
           ],
         );
       },
@@ -396,41 +419,46 @@ class _InspectorReviewTab extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _commitButton(context),
-              IconButton(
-                tooltip: state._expandAllDiffHunks
-                    ? 'Collapse unchanged lines'
-                    : 'Expand all lines',
-                iconSize: 16,
-                onPressed: () => state._update(
-                  () => state._expandAllDiffHunks = !state._expandAllDiffHunks,
+              if (diffs.isNotEmpty)
+                IconButton(
+                  tooltip: state._expandAllDiffHunks
+                      ? 'Collapse unchanged lines'
+                      : 'Expand all lines',
+                  iconSize: 16,
+                  onPressed: () => state._update(
+                    () =>
+                        state._expandAllDiffHunks = !state._expandAllDiffHunks,
+                  ),
+                  icon: Icon(
+                    state._expandAllDiffHunks
+                        ? Icons.unfold_less_rounded
+                        : Icons.unfold_more_rounded,
+                    color: state._expandAllDiffHunks
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
                 ),
-                icon: Icon(
-                  state._expandAllDiffHunks
-                      ? Icons.unfold_less_rounded
-                      : Icons.unfold_more_rounded,
-                  color: state._expandAllDiffHunks
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant,
+              if (diffs.isNotEmpty)
+                IconButton(
+                  tooltip: allCollapsed
+                      ? 'Expand all files'
+                      : 'Collapse all files',
+                  iconSize: 16,
+                  onPressed: () => state._update(() {
+                    if (allCollapsed) {
+                      state._collapsedDiffUris.clear();
+                    } else {
+                      state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
+                    }
+                  }),
+                  icon: Icon(
+                    allCollapsed
+                        ? Icons.expand_more_rounded
+                        : Icons.expand_less_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
-                iconSize: 16,
-                onPressed: () => state._update(() {
-                  if (allCollapsed) {
-                    state._collapsedDiffUris.clear();
-                  } else {
-                    state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
-                  }
-                }),
-                icon: Icon(
-                  allCollapsed
-                      ? Icons.expand_more_rounded
-                      : Icons.expand_less_rounded,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              if (canShowSidebar)
+              if (canShowSidebar && diffs.isNotEmpty)
                 IconButton(
                   tooltip: state._showReviewSidebar
                       ? 'Hide Agent Edits sidebar'
@@ -630,7 +658,7 @@ class _InspectorReviewTab extends StatelessWidget {
         onRevertFile: (uri) async {
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
           if (target == null) return;
-          final confirmed = await showDialog<bool>(
+          final confirmed = await showManagedDialog<bool>(
             context: context,
             builder: (dCtx) => AlertDialog(
               title: Text('Revert ${target.displayName}?'),

@@ -3,6 +3,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart' show kCodeFontFamily;
 
+bool isCodeInputFocusExit(KeyEvent event) {
+  final keyboard = HardwareKeyboard.instance;
+  return event.logicalKey == LogicalKeyboardKey.tab &&
+      keyboard.isControlPressed &&
+      keyboard.isShiftPressed &&
+      !keyboard.isAltPressed &&
+      !keyboard.isMetaPressed;
+}
+
 /// Native interactive ANSI PTY terminal surface (zero WebView):
 /// - Full SGR ANSI color & style parser (16-color, bright, 256-color, 24-bit RGB,
 ///   bold, dim, italic, underline, inverse, reset).
@@ -89,6 +98,24 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+    if (isCodeInputFocusExit(event)) {
+      if (event is KeyDownEvent) {
+        final scope = _focusNode.enclosingScope;
+        if (scope != null) {
+          final currentDescendants = _focusNode.descendants.toSet();
+          for (var i = 0; i < 8; i++) {
+            if (!scope.nextFocus()) break;
+            final primary = FocusManager.instance.primaryFocus;
+            if (primary == null ||
+                (primary != _focusNode &&
+                    !currentDescendants.contains(primary))) {
+              break;
+            }
+          }
+        }
+      }
+      return KeyEventResult.handled;
     }
     final keyboard = HardwareKeyboard.instance;
     final ctrl = keyboard.isControlPressed;
@@ -220,6 +247,9 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final background = isDark
+        ? const Color(0xFF0E1116)
+        : scheme.surfaceContainerLowest;
     final defaultFg = isDark ? const Color(0xFFE2E8F0) : scheme.onSurface;
     final baseStyle = TextStyle(
       fontFamily: kCodeFontFamily,
@@ -233,6 +263,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       liveTerminal: true,
       baseStyle: baseStyle,
       isDark: isDark,
+      terminalBackground: background,
     );
 
     return GestureDetector(
@@ -243,7 +274,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
         onKeyEvent: _handleKeyEvent,
         child: Container(
           decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF0E1116) : scheme.surfaceContainerLowest,
+            color: background,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: _focused
@@ -266,9 +297,11 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                         children: spans.isEmpty
                             ? [
                                 TextSpan(
-                                  text: 'Click here and type directly (Ctrl+C, Tab, ↑/↓)…',
+                                  text: 'Type directly. Ctrl+Shift+Tab moves focus out.',
                                   style: baseStyle.copyWith(
-                                    color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                                    color: scheme.onSurfaceVariant.withValues(
+                                      alpha: 0.6,
+                                    ),
                                   ),
                                 ),
                               ]
@@ -289,7 +322,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      'TTY ACTIVE',
+                      'TTY ACTIVE · Ctrl+Shift+Tab to leave',
                       style: TextStyle(
                         fontFamily: kCodeFontFamily,
                         fontSize: 9.5,
@@ -308,7 +341,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
 }
 
 const List<Color> _kAnsiStandardDark = [
-  Color(0xFF1E293B), // 0 black
+  Color(0xFF7C8CA3), // 0 black
   Color(0xFFF87171), // 1 red
   Color(0xFF4ADE80), // 2 green
   Color(0xFFFACC15), // 3 yellow
@@ -319,7 +352,7 @@ const List<Color> _kAnsiStandardDark = [
 ];
 
 const List<Color> _kAnsiBrightDark = [
-  Color(0xFF64748B), // 8 bright black
+  Color(0xFFA0AEC0), // 8 bright black
   Color(0xFFFCA5A5), // 9 bright red
   Color(0xFF86EFAC), // 10 bright green
   Color(0xFFFDE047), // 11 bright yellow
@@ -329,9 +362,31 @@ const List<Color> _kAnsiBrightDark = [
   Color(0xFFFFFFFF), // 15 bright white
 ];
 
-Color _ansi256Color(int n) {
-  if (n < 8) return _kAnsiStandardDark[n];
-  if (n < 16) return _kAnsiBrightDark[n - 8];
+const List<Color> _kAnsiStandardLight = [
+  Color(0xFF1E293B),
+  Color(0xFF9C1C1C),
+  Color(0xFF176437),
+  Color(0xFF765600),
+  Color(0xFF164D9B),
+  Color(0xFF68258A),
+  Color(0xFF006272),
+  Color(0xFF485466),
+];
+
+const List<Color> _kAnsiBrightLight = [
+  Color(0xFF4B5563),
+  Color(0xFFBA332B),
+  Color(0xFF237442),
+  Color(0xFF866100),
+  Color(0xFF215EB3),
+  Color(0xFF8138A4),
+  Color(0xFF007284),
+  Color(0xFF596579),
+];
+
+Color _ansi256Color(int n, List<Color> standard, List<Color> bright) {
+  if (n < 8) return standard[n];
+  if (n < 16) return bright[n - 8];
   if (n < 232) {
     final idx = n - 16;
     final r = (idx ~/ 36) * 51;
@@ -341,6 +396,28 @@ Color _ansi256Color(int n) {
   }
   final gray = 8 + (n - 232) * 10;
   return Color.fromARGB(255, gray, gray, gray);
+}
+
+Color _readableAnsiForeground(Color foreground, Color background) {
+  final backdrop = background.computeLuminance() + 0.05;
+  bool readable(Color color) {
+    final light = Color.alphaBlend(color, background).computeLuminance() + 0.05;
+    return light >= backdrop * 4.5 || backdrop >= light * 4.5;
+  }
+
+  if (readable(foreground)) return foreground;
+  final endpoint = backdrop >= 0.225 ? Colors.black : Colors.white;
+  var low = 0.0;
+  var high = 1.0;
+  for (var i = 0; i < 6; i++) {
+    final mix = (low + high) / 2;
+    if (readable(Color.lerp(foreground, endpoint, mix)!)) {
+      high = mix;
+    } else {
+      low = mix;
+    }
+  }
+  return Color.lerp(foreground, endpoint, high)!;
 }
 
 final RegExp _kAnsiSeqRe = RegExp(
@@ -358,9 +435,14 @@ List<TextSpan> parseAnsiToTextSpans(
   bool liveTerminal = false,
   required TextStyle baseStyle,
   required bool isDark,
+  Color? terminalBackground,
 }) {
   if (raw.isEmpty) return const [];
 
+  final standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight;
+  final bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
+  final background =
+      terminalBackground ?? (isDark ? const Color(0xFF0E1116) : Colors.white);
   Color? fg;
   Color? bg;
   var bold = false;
@@ -374,11 +456,17 @@ List<TextSpan> parseAnsiToTextSpans(
     var effBg = bg;
     if (inverse) {
       final tmp = effFg;
-      effFg = effBg ?? (isDark ? const Color(0xFF0E1116) : Colors.white);
+      effFg = effBg ?? background;
       effBg = tmp;
     }
     if (dim && effFg != null) {
       effFg = effFg.withValues(alpha: 0.6);
+    }
+    if (effFg != null && (fg != null || bg != null || dim || inverse)) {
+      final backdrop = effBg == null
+          ? background
+          : Color.alphaBlend(effBg, background);
+      effFg = _readableAnsiForeground(effFg, backdrop);
     }
     return baseStyle.copyWith(
       color: effFg,
@@ -512,21 +600,25 @@ List<TextSpan> parseAnsiToTextSpans(
       } else if (c == 27) {
         inverse = false;
       } else if (c >= 30 && c <= 37) {
-        fg = _kAnsiStandardDark[c - 30];
+        fg = standard[c - 30];
       } else if (c == 39) {
         fg = null;
       } else if (c >= 40 && c <= 47) {
-        bg = _kAnsiStandardDark[c - 40].withValues(alpha: 0.35);
+        bg = standard[c - 40].withValues(alpha: 0.35);
       } else if (c == 49) {
         bg = null;
       } else if (c >= 90 && c <= 97) {
-        fg = _kAnsiBrightDark[c - 90];
+        fg = bright[c - 90];
       } else if (c >= 100 && c <= 107) {
-        bg = _kAnsiBrightDark[c - 100].withValues(alpha: 0.35);
+        bg = bright[c - 100].withValues(alpha: 0.35);
       } else if (c == 38 || c == 48) {
         final isFg = c == 38;
         if (i + 2 < codes.length && codes[i + 1] == 5) {
-          final col = _ansi256Color(codes[i + 2].clamp(0, 255));
+          final col = _ansi256Color(
+            codes[i + 2].clamp(0, 255),
+            standard,
+            bright,
+          );
           if (isFg) {
             fg = col;
           } else {

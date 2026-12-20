@@ -557,6 +557,7 @@ class VisualImageDiffCard extends StatefulWidget {
     this.afterBytes,
     this.onOpenFile,
     this.onRevertFile,
+    this.onCollapse,
     this.beforeUnavailable = false,
     this.afterLabel = 'After',
   });
@@ -568,6 +569,7 @@ class VisualImageDiffCard extends StatefulWidget {
   final Uint8List? afterBytes;
   final VoidCallback? onOpenFile;
   final VoidCallback? onRevertFile;
+  final VoidCallback? onCollapse;
   final bool beforeUnavailable;
   final String afterLabel;
 
@@ -597,6 +599,14 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Row(
               children: [
+                if (widget.onCollapse != null)
+                  IconButton(
+                    tooltip: 'Collapse image diff',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    onPressed: widget.onCollapse,
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                  ),
                 Icon(Icons.image_outlined, size: 15, color: scheme.primary),
                 const SizedBox(width: 7),
                 Expanded(
@@ -710,7 +720,12 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
           widget.beforeUnavailable ? 'Snapshot unavailable' : 'Not present',
         ),
         const SizedBox(width: 10),
-        pane(widget.afterLabel, widget.afterBytes, const Color(0xFF4CAF50), 'Not present'),
+        pane(
+          widget.afterLabel,
+          widget.afterBytes,
+          scheme.onSurface,
+          'Not present',
+        ),
       ],
     );
   }

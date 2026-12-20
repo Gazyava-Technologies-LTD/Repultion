@@ -32,7 +32,11 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   List<String> _avds = const [];
   String? _selectedSerial;
   ({Uint8List png, Size size})? _screen;
+  (AgyController, int, String?)? _workspaceScope;
+  int _devicesRequest = 0;
   int _screenRequest = 0;
+  int _scanRequest = 0;
+  int _renderRequest = 0;
   String? _deviceError;
 
   bool _loadingPreviews = false;
@@ -43,18 +47,71 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   @override
   void initState() {
     super.initState();
+    widget.controller.workspaceChanges.addListener(_syncWorkspace);
+    widget.controller.settingsChanges.addListener(_syncWorkspace);
+    _syncWorkspace();
+  }
+
+  @override
+  void didUpdateWidget(covariant NativeSidecarsPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    oldWidget.controller.workspaceChanges.removeListener(_syncWorkspace);
+    oldWidget.controller.settingsChanges.removeListener(_syncWorkspace);
+    widget.controller.workspaceChanges.addListener(_syncWorkspace);
+    widget.controller.settingsChanges.addListener(_syncWorkspace);
+    _syncWorkspace();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.workspaceChanges.removeListener(_syncWorkspace);
+    widget.controller.settingsChanges.removeListener(_syncWorkspace);
+    super.dispose();
+  }
+
+  (AgyController, int, String?) get _currentWorkspace => (
+    widget.controller,
+    widget.controller.workspaceGeneration,
+    widget.controller.settings.activeWorkspaceUri,
+  );
+
+  void _syncWorkspace() {
+    final workspace = _currentWorkspace;
+    if (_workspaceScope == workspace) return;
+    setState(() {
+      _workspaceScope = workspace;
+      _screenRequest++;
+      _scanRequest++;
+      _renderRequest++;
+      _loadingDevices = false;
+      _loadingPreviews = false;
+      _adbDevices = const [];
+      _avds = const [];
+      _selectedSerial = null;
+      _screen = null;
+      _deviceError = null;
+      _composePreviews = const [];
+      _previewPng = null;
+      _previewStatus = null;
+    });
     _refreshAndroidDevices();
     _scanComposePreviews();
   }
 
   Future<void> _refreshAndroidDevices() async {
     if (_loadingDevices) return;
+    final workspace = _currentWorkspace;
+    final request = ++_devicesRequest;
+    bool isCurrent() =>
+        mounted && workspace == _currentWorkspace && request == _devicesRequest;
     setState(() {
       _loadingDevices = true;
       _deviceError = null;
     });
     final devices = <({String serial, String state, String model})>[];
     final avds = <String>[];
+    String? deviceError;
     try {
       final res = await Process.run('adb', ['devices', '-l']);
       if (res.exitCode == 0) {
@@ -75,11 +132,13 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           }
         }
       } else {
-        _deviceError = 'adb exited with code ${res.exitCode}';
+        deviceError = 'adb exited with code ${res.exitCode}';
       }
     } catch (_) {
-      _deviceError = 'adb not found in PATH. Install Android SDK Platform-Tools.';
+      deviceError =
+          'adb not found in PATH. Install Android SDK Platform-Tools.';
     }
+    if (!isCurrent()) return;
     try {
       final res = await Process.run('emulator', ['-list-avds']);
       if (res.exitCode == 0) {
@@ -92,8 +151,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       reportCaughtError('SIDECAR_AVD', e, null, 'DEBUG');
     }
 
-    if (!mounted) return;
+    if (!isCurrent()) return;
     setState(() {
+      _deviceError = deviceError;
       _adbDevices = devices;
       _avds = avds;
       if (!devices.any((device) => device.serial == _selectedSerial)) {
@@ -111,15 +171,21 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   Future<void> _captureAdbScreen() async {
     final serial = _selectedSerial;
     if (serial == null) return;
+    final workspace = _currentWorkspace;
     final request = ++_screenRequest;
     try {
-      final res = await Process.run(
-        'adb',
-        ['-s', serial, 'exec-out', 'screencap', '-p'],
-        stdoutEncoding: null,
-      );
-      if (!mounted || request != _screenRequest ||
-          res.exitCode != 0 || res.stdout is! List<int>) {
+      final res = await Process.run('adb', [
+        '-s',
+        serial,
+        'exec-out',
+        'screencap',
+        '-p',
+      ], stdoutEncoding: null);
+      if (!mounted ||
+          workspace != _currentWorkspace ||
+          request != _screenRequest ||
+          res.exitCode != 0 ||
+          res.stdout is! List<int>) {
         return;
       }
       final bytes = Uint8List.fromList(res.stdout as List<int>);
@@ -134,10 +200,22 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   Future<void> _sendAdbKeyEvent(int keycode) async {
     final serial = _selectedSerial;
     if (serial == null) return;
+    final workspace = _currentWorkspace;
     try {
-      await Process.run('adb', ['-s', serial, 'shell', 'input', 'keyevent', '$keycode']);
+      await Process.run('adb', [
+        '-s',
+        serial,
+        'shell',
+        'input',
+        'keyevent',
+        '$keycode',
+      ]);
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      if (mounted && serial == _selectedSerial) await _captureAdbScreen();
+      if (mounted &&
+          workspace == _currentWorkspace &&
+          serial == _selectedSerial) {
+        await _captureAdbScreen();
+      }
     } catch (e) {
       reportCaughtError('SIDECAR_ADB_KEY', e);
     }
@@ -145,19 +223,36 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
 
   Future<void> _sendAdbTap(String serial, int x, int y) async {
     if (serial != _selectedSerial) return;
+    final workspace = _currentWorkspace;
     try {
-      await Process.run('adb', ['-s', serial, 'shell', 'input', 'tap', '$x', '$y']);
+      await Process.run('adb', [
+        '-s',
+        serial,
+        'shell',
+        'input',
+        'tap',
+        '$x',
+        '$y',
+      ]);
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      if (mounted && serial == _selectedSerial) await _captureAdbScreen();
+      if (mounted &&
+          workspace == _currentWorkspace &&
+          serial == _selectedSerial) {
+        await _captureAdbScreen();
+      }
     } catch (e) {
       reportCaughtError('SIDECAR_ADB_TAP', e);
     }
   }
 
   Future<void> _launchAvd(String avdName) async {
+    final workspace = _currentWorkspace;
     try {
-      await Process.start('emulator', ['-avd', avdName], mode: ProcessStartMode.detached);
-      if (mounted) {
+      await Process.start('emulator', [
+        '-avd',
+        avdName,
+      ], mode: ProcessStartMode.detached);
+      if (mounted && workspace == _currentWorkspace) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Starting AVD $avdName…'),
@@ -166,15 +261,19 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && workspace == _currentWorkspace) {
         setState(() => _deviceError = 'Could not start AVD: $e');
       }
     }
   }
 
   Future<void> _scanComposePreviews() async {
-    final wsUri = widget.controller.settings.activeWorkspaceUri;
+    final workspace = _currentWorkspace;
+    final wsUri = workspace.$3;
     if (wsUri == null || wsUri.isEmpty) return;
+    final request = ++_scanRequest;
+    bool isCurrent() =>
+        mounted && workspace == _currentWorkspace && request == _scanRequest;
     setState(() => _loadingPreviews = true);
     final rootPath = fileUriToPath(wsUri);
     final found = <({String filePath, String fnName})>[];
@@ -184,10 +283,15 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     try {
       final dir = Directory(rootPath);
       if (await dir.exists()) {
-        await for (final entity in dir.list(recursive: true, followLinks: false)) {
-          if (found.length >= 40) break;
+        await for (final entity in dir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (!isCurrent() || found.length >= 40) break;
           if (entity is File && entity.path.toLowerCase().endsWith('.kt')) {
-            if (entity.path.contains('${Platform.pathSeparator}build${Platform.pathSeparator}')) {
+            if (entity.path.contains(
+              '${Platform.pathSeparator}build${Platform.pathSeparator}',
+            )) {
               continue;
             }
             try {
@@ -205,7 +309,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     } catch (e) {
       reportCaughtError('COMPOSE_PREVIEW_SCAN', e, null, 'DEBUG');
     }
-    if (!mounted) return;
+    if (!isCurrent()) return;
     setState(() {
       _composePreviews = found;
       _loadingPreviews = false;
@@ -213,38 +317,42 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   }
 
   Future<void> _renderComposePreview(String filePath, String fnName) async {
+    final workspace = _currentWorkspace;
+    final request = ++_renderRequest;
+    bool isCurrent() =>
+        mounted && workspace == _currentWorkspace && request == _renderRequest;
     setState(() {
       _previewStatus = 'Rendering $fnName…';
       _previewPng = null;
     });
-    final tmpOut = p.join(
-      Directory.systemTemp.path,
-      'agy_compose_${fnName}_${DateTime.now().millisecondsSinceEpoch}.png',
-    );
+    Directory? tempDir;
     try {
-      final wsPath = widget.controller.settings.activeWorkspaceUri != null
-          ? fileUriToPath(widget.controller.settings.activeWorkspaceUri!)
-          : p.dirname(filePath);
-      final res = await Process.run(
-        'android',
-        ['preview', 'render', '--file', filePath, '--function', fnName, '--output', tmpOut],
-        workingDirectory: wsPath,
-      );
+      tempDir = await Directory.systemTemp.createTemp('agy_compose_');
+      if (!isCurrent()) return;
+      final tmpOut = p.join(tempDir.path, 'preview.png');
+      final wsUri = workspace.$3;
+      final wsPath = wsUri == null ? p.dirname(filePath) : fileUriToPath(wsUri);
+      final res = await Process.run('android', [
+        'preview',
+        'render',
+        '--file',
+        filePath,
+        '--function',
+        fnName,
+        '--output',
+        tmpOut,
+      ], workingDirectory: wsPath);
+      if (!isCurrent()) return;
       final outFile = File(tmpOut);
       if (res.exitCode == 0 && await outFile.exists()) {
         final bytes = await outFile.readAsBytes();
-        if (mounted) {
+        if (isCurrent()) {
           setState(() {
             _previewPng = bytes;
             _previewStatus = 'Rendered $fnName';
           });
         }
-        try {
-          await outFile.delete();
-        } catch (e) {
-          reportCaughtError('COMPOSE_PREVIEW_CLEANUP', e, null, 'DEBUG');
-        }
-      } else if (mounted) {
+      } else if (isCurrent()) {
         setState(() {
           _previewStatus = res.stderr.toString().trim().isNotEmpty
               ? res.stderr.toString().trim()
@@ -252,11 +360,16 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (isCurrent()) {
         setState(() {
-          _previewStatus =
-              'android CLI not found in PATH. Install android-cli to render Compose @Preview.';
+          _previewStatus = 'android CLI not found in PATH. Install android-cli to render Compose @Preview.';
         });
+      }
+    } finally {
+      try {
+        await tempDir?.delete(recursive: true);
+      } catch (e) {
+        reportCaughtError('COMPOSE_PREVIEW_CLEANUP', e, null, 'DEBUG');
       }
     }
   }

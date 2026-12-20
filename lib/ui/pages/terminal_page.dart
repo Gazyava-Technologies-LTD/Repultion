@@ -16,6 +16,7 @@ class _TerminalPageState extends State<TerminalPage> {
   final TextEditingController _cmdCtrl = TextEditingController();
   final FocusNode _commandFocus = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
+  (AgyController, int, String?)? _draftSession;
 
   static final RegExp _ansiEscapeRe = RegExp(
     r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07',
@@ -32,9 +33,13 @@ class _TerminalPageState extends State<TerminalPage> {
   Future<void> _sendLine() async {
     final ctrl = widget.controller;
     final active = ctrl.activeTerminal;
-    if (active == null) return;
+    if (active == null ||
+        _draftSession != (ctrl, ctrl.terminalGeneration, active.terminalId)) {
+      return;
+    }
     final line = _cmdCtrl.text;
     _cmdCtrl.clear();
+    ctrl.setTerminalDraft(active.terminalId, '');
     _commandFocus.requestFocus();
     await ctrl.sendTerminalInput(active.terminalId, '$line\r\n');
     if (!mounted) return;
@@ -66,6 +71,15 @@ class _TerminalPageState extends State<TerminalPage> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final active = ctrl.activeTerminal;
+    final draftSession = (ctrl, ctrl.terminalGeneration, active?.terminalId);
+    if (_draftSession != draftSession) {
+      _draftSession = draftSession;
+      final draft = active == null ? '' : ctrl.terminalDraft(active.terminalId);
+      _cmdCtrl.value = TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: draft.length),
+      );
+    }
     final codeStyle = theme.textTheme.bodyMedium?.copyWith(
       fontFamily: kCodeFontFamily,
       fontFamilyFallback: const ['monospace'],
@@ -142,6 +156,8 @@ class _TerminalPageState extends State<TerminalPage> {
                   child: TextField(
                     controller: _cmdCtrl,
                     focusNode: _commandFocus,
+                    onChanged: (text) =>
+                        ctrl.setTerminalDraft(active.terminalId, text),
                     textAlignVertical: TextAlignVertical.center,
                     // Retain focus after the input action submits the command.
                     onEditingComplete: () {},

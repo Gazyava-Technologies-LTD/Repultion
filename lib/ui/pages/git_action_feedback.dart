@@ -10,14 +10,13 @@ Future<String?> runGitActionForFeedback(
   final previous = controller.lastError;
   try {
     final pending = run();
-    // Commit clears the previous error before sending the RPC. A new failure
-    // can then legitimately have the same message as the previous attempt.
+    // Commit clears the error before its RPC; stage and unstage can replace it.
     final cleared = controller.lastError == null;
     if (await pending) return null;
     final error = controller.lastError;
     if (error != null &&
         error.trim().isNotEmpty &&
-        (cleared || error != previous)) {
+        (cleared || !identical(error, previous))) {
       return '$label failed: $error';
     }
     return '$label failed';

@@ -5,7 +5,13 @@ import 'dart:typed_data' show BytesBuilder;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/rendering.dart'
-    show MatrixUtils, RenderAbstractViewport, RenderBox;
+    show
+        MatrixUtils,
+        RenderAbstractViewport,
+        RenderBox,
+        RenderObject,
+        RenderSliverToBoxAdapter,
+        RenderViewport;
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -35,6 +41,9 @@ part 'inspector_wp10_review.dart';
 part 'inspector_wp10_git.dart';
 
 enum InspectorTab { overview, swarm, files, diffs, git, terminal, sidecars }
+
+String _reviewPathKey(String path) =>
+    Platform.isWindows ? path.replaceAll('\\', '/').toLowerCase() : path;
 
 /// Floating borderless right-side inspector pane (Antigravity 2.0 style)
 /// combining Files/Editor, Diffs, Git/VCS, and built-in PTY Terminal.
@@ -225,12 +234,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
     if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
-    if (widget.focusDiffUri != null) {
-      _selectedDiffUri = widget.focusDiffUri;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _scrollToDiffFile(widget.focusDiffUri!);
-      });
-    }
+    _focusRequestedDiff();
   }
 
   @override
@@ -259,13 +263,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _terminalViewRevision++;
       if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     }
-    if (widget.focusDiffUri != null &&
-        widget.focusDiffUri != oldWidget.focusDiffUri) {
-      _selectedDiffUri = widget.focusDiffUri;
-      _collapsedDiffUris.remove(widget.focusDiffUri);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _scrollToDiffFile(widget.focusDiffUri!);
-      });
+    if (widget.focusDiffUri != oldWidget.focusDiffUri ||
+        widget.activeTab != oldWidget.activeTab) {
+      _focusRequestedDiff();
     }
   }
 
@@ -301,8 +301,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (_gitScope?.matches(ctrl) != true) {
       _gitScope = _GitScope(ctrl);
       _gitActionRequest = null;
-      _gitInlineDiffRequest++;
-      _gitInlineDiffPath = null;
+      _invalidateGitInlineDiff();
       _gitCommits = const [];
       _gitBranches = const [];
       _gitMetaRequested = false;
@@ -350,7 +349,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
     );
     if (reviewScope != _reviewScope) {
       _reviewScope = reviewScope;
-      _collapsedDiffUris.removeAll(_acceptedDiffsByUri.keys);
+      _selectedTurnStepIndex = null;
+      _selectedDiffUri = null;
+      _collapsedDiffUris.clear();
       _acceptedDiffsByUri.clear();
       _clearDiffCache();
       _reviewListKey = GlobalKey();
@@ -422,7 +423,79 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   void _scrollToDiffFile(String uri) {
-    _reviewListKey.currentState?.scrollToFile(uri);
+    final list = _reviewListKey.currentWidget as VirtualizedReviewDiffList?;
+    if (list == null) return;
+    final pathKey = _reviewPathKey(fileUriToPath(uri));
+    var index = list.files.indexWhere(
+      (file) => _reviewPathKey(file.filePath) == pathKey,
+    );
+    if (index < 0) return;
+
+    RenderViewport? viewport;
+    void findViewport(RenderObject object) {
+      if (object is RenderViewport) {
+        viewport = object;
+      } else if (viewport == null) {
+        object.visitChildren(findViewport);
+      }
+    }
+
+    final renderObject = _reviewListKey.currentContext?.findRenderObject();
+    if (renderObject != null) findViewport(renderObject);
+    final view = viewport;
+    if (view == null) return;
+    var card = view.firstChild;
+    if (card != null && list.padding.top > 0) card = view.childAfter(card);
+    // Each file ends with an unpadded gap sliver, including custom image cards.
+    while (card != null && index > 0) {
+      if (card is RenderSliverToBoxAdapter) index--;
+      card = view.childAfter(card);
+    }
+    if (card == null) return;
+    final position = view.offset;
+    if (position is! ScrollPosition || !position.hasContentDimensions) return;
+    final target = view
+        .getOffsetToReveal(card, 0)
+        .offset
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      position.jumpTo(target);
+    } else {
+      position.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _focusRequestedDiff() {
+    final uri = widget.focusDiffUri;
+    if (uri == null || widget.activeTab != InspectorTab.diffs) return;
+    final pathKey = _reviewPathKey(fileUriToPath(uri));
+    final diff = widget.controller.activeDiffs
+        .where((diff) => _reviewPathKey(fileUriToPath(diff.uri)) == pathKey)
+        .firstOrNull;
+    if (diff == null) return;
+    if (_selectedTurnStepIndex != null &&
+        !_collectReviewTurns(widget.controller).any(
+          (turn) =>
+              turn.stepIndex == _selectedTurnStepIndex &&
+              turn.fileUris.contains(pathKey),
+        )) {
+      _selectedTurnStepIndex = null;
+    }
+    _selectedDiffUri = diff.uri;
+    _collapsedDiffUris.remove(diff.uri);
+    final scope = _reviewScope;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _reviewScope == scope &&
+          widget.activeTab == InspectorTab.diffs &&
+          widget.focusDiffUri == uri) {
+        _scrollToDiffFile(diff.uri);
+      }
+    });
   }
 
   ComputedDiff? _cachedDiffOrScheduleAsync(FileDiffItem d) {
@@ -615,7 +688,19 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 child: switch (widget.activeTab) {
                   InspectorTab.overview => _InspectorOverviewTab(ctrl, this),
                   InspectorTab.swarm => _buildSwarmOrClusterTab(context, ctrl),
-                  InspectorTab.files => _InspectorFilesTab(ctrl, this),
+                  InspectorTab.files => Focus(
+                    canRequestFocus: false,
+                    onKeyEvent: (_, event) {
+                      if (event is KeyDownEvent &&
+                          _editorFocusNode.hasFocus &&
+                          isCodeInputFocusExit(event)) {
+                        _editorFocusNode.nextFocus();
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: _InspectorFilesTab(ctrl, this),
+                  ),
                   InspectorTab.diffs => _InspectorReviewTab(ctrl, this),
                   InspectorTab.git => _InspectorGitTab(ctrl, this),
                   InspectorTab.terminal => _InspectorTerminalTab(
@@ -748,6 +833,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                 ? p.basename(fileUriToPath(ctrl.openedFileUri!))
                                 : 'Files',
                             selected: widget.activeTab == InspectorTab.files,
+                            tooltip: ctrl.openedFileUri == null ? null : 'Ctrl+Shift+Tab moves focus out of the editor',
                             onTap: () =>
                                 widget.onTabChanged(InspectorTab.files),
                           ),
@@ -824,6 +910,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     required bool selected,
     required VoidCallback onTap,
     String? filePath,
+    String? tooltip,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final foreground = selected
@@ -832,7 +919,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     return Semantics(
       selected: selected,
       child: Tooltip(
-        message: label,
+        message: tooltip ?? label,
         excludeFromSemantics: true,
         child: Material(
           color: selected ? scheme.secondaryContainer : Colors.transparent,
@@ -1020,7 +1107,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (conflict == null || uri == null) return;
     final disk = conflict.disk;
     final binary = disk != null && AgyController.isLikelyBinaryBytes(disk);
-    final keepEdits = await showDialog<bool>(
+    final keepEdits = await showManagedDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('File changed on disk'),
@@ -1298,10 +1385,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   Set<int> _addedLinesForUri(AgyController ctrl, String uri) {
-    final norm = fileUriToPath(uri).replaceAll('\\', '/').toLowerCase();
+    final norm = _reviewPathKey(fileUriToPath(uri));
     final match = ctrl.activeDiffs
-        .where((d) =>
-            fileUriToPath(d.uri).replaceAll('\\', '/').toLowerCase() == norm)
+        .where((d) => _reviewPathKey(fileUriToPath(d.uri)) == norm)
         .firstOrNull;
     if (match == null) return const {};
     final diff = _cachedDiffFor(match);
@@ -1444,13 +1530,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   String _relativeDirFor(String uri, AgyController ctrl) {
-    final fsPath = fileUriToPath(uri).replaceAll('\\', '/');
+    final fsPath = fileUriToPath(uri);
     final wsUri = ctrl.settings.activeWorkspaceUri;
-    var rel = fsPath;
+    var rel = Platform.isWindows ? fsPath.replaceAll('\\', '/') : fsPath;
     if (wsUri != null && wsUri.isNotEmpty) {
-      final wsPath = fileUriToPath(wsUri).replaceAll('\\', '/');
-      final prefix = wsPath.endsWith('/') ? wsPath : '$wsPath/';
-      if (rel.toLowerCase().startsWith(prefix.toLowerCase())) {
+      final wsPath = fileUriToPath(wsUri);
+      final normalizedWorkspace = Platform.isWindows
+          ? wsPath.replaceAll('\\', '/')
+          : wsPath;
+      final prefix = normalizedWorkspace.endsWith('/')
+          ? normalizedWorkspace
+          : '$normalizedWorkspace/';
+      if (_reviewPathKey(rel).startsWith(_reviewPathKey(prefix))) {
         rel = rel.substring(prefix.length);
       }
     }
@@ -1491,7 +1582,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
           s.kind == ChatStepKind.codeAction &&
           s.fileUri != null &&
           s.fileUri!.isNotEmpty) {
-        curFiles.add(fileUriToPath(s.fileUri!).replaceAll('\\', '/').toLowerCase());
+        curFiles.add(_reviewPathKey(fileUriToPath(s.fileUri!)));
       }
     }
     flush();
@@ -1581,6 +1672,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
           final scheme = Theme.of(dialogCtx).colorScheme;
           return AlertDialog(
             title: const Text('Commit Changes'),
+            scrollable: true,
             content: SizedBox(
               width: 420,
               child: Column(
@@ -1615,12 +1707,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   ),
                   if (commitError != null) ...[
                     const SizedBox(height: 6),
-                    Text(
-                      commitError!,
-                      style: Theme.of(dialogCtx)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: scheme.error),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 128),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: SelectableText(
+                          commitError!,
+                          style: Theme.of(dialogCtx).textTheme.bodySmall
+                              ?.copyWith(color: scheme.error),
+                        ),
+                      ),
                     ),
                   ],
                 ],
@@ -1838,19 +1934,27 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
   });
 
+  void _invalidateGitInlineDiff() {
+    _gitInlineDiffRequest++;
+    _gitInlineDiffPath = null;
+    _gitInlineDiffOrig = '';
+    _gitInlineDiffMod = '';
+    _gitInlineDiffMessage = null;
+  }
+
   Future<void> _openGitInlineDiff(
     _GitScope scope,
     VcsState snapshot,
     VcsChangeItem change,
   ) async {
-    if (!_isGitScopeCurrent(scope)) return;
+    if (!_isGitScopeCurrent(scope) || _gitBusy) return;
     final request = ++_gitInlineDiffRequest;
     final ctrl = scope.controller;
     ({List<int>? original, List<int>? modified})? contents;
     try {
       contents = await ctrl.gitChangeDiff(snapshot, change);
-    } on FileSystemException {
-      // The working file may have moved or been deleted after reading Git.
+    } on FileSystemException catch (error) {
+      reportCaughtError('GIT_INLINE_DIFF', error, null, 'DEBUG');
     }
     if (!_isGitScopeCurrent(scope) || request != _gitInlineDiffRequest) {
       return;
