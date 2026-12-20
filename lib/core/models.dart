@@ -1274,7 +1274,24 @@ class AccountQuotaSnapshot {
   final List<QuotaSummaryGroup> groups;
   final DateTime fetchedAt;
 
-  factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json) {
+  /// A cached group can have a new five-hour window but a valid weekly one.
+  List<QuotaSummaryGroup> currentGroups(DateTime now) {
+    final current = <QuotaSummaryGroup>[];
+    for (final group in groups) {
+      final buckets = group.buckets.where((b) => b.resetTime?.isAfter(now) ?? true).toList();
+      if (buckets.isEmpty) continue;
+      current.add(buckets.length == group.buckets.length
+          ? group
+          : QuotaSummaryGroup(
+              displayName: group.displayName,
+              description: group.description,
+              buckets: buckets,
+            ));
+    }
+    return current;
+  }
+
+  factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json, {DateTime? fetchedAt}) {
     final response = (json['response'] as Map<String, dynamic>?) ?? json;
     final groups = response['groups'] as List? ?? const [];
     return AccountQuotaSnapshot(
@@ -1282,7 +1299,7 @@ class AccountQuotaSnapshot {
         for (final group in groups.whereType<Map<String, dynamic>>())
           QuotaSummaryGroup.fromJson(group, requireFraction: true),
       ],
-      fetchedAt: DateTime.now(),
+      fetchedAt: fetchedAt ?? DateTime.now(),
     );
   }
 }

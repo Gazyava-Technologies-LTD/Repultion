@@ -133,13 +133,15 @@ class ChatDraftTarget {
 }
 
 class AgyController extends ChangeNotifier {
-  AgyController({AgyCoreBackend? backend, File? geminiConfigFile})
+  AgyController({AgyCoreBackend? backend, File? geminiConfigFile, DateTime Function()? quotaNow})
       : _backend = backend ?? AgyCoreFfi.loadOrMock(),
+        _quotaNow = quotaNow ?? DateTime.now,
         _geminiConfigOverride = geminiConfigFile {
     registerDiagLogSink(logDiag);
   }
 
   final AgyCoreBackend _backend;
+  final DateTime Function() _quotaNow;
   final File? _geminiConfigOverride;
   Future<void> _geminiSettingsWrite = Future.value();
 
@@ -199,7 +201,7 @@ class AgyController extends ChangeNotifier {
   String? _localPermissionPreset;
   Map<String, dynamic> _quotaRaw = const {};
   List<QuotaSummaryGroup> _quotaGroups = const [];
-  final Map<_QuotaKey, AccountQuotaSnapshot> _accountQuotas = {};
+  final Map<_QuotaKey, ({AccountQuotaSnapshot snapshot, bool retry})> _accountQuotas = {};
   final Map<_QuotaKey, ({Object token, bool forced})> _quotaRequests = {};
   Map<String, dynamic> _permissionSettingsRaw = const {};
   GeminiUserSettings _geminiUserSettings = const GeminiUserSettings();
@@ -475,7 +477,7 @@ class AgyController extends ChangeNotifier {
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
   bool get refreshingQuota => _quotaRequests.keys.any((key) => key.id == _serverProfileId);
   AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
-      _accountQuotas[(id: account.id, email: account.email)];
+      _accountQuotas[(id: account.id, email: account.email)]?.snapshot;
   Map<String, dynamic> get userSettingsRaw => _geminiUserSettings.toJsonPatch();
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
   List<ProjectItem> get projects => _projects;
@@ -1804,11 +1806,17 @@ class AgyController extends ChangeNotifier {
     if (jsonEncode(merged.toJson()) == jsonEncode(_settings.toJson())) return;
     final backendPathsChanged = merged.managedBackendsDir != _settings.managedBackendsDir ||
         merged.languageServerPath != _settings.languageServerPath;
+    final previous = activeAccount;
     _settings = merged;
     if (_accountQuotas.isNotEmpty || _quotaRequests.isNotEmpty) {
       final profiles = {for (final a in accounts) (id: a.id, email: a.email)};
       _accountQuotas.removeWhere((key, _) => !profiles.contains(key));
       _quotaRequests.removeWhere((key, _) => !profiles.contains(key));
+    }
+    final active = activeAccount;
+    if (previous.id != active.id || previous.email != active.email) {
+      _quotaRaw = const {};
+      _quotaGroups = quotaForAccount(active)?.currentGroups(_quotaNow()) ?? const [];
     }
     _discoveredBinaryPath = _backend.discoverBinary();
     if (backendPathsChanged) {
@@ -2314,11 +2322,25 @@ class AgyController extends ChangeNotifier {
   Future<void> refreshQuota({bool forceRefresh = true}) =>
       _fetchAccountQuota(activeAccount, forceRefresh: forceRefresh);
 
+  AccountQuotaSnapshot? _cacheQuota(_QuotaKey key, Map<String, dynamic> raw) {
+    final snapshot = AccountQuotaSnapshot.fromJson(raw, fetchedAt: _quotaNow());
+    if (!snapshot.groups.any((g) => g.buckets.isNotEmpty)) {
+      // An empty reply should neither erase a balance nor delay the next read.
+      final previous = _accountQuotas[key];
+      if (previous != null) {
+        _accountQuotas[key] = (snapshot: previous.snapshot, retry: true);
+      }
+      return null;
+    }
+    _accountQuotas[key] = (snapshot: snapshot, retry: false);
+    return snapshot;
+  }
+
   /// Reuse the cluster's existing read even if the worker goes to sleep before
   /// the account menu opens. Preflight still gets the original RPC response.
   Future<Map<String, dynamic>> readPreflightQuota(String id) async {
     final worker = _poolWorkers[id];
-    final started = DateTime.now();
+    final started = _quotaNow();
     final raw = await poolRpc(
       id,
       'RetrieveUserQuotaSummary',
@@ -2333,14 +2355,10 @@ class AgyController extends ChangeNotifier {
 
     final key = (id: id, email: email);
     if (!_quotaRequests.containsKey(key) &&
-        !(_accountQuotas[key]?.fetchedAt.isAfter(started) ?? false) &&
+        !(_accountQuotas[key]?.snapshot.fetchedAt.isAfter(started) ?? false) &&
         accounts.any((a) => a.id == id && a.email == email)) {
       try {
-        final snapshot = AccountQuotaSnapshot.fromJson(raw);
-        if (snapshot.groups.any((g) => g.buckets.isNotEmpty)) {
-          _accountQuotas[key] = snapshot;
-          _notify({_Slice.server});
-        }
+        if (_cacheQuota(key, raw) != null) _notify({_Slice.server});
       } catch (e) {
         _reportCaught('QUOTA', e);
       }
@@ -2350,11 +2368,12 @@ class AgyController extends ChangeNotifier {
 
   /// Refresh the switcher without starting servers for sleeping profiles.
   Future<void> refreshAccountQuotas() async {
-    final now = DateTime.now();
+    final now = _quotaNow();
     bool needsUpdate(AccountProfile account) {
-      final snapshot = quotaForAccount(account);
-      if (snapshot == null ||
-          now.difference(snapshot.fetchedAt) >= const Duration(minutes: 1)) {
+      final cached = _accountQuotas[(id: account.id, email: account.email)];
+      if (cached == null || cached.retry) return true;
+      final snapshot = cached.snapshot;
+      if (now.difference(snapshot.fetchedAt) >= const Duration(minutes: 1)) {
         return true;
       }
       return snapshot.groups.any((g) => g.buckets.any((bucket) {
@@ -2398,9 +2417,8 @@ class AgyController extends ChangeNotifier {
           !accounts.any((a) => a.id == id && a.email == account.email)) {
         return;
       }
-      final snapshot = AccountQuotaSnapshot.fromJson(quota);
-      _accountQuotas[key] = snapshot;
-      if (active) {
+      final snapshot = _cacheQuota(key, quota);
+      if (snapshot != null && active && id == activeAccount.id && _serverProfileId == id) {
         _quotaRaw = quota;
         _quotaGroups = snapshot.groups;
       }
@@ -2613,8 +2631,6 @@ class AgyController extends ChangeNotifier {
     _loginInProgress = false;
     _models = const [];
     _modelModes = const [];
-    _quotaGroups = const [];
-    _quotaRaw = const {};
     _quotaRequests.clear();
     _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _localPermissionPreset = null;

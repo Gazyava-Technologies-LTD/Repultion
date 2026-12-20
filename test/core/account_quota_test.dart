@@ -25,6 +25,7 @@ class _QuotaBackend extends FakeNativeBackend {
 
   final Map<String, String> emails;
   final titles = <String, String>{};
+  final quotaGroupOverrides = <String, List<Map<String, dynamic>>>{};
   final nestedQuotaProfiles = <String>{};
   final quotaCalls = <({String id, bool pool, bool forceRefresh})>[];
   final _events = <CoreEvent>[];
@@ -103,14 +104,16 @@ class _QuotaBackend extends FakeNativeBackend {
       forceRefresh: body['forceRefresh'] == true,
     ));
     final data = {
-      'groups': [
-        {
-          'displayName': titles[id] ?? id,
-          'buckets': [
-            {'window': '5h', 'remainingFraction': 0.75},
+      'groups':
+          quotaGroupOverrides[id] ??
+          [
+            {
+              'displayName': titles[id] ?? id,
+              'buckets': [
+                {'window': '5h', 'remainingFraction': 0.75},
+              ],
+            },
           ],
-        },
-      ],
     };
     final reply = _reply(
       requestId,
@@ -163,9 +166,10 @@ void main() {
 
   Future<AgyController> initialize(
     WidgetTester tester,
-    _QuotaBackend backend,
-  ) async {
-    final ctrl = AgyController(backend: backend);
+    _QuotaBackend backend, {
+    DateTime Function()? quotaNow,
+  }) async {
+    final ctrl = AgyController(backend: backend, quotaNow: quotaNow);
     addTearDown(ctrl.dispose);
     await ctrl.initialize();
     await _poll(tester);
@@ -275,6 +279,132 @@ void main() {
     expect(backend.poolStartCalls, 0);
   });
 
+  testWidgets('menu retries empty responses and preserves valid quota', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 6, 1);
+    final backend = _QuotaBackend([primary, secondary]);
+    final ctrl = await initialize(tester, backend, quotaNow: () => now);
+    final previous = ctrl.quotaForAccount(primary)!;
+    backend.emitWorkerStatus(secondary.id, 'running');
+    await _poll(tester);
+
+    now = now.add(const Duration(minutes: 1));
+    backend.quotaGroupOverrides[primary.id] = [];
+    backend.quotaGroupOverrides[secondary.id] = [
+      {'displayName': 'Group without balances'},
+    ];
+    backend.quotaCalls.clear();
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(
+      backend.quotaCalls.map((call) => call.id),
+      unorderedEquals([primary.id, secondary.id]),
+    );
+    expect(_quotaTitles(ctrl, primary), [primary.id]);
+    expect(ctrl.quotaForAccount(primary)!.fetchedAt, previous.fetchedAt);
+    expect(ctrl.quotaGroups.single.displayName, primary.id);
+    expect(ctrl.quotaForAccount(secondary), isNull);
+
+    backend.quotaGroupOverrides.clear();
+    backend.quotaCalls.clear();
+    backend.titles[primary.id] = 'Recovered quota';
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(
+      backend.quotaCalls.map((call) => call.id),
+      unorderedEquals([primary.id, secondary.id]),
+    );
+    expect(_quotaTitles(ctrl, primary), ['Recovered quota']);
+    expect(_quotaTitles(ctrl, secondary), [secondary.id]);
+  });
+
+  testWidgets('menu refreshes after a quota reset within the cooldown', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 6, 1);
+    final resetTime = now.add(const Duration(seconds: 20));
+    final backend = _QuotaBackend([primary]);
+    backend.quotaGroupOverrides[primary.id] = [
+      {
+        'displayName': 'Before reset',
+        'buckets': [
+          {
+            'window': '5h',
+            'remainingFraction': 0.1,
+            'resetTime': resetTime.toIso8601String(),
+          },
+        ],
+      },
+    ];
+    final ctrl = await initialize(tester, backend, quotaNow: () => now);
+    final beforeReset = ctrl.quotaForAccount(primary)!;
+    expect(beforeReset.fetchedAt, now);
+    expect(beforeReset.groups.single.buckets.single.resetTime, resetTime);
+    backend.quotaGroupOverrides.clear();
+    backend.titles[primary.id] = 'After reset';
+    backend.quotaCalls.clear();
+
+    now = resetTime.subtract(const Duration(seconds: 1));
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(backend.quotaCalls, isEmpty);
+    expect(_quotaTitles(ctrl, primary), ['Before reset']);
+
+    now = resetTime.add(const Duration(seconds: 1));
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(backend.quotaCalls.single.id, primary.id);
+    expect(_quotaTitles(ctrl, primary), ['After reset']);
+  });
+
+  testWidgets('menu retries an empty manual refresh within the cooldown', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 6, 1);
+    final backend = _QuotaBackend([primary]);
+    final ctrl = await initialize(tester, backend, quotaNow: () => now);
+    final fetchedAt = ctrl.quotaForAccount(primary)!.fetchedAt;
+    now = now.add(const Duration(seconds: 5));
+
+    backend.quotaGroupOverrides[primary.id] = [];
+    await _poll(tester, ctrl.refreshQuota());
+    expect(_quotaTitles(ctrl, primary), [primary.id]);
+    expect(ctrl.quotaForAccount(primary)!.fetchedAt, fetchedAt);
+    expect(ctrl.quotaGroups.single.displayName, primary.id);
+
+    backend.quotaGroupOverrides.clear();
+    backend.quotaCalls.clear();
+    backend.titles[primary.id] = 'Recovered quota';
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(backend.quotaCalls.single.id, primary.id);
+    expect(_quotaTitles(ctrl, primary), ['Recovered quota']);
+  });
+
+  testWidgets('switching shows cached quota while the new server loads', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary, secondary]);
+    final ctrl = await initialize(tester, backend);
+    backend.emitWorkerStatus(secondary.id, 'running');
+    await _poll(tester);
+    backend.titles[secondary.id] = 'Cached quota';
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(_quotaTitles(ctrl, secondary), ['Cached quota']);
+
+    backend.holdNextQuotaFor = secondary.id;
+    backend.titles[secondary.id] = 'New quota';
+    await ctrl.switchAccount(secondary.id);
+    expect(ctrl.quotaGroups.map((group) => group.displayName), [
+      'Cached quota',
+    ]);
+    await _poll(tester);
+    expect(backend.heldQuota, isNotNull);
+    expect(ctrl.quotaGroups.map((group) => group.displayName), [
+      'Cached quota',
+    ]);
+
+    backend.deliverHeldQuota();
+    await _poll(tester);
+    expect(ctrl.quotaGroups.single.displayName, 'New quota');
+  });
+
   testWidgets('a worker cannot supply quota for a different sign-in', (
     tester,
   ) async {
@@ -346,10 +476,26 @@ void main() {
     expect(ctrl.activeAccount.email, 'new@example.com');
     expect(ctrl.quotaForAccount(primary), isNull);
     expect(ctrl.quotaForAccount(ctrl.activeAccount), isNull);
+    expect(ctrl.quotaGroups, isEmpty);
 
     backend.deliverHeldQuota();
     await _poll(tester, oldRefresh);
     expect(ctrl.quotaForAccount(ctrl.activeAccount), isNull);
+    expect(ctrl.quotaGroups, isEmpty);
+  });
+
+  testWidgets('changing the active email in settings clears displayed quota', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary]);
+    final ctrl = await initialize(tester, backend);
+    expect(ctrl.quotaGroups.single.displayName, primary.id);
+
+    final replacement = primary.copyWith(email: 'new@example.com');
+    ctrl.updateClientSettings(ctrl.settings.copyWith(accounts: [replacement]));
+    expect(ctrl.activeAccount.email, replacement.email);
+    expect(ctrl.quotaForAccount(primary), isNull);
+    expect(ctrl.quotaForAccount(replacement), isNull);
     expect(ctrl.quotaGroups, isEmpty);
   });
 
