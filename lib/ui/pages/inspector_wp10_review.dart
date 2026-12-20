@@ -213,6 +213,69 @@ class _InspectorReviewTab extends StatelessWidget {
   final AgyController ctrl;
   final _InspectorPanelState state;
 
+  void _scheduleVisibleDiffs() {
+    if (state._reviewVisibilityCheckScheduled) return;
+    state._reviewVisibilityCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      state._reviewVisibilityCheckScheduled = false;
+      if (!state.mounted ||
+          state.widget.activeTab != InspectorTab.diffs ||
+          state.widget.controller.isInTray) {
+        return;
+      }
+      final list =
+          state._reviewListKey.currentWidget as VirtualizedReviewDiffList?;
+      final viewport = state._reviewViewport();
+      if (list == null || viewport == null) return;
+
+      final wanted = <String>{};
+      var index = 0;
+      var sliver = viewport.firstChild;
+      if (sliver != null && list.padding.top > 0) {
+        sliver = viewport.childAfter(sliver);
+      }
+      while (sliver != null && index < list.files.length) {
+        if (sliver is RenderSliverToBoxAdapter) {
+          // The list ends each card with an unpadded gap sliver.
+          index++;
+        } else if (sliver.geometry?.visible ?? false) {
+          final file = list.files[index];
+          if (!file.collapsed) wanted.add(file.uri);
+        }
+        sliver = viewport.childAfter(sliver);
+      }
+      final selected = state._selectedDiffUri;
+      if (selected != null &&
+          list.files.any((file) => file.uri == selected && !file.collapsed)) {
+        wanted.add(selected);
+      }
+
+      final pendingBefore = state._diffJobs.length;
+      final oversizedBefore = state._oversizedDiffUris.length;
+      state._diffJobs.removeWhere(
+        (uri, job) => !job.started && !wanted.contains(uri),
+      );
+      state._reviewDiffRequests.retainAll(wanted);
+      state._oversizedDiffUris.retainAll(wanted);
+      var changed =
+          pendingBefore != state._diffJobs.length ||
+          oversizedBefore != state._oversizedDiffUris.length;
+      for (final diff in state.widget.controller.activeDiffs) {
+        if (!wanted.contains(diff.uri) ||
+            diff.originalContent.length + diff.modifiedContent.length <
+                _asyncInspectorDiffThreshold ||
+            AgyController.classifyFilePreviewKind(fileUriToPath(diff.uri)) ==
+                FilePreviewKind.image ||
+            !state._reviewDiffRequests.add(diff.uri)) {
+          continue;
+        }
+        if (state._cachedDiffOrScheduleAsync(diff) == null) changed = true;
+      }
+      if (changed) state._update(() {});
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
@@ -309,24 +372,44 @@ class _InspectorReviewTab extends StatelessWidget {
                 ),
         );
       }
-      final asyncDiff = state._cachedDiffOrScheduleAsync(d);
+      final collapsed = state._collapsedDiffUris.contains(d.uri);
+      final cachedDiff = state._cachedDiffOrScheduleAsync(d, schedule: false);
       final failed = state._diffFailed(d.uri);
+      final oversized = state._oversizedDiffUris.contains(d.uri);
+      final evicted =
+          cachedDiff == null &&
+          state._reviewDiffRequests.contains(d.uri) &&
+          !state._diffJobs.containsKey(d.uri);
+      final message = oversized
+          ? 'Diff exceeds the Review size limit. Showing file excerpts.'
+          : failed
+          ? 'Could not compute diff for ${d.displayName}.'
+          : evicted
+          ? 'Collapse and expand this file to reload its diff.'
+          : null;
       return ReviewDiffFile(
         uri: d.uri,
         filePath: fsPath,
         fileName: d.displayName,
         displayDir: relDir,
         diff:
-            asyncDiff ??
-            const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
-        loading: asyncDiff == null && !failed,
-        customCardBuilder: failed && !state._collapsedDiffUris.contains(d.uri)
-            ? (_) => Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text('Could not compute diff for ${d.displayName}.'),
-              )
-            : null,
-        collapsed: state._collapsedDiffUris.contains(d.uri),
+            cachedDiff ??
+            ComputedDiff(
+              // A status row has no line number or hunk actions.
+              rawRows: message == null || collapsed
+                  ? const []
+                  : [
+                      DiffRow(kind: DiffRowKind.context, text: message),
+                      if (oversized) ...[
+                        _diffExcerpt('Before', d.originalContent),
+                        _diffExcerpt('After', d.modifiedContent),
+                      ],
+                    ],
+              addedCount: 0,
+              removedCount: 0,
+            ),
+        loading: !collapsed && state._diffJobs.containsKey(d.uri),
+        collapsed: collapsed,
         accepted: state._acceptedDiffsByUri.containsKey(d.uri),
       );
     }).toList();
@@ -338,7 +421,8 @@ class _InspectorReviewTab extends StatelessWidget {
       reviewTotalRemoved += rf.diff.removedCount;
     }
 
-    return LayoutBuilder(
+    _scheduleVisibleDiffs();
+    final layout = LayoutBuilder(
       builder: (context, constraints) {
         final canShowSidebar = constraints.maxWidth >= 520;
         final showSidebar = state._showReviewSidebar && canShowSidebar;
@@ -393,6 +477,24 @@ class _InspectorReviewTab extends StatelessWidget {
         );
       },
     );
+    return NotificationListener<Notification>(
+      onNotification: (notification) {
+        if (notification is ScrollNotification ||
+            notification is ScrollMetricsNotification) {
+          _scheduleVisibleDiffs();
+        }
+        return false;
+      },
+      child: layout,
+    );
+  }
+
+  DiffRow _diffExcerpt(String label, String content) {
+    const limit = 160;
+    final excerpt = String.fromCharCodes(content.runes.take(limit));
+    final text = excerpt.replaceAll(RegExp(r'[\r\n]+'), ' ');
+    final suffix = content.length > excerpt.length ? '…' : '';
+    return DiffRow(kind: DiffRowKind.context, text: '$label  $text$suffix');
   }
 
   Widget _toolbar(
@@ -809,6 +911,7 @@ class _InspectorReviewTab extends StatelessWidget {
                         state._update(() {
                           state._selectedDiffUri = d.uri;
                           state._collapsedDiffUris.remove(d.uri);
+                          state._reviewDiffRequests.remove(d.uri);
                         });
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (state.mounted) state._scrollToDiffFile(d.uri);

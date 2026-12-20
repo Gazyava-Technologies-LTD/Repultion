@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -62,6 +63,7 @@ class InspectorPanel extends StatefulWidget {
     this.onOpenSideQuestion,
     this.onNewSideQuestion,
     this.isTerminalVisible,
+    this.debugComputeReviewDiff,
   });
 
   final AgyController controller;
@@ -75,6 +77,8 @@ class InspectorPanel extends StatefulWidget {
   final ValueChanged<String>? onOpenSideQuestion;
   final VoidCallback? onNewSideQuestion;
   final bool Function()? isTerminalVisible;
+  @visibleForTesting
+  final Future<ComputedDiff> Function(String, String)? debugComputeReviewDiff;
 
   @override
   State<InspectorPanel> createState() => _InspectorPanelState();
@@ -87,6 +91,18 @@ class InspectorPanel extends StatefulWidget {
     return (
       entries: inspector._diffCache.length,
       bytes: inspector._diffCacheBytes,
+    );
+  }
+
+  @visibleForTesting
+  static ({int entries, int bytes, int queued, int running})
+  debugReviewDiffStats(State<InspectorPanel> state) {
+    final inspector = state as _InspectorPanelState;
+    return (
+      entries: inspector._visibleDiffs.length,
+      bytes: inspector._visibleDiffBytes,
+      queued: inspector._diffJobs.values.where((job) => !job.started).length,
+      running: inspector._runningDiffUris.length,
     );
   }
 }
@@ -114,6 +130,7 @@ class _ReviewDiffCacheEntry {
   final int bytes;
   ComputedDiff? diff;
   bool failed = false;
+  bool started = false;
 }
 
 int _estimatedDiffBytes(String uri, _ReviewDiffSnapshot snapshot) {
@@ -206,13 +223,22 @@ class _InspectorPanelState extends State<InspectorPanel> {
   (AgyController, int, String?, String?)? _reviewScope;
   static const _diffCacheMaxEntries = 64;
   static const _diffCacheMaxBytes = 8 * 1024 * 1024;
+  static const _visibleDiffMaxEntries = 16;
+  static const _visibleDiffMaxBytes = 8 * 1024 * 1024;
+  static const _diffConcurrency = 2;
   final _diffCache = <String, _ReviewDiffCacheEntry>{};
   final _reviewImageCache = _ReviewImageCache();
   int _diffCacheBytes = 0;
   List<FileDiffItem>? _diffInputs;
   bool _asyncDiffsFitInCache = true;
-  // Large overflow results are scoped to the tabs that use diffs.
   final _visibleDiffs = <String, _ReviewDiffCacheEntry>{};
+  int _visibleDiffBytes = 0;
+  final _diffJobs = <String, _ReviewDiffCacheEntry>{};
+  final _runningDiffUris = <String>{};
+  // Avoid recomputing evicted results on every frame of the same view.
+  final _reviewDiffRequests = <String>{};
+  final _oversizedDiffUris = <String>{};
+  bool _reviewVisibilityCheckScheduled = false;
   String? _notebookJson;
   List<dynamic> _notebookCells = const [];
   Object? _notebookError;
@@ -279,7 +305,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (widget.activeTab != oldWidget.activeTab ||
         widget.controller != oldWidget.controller) {
       _terminalViewRevision++;
-      if (!_showsDiffs) _visibleDiffs.clear();
+      _clearVisibleDiffs();
+      _diffJobs.clear();
+      _reviewDiffRequests.clear();
+      _oversizedDiffUris.clear();
       if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     }
     if (widget.focusDiffUri != oldWidget.focusDiffUri ||
@@ -294,7 +323,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     widget.controller.settingsChanges.removeListener(_syncScopes);
     widget.controller.conversationChanges.removeListener(_syncReviewScope);
     widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
-    _reviewImageCache.clear();
+    _clearDiffCache();
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
     _searchCtrl.dispose();
@@ -307,7 +336,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
     super.dispose();
   }
 
-  void _update(VoidCallback update) => setState(update);
+  void _update(VoidCallback update) => setState(() {
+    final turn = _selectedTurnStepIndex;
+    update();
+    if (widget.activeTab != InspectorTab.diffs) return;
+    if (turn != _selectedTurnStepIndex) {
+      _diffJobs.clear();
+      _reviewDiffRequests.clear();
+    } else {
+      _diffJobs.removeWhere((uri, _) => _collapsedDiffUris.contains(uri));
+      _reviewDiffRequests.removeWhere(_collapsedDiffUris.contains);
+    }
+  });
 
   void _onWorkspaceChanged() {
     if (!mounted) return;
@@ -377,20 +417,30 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
     final diffs = ctrl.activeDiffs;
     if (identical(diffs, _diffInputs)) return;
+    final previousDiffs = _diffInputs;
     _diffInputs = diffs;
     final snapshots = {for (final diff in diffs) diff.uri: _snapshotOf(diff)};
     for (final uri in _diffCache.keys.toList()) {
       if (_diffCache[uri]!.snapshot != snapshots[uri]) _removeCachedDiff(uri);
     }
-    _visibleDiffs.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
+    for (final uri in _visibleDiffs.keys.toList()) {
+      if (_visibleDiffs[uri]!.snapshot != snapshots[uri]) {
+        _removeVisibleDiff(uri);
+      }
+    }
+    _diffJobs.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
+    for (final diff in previousDiffs ?? const <FileDiffItem>[]) {
+      if (_snapshotOf(diff) == snapshots[diff.uri]) continue;
+      _reviewDiffRequests.remove(diff.uri);
+      _oversizedDiffUris.remove(diff.uri);
+    }
     _acceptedDiffsByUri.removeWhere((uri, snapshot) {
       if (snapshot == snapshots[uri]) return false;
       _collapsedDiffUris.remove(uri);
       return true;
     });
 
-    // Review requests the whole list on every build. Only schedule async work
-    // when its results can survive the next pass through that list.
+    // Keep large results out of the main cache when the full set won't fit.
     _asyncDiffsFitInCache = snapshots.length <= _diffCacheMaxEntries;
     if (_asyncDiffsFitInCache) {
       var bytes = 0;
@@ -408,7 +458,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   void _clearDiffCache() {
     _diffCache.clear();
-    _visibleDiffs.clear();
+    _clearVisibleDiffs();
+    _diffJobs.clear();
+    _reviewDiffRequests.clear();
+    _oversizedDiffUris.clear();
     _reviewImageCache.clear();
     _diffCacheBytes = 0;
     _diffInputs = null;
@@ -424,6 +477,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   void _removeCachedDiff(String uri) {
     _diffCacheBytes -= _diffCache.remove(uri)?.bytes ?? 0;
+  }
+
+  void _clearVisibleDiffs() {
+    _visibleDiffs.clear();
+    _visibleDiffBytes = 0;
+  }
+
+  void _removeVisibleDiff(String uri) {
+    _visibleDiffBytes -= _visibleDiffs.remove(uri)?.bytes ?? 0;
   }
 
   void _syncOpenedFileIntoEditor({bool notify = true}) {
@@ -451,15 +513,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
   }
 
-  void _scrollToDiffFile(String uri) {
-    final list = _reviewListKey.currentWidget as VirtualizedReviewDiffList?;
-    if (list == null) return;
-    final pathKey = _reviewPathKey(fileUriToPath(uri));
-    var index = list.files.indexWhere(
-      (file) => _reviewPathKey(file.filePath) == pathKey,
-    );
-    if (index < 0) return;
-
+  RenderViewport? _reviewViewport() {
     RenderViewport? viewport;
     void findViewport(RenderObject object) {
       if (object is RenderViewport) {
@@ -471,7 +525,19 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
     final renderObject = _reviewListKey.currentContext?.findRenderObject();
     if (renderObject != null) findViewport(renderObject);
-    final view = viewport;
+    return viewport;
+  }
+
+  void _scrollToDiffFile(String uri) {
+    final list = _reviewListKey.currentWidget as VirtualizedReviewDiffList?;
+    if (list == null) return;
+    final pathKey = _reviewPathKey(fileUriToPath(uri));
+    var index = list.files.indexWhere(
+      (file) => _reviewPathKey(file.filePath) == pathKey,
+    );
+    if (index < 0) return;
+
+    final view = _reviewViewport();
     if (view == null) return;
     var card = view.firstChild;
     if (card != null && list.padding.top > 0) card = view.childAfter(card);
@@ -516,6 +582,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
     _selectedDiffUri = diff.uri;
     _collapsedDiffUris.remove(diff.uri);
+    _reviewDiffRequests.remove(diff.uri);
     final scope = _reviewScope;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted &&
@@ -527,7 +594,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
     });
   }
 
-  ComputedDiff? _cachedDiffOrScheduleAsync(FileDiffItem d) {
+  ComputedDiff? _cachedDiffOrScheduleAsync(
+    FileDiffItem d, {
+    bool schedule = true,
+  }) {
     if (widget.controller.isInTray) return null;
     final snapshot = _snapshotOf(d);
     final hit = _diffCache.remove(d.uri);
@@ -538,51 +608,99 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (hit != null) _diffCacheBytes -= hit.bytes;
     final visible = _visibleDiffs[d.uri];
     if (visible?.snapshot == snapshot) return visible!.diff;
-    final bytes = _estimatedDiffBytes(d.uri, snapshot);
-    final entry = _ReviewDiffCacheEntry(snapshot, bytes);
     final isLarge =
         snapshot.original.length + snapshot.modified.length >=
         _asyncInspectorDiffThreshold;
-    final overflow =
-        isLarge && (!_asyncDiffsFitInCache || bytes > _diffCacheMaxBytes);
-    if (overflow) {
-      _visibleDiffs[d.uri] = entry;
-    } else if (bytes <= _diffCacheMaxBytes) {
-      while (_diffCache.length >= _diffCacheMaxEntries ||
-          _diffCacheBytes + bytes > _diffCacheMaxBytes) {
-        _removeCachedDiff(_diffCache.keys.first);
-      }
-      _diffCache[d.uri] = entry;
-      _diffCacheBytes += bytes;
+    if (isLarge &&
+        (!schedule ||
+            _diffJobs[d.uri]?.snapshot == snapshot ||
+            _oversizedDiffUris.contains(d.uri))) {
+      return null;
     }
+    final entry = _ReviewDiffCacheEntry(
+      snapshot,
+      _estimatedDiffBytes(d.uri, snapshot),
+    );
     if (!isLarge) {
-      return entry.diff = computeUnifiedDiff(
-        snapshot.original,
-        snapshot.modified,
-      );
+      entry.diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+      _storeDiff(d.uri, entry, overflow: false);
+      return entry.diff;
     }
-
-    bool isCurrent() =>
-        mounted &&
-        identical((overflow ? _visibleDiffs : _diffCache)[d.uri], entry);
-    void rebuildDiffTab() {
-      if (_showsDiffs) setState(() {});
+    if (entry.bytes > _visibleDiffMaxBytes) {
+      _oversizedDiffUris.add(d.uri);
+      return null;
     }
+    _diffJobs[d.uri] = entry;
+    _pumpDiffQueue();
+    return null;
+  }
 
-    _computeInspectorDiff(snapshot.original, snapshot.modified).then(
-      (computed) {
-        if (!isCurrent()) return;
-        entry.diff = computed;
-        rebuildDiffTab();
-      },
-      onError: (Object error, StackTrace stack) {
-        if (!isCurrent()) return;
+  void _storeDiff(
+    String uri,
+    _ReviewDiffCacheEntry entry, {
+    required bool overflow,
+  }) {
+    if (overflow) {
+      _removeVisibleDiff(uri);
+      final selectedBytes = _visibleDiffs[_selectedDiffUri]?.bytes ?? 0;
+      if (selectedBytes + entry.bytes > _visibleDiffMaxBytes) return;
+      while (_visibleDiffs.length >= _visibleDiffMaxEntries ||
+          _visibleDiffBytes + entry.bytes > _visibleDiffMaxBytes) {
+        final oldest = _visibleDiffs.keys
+            .firstWhere((key) => key != _selectedDiffUri);
+        _removeVisibleDiff(oldest);
+      }
+      _visibleDiffs[uri] = entry;
+      _visibleDiffBytes += entry.bytes;
+      return;
+    }
+    _removeCachedDiff(uri);
+    while (_diffCache.length >= _diffCacheMaxEntries ||
+        _diffCacheBytes + entry.bytes > _diffCacheMaxBytes) {
+      _removeCachedDiff(_diffCache.keys.first);
+    }
+    _diffCache[uri] = entry;
+    _diffCacheBytes += entry.bytes;
+  }
+
+  void _pumpDiffQueue() {
+    if (!mounted || widget.controller.isInTray || !_showsDiffs) return;
+    while (_runningDiffUris.length < _diffConcurrency) {
+      final next = _diffJobs.entries
+          .where(
+            (job) => !job.value.started && !_runningDiffUris.contains(job.key),
+          )
+          .firstOrNull;
+      if (next == null) return;
+      next.value.started = true;
+      _runningDiffUris.add(next.key);
+      unawaited(_runDiffJob(next.key, next.value));
+    }
+  }
+
+  Future<void> _runDiffJob(String uri, _ReviewDiffCacheEntry entry) async {
+    try {
+      try {
+        final compute = widget.debugComputeReviewDiff ?? _computeInspectorDiff;
+        final snapshot = entry.snapshot;
+        entry.diff = await compute(snapshot.original, snapshot.modified);
+      } catch (error, stack) {
         reportCaughtError('REVIEW_DIFF', error, stack);
         entry.failed = true;
-        rebuildDiffTab();
-      },
-    );
-    return null;
+      }
+      if (mounted &&
+          !widget.controller.isInTray &&
+          identical(_diffJobs[uri], entry)) {
+        final overflow =
+            !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
+        _storeDiff(uri, entry, overflow: overflow);
+        setState(() {});
+      }
+    } finally {
+      if (identical(_diffJobs[uri], entry)) _diffJobs.remove(uri);
+      _runningDiffUris.remove(uri);
+      _pumpDiffQueue();
+    }
   }
 
   bool _diffFailed(String uri) =>
@@ -1459,6 +1577,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final match = ctrl.activeDiffs
         .where((d) => _reviewPathKey(fileUriToPath(d.uri)) == norm)
         .firstOrNull;
+    _diffJobs.removeWhere((uri, _) => uri != match?.uri);
+    _oversizedDiffUris.removeWhere((uri) => uri != match?.uri);
     if (match == null) return const {};
     final diff = _cachedDiffFor(match);
     final out = <int>{};
