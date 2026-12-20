@@ -17,23 +17,59 @@ class _InspectorOverviewTab extends StatelessWidget {
 
   Widget _buildContent(BuildContext context) {
     final steps = ctrl.activeSteps;
-    final artifacts = steps
-        .where((s) => s.isArtifact && s.fileUri != null)
-        .toList();
-    final ctx = ctrl.activeContextUsage;
+    final activeId = ctrl.activeCascadeId;
 
-    // Aggregate total +added / -removed from cached diffs (scheduling async compute without blocking UI).
-    var totalAdded = 0;
-    var totalRemoved = 0;
-    for (final d in ctrl.activeDiffs) {
-      final cached = state._cachedDiffOrScheduleAsync(d);
-      if (cached != null) {
-        totalAdded += cached.addedCount;
-        totalRemoved += cached.removedCount;
+    // Deduplicate artifacts by normalized file path (keeping the latest edit
+    // per artifact file so repeated edits don't flood the list).
+    final artifactByKey = <String, ChatStep>{};
+    for (final s in steps) {
+      if (s.isArtifact && s.fileUri != null && s.fileUri!.isNotEmpty) {
+        final key = _reviewPathKey(fileUriToPath(s.fileUri!));
+        artifactByKey[key] = s;
       }
     }
+    final artifacts = artifactByKey.values.toList().reversed.toList();
 
-    // Collect Side Questions from session + any SIDE_QUESTION trajectories.
+    final ctx = ctrl.activeContextUsage;
+
+    // Compute stable total +added / -removed via the lightweight stats cache so
+    // Overview numbers never oscillate or trigger Review cache eviction loops.
+    var totalAdded = 0;
+    var totalRemoved = 0;
+    var allStatsReady = true;
+    for (final d in ctrl.activeDiffs) {
+      final counts = state._diffStatsOrScheduleAsync(d);
+      if (counts != null) {
+        totalAdded += counts.added;
+        totalRemoved += counts.removed;
+      } else {
+        allStatsReady = false;
+      }
+    }
+    if (allStatsReady) {
+      state._lastStableOverviewTotals = (
+        cascadeId: activeId,
+        added: totalAdded,
+        removed: totalRemoved,
+      );
+    } else if (state._lastStableOverviewTotals?.cascadeId == activeId) {
+      totalAdded = state._lastStableOverviewTotals!.added;
+      totalRemoved = state._lastStableOverviewTotals!.removed;
+    }
+
+    // Collect Subagents for this conversation.
+    final subagents = ctrl.conversations
+        .where(
+          (c) =>
+              c.isSubagent &&
+              !c.trajectoryType.toUpperCase().contains('SIDE_QUESTION') &&
+              (activeId == null ||
+                  c.parentConversationId.isEmpty ||
+                  c.parentConversationId == activeId),
+        )
+        .toList();
+
+    // Collect Side Questions from session + any matching SIDE_QUESTION trajectories.
     final sideQuestions = <({String cascadeId, String title})>[];
     final seenSq = <String>{};
     for (final sq in ctrl.sideQuestions) {
@@ -41,6 +77,9 @@ class _InspectorOverviewTab extends StatelessWidget {
     }
     for (final c in ctrl.conversations) {
       if (c.trajectoryType.toUpperCase().contains('SIDE_QUESTION') &&
+          (activeId == null ||
+              c.parentConversationId.isEmpty ||
+              c.parentConversationId == activeId) &&
           seenSq.add(c.cascadeId)) {
         sideQuestions.add((cascadeId: c.cascadeId, title: c.title));
       }
@@ -63,9 +102,9 @@ class _InspectorOverviewTab extends StatelessWidget {
       final s = steps[i];
       if (s.kind == ChatStepKind.userInput) {
         final raw = s.text.trim();
-        if (raw.toLowerCase().startsWith('/goal')) {
+        if (RegExp(r'(?:^|\s)/goal(?:\s|$)', caseSensitive: false).hasMatch(raw)) {
           final body = raw
-              .replaceFirst(RegExp(r'^/goal\s*', caseSensitive: false), '')
+              .replaceFirst(RegExp(r'^.*?/goal\s*', caseSensitive: false), '')
               .replaceAll(RegExp(r'\s+'), ' ')
               .trim();
           final hasLaterUser = steps
@@ -82,13 +121,13 @@ class _InspectorOverviewTab extends StatelessWidget {
     }
 
     final divider = Divider(
-      height: 12,
+      height: 10,
       thickness: 1,
       color: Theme.of(context).colorScheme.outlineVariant
-          .withValues(alpha: 0.5),
+          .withValues(alpha: 0.45),
     );
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 14),
       children: [
         if (ctx != null && ctx.maxContextTokens > 0) ...[
           _contextWindow(context, ctx),
@@ -96,10 +135,13 @@ class _InspectorOverviewTab extends StatelessWidget {
         ],
         _navigation(context, totalAdded, totalRemoved),
         divider,
+        if (subagents.isNotEmpty) ...[
+          ..._subagents(context, subagents),
+          divider,
+        ],
         _sideQuestions(context, sideQuestions),
         divider,
-        _tasksAndGoals(context, bgTasks, goals),
-        if (artifacts.isNotEmpty) ...[divider, _artifacts(context, artifacts)],
+        _tasksAndGoals(context, bgTasks, goals, artifacts),
       ],
     );
   }
@@ -157,6 +199,7 @@ class _InspectorOverviewTab extends StatelessWidget {
   }
 
   Widget _navigation(BuildContext context, int totalAdded, int totalRemoved) {
+    final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -197,10 +240,92 @@ class _InspectorOverviewTab extends StatelessWidget {
             context,
             icon: Icons.extension_outlined,
             label: 'Plugins',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              size: 16,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+            ),
             onTap: () => state.widget.onOpenPlugins!(),
           ),
       ],
     );
+  }
+
+  List<Widget> _subagents(
+    BuildContext context,
+    List<ConversationSummary> subagents,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return [
+      _collapsibleSectionHeader(
+        context,
+        title: 'Subagents',
+        count: subagents.length,
+        expanded: state._subagentsExpanded,
+        onTap: () => state._update(
+          () => state._subagentsExpanded = !state._subagentsExpanded,
+        ),
+      ),
+      AgyAnimatedSize(
+        duration: ExpressiveMotion.durationFast,
+        curve: ExpressiveMotion.emphasizedDecelerate,
+        alignment: Alignment.topCenter,
+        child: !state._subagentsExpanded
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final sub in subagents.take(15))
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => ctrl.openSplitConversation(sub.cascadeId),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
+                          child: Row(
+                            children: [
+                              if (sub.isRunning)
+                                SizedBox(
+                                  width: 13,
+                                  height: 13,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: scheme.primary,
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  Icons.smart_toy_outlined,
+                                  size: 14,
+                                  color: ctrl.splitCascadeId == sub.cascadeId
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  sub.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+      ),
+    ];
   }
 
   Widget _sideQuestions(
@@ -209,92 +334,153 @@ class _InspectorOverviewTab extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      'Side Questions',
-                      style: textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    _countPill(context, sideQuestions.length),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 6),
-              IconButton(
-                tooltip: 'New side question (/btw)',
-                visualDensity: VisualDensity.compact,
-                onPressed:
-                    state.widget.onNewSideQuestion ??
-                    () => ctrl.askSideQuestion(''),
-                icon: Icon(
-                  Icons.add_rounded,
-                  size: 18,
-                  color: scheme.primary,
-                ),
-              ),
-            ],
-          ),
-          if (sideQuestions.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            for (final sq in sideQuestions)
-              InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () {
-                  if (state.widget.onOpenSideQuestion != null) {
-                    state.widget.onOpenSideQuestion!(sq.cascadeId);
-                  } else {
-                    ctrl.openSplitConversation(
-                      sq.cascadeId,
-                      isSideQuestion: true,
-                    );
-                  }
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 6,
+    final visibleCount = state._sideQuestionsShowAll ? sideQuestions.length : 4;
+    final displayed = sideQuestions.take(visibleCount).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _collapsibleSectionHeader(
+          context,
+          title: 'Side Questions',
+          count: sideQuestions.length,
+          expanded: state._sideQuestionsExpanded && sideQuestions.isNotEmpty,
+          showChevron: sideQuestions.isNotEmpty,
+          onTap: sideQuestions.isEmpty
+              ? null
+              : () => state._update(
+                    () => state._sideQuestionsExpanded =
+                        !state._sideQuestionsExpanded,
                   ),
-                  child: Row(
+          trailing: IconButton(
+            tooltip: 'New side question (/btw)',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+            onPressed:
+                state.widget.onNewSideQuestion ??
+                () => ctrl.askSideQuestion(''),
+            icon: Icon(
+              Icons.add_rounded,
+              size: 16,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        AgyAnimatedSize(
+          duration: ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.topCenter,
+          child: (sideQuestions.isEmpty || !state._sideQuestionsExpanded)
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(
-                        Icons.chat_bubble_outline_rounded,
-                        size: 14,
-                        color: ctrl.splitCascadeId == sq.cascadeId
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          sq.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurface,
+                      for (final sq in displayed)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            if (state.widget.onOpenSideQuestion != null) {
+                              state.widget.onOpenSideQuestion!(sq.cascadeId);
+                            } else {
+                              ctrl.openSplitConversation(
+                                sq.cascadeId,
+                                isSideQuestion: true,
+                              );
+                            }
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 5,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.add_comment_outlined,
+                                  size: 14,
+                                  color: ctrl.splitCascadeId == sq.cascadeId
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    sq.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Tooltip(
+                                  message: 'Insert to main conversation',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(6),
+                                    onTap: () {
+                                      ctrl.appendToChatDraft(
+                                        '@[Side question (conversation ${sq.cascadeId}): ${sq.title}] ',
+                                      );
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'Inserted into main conversation',
+                                            ),
+                                            duration: Duration(seconds: 2),
+                                          ),
+                                        );
+                                      }
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(3),
+                                      child: Icon(
+                                        Icons.reply_rounded,
+                                        size: 13.5,
+                                        color: scheme.onSurfaceVariant
+                                            .withValues(alpha: 0.75),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
+                      if (sideQuestions.length > 4)
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => state._update(
+                              () => state._sideQuestionsShowAll =
+                                  !state._sideQuestionsShowAll,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                state._sideQuestionsShowAll
+                                    ? 'Show less'
+                                    : 'See all',
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
-              ),
-          ],
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -302,14 +488,23 @@ class _InspectorOverviewTab extends StatelessWidget {
     BuildContext context,
     List<ChatStep> bgTasks,
     List<({int stepIndex, String title, bool active})> goals,
+    List<ChatStep> artifacts,
   ) {
     final scheme = Theme.of(context).colorScheme;
+    final sectionDivider = Divider(
+      height: 1,
+      color: scheme.outlineVariant.withValues(alpha: 0.45),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ..._backgroundTasks(context, bgTasks),
-        Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        sectionDivider,
         ..._goals(context, goals),
+        if (artifacts.isNotEmpty) ...[
+          sectionDivider,
+          ..._artifacts(context, artifacts),
+        ],
       ],
     );
   }
@@ -317,42 +512,15 @@ class _InspectorOverviewTab extends StatelessWidget {
   List<Widget> _backgroundTasks(BuildContext context, List<ChatStep> bgTasks) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
+    final limit = state._bgTasksShowAll ? bgTasks.length : 15;
     return [
-      InkWell(
+      _collapsibleSectionHeader(
+        context,
+        title: 'Background Tasks',
+        count: bgTasks.length,
+        expanded: state._bgTasksExpanded,
         onTap: () => state._update(
           () => state._bgTasksExpanded = !state._bgTasksExpanded,
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            children: [
-              Flexible(
-                child: Text(
-                  'Background Tasks',
-                  style: textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              _countPill(context, bgTasks.length),
-              const SizedBox(width: 4),
-              AnimatedRotation(
-                turns: state._bgTasksExpanded ? 0.25 : 0.0,
-                duration: duration,
-                curve: ExpressiveMotion.emphasizedDecelerate,
-                child: Icon(
-                  Icons.keyboard_arrow_right_rounded,
-                  size: 16,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
         ),
       ),
       AgyAnimatedSize(
@@ -363,7 +531,7 @@ class _InspectorOverviewTab extends StatelessWidget {
             ? const SizedBox.shrink()
             : (bgTasks.isEmpty
                   ? Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                       child: Text(
                         'No background tasks recorded yet.',
                         style: textTheme.labelSmall?.copyWith(
@@ -372,10 +540,11 @@ class _InspectorOverviewTab extends StatelessWidget {
                       ),
                     )
                   : Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
                       child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          for (final task in bgTasks.take(15))
+                          for (final task in bgTasks.take(limit))
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () {
@@ -451,6 +620,31 @@ class _InspectorOverviewTab extends StatelessWidget {
                                 ),
                               ),
                             ),
+                          if (bgTasks.length > 15)
+                            Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () => state._update(
+                                  () => state._bgTasksShowAll =
+                                      !state._bgTasksShowAll,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 4,
+                                  ),
+                                  child: Text(
+                                    state._bgTasksShowAll
+                                        ? 'Show less'
+                                        : 'See all',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     )),
@@ -464,42 +658,14 @@ class _InspectorOverviewTab extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
     return [
-      InkWell(
+      _collapsibleSectionHeader(
+        context,
+        title: 'Goals',
+        count: goals.length,
+        expanded: state._goalsExpanded,
         onTap: () =>
             state._update(() => state._goalsExpanded = !state._goalsExpanded),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            children: [
-              Flexible(
-                child: Text(
-                  'Goals',
-                  style: textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              _countPill(context, goals.length),
-              const SizedBox(width: 4),
-              AnimatedRotation(
-                turns: state._goalsExpanded ? 0.25 : 0.0,
-                duration: duration,
-                curve: ExpressiveMotion.emphasizedDecelerate,
-                child: Icon(
-                  Icons.keyboard_arrow_right_rounded,
-                  size: 16,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
       AgyAnimatedSize(
         duration: ExpressiveMotion.durationFast,
@@ -509,7 +675,7 @@ class _InspectorOverviewTab extends StatelessWidget {
             ? const SizedBox.shrink()
             : (goals.isEmpty
                   ? Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                       child: Text(
                         'Start a goal with /goal to track it here.',
                         style: textTheme.labelSmall?.copyWith(
@@ -518,7 +684,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                       ),
                     )
                   : Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
                       child: Column(
                         children: [
                           for (final g in goals.reversed)
@@ -570,58 +736,144 @@ class _InspectorOverviewTab extends StatelessWidget {
     ];
   }
 
-  Widget _artifacts(BuildContext context, List<ChatStep> artifacts) {
+  List<Widget> _artifacts(BuildContext context, List<ChatStep> artifacts) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Text(
-                'Artifacts',
+    final limit = state._artifactsShowAll ? artifacts.length : 8;
+    return [
+      _collapsibleSectionHeader(
+        context,
+        title: 'Artifacts',
+        count: artifacts.length,
+        expanded: state._artifactsExpanded,
+        onTap: () => state._update(
+          () => state._artifactsExpanded = !state._artifactsExpanded,
+        ),
+      ),
+      AgyAnimatedSize(
+        duration: ExpressiveMotion.durationFast,
+        curve: ExpressiveMotion.emphasizedDecelerate,
+        alignment: Alignment.topCenter,
+        child: !state._artifactsExpanded
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final art in artifacts.take(limit))
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          ctrl.openFile(art.fileUri!);
+                          state.widget.onTabChanged(InspectorTab.files);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
+                          child: Row(
+                            children: [
+                              AgyFileIcon(art.fileUri!, size: 14),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  art.text.isNotEmpty ? art.text : art.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (artifacts.length > 8)
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () => state._update(
+                            () => state._artifactsShowAll =
+                                !state._artifactsShowAll,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              state._artifactsShowAll ? 'Show less' : 'See all',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+      ),
+    ];
+  }
+
+  Widget _collapsibleSectionHeader(
+    BuildContext context, {
+    required String title,
+    required int count,
+    required bool expanded,
+    bool showChevron = true,
+    VoidCallback? onTap,
+    Widget? trailing,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationFast;
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        child: Row(
+          children: [
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: textTheme.labelMedium?.copyWith(
                   color: scheme.onSurfaceVariant,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(width: 6),
-              _countPill(context, artifacts.length),
-            ],
-          ),
-          const SizedBox(height: 4),
-          for (final art in artifacts)
-            InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () {
-                ctrl.openFile(art.fileUri!);
-                state.widget.onTabChanged(InspectorTab.files);
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.auto_awesome_outlined,
-                      size: 14,
-                      color: scheme.primary,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        art.text.isNotEmpty ? art.text : art.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall,
-                      ),
-                    ),
-                  ],
+            ),
+            const SizedBox(width: 6),
+            _countPill(context, count),
+            if (showChevron) ...[
+              const SizedBox(width: 4),
+              AnimatedRotation(
+                turns: expanded ? 0.25 : 0.0,
+                duration: duration,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                child: Icon(
+                  Icons.keyboard_arrow_right_rounded,
+                  size: 15,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
                 ),
               ),
-            ),
-        ],
+            ],
+            if (trailing != null) ...[
+              const Spacer(),
+              trailing,
+            ],
+          ],
+        ),
       ),
     );
   }

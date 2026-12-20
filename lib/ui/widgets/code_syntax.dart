@@ -1425,18 +1425,23 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
   int? _commentingLine;
   final TextEditingController _commentCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+  late List<String> _lines;
 
   double get _lineHeight => _codeLineHeight(context, widget.fontSize);
 
   @override
   void initState() {
     super.initState();
+    _lines = widget.content.split('\n');
     _scheduleScrollToHighlight();
   }
 
   @override
   void didUpdateWidget(covariant HighlightedCodeViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.content != widget.content) {
+      _lines = widget.content.split('\n');
+    }
     if (oldWidget.filePath != widget.filePath ||
         oldWidget.highlightStartLine != widget.highlightStartLine) {
       _scheduleScrollToHighlight();
@@ -1486,7 +1491,8 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
     final scheme = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
     final lang = languageFromPath(widget.filePath);
-    final lines = widget.content.split('\n');
+    final lines = _lines;
+    final lineHeight = _lineHeight;
     final gutterWidth = _lineNumberWidth(context, lines.length, widget.fontSize - 1);
     final hiStart = widget.highlightStartLine;
     final hiEnd = widget.highlightEndLine ?? hiStart;
@@ -1509,100 +1515,98 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
         controller: _scrollCtrl,
         padding: const EdgeInsets.symmetric(vertical: 8),
         itemCount: lines.length,
+        itemExtent: _commentingLine == null ? lineHeight : null,
         itemBuilder: (context, i) {
           final lineNo = i + 1;
           final isCommenting = _commentingLine == lineNo;
           final isHighlighted =
               hiStart != null && hiEnd != null && lineNo >= hiStart && lineNo <= hiEnd;
           final isAdded = widget.addedLineNumbers.contains(lineNo);
+          final row = Container(
+            height: lineHeight,
+            color: isHighlighted
+                ? scheme.primary.withValues(alpha: 0.16)
+                : null,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectionContainer.disabled(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 3,
+                        height: lineHeight,
+                        margin: const EdgeInsets.only(right: 4),
+                        decoration: BoxDecoration(
+                          color: isAdded
+                              ? diffAddedForeground(scheme.brightness)
+                              : (isHighlighted
+                                  ? scheme.primary
+                                  : Colors.transparent),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: widget.onAddLineComment == null
+                            ? null
+                            : () => setState(() {
+                                  if (_commentingLine == lineNo) {
+                                    _commentingLine = null;
+                                  } else {
+                                    _commentingLine = lineNo;
+                                    _commentCtrl.clear();
+                                    widget.onStartLineComment?.call();
+                                  }
+                                }),
+                        child: SizedBox(
+                          width: gutterWidth,
+                          child: Text(
+                            '$lineNo',
+                            textAlign: TextAlign.right,
+                            style: isCommenting || isHighlighted
+                                ? gutterStyle.copyWith(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w700,
+                                  )
+                                : gutterStyle,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      children: highlightCodeLineCached(
+                        lines[i],
+                        brightness: brightness,
+                        baseStyle: codeStyle,
+                        language: lang,
+                      ),
+                    ),
+                    softWrap: false,
+                    overflow: TextOverflow.clip,
+                  ),
+                ),
+              ],
+            ),
+          );
+          if (!isCommenting) return row;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                color: isHighlighted
-                    ? scheme.primary.withValues(alpha: 0.16)
-                    : null,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SelectionContainer.disabled(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 3,
-                            height: _lineHeight,
-                            margin: const EdgeInsets.only(right: 4),
-                            decoration: BoxDecoration(
-                              color: isAdded
-                                  ? diffAddedForeground(scheme.brightness)
-                                  : (isHighlighted
-                                      ? scheme.primary
-                                      : Colors.transparent),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                          Tooltip(
-                            message: widget.onAddLineComment != null
-                                ? 'Comment on line $lineNo'
-                                : '',
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(4),
-                              onTap: widget.onAddLineComment == null
-                                  ? null
-                                  : () => setState(() {
-                                        if (_commentingLine == lineNo) {
-                                          _commentingLine = null;
-                                        } else {
-                                          _commentingLine = lineNo;
-                                          _commentCtrl.clear();
-                                          widget.onStartLineComment?.call();
-                                        }
-                                      }),
-                              child: SizedBox(
-                                width: gutterWidth,
-                                child: Text(
-                                  '$lineNo',
-                                  textAlign: TextAlign.right,
-                                  style: isCommenting || isHighlighted
-                                      ? gutterStyle.copyWith(
-                                          color: scheme.primary,
-                                          fontWeight: FontWeight.w700,
-                                        )
-                                      : gutterStyle,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          children: highlightCodeLineCached(
-                            lines[i],
-                            brightness: brightness,
-                            baseStyle: codeStyle,
-                            language: lang,
-                          ),
-                        ),
-                        softWrap: false,
-                        overflow: TextOverflow.clip,
-                      ),
-                    ),
-                  ],
-                ),
+              row,
+              _DiffLineComment(
+                lineNo: lineNo,
+                controller: _commentCtrl,
+                onSubmit: _submitComment,
+                onCancel: () => setState(() => _commentingLine = null),
               ),
-              if (isCommenting)
-                _DiffLineComment(
-                  lineNo: lineNo,
-                  controller: _commentCtrl,
-                  onSubmit: _submitComment,
-                  onCancel: () => setState(() => _commentingLine = null),
-                ),
             ],
           );
         },

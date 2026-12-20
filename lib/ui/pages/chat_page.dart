@@ -89,7 +89,10 @@ class _ChatPageContent extends StatefulWidget {
 
 class _ChatPageState extends State<_ChatPageContent> {
   ChatPage get _page => widget.currentPage();
-  final TextEditingController _inputCtrl = TextEditingController();
+  late final _ComposerTextEditingController _inputCtrl =
+      _ComposerTextEditingController(
+        resolveCommandIcon: _resolveInlineCommandIcon,
+      );
   final TextEditingController _chatSearchCtrl = TextEditingController();
   final FocusNode _chatSearchFocusNode = FocusNode();
   FocusNode? _focusBeforeChatSearch;
@@ -102,6 +105,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   final _slashScrollCtrl = ScrollController(keepScrollOffset: false);
   final List<PendingAttachment> _attachments = [];
   String _slashQuery = '';
+  int _slashStartOffset = -1;
   int _slashSelectedIndex = 0;
   bool _slashDismissed = false;
   String? _mentionQuery; // non-null when typing @...
@@ -470,7 +474,13 @@ class _ChatPageState extends State<_ChatPageContent> {
       if (isPlainEnter) {
         final chosen =
             slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
-        if (_inputCtrl.text.trim().toLowerCase() != chosen.name.toLowerCase() ||
+        final text = _inputCtrl.text;
+        final cursor = _inputCtrl.selection.baseOffset.clamp(0, text.length);
+        final start = _slashStartOffset >= 0 && _slashStartOffset <= cursor
+            ? _slashStartOffset
+            : 0;
+        final activeToken = text.substring(start, cursor).trim().toLowerCase();
+        if (activeToken != chosen.name.toLowerCase() ||
             !isChatSendKey(
               event,
               widget.controller.settings.sendKeyMode,
@@ -532,8 +542,23 @@ class _ChatPageState extends State<_ChatPageContent> {
   }
 
   void _applySlashCommand(SlashCommandItem cmd) {
-    _inputCtrl.text = '${cmd.name} ';
-    _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
+    final text = _inputCtrl.text;
+    final cursor = _inputCtrl.selection.baseOffset.clamp(0, text.length);
+    final start = _slashStartOffset >= 0 && _slashStartOffset <= cursor
+        ? _slashStartOffset
+        : 0;
+    final replacement = '${cmd.name} ';
+    final next = text.replaceRange(start, cursor, replacement);
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + replacement.length),
+    );
+    setState(() {
+      _slashQuery = '';
+      _slashStartOffset = -1;
+      _slashSelectedIndex = 0;
+      _slashDismissed = false;
+    });
     _inputFocusNode.requestFocus();
   }
 
@@ -562,14 +587,25 @@ class _ChatPageState extends State<_ChatPageContent> {
     final text = _inputCtrl.text;
     if (!_syncingDraft) widget.controller.setDraftText(_lastCascadeId, text);
     final nextHasInput = text.trim().isNotEmpty;
-    final next = text.startsWith('/') && !text.contains(' ') && !text.contains('\n')
-        ? text.toLowerCase()
-        : '';
+    final rawCursor = _inputCtrl.selection.baseOffset;
+    final cursor = rawCursor >= 0 ? rawCursor.clamp(0, text.length) : text.length;
+
+    // Detect active /command token at cursor anywhere in the input
+    // (preceded by start-of-string or whitespace).
+    var next = '';
+    var nextSlashStart = -1;
+    if (cursor >= 1 && cursor <= text.length) {
+      final before = text.substring(0, cursor);
+      final sm = RegExp(r'(?:^|\s)/([^\s/]*)$').firstMatch(before);
+      if (sm != null) {
+        next = '/${(sm.group(1) ?? '').toLowerCase()}';
+        nextSlashStart = before.lastIndexOf('/');
+      }
+    }
 
     // Detect active @mention token at cursor (preceded by start-of-string or whitespace).
     String? nextMention;
     int nextMentionStart = -1;
-    final cursor = _inputCtrl.selection.baseOffset;
     if (cursor >= 1 && cursor <= text.length) {
       final before = text.substring(0, cursor);
       final m = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(before);
@@ -580,10 +616,12 @@ class _ChatPageState extends State<_ChatPageContent> {
     }
 
     if (next != _slashQuery ||
+        nextSlashStart != _slashStartOffset ||
         nextMention != _mentionQuery ||
         nextMentionStart != _mentionStartOffset ||
         nextHasInput != _hasInput) {
       if (next != _slashQuery ||
+          nextSlashStart != _slashStartOffset ||
           nextMention != _mentionQuery ||
           nextMentionStart != _mentionStartOffset) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -591,8 +629,9 @@ class _ChatPageState extends State<_ChatPageContent> {
         });
       }
       setState(() {
-        if (next != _slashQuery) {
+        if (next != _slashQuery || nextSlashStart != _slashStartOffset) {
           _slashQuery = next;
+          _slashStartOffset = nextSlashStart;
           _slashSelectedIndex = 0;
           _slashDismissed = false;
         }
@@ -685,6 +724,8 @@ class _ChatPageState extends State<_ChatPageContent> {
         icon: entry.isDirectory
             ? Icons.folder_outlined
             : Icons.description_outlined,
+        filePath: fsPath,
+        isDirectory: entry.isDirectory,
       ));
     }
     // 2. Active diffs (modified files)
@@ -700,6 +741,7 @@ class _ChatPageState extends State<_ChatPageContent> {
           subtitle: fsPath,
           insertText: '@$fsPath',
           icon: Icons.edit_note_rounded,
+          filePath: fsPath,
         ));
       }
     }
@@ -855,8 +897,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     );
   }
 
-  List<SlashCommandItem> _matchingSlashCommands(AgyController ctrl) {
-    if (_slashQuery.isEmpty || _slashDismissed) return const [];
+  Map<String, SlashCommandItem> _allSlashCommands(AgyController ctrl) {
     final combined = <String, SlashCommandItem>{};
 
     void addIfAbsent(SlashCommandItem item) {
@@ -909,6 +950,18 @@ class _ChatPageState extends State<_ChatPageContent> {
         ),
       );
     }
+    return combined;
+  }
+
+  IconData? _resolveInlineCommandIcon(String slashTokenLower) {
+    final cmd = _allSlashCommands(widget.controller)[slashTokenLower];
+    if (cmd == null) return null;
+    return slashCommandIcon(cmd);
+  }
+
+  List<SlashCommandItem> _matchingSlashCommands(AgyController ctrl) {
+    if (_slashQuery.isEmpty || _slashDismissed) return const [];
+    final combined = _allSlashCommands(ctrl);
 
     final queryBody = _slashQuery.length > 1 ? _slashQuery.substring(1) : '';
     if (queryBody.isEmpty) {
@@ -1531,7 +1584,10 @@ class _ChatPageState extends State<_ChatPageContent> {
                             focusTitle: entry.focusTitle,
                             onOpenFile: (uri) {
                               ctrl.openFile(uri);
-                              _page.onOpenInspectorTab(InspectorTab.files);
+                              if (!_page.inspectorOpen ||
+                                  _page.inspectorTab != InspectorTab.files) {
+                                _page.onOpenInspectorTab(InspectorTab.files);
+                              }
                             },
                           )
                         : ChatStepCard(
@@ -1550,7 +1606,10 @@ class _ChatPageState extends State<_ChatPageContent> {
                                 : null,
                             onOpenFile: (uri) {
                               ctrl.openFile(uri);
-                              _page.onOpenInspectorTab(InspectorTab.files);
+                              if (!_page.inspectorOpen ||
+                                  _page.inspectorTab != InspectorTab.files) {
+                                _page.onOpenInspectorTab(InspectorTab.files);
+                              }
                             },
                             onAddToChat: (quote) {
                               final quoted = quote
@@ -2137,7 +2196,7 @@ class _ChatPageState extends State<_ChatPageContent> {
           ),
         if (slashMatches.isNotEmpty)
           _SlashSuggestions(
-            key: ValueKey(_slashQuery),
+            key: ValueKey((_slashQuery, _slashStartOffset)),
             items: slashMatches,
             selectedIndex: _slashSelectedIndex,
             maxHeight: maxSuggestionsHeight,
@@ -2535,6 +2594,8 @@ class _MentionCandidate {
     required this.subtitle,
     required this.insertText,
     required this.icon,
+    this.filePath,
+    this.isDirectory = false,
   });
 
   final String category;
@@ -2542,6 +2603,8 @@ class _MentionCandidate {
   final String subtitle;
   final String insertText;
   final IconData icon;
+  final String? filePath;
+  final bool isDirectory;
 }
 
 const int kMaxAttachmentBytes = 15 * 1024 * 1024;
@@ -3135,6 +3198,7 @@ class _ComposerSuggestionRow extends StatelessWidget {
     required this.title,
     required this.subtitle,
     this.category,
+    this.leadingOverride,
   });
 
   final bool selected;
@@ -3144,6 +3208,7 @@ class _ComposerSuggestionRow extends StatelessWidget {
   final String title;
   final String subtitle;
   final String? category;
+  final Widget? leadingOverride;
 
   @override
   Widget build(BuildContext context) {
@@ -3181,7 +3246,9 @@ class _ComposerSuggestionRow extends StatelessWidget {
                             ? Duration.zero
                             : ExpressiveMotion.durationFast,
                         curve: ExpressiveMotion.emphasizedDecelerate,
-                        child: Icon(icon, size: 16, color: secondaryColor),
+                        child:
+                            leadingOverride ??
+                            Icon(icon, size: 16, color: secondaryColor),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -3314,6 +3381,13 @@ class _MentionSuggestions extends StatelessWidget {
               return _ComposerSuggestionRow(
                 selected: selected,
                 icon: item.icon,
+                leadingOverride: item.filePath != null
+                    ? AgyFileIcon(
+                        item.filePath!,
+                        isDirectory: item.isDirectory,
+                        size: 16,
+                      )
+                    : null,
                 onTap: () => onSelected(item),
                 onHover: () => onHoverIndex(index),
                 title: item.label,
@@ -3374,7 +3448,7 @@ class _SlashSuggestions extends StatelessWidget {
                   index == selectedIndex.clamp(0, items.length - 1);
               return _ComposerSuggestionRow(
                 selected: selected,
-                icon: _slashCommandIcon(cmd),
+                icon: slashCommandIcon(cmd),
                 onTap: () => onSelected(cmd),
                 onHover: () => onHoverIndex(index),
                 title: cmd.displayName,
@@ -3386,21 +3460,118 @@ class _SlashSuggestions extends StatelessWidget {
       ),
     );
   }
+}
 
-  IconData _slashCommandIcon(SlashCommandItem cmd) {
-    final name = cmd.displayName.toLowerCase();
-    if (name == 'btw') return Icons.add_comment_outlined;
-    if (name == 'goal' || name == 'schedule' || name == 'automation') {
-      return Icons.timer_outlined;
+/// Resolves the Antigravity 2.0 icon for a slash command, skill, workflow, or MCP prompt.
+IconData slashCommandIcon(SlashCommandItem cmd) {
+  final name = cmd.displayName.toLowerCase();
+  if (name == 'btw') return Icons.add_comment_outlined;
+  if (name == 'goal' || name == 'schedule' || name == 'automation') {
+    return Icons.timer_outlined;
+  }
+  if (name == 'browser') return Icons.language_rounded;
+  if (name == 'plan' || name == 'grill-me') return Icons.checklist_rounded;
+  if (name == 'compact') return Icons.compress_rounded;
+  if (name == 'swarm' || name == 'teamwork') return Icons.groups_outlined;
+  if (name == 'learn') return Icons.school_outlined;
+  if (name == 'boost') return Icons.rocket_launch_outlined;
+  if (name == 'run-workflow') return Icons.play_circle_outline_rounded;
+  if (name == 'generative_ui') return Icons.widgets_outlined;
+  if (name == 'agy-customizations') return Icons.tune_rounded;
+  if (name == 'antigravity-guide') return Icons.menu_book_outlined;
+  if (cmd.category == 'mcp') return Icons.chat_bubble_outline_rounded;
+  if (cmd.category == 'workflow') return Icons.account_tree_outlined;
+  if (cmd.category == 'skill') return Icons.auto_awesome_outlined;
+  return Icons.bolt_rounded;
+}
+
+/// TextEditingController that renders recognized slash commands (e.g. `/goal`,
+/// `/plan`, `/btw`) with their inline icon directly inside the composer input,
+/// replacing only the single `/` character with a 1-code-unit [WidgetSpan] so
+/// cursor offsets, selection, copy/paste, and IME stay strictly 1:1.
+class _ComposerTextEditingController extends TextEditingController {
+  _ComposerTextEditingController({required this.resolveCommandIcon});
+
+  final IconData? Function(String slashTokenLower) resolveCommandIcon;
+
+  static final RegExp _slashTokenPattern = RegExp(
+    r'(?:^|\s)(/([a-zA-Z0-9_:-]+))(?=\s|$)',
+  );
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final text = value.text;
+    if (text.isEmpty ||
+        !text.contains('/') ||
+        (withComposing &&
+            value.isComposingRangeValid &&
+            !value.composing.isCollapsed)) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
     }
-    if (name == 'browser') return Icons.language_rounded;
-    if (name == 'plan' || name == 'grill-me') return Icons.checklist_rounded;
-    if (name == 'compact') return Icons.compress_rounded;
-    if (name == 'swarm' || name == 'teamwork') return Icons.groups_outlined;
-    if (cmd.category == 'mcp') return Icons.chat_bubble_outline_rounded;
-    if (cmd.category == 'workflow') return Icons.account_tree_outlined;
-    if (cmd.category == 'skill') return Icons.auto_awesome_outlined;
-    return Icons.bolt_rounded;
+
+    final scheme = Theme.of(context).colorScheme;
+    final iconSize = (style?.fontSize ?? 14) + 1.5;
+    final cmdStyle = (style ?? const TextStyle()).copyWith(
+      fontWeight: FontWeight.w600,
+      color: scheme.onSurface,
+    );
+
+    final children = <InlineSpan>[];
+    var cursor = 0;
+    var replacedAny = false;
+
+    for (final match in _slashTokenPattern.allMatches(text)) {
+      final token = match.group(1)!; // e.g. `/goal`
+      final cmdName = match.group(2)!; // e.g. `goal`
+      final slashIndex = match.end - token.length;
+      final icon = resolveCommandIcon(token.toLowerCase());
+      if (icon == null) continue;
+
+      replacedAny = true;
+      if (slashIndex > cursor) {
+        children.add(
+          TextSpan(text: text.substring(cursor, slashIndex), style: style),
+        );
+      }
+      // Replace the single `/` char (length 1) with a WidgetSpan (length 1)
+      // so UTF-16 character indices remain 1:1 with `value.text`.
+      children.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 3),
+            child: Icon(
+              icon,
+              size: iconSize,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+      children.add(TextSpan(text: cmdName, style: cmdStyle));
+      cursor = match.end;
+    }
+
+    if (!replacedAny) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+
+    if (cursor < text.length) {
+      children.add(TextSpan(text: text.substring(cursor), style: style));
+    }
+    return TextSpan(style: style, children: children);
   }
 }
 
@@ -3672,11 +3843,7 @@ class _ComposerAttachments extends StatelessWidget {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(
-                              Icons.description_outlined,
-                              size: 16,
-                              color: scheme.primary,
-                            ),
+                            AgyFileIcon(att.name, size: 16),
                             if (ext.isNotEmpty)
                               Flexible(
                                 child: Text(

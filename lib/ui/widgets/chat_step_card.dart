@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
+import 'file_icon.dart';
 import 'markdown_view.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) step renderer implementing 1:1
@@ -104,9 +105,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
     if (activelyThinking) {
       final start = step.startedAt ?? _localStart;
       if (start != null) {
-        final elapsed = DateTime.now().difference(start);
-        final secs = elapsed.inSeconds < 1 ? 1 : elapsed.inSeconds;
-        return 'Thinking for ${secs}s…';
+        final elapsedMs = DateTime.now().difference(start).inMilliseconds;
+        final secs = elapsedMs < 500 ? 1 : (elapsedMs + 500) ~/ 1000;
+        return 'Thinking for ${formatThoughtDuration(Duration(seconds: secs))}…';
       }
       return 'Thinking…';
     }
@@ -180,11 +181,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            Icons.attach_file_rounded,
-                            size: 14,
-                            color: scheme.primary,
-                          ),
+                          AgyFileIcon(att.name, size: 14),
                           const SizedBox(width: 6),
                           Text(
                             att.name,
@@ -356,6 +353,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             fit: _thinkingExpanded ? FlexFit.tight : FlexFit.loose,
                             child: ElapsedDurationLabel(
                               active: activelyThinking,
+                              anchor: step.startedAt ?? _localStart,
                               label: () => _thinkingLabel(step),
                               style: Theme.of(context).textTheme.labelMedium
                                   ?.copyWith(
@@ -1202,11 +1200,13 @@ class ElapsedDurationLabel extends StatefulWidget {
     super.key,
     required this.active,
     required this.label,
+    this.anchor,
     this.style,
   });
 
   final bool active;
   final String Function() label;
+  final DateTime? anchor;
   final TextStyle? style;
 
   @override
@@ -1232,7 +1232,7 @@ class _ElapsedDurationLabelState extends State<ElapsedDurationLabel> {
     final visible = TickerMode.valuesOf(context).enabled;
     if (widget.active && visible) {
       _timer ??= Timer.periodic(const Duration(seconds: 1), (_) {
-        setState(() {});
+        if (mounted) setState(() {});
       });
     } else {
       _timer?.cancel();
@@ -1247,12 +1247,18 @@ class _ElapsedDurationLabelState extends State<ElapsedDurationLabel> {
   }
 
   @override
-  Widget build(BuildContext context) => Text(
-    widget.label(),
-    style: widget.style,
-    maxLines: 1,
-    overflow: TextOverflow.ellipsis,
-  );
+  Widget build(BuildContext context) {
+    final base = widget.style;
+    final effectiveStyle = (base ?? const TextStyle()).copyWith(
+      fontFeatures: base?.fontFeatures ?? const [FontFeature.tabularFigures()],
+    );
+    return Text(
+      widget.label(),
+      style: effectiveStyle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
 }
 
 class _ToolPillHeader extends StatelessWidget {

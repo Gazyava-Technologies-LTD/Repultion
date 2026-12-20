@@ -63,6 +63,7 @@ class _SplitChatPaneState extends State<SplitChatPane> {
                       (uri) => widget.onOpenFile(uri),
                     ),
                   ),
+                  _SplitInsertBanner(controller),
                   _SplitQueue(
                     controller,
                     maxHeight: constraints.maxHeight * 0.24,
@@ -140,6 +141,26 @@ class _SplitHeader extends StatelessWidget {
               ),
             ),
           ),
+          if (cid != null && cid.isNotEmpty)
+            IconButton(
+              tooltip: 'Insert to main conversation',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                final mention = ctrl.splitIsSideQuestion
+                    ? '@[Side question (conversation $cid): $title] '
+                    : '@[$title](conversation://$cid) ';
+                ctrl.appendToChatDraft(mention);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Inserted into main conversation'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.reply_rounded, size: 16),
+            ),
           IconButton(
             tooltip: 'Close Split View',
             visualDensity: VisualDensity.compact,
@@ -310,6 +331,21 @@ class _SplitHistoryState extends State<_SplitHistory> {
                   codeFontSize: ctrl.settings.codeFontSize,
                   showActionBar: isReply(entry),
                   onOpenFile: widget.onOpenFile,
+                  onAddToChat: (quote) {
+                    final quoted = quote
+                        .split('\n')
+                        .map((l) => '> $l')
+                        .join('\n');
+                    ctrl.appendToChatDraft('$quoted\n\n');
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Inserted into main conversation'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    }
+                  },
                   onApproveInteraction: () => respond(true),
                   onRejectInteraction: () => respond(false),
                   onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
@@ -324,6 +360,76 @@ class _SplitHistoryState extends State<_SplitHistory> {
             ),
           );
   }
+}
+
+class _SplitInsertBanner extends StatelessWidget {
+  const _SplitInsertBanner(this.ctrl);
+
+  final AgyController ctrl;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: ctrl.splitConversationChanges,
+    builder: (context, _) {
+      final cid = ctrl.splitCascadeId;
+      if (!ctrl.splitIsSideQuestion ||
+          cid == null ||
+          cid.isEmpty ||
+          ctrl.splitVisibleSteps.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      final sideEntry = ctrl.sideQuestions
+          .where((e) => e.cascadeId == cid)
+          .firstOrNull;
+      final conv = ctrl.conversations
+          .where((c) => c.cascadeId == cid)
+          .firstOrNull;
+      final title = (sideEntry != null && sideEntry.title != 'Side Question')
+          ? sideEntry.title
+          : (conv?.title ?? 'Side Question');
+      final scheme = Theme.of(context).colorScheme;
+      final textTheme = Theme.of(context).textTheme;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton.icon(
+            onPressed: () {
+              ctrl.appendToChatDraft(
+                '@[Side question (conversation $cid): $title] ',
+              );
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Inserted into main conversation'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              }
+            },
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.7),
+              ),
+              shape: ExpressiveShape.border(ExpressiveShape.small),
+            ),
+            icon: Icon(Icons.reply_rounded, size: 14, color: scheme.primary),
+            label: Text(
+              'Insert to main conversation',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurface,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 class _SplitQueue extends StatelessWidget {
