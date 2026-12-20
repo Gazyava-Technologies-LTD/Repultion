@@ -122,49 +122,64 @@ class QueuedChatMessage {
   String? get error => _error;
 }
 
+typedef _AttachmentIdentity = ({String mimeType, String data});
+
 class _PendingTurn {
   _PendingTurn({
     required this.text,
-    required this.hasAttachments,
+    required this.attachments,
     required this.baselineMatchingUserInputs,
-    required this.baselineTotalUserInputs,
-    required this.baselineKnownSteps,
     required this.baselineSummaryStepCount,
     required this.createdAgentStateEpoch,
   });
 
   final String text;
-  final bool hasAttachments;
+  final List<_AttachmentIdentity> attachments;
   final int baselineMatchingUserInputs;
-  final int? baselineTotalUserInputs;
-  final bool baselineKnownSteps;
   final int baselineSummaryStepCount;
   final int createdAgentStateEpoch;
 
-  bool matchesStep(ChatStep step) {
-    if (step.kind != ChatStepKind.userInput) return false;
-    final stepText = step.text.trim();
-    if (text.isNotEmpty) return stepText == text;
-    return hasAttachments && stepText.isEmpty;
-  }
+  bool matchesStep(ChatStep step) => _matchesStep(step, text, attachments);
 
-  bool isObservedInSteps(Iterable<ChatStep> steps) {
-    var matchingCount = 0;
-    var totalUserInputs = 0;
-    for (final step in steps) {
-      if (step.kind == ChatStepKind.userInput) {
-        totalUserInputs++;
-        if (matchesStep(step)) matchingCount++;
+  static bool _matchesStep(
+    ChatStep step,
+    String text,
+    List<_AttachmentIdentity> attachments,
+  ) =>
+      step.kind == ChatStepKind.userInput &&
+      step.text.trim() == text &&
+      (text.isNotEmpty || attachments.isNotEmpty) &&
+      listEquals(_stepAttachments(step), attachments);
+
+  static List<_AttachmentIdentity>? _stepAttachments(ChatStep step) {
+    // Displayed steps can contain media copied from the optimistic message.
+    final input = step.raw['userInput'];
+    if (input is! Map) return null;
+    final items = input['items'];
+    if (items is List &&
+        items.any((item) => item is! Map || item.keys.any((key) => key != 'text'))) {
+      return null;
+    }
+    final media = <_AttachmentIdentity>[];
+    for (final fields in [input, step.raw]) {
+      for (final key in ['media', 'images', 'attachments']) {
+        final list = fields[key];
+        if (list == null) continue;
+        if (list is! List) return null;
+        for (final item in list) {
+          if (item is! Map) return null;
+          final data = item['inlineData'] ?? item['base64Data'] ?? item['data'];
+          final mime = item['mimeType'] ?? 'image/png';
+          if (data is! String || data.isEmpty || mime is! String) return null;
+          media.add((mimeType: mime.toLowerCase(), data: data));
+        }
       }
     }
-    if (matchingCount > baselineMatchingUserInputs) return true;
-    if (baselineKnownSteps &&
-        baselineTotalUserInputs != null &&
-        totalUserInputs > baselineTotalUserInputs!) {
-      return true;
-    }
-    return false;
+    return media;
   }
+
+  bool isObservedInSteps(Iterable<ChatStep> steps) =>
+      steps.where(matchesStep).length > baselineMatchingUserInputs;
 }
 
 class _KnownStepSnapshot {
@@ -226,6 +241,9 @@ class AgyController extends ChangeNotifier {
   final _stopSettingsWatches = <void Function()>[];
   @visibleForTesting
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
+  @visibleForTesting
+  Future<ClientSettings> Function(ClientSettings, ClientSettings)?
+      debugPersistClientSettings;
   bool _disposed = false;
   final _trayMode = ValueNotifier(false);
   bool get _inTray => _trayMode.value;
@@ -1831,6 +1849,10 @@ class AgyController extends ChangeNotifier {
 
   void startServer({String? binaryPath}) {
     if (_disposed || _switchingProfile) return;
+    _startServer(binaryPath: binaryPath);
+  }
+
+  void _startServer({String? binaryPath, int? profileSwitchRequest}) {
     _lastError = null;
     final slices = {_Slice.server};
     final active = activeAccount;
@@ -1852,6 +1874,9 @@ class AgyController extends ChangeNotifier {
       _invalidateBackendUpdateCheck();
       _startingProfileId = active.id;
       _serverProfileId = null;
+      if (profileSwitchRequest == _profileSwitchRequest) {
+        _switchingProfile = false;
+      }
       _clearTransientRunState();
       _clearPendingRpcs('Server restarted');
       _resetTerminals();
@@ -1993,7 +2018,9 @@ class AgyController extends ChangeNotifier {
 
   Future<bool> _saveClientSettings(ClientSettings next, {bool notify = true}) {
     if (_disposed) return Future.value(false);
-    if (_backend is AgyCoreFfi) {
+    final persist = debugPersistClientSettings ??
+        (_backend is AgyCoreFfi ? _persistClientSettings : null);
+    if (persist != null) {
       final previous = _settings;
       final queued = _queuedClientSettings;
       final done = queued?.done ?? Completer<bool>();
@@ -2001,7 +2028,7 @@ class AgyController extends ChangeNotifier {
       final startWriter = !_writingClientSettings;
       _writingClientSettings = true;
       _adoptClientSettings(next, localContext: next, notify: notify, refreshBackends: false);
-      if (startWriter) unawaited(_drainClientSettingsWrites(previous));
+      if (startWriter) unawaited(_drainClientSettingsWrites(previous, persist));
       return done.future;
     }
     try {
@@ -2022,17 +2049,21 @@ class AgyController extends ChangeNotifier {
         return backend.saveClientSettingsChanges(before, next);
       });
 
-  Future<void> _drainClientSettingsWrites(ClientSettings previous) async {
+  Future<void> _drainClientSettingsWrites(
+    ClientSettings previous,
+    Future<ClientSettings> Function(ClientSettings, ClientSettings) persist,
+  ) async {
     assert(_writingClientSettings);
     var refreshBackends = false;
     var persisted = previous;
+    final failedWrites = <Completer<bool>>[];
     while (true) {
       final queued = _queuedClientSettings;
       if (queued == null) break;
       _queuedClientSettings = null;
       final next = queued.next;
       try {
-        final saved = await _persistClientSettings(previous, next);
+        final saved = await persist(previous, next);
         refreshBackends = refreshBackends ||
             persisted.managedBackendsDir != saved.managedBackendsDir ||
             persisted.languageServerPath != saved.languageServerPath ||
@@ -2040,7 +2071,7 @@ class AgyController extends ChangeNotifier {
         previous = next;
         persisted = saved;
       } catch (e) {
-        queued.done.complete(false);
+        failedWrites.add(queued.done);
         if (!_disposed) {
           _lastError = e.toString();
           if (_queuedClientSettings == null) {
@@ -2066,6 +2097,10 @@ class AgyController extends ChangeNotifier {
       queued.done.complete(true);
     }
     _writingClientSettings = false;
+    // A failed switch must see the settled local selection, even with more writes queued.
+    for (final done in failedWrites) {
+      done.complete(false);
+    }
   }
 
   static Future<({
@@ -2246,9 +2281,6 @@ class AgyController extends ChangeNotifier {
     String service = kLanguageServerService,
     Duration timeout = const Duration(seconds: 60),
   ]) {
-    if (_switchingProfile) {
-      return Future.error(StateError('Switching account'));
-    }
     return _submitRpc(method, body, service, timeout);
   }
 
@@ -2264,6 +2296,10 @@ class AgyController extends ChangeNotifier {
   }) {
     if (_disposed) {
       return Future.error(StateError('Controller disposed'));
+    }
+    if (workerId == null &&
+        (_switchingProfile || _primaryProfileId != activeAccount.id)) {
+      return Future.error(StateError('Switching account'));
     }
     final rid = '${workerId == null ? 'req' : 'pool_req'}_${++_rpcSeq}';
     final completer = Completer<Map<String, dynamic>>();
@@ -2581,9 +2617,9 @@ class AgyController extends ChangeNotifier {
         if (context == _serverContext) {
           _applyPolledEvents(events, streamGenerations);
         } else {
-          // RPC lifetimes follow their owners, independently of the polling batch.
-          final replies = events.where((event) => event.type == 'rpcResult');
-          _applyPolledEvents(replies.toList(), streamGenerations);
+          final ownerEvents = events.where((event) =>
+              event.type == 'rpcResult' || event.type == 'poolWorkerStatus');
+          _applyPolledEvents(ownerEvents.toList(), streamGenerations);
         }
         if (_disposed ||
             !_backend.supportsEventWakeup ||
@@ -3120,6 +3156,7 @@ class AgyController extends ChangeNotifier {
     final target = accounts.where((a) => a.id == accountId).firstOrNull;
     if (target == null) return;
     if (!_switchingProfile &&
+        target.id == activeAccount.id &&
         ((_serverStatus.isRunning && target.id == _serverProfileId) ||
             (_serverStatus.isStarting && target.id == _startingProfileId))) {
       return;
@@ -3133,19 +3170,47 @@ class AgyController extends ChangeNotifier {
     final previousActiveId = activeAccount.id;
     _switchingProfile = true;
     _serverContext++;
-    _clearPendingRpcs('Switching account');
-    final saved = await _saveClientSettings(next, notify: false);
-    if (_disposed || request != _profileSwitchRequest) return;
-    _switchingProfile = false;
-    if (!saved || _settings.activeAccountId != next.activeAccountId) {
-      if (_serverStatus.isRunning) unawaited(refreshConversations());
-      return;
-    }
-    logDiag('INFO', 'PROFILE', 'switch to=${next.activeAccountId} loginFrom=${loginFrom ?? ""}');
-    _recordBreadcrumb('switch_profile:${next.activeAccountId}');
-    _loginReturnProfileId = loginFrom;
-    _autoLoginProfileId = loginFrom == null ? null : next.activeAccountId;
+    try {
+      _clearPendingRpcs('Switching account');
+      final saved = await _saveClientSettings(next, notify: false);
+      if (_disposed || request != _profileSwitchRequest) return;
+      final selectedId = activeAccount.id;
+      final requestedProfileSaved =
+          saved && _settings.activeAccountId == next.activeAccountId;
+      final settingsError = requestedProfileSaved ? null : _lastError;
+      if (!requestedProfileSaved && _primaryProfileId == selectedId) {
+        _switchingProfile = false;
+        if (_serverStatus.isRunning) unawaited(refreshConversations());
+        return;
+      }
+      final loginProfile = requestedProfileSaved ? loginFrom : null;
+      logDiag('INFO', 'PROFILE', 'switch to=$selectedId loginFrom=${loginProfile ?? ""}');
+      _recordBreadcrumb('switch_profile:$selectedId');
+      _loginReturnProfileId = loginProfile;
+      _autoLoginProfileId = loginProfile == null ? null : selectedId;
 
+      _resetProfileState(previousActiveId);
+      if (_disposed || request != _profileSwitchRequest) return;
+      _startServer(profileSwitchRequest: request);
+      if (_disposed || request != _profileSwitchRequest) return;
+      if (_primaryProfileId != activeAccount.id) stopServer();
+      if (_disposed || request != _profileSwitchRequest) return;
+      _lastError ??= settingsError;
+      _draftChanges.notifyListeners();
+      _notify({
+        _Slice.settings,
+        _Slice.mainConversation,
+        _Slice.splitConversation,
+        _Slice.sidebar,
+        _Slice.workspace,
+        _Slice.extensions,
+      });
+    } finally {
+      if (request == _profileSwitchRequest) _switchingProfile = false;
+    }
+  }
+
+  void _resetProfileState(String previousActiveId) {
     _followupTimer?.cancel();
     _followupTimer = null;
     _modelsRetryTimer?.cancel();
@@ -3214,19 +3279,6 @@ class AgyController extends ChangeNotifier {
     _plugins = const [];
     _triggers = const [];
     _sidecars = const [];
-
-    startServer();
-    if (!_disposed) {
-      _draftChanges.notifyListeners();
-      _notify({
-        _Slice.settings,
-        _Slice.mainConversation,
-        _Slice.splitConversation,
-        _Slice.sidebar,
-        _Slice.workspace,
-        _Slice.extensions,
-      });
-    }
   }
 
   /// Creates a new isolated local account profile and opens Google OAuth once
@@ -4887,54 +4939,31 @@ class AgyController extends ChangeNotifier {
     _ConversationMessageQueue queue,
   ) {
     final trimmed = text.trim();
-    final hasAttachments = attachments.isNotEmpty;
-    bool matchesText(String candidate) => trimmed.isNotEmpty
-        ? candidate == trimmed
-        : (hasAttachments && candidate.isEmpty);
-
-    var baselineKnownSteps = false;
+    final media = [
+      for (final attachment in attachments)
+        (mimeType: attachment.mimeType.toLowerCase(), data: attachment.base64Data),
+    ];
     var baselineMatchingUserInputs = 0;
-    int? baselineTotalUserInputs;
     var knownStepCount = 0;
-
-    if (cascadeId == _activeCascadeId && !_loadingConversation) {
-      baselineKnownSteps = true;
-      baselineTotalUserInputs = 0;
-      knownStepCount = _activeSteps.isEmpty ? 0 : _activeSteps.keys.last + 1;
-      for (final step in _activeSteps.values) {
-        if (step.kind == ChatStepKind.userInput) {
-          baselineTotalUserInputs = baselineTotalUserInputs! + 1;
-          if (matchesText(step.text.trim())) baselineMatchingUserInputs++;
-        }
-      }
-    } else if (cascadeId == _splitCascadeId && _splitSteps.isNotEmpty) {
-      baselineKnownSteps = true;
-      baselineTotalUserInputs = 0;
-      knownStepCount = _splitSteps.keys.last + 1;
-      for (final step in _splitSteps.values) {
-        if (step.kind == ChatStepKind.userInput) {
-          baselineTotalUserInputs = baselineTotalUserInputs! + 1;
-          if (matchesText(step.text.trim())) baselineMatchingUserInputs++;
-        }
-      }
+    final steps = cascadeId == _activeCascadeId && !_loadingConversation
+        ? _activeSteps
+        : (cascadeId == _splitCascadeId && _splitSteps.isNotEmpty ? _splitSteps : null);
+    if (steps != null) {
+      knownStepCount = steps.isEmpty ? 0 : steps.keys.last + 1;
+      baselineMatchingUserInputs = steps.values.where(
+        (step) => _PendingTurn._matchesStep(step, trimmed, media),
+      ).length;
     } else {
       final snap = _knownSteps[cascadeId];
       if (snap != null) {
-        baselineKnownSteps = true;
-        baselineTotalUserInputs = snap.userInputs.length;
         knownStepCount = snap.stepCount;
-        for (final stepText in snap.userInputs.values) {
-          if (matchesText(stepText)) baselineMatchingUserInputs++;
-        }
+        baselineMatchingUserInputs = snap.userInputs.values.where((text) => text == trimmed).length;
       }
     }
 
     for (final existing in queue.pendingTurns) {
-      if (existing.text == trimmed && existing.hasAttachments == hasAttachments) {
+      if (existing.text == trimmed && listEquals(existing.attachments, media)) {
         baselineMatchingUserInputs++;
-      }
-      if (baselineTotalUserInputs != null) {
-        baselineTotalUserInputs = baselineTotalUserInputs + 1;
       }
     }
 
@@ -4944,10 +4973,8 @@ class AgyController extends ChangeNotifier {
 
     return _PendingTurn(
       text: trimmed,
-      hasAttachments: hasAttachments,
+      attachments: media,
       baselineMatchingUserInputs: baselineMatchingUserInputs,
-      baselineTotalUserInputs: baselineTotalUserInputs,
-      baselineKnownSteps: baselineKnownSteps,
       baselineSummaryStepCount: baselineSummaryStepCount,
       createdAgentStateEpoch: _agentStateEpochFor(cascadeId),
     );
@@ -5416,19 +5443,32 @@ class AgyController extends ChangeNotifier {
     if (rawSteps is! List || rawSteps.length < turn.baselineSummaryStepCount) {
       throw StateError('Could not verify the previous send from the conversation history.');
     }
-    var sameText = 0;
+    var earlierMatches = 0;
+    var newMatches = 0;
+    var ambiguous = false;
     for (var index = 0; index < rawSteps.length; index++) {
       final raw = rawSteps[index];
       if (raw is! Map<String, dynamic>) {
         throw StateError('Could not read the conversation step at index $index.');
       }
-      if (turn.matchesStep(ChatStep.fromJson(index, raw))) {
-        sameText++;
-        if (index >= turn.baselineSummaryStepCount && sameText > turn.baselineMatchingUserInputs) {
-          return true;
+      final step = ChatStep.fromJson(index, raw);
+      if (step.kind != ChatStepKind.userInput || step.text.trim() != turn.text) continue;
+      if (turn.matchesStep(step)) {
+        if (index < turn.baselineSummaryStepCount) {
+          earlierMatches++;
+        } else {
+          newMatches++;
         }
+      } else if (index >= turn.baselineSummaryStepCount) {
+        final media = _PendingTurn._stepAttachments(step);
+        ambiguous |= media == null || (media.isEmpty && turn.attachments.isNotEmpty);
       }
     }
+    if (ambiguous || newMatches > 1 ||
+        (newMatches == 1 && earlierMatches + newMatches <= turn.baselineMatchingUserInputs)) {
+      throw StateError('Could not confirm the previous send from the conversation history.');
+    }
+    if (newMatches == 1) return true;
     final trajectory = response['trajectory'];
     final status = (response['status'] ?? (trajectory is Map ? trajectory['status'] : null))
         ?.toString().toUpperCase();
@@ -6030,7 +6070,15 @@ class AgyController extends ChangeNotifier {
     List<String> roots,
     List<int> expected,
     ({File? pin, File? staged}) change,
-  ) => Isolate.run(() {
+  ) => Isolate.run(() => commitReviewChangeSync(uri, roots, expected, change));
+
+  @visibleForTesting
+  static void commitReviewChangeSync(
+    String uri,
+    List<String> roots,
+    List<int> expected,
+    ({File? pin, File? staged}) change,
+  ) {
     final file = _validateReviewTargetFile(uri, roots);
     final (:pin, :staged) = change;
     final before = stampDiscardFile(file.path);
@@ -6040,14 +6088,43 @@ class AgyController extends ChangeNotifier {
         (pin != null && !FileSystemEntity.identicalSync(file.path, pin.path))) {
       throw StateError('File was changed during review revert');
     }
-    if (staged == null) {
-      if (pin != null) file.deleteSync();
-    } else if (pin == null) {
-      linkFileExclusive(staged, file);
-    } else {
-      staged.renameSync(file.path);
+    if (pin == null) {
+      if (staged != null) linkFileExclusive(staged, file);
+      return;
     }
-  });
+
+    final backup = File('${pin.path}.backup')..createSync(exclusive: true);
+    try {
+      file.renameSync(backup.path);
+    } catch (e) {
+      backup.deleteSync();
+      rethrow;
+    }
+    try {
+      _checkReviewBase(backup, pin, expected);
+      _validateReviewTargetFile(uri, roots);
+      if (staged != null) {
+        linkFileExclusive(staged, file);
+      } else if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw StateError('A file appeared during review revert');
+      }
+    } catch (error) {
+      try {
+        _validateReviewTargetFile(uri, roots);
+        if (FileSystemEntity.typeSync(backup.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          throw StateError('Backup is not a regular file');
+        }
+        linkFileExclusive(backup, file);
+        backup.deleteSync();
+      } catch (_) {
+        throw StateError('Review revert conflict: $error. File retained at ${backup.path}');
+      }
+      throw StateError('Review revert conflict: $error');
+    }
+    backup.deleteSync();
+  }
 
   Future<bool> _applyReviewChange(
     FileDiffItem diff, {
@@ -6686,7 +6763,7 @@ class AgyController extends ChangeNotifier {
     return fs.isNotEmpty ? fs : null;
   }
 
-  String? _resolveWorkspacePath(String workspace) {
+  static String? _resolveWorkspacePath(String workspace) {
     try {
       return Directory(workspace).resolveSymbolicLinksSync();
     } on FileSystemException {
@@ -6895,24 +6972,14 @@ class AgyController extends ChangeNotifier {
       return (ok: false, output: 'The Git repository changed');
     }
     final generation = _workspaceGeneration;
+    final requestedAt = DateTime.now();
     try {
-      // Protect changes made before discardGitFile can pin the working file.
-      final resolvedWorkspace = _resolveWorkspacePath(workspace);
-      if (resolvedWorkspace == null) {
+      final (:resolvedWorkspace, :candidateRoot, :path, :before) =
+          await _prepareGitDiscard(workspace, relPath, Map.of(_gitRoots), requestedAt);
+      if (_disposed || generation != _workspaceGeneration ||
+          _activeRepoFsPath != workspace ||
+          (snapshot != null && !isCurrentVcsSnapshot(snapshot))) {
         return (ok: false, output: 'The Git repository changed');
-      }
-      final candidateRoot =
-          _gitRoots[resolvedWorkspace] ?? _findDiscardRoot(resolvedWorkspace);
-      final parts = p.split(relPath);
-      final path = p.normalize(p.join(candidateRoot, relPath));
-      if (p.isAbsolute(relPath) || parts.contains('..') ||
-          parts.any((part) => part.toLowerCase() == '.git') ||
-          !p.isWithin(candidateRoot, path)) {
-        return (ok: false, output: 'Expected a file inside the active workspace');
-      }
-      final before = stampDiscardFile(path);
-      if (before.type != FileSystemEntityType.file && before.type != FileSystemEntityType.notFound) {
-        return (ok: false, output: 'Only regular files can be discarded');
       }
       final repo = snapshot == null
           ? await _resolveGitRoot(workspace, resolved: resolvedWorkspace)
@@ -6956,7 +7023,48 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  String _findDiscardRoot(String workspace) {
+  static Future<({
+    String resolvedWorkspace,
+    String candidateRoot,
+    String path,
+    DiscardFileStamp before,
+  })> _prepareGitDiscard(
+    String workspace,
+    String relPath,
+    Map<String, String> gitRoots,
+    DateTime requestedAt,
+  ) => Isolate.run(() {
+    final resolvedWorkspace = _resolveWorkspacePath(workspace);
+    if (resolvedWorkspace == null) throw StateError('The Git repository changed');
+    final candidateRoot = gitRoots[resolvedWorkspace] ?? _findDiscardRoot(resolvedWorkspace);
+    final parts = p.split(relPath);
+    final path = p.normalize(p.join(candidateRoot, relPath));
+    if (p.isAbsolute(relPath) || parts.contains('..') ||
+        parts.any((part) => part.toLowerCase() == '.git') ||
+        !p.isWithin(candidateRoot, path)) {
+      throw StateError('Expected a file inside the active workspace');
+    }
+    final before = stampDiscardFile(path);
+    if (before.type != FileSystemEntityType.file && before.type != FileSystemEntityType.notFound) {
+      throw StateError('Only regular files can be discarded');
+    }
+    // Detect writes made while the background isolate was starting.
+    final ticks = before.windowsChangeTime;
+    final changedAt = ticks == null
+        ? before.changed
+        : DateTime.fromMicrosecondsSinceEpoch(ticks ~/ 10 - 11644473600000000);
+    if (before.type == FileSystemEntityType.file && changedAt.isAfter(requestedAt)) {
+      throw StateError('File changed during discard');
+    }
+    return (
+      resolvedWorkspace: resolvedWorkspace,
+      candidateRoot: candidateRoot,
+      path: path,
+      before: before,
+    );
+  });
+
+  static String _findDiscardRoot(String workspace) {
     var directory = Directory(workspace);
     while (true) {
       final marker = FileSystemEntity.typeSync(p.join(directory.path, '.git'));
