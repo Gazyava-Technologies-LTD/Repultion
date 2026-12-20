@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
+import '../widgets/ansi_terminal_view.dart';
 
 class TerminalPage extends StatefulWidget {
   const TerminalPage({super.key, required this.controller});
@@ -15,18 +16,12 @@ class TerminalPage extends StatefulWidget {
 class _TerminalPageState extends State<TerminalPage> {
   final TextEditingController _cmdCtrl = TextEditingController();
   final FocusNode _commandFocus = FocusNode();
-  final ScrollController _scrollCtrl = ScrollController();
   (AgyController, int, String?)? _draftSession;
-
-  static final RegExp _ansiEscapeRe = RegExp(
-    r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07',
-  );
 
   @override
   void dispose() {
     _cmdCtrl.dispose();
     _commandFocus.dispose();
-    _scrollCtrl.dispose();
     super.dispose();
   }
 
@@ -42,16 +37,6 @@ class _TerminalPageState extends State<TerminalPage> {
     ctrl.setTerminalDraft(active.terminalId, '');
     _commandFocus.requestFocus();
     await ctrl.sendTerminalInput(active.terminalId, '$line\r\n');
-    if (!mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted &&
-          identical(widget.controller, ctrl) &&
-          ctrl.activeTerminal?.terminalId == active.terminalId &&
-          _scrollCtrl.hasClients) {
-        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
-      }
-    });
-    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -122,17 +107,10 @@ class _TerminalPageState extends State<TerminalPage> {
                     ),
                   ),
                 )
-              : Container(
-                  width: double.infinity,
-                  color: scheme.surfaceContainerLowest,
-                  padding: const EdgeInsets.all(8),
-                  child: SingleChildScrollView(
-                    controller: _scrollCtrl,
-                    child: SelectableText(
-                      active.output.replaceAll(_ansiEscapeRe, ''),
-                      style: codeStyle,
-                    ),
-                  ),
+              : AnsiTerminalView(
+                  key: ValueKey(draftSession),
+                  output: active.output,
+                  fontSize: ctrl.settings.codeFontSize,
                 ),
         ),
         if (active != null)

@@ -7,6 +7,31 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart' show kCodeFontFamily;
 
+const _richCacheEntries = 64;
+const _richCacheSourceLimit = 8192;
+final _latexAstCache = <String, LatexNode>{};
+final _mermaidGraphCache = <String, MermaidGraph>{};
+final _mermaidLayoutCache =
+    <(MermaidGraph, double, double, TextDirection), _MermaidLayout>{};
+
+void clearRichRendererCaches() {
+  _latexAstCache.clear();
+  _mermaidGraphCache.clear();
+  _mermaidLayoutCache.clear();
+}
+
+V _cached<K, V extends Object>(Map<K, V> cache, K key, V Function() build) {
+  final hit = cache.remove(key);
+  if (hit != null) {
+    cache[key] = hit;
+    return hit;
+  }
+  final value = build();
+  if (cache.length >= _richCacheEntries) cache.remove(cache.keys.first);
+  cache[key] = value;
+  return value;
+}
+
 // =============================================================================
 // 1. Native Graphical LaTeX Math Renderer (Widget-tree AST, zero WebView)
 // =============================================================================
@@ -160,8 +185,11 @@ class LatexMatrix extends LatexNode {
 
 /// Parses a LaTeX math expression into a renderable [LatexNode] tree.
 LatexNode parseLatexExpression(String input) {
-  final p = _LatexParser(input.trim());
-  return p.parseSequence();
+  final source = input.trim();
+  LatexNode parse() => _LatexParser(source).parseSequence();
+  return source.length <= _richCacheSourceLimit
+      ? _cached(_latexAstCache, source, parse)
+      : parse();
 }
 
 class _LatexParser {
@@ -219,7 +247,7 @@ class _LatexParser {
       }
     }
     if (nodes.length == 1) return nodes.first;
-    return LatexSeq(nodes);
+    return LatexSeq(List.unmodifiable(nodes));
   }
 
   LatexNode _parseGroupOrSingle() {
@@ -396,7 +424,11 @@ class _LatexParser {
       'matrix' || 'aligned' || 'align' || 'cases' => ('', ''),
       _ => ('(', ')'),
     };
-    return LatexMatrix(rows, leftDelim: left, rightDelim: right);
+    return LatexMatrix(
+      List.unmodifiable(rows.map((row) => List<LatexNode>.unmodifiable(row))),
+      leftDelim: left,
+      rightDelim: right,
+    );
   }
 }
 
@@ -537,12 +569,22 @@ class MermaidGraph {
     required this.horizontal,
     required this.nodes,
     required this.edges,
-  });
+  }) : _cacheLayout = false;
+
+  MermaidGraph._parsed(
+    this._cacheLayout, {
+    required this.kind,
+    required this.horizontal,
+    required Iterable<MermaidNode> nodes,
+    required Iterable<MermaidEdge> edges,
+  }) : nodes = List.unmodifiable(nodes),
+       edges = List.unmodifiable(edges);
 
   final MermaidDiagramKind kind;
   final bool horizontal;
   final List<MermaidNode> nodes;
   final List<MermaidEdge> edges;
+  final bool _cacheLayout;
 
   bool get isRenderable => nodes.isNotEmpty && edges.isNotEmpty;
 }
@@ -550,6 +592,17 @@ class MermaidGraph {
 /// Parses Mermaid flowchart/graph, sequenceDiagram, or stateDiagram source
 /// into a [MermaidGraph] suitable for Canvas layout and painting.
 MermaidGraph parseMermaidDiagram(String source) {
+  if (source.length > _richCacheSourceLimit) {
+    return _parseMermaidDiagram(source);
+  }
+  return _cached(
+    _mermaidGraphCache,
+    source,
+    () => _parseMermaidDiagram(source),
+  );
+}
+
+MermaidGraph _parseMermaidDiagram(String source) {
   final lines = const LineSplitter().convert(source);
   var kind = MermaidDiagramKind.flowchart;
   var horizontal = false;
@@ -575,6 +628,13 @@ MermaidGraph parseMermaidDiagram(String source) {
 
   final nodeMap = <String, MermaidNode>{};
   final edges = <MermaidEdge>[];
+  MermaidGraph graph({required bool horizontal}) => MermaidGraph._parsed(
+    source.length <= _richCacheSourceLimit,
+    kind: kind,
+    horizontal: horizontal,
+    nodes: nodeMap.values,
+    edges: edges,
+  );
 
   void ensureNode(String id, [String? label, MermaidNodeShape? shape]) {
     final cleanId = id.trim();
@@ -629,12 +689,7 @@ MermaidGraph parseMermaidDiagram(String source) {
         ));
       }
     }
-    return MermaidGraph(
-      kind: kind,
-      horizontal: true,
-      nodes: nodeMap.values.toList(),
-      edges: edges,
-    );
+    return graph(horizontal: true);
   }
 
   if (kind == MermaidDiagramKind.state) {
@@ -654,12 +709,7 @@ MermaidGraph parseMermaidDiagram(String source) {
         edges.add(MermaidEdge(from: from, to: to, label: label));
       }
     }
-    return MermaidGraph(
-      kind: kind,
-      horizontal: false,
-      nodes: nodeMap.values.toList(),
-      edges: edges,
-    );
+    return graph(horizontal: false);
   }
 
   // Flowchart / Graph parser
@@ -712,12 +762,7 @@ MermaidGraph parseMermaidDiagram(String source) {
     }
   }
 
-  return MermaidGraph(
-    kind: kind,
-    horizontal: horizontal,
-    nodes: nodeMap.values.toList(),
-    edges: edges,
-  );
+  return graph(horizontal: horizontal);
 }
 
 class NativeMermaidCanvas extends StatelessWidget {
@@ -733,7 +778,17 @@ class NativeMermaidCanvas extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textScaler = MediaQuery.textScalerOf(context);
     final textDirection = Directionality.of(context);
-    final layout = _computeLayout(graph, textScaler, textDirection);
+    _MermaidLayout computeLayout() =>
+        _computeLayout(graph, textScaler, textDirection);
+    // The canvas measures intrinsic geometry before the viewport constrains it.
+    final layout = graph._cacheLayout
+        ? _cached(_mermaidLayoutCache, (
+            graph,
+            textScaler.scale(_mermaidNodeStyle.fontSize!),
+            textScaler.scale(_mermaidEdgeStyle.fontSize!),
+            textDirection,
+          ), computeLayout)
+        : computeLayout();
 
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 420),
@@ -1234,6 +1289,7 @@ class _MermaidPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _MermaidPainter oldDelegate) =>
       oldDelegate.graph != graph ||
+      oldDelegate.layout != layout ||
       oldDelegate.scheme != scheme ||
       oldDelegate.textScaler != textScaler ||
       oldDelegate.textDirection != textDirection;

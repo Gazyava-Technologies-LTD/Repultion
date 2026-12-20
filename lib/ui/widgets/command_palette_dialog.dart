@@ -23,6 +23,10 @@ class _PaletteAction {
   final VoidCallback onSelect;
 }
 
+@visibleForTesting
+int debugCommandPaletteFilterCount(BuildContext context) =>
+    context.findAncestorStateOfType<_CommandPaletteDialogState>()!._filterCount;
+
 /// Antigravity 2.0 Command Palette (`Ctrl+K`) in borderless Material 3
 /// Expressive (`kequi`): instant search across conversations, projects,
 /// workspace files, and application commands.
@@ -98,12 +102,40 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     _maxFilteredResults,
     (_) => GlobalKey(),
   );
+  final _rowSelection = List.generate(
+    _maxFilteredResults,
+    (index) => ValueNotifier(index == 0),
+  );
   int _selected = 0;
+  int _filterCount = 0;
   bool _executing = false;
+  late (List<ConversationSummary>, List<ProjectItem>, List<WorkspaceEntry>)
+  _dataRevision;
+  String? _filteredQuery;
+  List<_PaletteAction>? _filteredItems;
+
+  (List<ConversationSummary>, List<ProjectItem>, List<WorkspaceEntry>)
+  get _catalogData {
+    final ctrl = widget.controller;
+    return (ctrl.conversations, ctrl.projects, ctrl.dirEntries);
+  }
+
+  void _catalogChanged() {
+    final revision = _catalogData;
+    if (_dataRevision == revision) return;
+    _select(0, forward: false);
+    setState(() {
+      _dataRevision = revision;
+      _filteredItems = null;
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _dataRevision = _catalogData;
+    widget.controller.sidebarChanges.addListener(_catalogChanged);
+    widget.controller.workspaceChanges.addListener(_catalogChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
     });
@@ -111,14 +143,28 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
 
   @override
   void dispose() {
+    widget.controller.sidebarChanges.removeListener(_catalogChanged);
+    widget.controller.workspaceChanges.removeListener(_catalogChanged);
+    for (final selected in _rowSelection) {
+      selected.dispose();
+    }
     _queryCtrl.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
-  List<_PaletteAction> _buildItems() {
+  List<_PaletteAction> _filteredCatalog() {
+    final query = _queryCtrl.text.trim().toLowerCase();
+    if (_filteredQuery != query || _filteredItems == null) {
+      _filteredQuery = query;
+      _filteredItems = _buildItems(query);
+      _filterCount++;
+    }
+    return _filteredItems!;
+  }
+
+  List<_PaletteAction> _buildItems(String q) {
     final ctrl = widget.controller;
-    final q = _queryCtrl.text.trim().toLowerCase();
     final items = <_PaletteAction>[
       _PaletteAction(
         category: 'Command',
@@ -164,7 +210,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       ),
     ];
 
-    for (final conv in ctrl.conversations) {
+    for (final conv in _dataRevision.$1) {
       items.add(
         _PaletteAction(
           category: conv.isCloud ? 'Cloud' : 'Chat',
@@ -181,7 +227,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       );
     }
 
-    for (final proj in ctrl.projects) {
+    for (final proj in _dataRevision.$2) {
       items.add(
         _PaletteAction(
           category: 'Project',
@@ -195,7 +241,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       );
     }
 
-    for (final entry in ctrl.dirEntries) {
+    for (final entry in _dataRevision.$3) {
       if (entry.isDirectory) continue;
       items.add(
         _PaletteAction(
@@ -220,8 +266,15 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         .toList();
   }
 
+  void _highlight(int index) {
+    if (_selected == index) return;
+    _rowSelection[_selected].value = false;
+    _selected = index;
+    _rowSelection[index].value = true;
+  }
+
   void _select(int index, {required bool forward}) {
-    setState(() => _selected = index);
+    _highlight(index);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _selected != index) return;
       final row = _rowKeys[index].currentContext;
@@ -246,8 +299,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final items = _buildItems();
-    final safeIdx = items.isEmpty ? 0 : _selected.clamp(0, items.length - 1);
+    final items = _filteredCatalog();
     final size = MediaQuery.sizeOf(context);
 
     return Dialog(
@@ -275,6 +327,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
             return KeyEventResult.ignored;
           }
           if (items.isNotEmpty) {
+            final safeIdx = _selected.clamp(0, items.length - 1);
             if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
               final next = (safeIdx + 1) % items.length;
               _select(next, forward: next > safeIdx);
@@ -306,7 +359,10 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                       controller: _queryCtrl,
                       focusNode: _focusNode,
                       hintText: 'Search chats, projects, files, or commands…',
-                      onChanged: (_) => _select(0, forward: false),
+                      onChanged: (_) {
+                        _select(0, forward: false);
+                        setState(() {});
+                      },
                     ),
                   ),
                   if (size.width >= 360) ...[
@@ -350,11 +406,14 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                     : Column(
                         children: [
                           for (final (index, item) in items.indexed)
-                            _buildResult(
-                              context,
-                              item,
-                              index,
-                              active: index == safeIdx,
+                            MouseRegion(
+                              key: _rowKeys[index],
+                              onHover: (_) => _highlight(index),
+                              child: ValueListenableBuilder<bool>(
+                                valueListenable: _rowSelection[index],
+                                builder: (context, active, _) =>
+                                    _buildResult(context, item, active: active),
+                              ),
                             ),
                         ],
                       ),
@@ -368,97 +427,88 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
 
   Widget _buildResult(
     BuildContext context,
-    _PaletteAction item,
-    int index, {
+    _PaletteAction item, {
     required bool active,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final foreground = active ? scheme.onSecondaryContainer : scheme.onSurface;
-    return MouseRegion(
-      key: _rowKeys[index],
-      onHover: (_) {
-        if (_selected != index) setState(() => _selected = index);
-      },
-      child: Material(
-        color: active ? scheme.secondaryContainer : Colors.transparent,
-        animationDuration: Duration.zero,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-        clipBehavior: Clip.antiAlias,
-        child: Semantics(
-          selected: active,
-          child: InkWell(
-            canRequestFocus: false,
-            onTap: () => _execute(item),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              child: Row(
-                children: [
-                  Icon(
-                    item.icon,
-                    size: 16,
-                    color: active ? foreground : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final scale =
-                            MediaQuery.textScalerOf(context).scale(12) / 12;
-                        final showTrailingCategory =
-                            constraints.maxWidth >= 225 * scale;
-                        final subtitle = [
-                          if (!showTrailingCategory) item.category,
-                          if (item.subtitle.isNotEmpty) item.subtitle,
-                        ].join(' · ');
-                        final category = Text(
-                          item.category,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.labelSmall?.copyWith(
-                            color: active
-                                ? foreground
-                                : scheme.onSurfaceVariant,
+    return Material(
+      color: active ? scheme.secondaryContainer : Colors.transparent,
+      animationDuration: Duration.zero,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+      clipBehavior: Clip.antiAlias,
+      child: Semantics(
+        selected: active,
+        child: InkWell(
+          canRequestFocus: false,
+          onTap: () => _execute(item),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              children: [
+                Icon(
+                  item.icon,
+                  size: 16,
+                  color: active ? foreground : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final scale =
+                          MediaQuery.textScalerOf(context).scale(12) / 12;
+                      final showTrailingCategory =
+                          constraints.maxWidth >= 225 * scale;
+                      final subtitle = [
+                        if (!showTrailingCategory) item.category,
+                        if (item.subtitle.isNotEmpty) item.subtitle,
+                      ].join(' · ');
+                      final category = Text(
+                        item.category,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: active ? foreground : scheme.onSurfaceVariant,
+                        ),
+                      );
+                      final label = Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: foreground,
+                            ),
                           ),
-                        );
-                        final label = Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
+                          if (subtitle.isNotEmpty)
                             Text(
-                              item.title,
+                              subtitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: foreground,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: active
+                                    ? foreground
+                                    : scheme.onSurfaceVariant,
                               ),
                             ),
-                            if (subtitle.isNotEmpty)
-                              Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: textTheme.bodySmall?.copyWith(
-                                  color: active
-                                      ? foreground
-                                      : scheme.onSurfaceVariant,
-                                ),
-                              ),
-                          ],
-                        );
-                        if (!showTrailingCategory) return label;
-                        return Row(
-                          children: [
-                            Expanded(child: label),
-                            const SizedBox(width: 12),
-                            category,
-                          ],
-                        );
-                      },
-                    ),
+                        ],
+                      );
+                      if (!showTrailingCategory) return label;
+                      return Row(
+                        children: [
+                          Expanded(child: label),
+                          const SizedBox(width: 12),
+                          category,
+                        ],
+                      );
+                    },
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

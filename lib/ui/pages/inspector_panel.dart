@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data' show BytesBuilder;
 
 import 'package:file_picker/file_picker.dart';
@@ -97,12 +98,22 @@ _ReviewDiffSnapshot _snapshotOf(FileDiffItem diff) => (
   modified: diff.modifiedContent,
 );
 
+const _asyncInspectorDiffThreshold = 4096;
+
+Future<ComputedDiff> _computeInspectorDiff(String original, String modified) {
+  if (original.length + modified.length < _asyncInspectorDiffThreshold) {
+    return Future.value(computeUnifiedDiff(original, modified));
+  }
+  return Isolate.run(() => computeUnifiedDiff(original, modified));
+}
+
 class _ReviewDiffCacheEntry {
   _ReviewDiffCacheEntry(this.snapshot, this.bytes);
 
   final _ReviewDiffSnapshot snapshot;
   final int bytes;
   ComputedDiff? diff;
+  bool failed = false;
 }
 
 int _estimatedDiffBytes(String uri, _ReviewDiffSnapshot snapshot) {
@@ -137,25 +148,22 @@ class _GitScope {
 /// Computes the replacement content for reverting [hunkIdx] in [target],
 /// returning `null` when reverting the sole hunk of a newly created file so
 /// [AgyController.revertFileDiff] deletes the file rather than leaving a stub.
-String? revertReviewHunkContent(FileDiffItem target, int hunkIdx) {
-  final diff = computeUnifiedDiff(
-    target.originalContent,
-    target.modifiedContent,
-  );
+String? revertReviewHunkContent(
+  FileDiffItem target,
+  int hunkIdx, {
+  ComputedDiff? precomputedDiff,
+}) {
+  final diff =
+      precomputedDiff ??
+      computeUnifiedDiff(target.originalContent, target.modifiedContent);
   final hunks = extractDiffHunks(diff);
   if (hunkIdx < 0 || hunkIdx >= hunks.length) {
     return target.modifiedContent;
   }
-  if (target.isNewFile &&
-      target.originalContent.isEmpty &&
-      hunks.length == 1) {
+  if (target.isNewFile && target.originalContent.isEmpty && hunks.length == 1) {
     return null;
   }
-  return revertSingleHunk(
-    target.originalContent,
-    target.modifiedContent,
-    hunkIdx,
-  );
+  return revertComputedHunk(diff, hunks[hunkIdx]);
 }
 
 class _InspectorPanelState extends State<InspectorPanel> {
@@ -203,6 +211,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
   int _diffCacheBytes = 0;
   List<FileDiffItem>? _diffInputs;
   bool _asyncDiffsFitInCache = true;
+  // Large overflow results are scoped to the tabs that use diffs.
+  final _visibleDiffs = <String, _ReviewDiffCacheEntry>{};
+  String? _notebookJson;
+  List<dynamic> _notebookCells = const [];
+  Object? _notebookError;
   ChatDraftTarget? _fileCommentTarget;
   ChatDraftTarget? _reviewCommentTarget;
   bool _bgTasksExpanded = false;
@@ -218,11 +231,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
   String? _gitInlineDiffPath;
   String _gitInlineDiffOrig = '';
   String _gitInlineDiffMod = '';
+  ComputedDiff? _gitInlineDiff;
   String? _gitInlineDiffMessage;
   int _gitInlineDiffRequest = 0;
   _GitScope? _gitScope;
   Object? _gitActionRequest;
   bool get _gitBusy => _gitActionRequest != null;
+  bool get _showsDiffs => switch (widget.activeTab) {
+    InspectorTab.diffs || InspectorTab.overview || InspectorTab.files => true,
+    _ => false,
+  };
 
   @override
   void initState() {
@@ -230,7 +248,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.addListener(_syncScopes);
     widget.controller.conversationChanges.addListener(_syncReviewScope);
-    widget.controller.cacheEvictionSignal.addListener(_clearDiffCache);
+    widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
     if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
@@ -244,11 +262,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
       oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
       oldWidget.controller.settingsChanges.removeListener(_syncScopes);
       oldWidget.controller.conversationChanges.removeListener(_syncReviewScope);
-      oldWidget.controller.cacheEvictionSignal.removeListener(_clearDiffCache);
+      oldWidget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
       widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
       widget.controller.settingsChanges.addListener(_syncScopes);
       widget.controller.conversationChanges.addListener(_syncReviewScope);
-      widget.controller.cacheEvictionSignal.addListener(_clearDiffCache);
+      widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     }
     _syncScopes();
     if (widget.controller != oldWidget.controller) {
@@ -261,6 +279,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (widget.activeTab != oldWidget.activeTab ||
         widget.controller != oldWidget.controller) {
       _terminalViewRevision++;
+      if (!_showsDiffs) _visibleDiffs.clear();
       if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     }
     if (widget.focusDiffUri != oldWidget.focusDiffUri ||
@@ -274,7 +293,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     widget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.removeListener(_syncScopes);
     widget.controller.conversationChanges.removeListener(_syncReviewScope);
-    widget.controller.cacheEvictionSignal.removeListener(_clearDiffCache);
+    widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
     _reviewImageCache.clear();
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
@@ -363,6 +382,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     for (final uri in _diffCache.keys.toList()) {
       if (_diffCache[uri]!.snapshot != snapshots[uri]) _removeCachedDiff(uri);
     }
+    _visibleDiffs.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
     _acceptedDiffsByUri.removeWhere((uri, snapshot) {
       if (snapshot == snapshots[uri]) return false;
       _collapsedDiffUris.remove(uri);
@@ -388,9 +408,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   void _clearDiffCache() {
     _diffCache.clear();
+    _visibleDiffs.clear();
     _reviewImageCache.clear();
     _diffCacheBytes = 0;
     _diffInputs = null;
+  }
+
+  void _clearRenderCaches() {
+    _clearDiffCache();
+    _editorCtrl.clearRenderCache();
+    _notebookJson = null;
+    _notebookCells = const [];
+    _notebookError = null;
   }
 
   void _removeCachedDiff(String uri) {
@@ -507,9 +536,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
       return hit.diff;
     }
     if (hit != null) _diffCacheBytes -= hit.bytes;
+    final visible = _visibleDiffs[d.uri];
+    if (visible?.snapshot == snapshot) return visible!.diff;
     final bytes = _estimatedDiffBytes(d.uri, snapshot);
     final entry = _ReviewDiffCacheEntry(snapshot, bytes);
-    if (bytes <= _diffCacheMaxBytes) {
+    final isLarge =
+        snapshot.original.length + snapshot.modified.length >=
+        _asyncInspectorDiffThreshold;
+    final overflow =
+        isLarge && (!_asyncDiffsFitInCache || bytes > _diffCacheMaxBytes);
+    if (overflow) {
+      _visibleDiffs[d.uri] = entry;
+    } else if (bytes <= _diffCacheMaxBytes) {
       while (_diffCache.length >= _diffCacheMaxEntries ||
           _diffCacheBytes + bytes > _diffCacheMaxBytes) {
         _removeCachedDiff(_diffCache.keys.first);
@@ -517,30 +555,38 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _diffCache[d.uri] = entry;
       _diffCacheBytes += bytes;
     }
-    // Tiny files compute in < 0.2ms synchronously with zero frame drop.
-    if (!_asyncDiffsFitInCache ||
-        bytes > _diffCacheMaxBytes ||
-        snapshot.original.length + snapshot.modified.length < 4096) {
-      final computed = computeUnifiedDiff(snapshot.original, snapshot.modified);
-      entry.diff = computed;
-      return computed;
+    if (!isLarge) {
+      return entry.diff = computeUnifiedDiff(
+        snapshot.original,
+        snapshot.modified,
+      );
     }
-    computeUnifiedDiffAsync(snapshot.original, snapshot.modified).then(
+
+    bool isCurrent() =>
+        mounted &&
+        identical((overflow ? _visibleDiffs : _diffCache)[d.uri], entry);
+    void rebuildDiffTab() {
+      if (_showsDiffs) setState(() {});
+    }
+
+    _computeInspectorDiff(snapshot.original, snapshot.modified).then(
       (computed) {
-        if (!mounted || !identical(_diffCache[d.uri], entry)) return;
-        setState(() => entry.diff = computed);
+        if (!isCurrent()) return;
+        entry.diff = computed;
+        rebuildDiffTab();
       },
       onError: (Object error, StackTrace stack) {
-        if (!mounted || !identical(_diffCache[d.uri], entry)) return;
+        if (!isCurrent()) return;
         reportCaughtError('REVIEW_DIFF', error, stack);
-        setState(() {
-          _removeCachedDiff(d.uri);
-          _asyncDiffsFitInCache = false;
-        });
+        entry.failed = true;
+        rebuildDiffTab();
       },
     );
     return null;
   }
+
+  bool _diffFailed(String uri) =>
+      (_visibleDiffs[uri] ?? _diffCache[uri])?.failed ?? false;
 
   ComputedDiff _cachedDiffFor(FileDiffItem d) =>
       _cachedDiffOrScheduleAsync(d) ??
@@ -673,6 +719,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   : ExpressiveMotion.durationFast,
               switchInCurve: ExpressiveMotion.emphasizedDecelerate,
               switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+              layoutBuilder: (current, _) => current ?? const SizedBox.shrink(),
               transitionBuilder: (child, anim) {
                 final slide = Tween<Offset>(
                   begin: const Offset(0, 0.014),
@@ -1107,6 +1154,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (conflict == null || uri == null) return;
     final disk = conflict.disk;
     final binary = disk != null && AgyController.isLikelyBinaryBytes(disk);
+    final original = disk == null || binary
+        ? ''
+        : utf8.decode(disk, allowMalformed: true);
+    final modified = ctrl.openedFileContent;
+    final diff = binary ? null : _computeInspectorDiff(original, modified);
     final keepEdits = await showManagedDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1127,11 +1179,26 @@ class _InspectorPanelState extends State<InspectorPanel> {
               const SizedBox(height: 8),
               if (!binary)
                 Expanded(
-                  child: UnifiedDiffViewer(
-                    filePath: fileUriToPath(uri),
-                    original: disk == null ? '' : utf8.decode(disk, allowMalformed: true),
-                    modified: ctrl.openedFileContent,
-                    fontSize: ctrl.settings.codeFontSize,
+                  child: FutureBuilder<ComputedDiff>(
+                    future: diff,
+                    builder: (context, snapshot) {
+                      if (snapshot.hasError) {
+                        return const Center(
+                          child: Text('Could not compute diff.'),
+                        );
+                      }
+                      final computed = snapshot.data;
+                      if (computed == null) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      return UnifiedDiffViewer(
+                        filePath: fileUriToPath(uri),
+                        original: original,
+                        modified: modified,
+                        fontSize: ctrl.settings.codeFontSize,
+                        precomputedDiff: computed,
+                      );
+                    },
                   ),
                 ),
             ],
@@ -1149,7 +1216,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
         ],
       ),
     );
-    if (mounted && keepEdits == true) {
+    if (mounted &&
+        identical(widget.controller, ctrl) &&
+        ctrl.openedFileContent == modified &&
+        keepEdits == true) {
       ctrl.keepOpenedFileEditsAfterComparison(uri, conflict);
     }
   }
@@ -1488,45 +1558,56 @@ class _InspectorPanelState extends State<InspectorPanel> {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    try {
-      final decoded = jsonDecode(rawJson);
-      final cells = (decoded is Map<String, dynamic> ? decoded['cells'] : null)
-              as List<dynamic>? ??
-          const [];
-      if (cells.isEmpty) {
-        return Center(
-          child: Text(
-            'Empty notebook.',
-            style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-        );
+    if (_notebookJson != rawJson) {
+      _notebookJson = rawJson;
+      _notebookCells = const [];
+      _notebookError = null;
+      try {
+        final decoded = jsonDecode(rawJson);
+        _notebookCells =
+            (decoded is Map<String, dynamic> ? decoded['cells'] : null)
+                as List<dynamic>? ??
+            const [];
+      } catch (error) {
+        _notebookError = error;
       }
-      return ListView.separated(
-        padding: const EdgeInsets.all(12),
-        itemCount: cells.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
-        itemBuilder: (context, idx) {
-          final cell = cells[idx] is Map<String, dynamic>
-              ? cells[idx] as Map<String, dynamic>
-              : const <String, dynamic>{};
-          return _NotebookCell(
-            cell: cell,
-            codeFontSize: codeFontSize,
-            onOpenFile: widget.controller.openFile,
-          );
-        },
-      );
-    } catch (e) {
+    }
+    final error = _notebookError;
+    if (error != null) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Text(
-            'Could not parse notebook JSON: $e',
+            'Could not parse notebook JSON: $error',
             style: textTheme.bodySmall?.copyWith(color: scheme.error),
           ),
         ),
       );
     }
+    final cells = _notebookCells;
+    if (cells.isEmpty) {
+      return Center(
+        child: Text(
+          'Empty notebook.',
+          style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.all(12),
+      itemCount: cells.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (context, idx) {
+        final cell = cells[idx] is Map<String, dynamic>
+            ? cells[idx] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        return _NotebookCell(
+          cell: cell,
+          codeFontSize: codeFontSize,
+          onOpenFile: widget.controller.openFile,
+        );
+      },
+    );
   }
 
   String _relativeDirFor(String uri, AgyController ctrl) {
@@ -1939,6 +2020,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     _gitInlineDiffPath = null;
     _gitInlineDiffOrig = '';
     _gitInlineDiffMod = '';
+    _gitInlineDiff = null;
     _gitInlineDiffMessage = null;
   }
 
@@ -1965,21 +2047,43 @@ class _InspectorPanelState extends State<InspectorPanel> {
         AgyController.classifyFilePreviewKind(change.path) == FilePreviewKind.binary ||
         (before != null && AgyController.isLikelyBinaryBytes(before)) ||
         (after != null && AgyController.isLikelyBinaryBytes(after));
+    final original = before == null || binary
+        ? ''
+        : utf8.decode(before, allowMalformed: true);
+    final modified = after == null || binary
+        ? ''
+        : utf8.decode(after, allowMalformed: true);
+    ComputedDiff? computed;
+    if (contents != null && !binary) {
+      try {
+        computed = await _computeInspectorDiff(original, modified);
+      } catch (error, stack) {
+        reportCaughtError('GIT_INLINE_DIFF', error, stack);
+      }
+      if (!_isGitScopeCurrent(scope) ||
+          request != _gitInlineDiffRequest ||
+          !ctrl.isCurrentVcsSnapshot(snapshot)) {
+        return;
+      }
+    }
     setState(() {
       _gitInlineDiffPath = change.path;
       _gitInlineDiffMessage = contents == null
           ? 'Could not load this Git diff.'
           : binary
-              ? before == null
-                  ? 'Binary file added'
-                  : after == null
-                      ? 'Binary file removed'
-                      : listEquals(before, after)
-                          ? 'Binary content unchanged'
-                          : 'Binary file changed'
-              : null;
-      _gitInlineDiffOrig = before == null || binary ? '' : utf8.decode(before, allowMalformed: true);
-      _gitInlineDiffMod = after == null || binary ? '' : utf8.decode(after, allowMalformed: true);
+          ? before == null
+                ? 'Binary file added'
+                : after == null
+                ? 'Binary file removed'
+                : listEquals(before, after)
+                ? 'Binary content unchanged'
+                : 'Binary file changed'
+          : computed == null
+          ? 'Could not compute this Git diff.'
+          : null;
+      _gitInlineDiffOrig = original;
+      _gitInlineDiffMod = modified;
+      _gitInlineDiff = computed;
     });
   }
 

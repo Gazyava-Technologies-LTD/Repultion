@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -23,24 +26,35 @@ class AnsiTerminalView extends StatefulWidget {
   const AnsiTerminalView({
     super.key,
     required this.output,
-    required this.onSendInput,
+    this.onSendInput,
     this.fontSize = 12.0,
     this.scrollController,
   });
 
   final String output;
-  final ValueChanged<String> onSendInput;
+  final ValueChanged<String>? onSendInput;
   final double fontSize;
   final ScrollController? scrollController;
 
   @override
   State<AnsiTerminalView> createState() => _AnsiTerminalViewState();
+
+  @visibleForTesting
+  static int debugParsedCodeUnits(State<AnsiTerminalView> state) =>
+      (state as _AnsiTerminalViewState)._parsedCodeUnits;
 }
 
 class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   final FocusNode _focusNode = FocusNode();
-  late final ScrollController _scrollCtrl;
-  bool _ownsScrollCtrl = false;
+  final _ownedScrollController = ScrollController();
+  ScrollController get _scrollCtrl =>
+      widget.scrollController ?? _ownedScrollController;
+  (TextStyle, bool, Color)? _parserStyle;
+  _AnsiLineBuffer? _buffer;
+  String _parsedOutput = '';
+  int _parsedCodeUnits = 0;
+  bool _scrollScheduled = false;
+  int _scrollRevision = 0;
   bool _focused = false;
   int _focusRevision = 0;
   String? _selectedText;
@@ -48,12 +62,6 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   @override
   void initState() {
     super.initState();
-    if (widget.scrollController != null) {
-      _scrollCtrl = widget.scrollController!;
-    } else {
-      _scrollCtrl = ScrollController();
-      _ownsScrollCtrl = true;
-    }
     _focusNode.addListener(() {
       if (mounted && _focused != _focusNode.hasFocus) {
         _focusRevision++;
@@ -68,16 +76,41 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     super.didUpdateWidget(oldWidget);
     if (widget.output != oldWidget.output) {
       _selectedText = null;
-      _scrollToEnd();
+      if (!_scrollCtrl.hasClients ||
+          !_scrollCtrl.position.hasContentDimensions ||
+          _scrollCtrl.position.extentAfter <= widget.fontSize * 2) {
+        _scrollToEnd();
+      }
     }
   }
 
   void _scrollToEnd() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _scrollCtrl.hasClients) {
-        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
-      }
-    });
+    if (_scrollScheduled) return;
+    _scrollScheduled = true;
+    final revision = _scrollRevision;
+    final controller = _scrollCtrl;
+    void jump(int remaining) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            revision != _scrollRevision ||
+            !identical(controller, _scrollCtrl) ||
+            !controller.hasClients) {
+          _scrollScheduled = false;
+          return;
+        }
+        final position = controller.position;
+        // A variable-height list can refine its estimated extent after a jump.
+        if (remaining > 0 && position.extentAfter > 0.5) {
+          controller.jumpTo(position.maxScrollExtent);
+          jump(remaining - 1);
+          WidgetsBinding.instance.ensureVisualUpdate();
+        } else {
+          _scrollScheduled = false;
+        }
+      });
+    }
+
+    jump(4);
   }
 
   @override
@@ -89,27 +122,28 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   @override
   void dispose() {
     _focusNode.dispose();
-    if (_ownsScrollCtrl) {
-      _scrollCtrl.dispose();
-    }
+    _ownedScrollController.dispose();
     super.dispose();
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+    final sendInput = widget.onSendInput;
+    if (sendInput == null ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
       return KeyEventResult.ignored;
     }
     if (isCodeInputFocusExit(event)) {
       if (event is KeyDownEvent) {
         final scope = _focusNode.enclosingScope;
         if (scope != null) {
-          final currentDescendants = _focusNode.descendants.toSet();
-          for (var i = 0; i < 8; i++) {
+          for (var i = 0; i < 32; i++) {
+            final before = FocusManager.instance.primaryFocus;
             if (!scope.nextFocus()) break;
             final primary = FocusManager.instance.primaryFocus;
             if (primary == null ||
+                primary == before ||
                 (primary != _focusNode &&
-                    !currentDescendants.contains(primary))) {
+                    !primary.ancestors.contains(_focusNode))) {
               break;
             }
           }
@@ -137,19 +171,19 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
         return KeyEventResult.ignored;
       }
       if (key == LogicalKeyboardKey.keyC) {
-        widget.onSendInput('\x03');
+        sendInput('\x03');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.keyD) {
-        widget.onSendInput('\x04');
+        sendInput('\x04');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.keyL) {
-        widget.onSendInput('\x0c');
+        sendInput('\x0c');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.keyZ) {
-        widget.onSendInput('\x1a');
+        sendInput('\x1a');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.keyV) {
@@ -162,54 +196,54 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     if (!ctrl) {
       if (key == LogicalKeyboardKey.enter ||
           key == LogicalKeyboardKey.numpadEnter) {
-        widget.onSendInput('\r');
+        sendInput('\r');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.backspace) {
-        widget.onSendInput('\x7f');
+        sendInput('\x7f');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.tab) {
-        widget.onSendInput('\t');
+        sendInput('\t');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.escape) {
-        widget.onSendInput('\x1b');
+        sendInput('\x1b');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowUp) {
-        widget.onSendInput('\x1b[A');
+        sendInput('\x1b[A');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowDown) {
-        widget.onSendInput('\x1b[B');
+        sendInput('\x1b[B');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowRight) {
-        widget.onSendInput('\x1b[C');
+        sendInput('\x1b[C');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowLeft) {
-        widget.onSendInput('\x1b[D');
+        sendInput('\x1b[D');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.home) {
-        widget.onSendInput('\x1b[H');
+        sendInput('\x1b[H');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.end) {
-        widget.onSendInput('\x1b[F');
+        sendInput('\x1b[F');
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.delete) {
-        widget.onSendInput('\x1b[3~');
+        sendInput('\x1b[3~');
         return KeyEventResult.handled;
       }
     }
 
     final ch = event.character;
     if (ch != null && ch.isNotEmpty && ch.codeUnitAt(0) >= 0x20) {
-      widget.onSendInput(ch);
+      sendInput(ch);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -240,7 +274,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     }
     if (!mounted || !_focusNode.hasFocus || revision != _focusRevision) return;
     if (text == null || text.isEmpty) return;
-    sendInput(text.replaceAll('\r\n', '\r').replaceAll('\n', '\r'));
+    sendInput?.call(text.replaceAll('\r\n', '\r').replaceAll('\n', '\r'));
   }
 
   @override
@@ -258,13 +292,69 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       color: defaultFg,
     );
 
-    final spans = parseAnsiToTextSpans(
-      widget.output,
-      liveTerminal: true,
-      baseStyle: baseStyle,
-      isDark: isDark,
-      terminalBackground: background,
+    final parserStyle = (baseStyle, isDark, background);
+    if (_parserStyle != parserStyle ||
+        (widget.output != _parsedOutput &&
+            !widget.output.startsWith(_parsedOutput))) {
+      _parserStyle = parserStyle;
+      _buffer = _AnsiLineBuffer(baseStyle, isDark, background);
+      _parsedOutput = '';
+    }
+    final buffer = _buffer!;
+    if (widget.output != _parsedOutput) {
+      final appended = widget.output.substring(_parsedOutput.length);
+      buffer.append(appended);
+      _parsedCodeUnits += appended.length;
+      _parsedOutput = widget.output;
+    }
+    final tail = buffer.tail;
+    final lineCount = buffer.lines.length + 1;
+    final interactive = widget.onSendInput != null;
+    final hintStyle = baseStyle.copyWith(
+      color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
     );
+    final output = NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification is UserScrollNotification &&
+            notification.direction != ScrollDirection.idle) {
+          _scrollRevision++;
+        }
+        return false;
+      },
+      child: SelectionArea(
+        onSelectionChanged: (content) => _selectedText = content?.plainText,
+        child: ListView.builder(
+          controller: _scrollCtrl,
+          padding: EdgeInsets.all(interactive ? 12 : 8),
+          itemCount: lineCount,
+          itemBuilder: (context, index) {
+            final spans = index < buffer.lines.length
+                ? buffer.lines[index]
+                : tail;
+            if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
+              return Text(
+                'Type directly. Ctrl+Shift+Tab moves focus out.',
+                style: hintStyle,
+              );
+            }
+            if (!interactive && lineCount == 1) {
+              return SelectableText.rich(
+                TextSpan(children: spans),
+                style: baseStyle,
+              );
+            }
+            final row = Text.rich(
+              TextSpan(children: spans, text: spans.isEmpty ? '\u200b' : null),
+              style: baseStyle,
+            );
+            return index < buffer.lines.length
+                ? _TerminalSelectableLine(empty: spans.isEmpty, child: row)
+                : row;
+          },
+        ),
+      ),
+    );
+    if (!interactive) return ColoredBox(color: background, child: output);
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -284,39 +374,16 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
           ),
           child: Stack(
             children: [
-              Positioned.fill(
-                child: SingleChildScrollView(
-                  controller: _scrollCtrl,
-                  padding: const EdgeInsets.all(12),
-                  child: SelectionArea(
-                    onSelectionChanged: (content) =>
-                        _selectedText = content?.plainText,
-                    child: Text.rich(
-                      TextSpan(
-                        style: baseStyle,
-                        children: spans.isEmpty
-                            ? [
-                                TextSpan(
-                                  text: 'Type directly. Ctrl+Shift+Tab moves focus out.',
-                                  style: baseStyle.copyWith(
-                                    color: scheme.onSurfaceVariant.withValues(
-                                      alpha: 0.6,
-                                    ),
-                                  ),
-                                ),
-                              ]
-                            : spans,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              Positioned.fill(child: output),
               if (_focused)
                 Positioned(
                   right: 8,
                   top: 6,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
                       color: scheme.primary.withValues(alpha: 0.18),
                       borderRadius: BorderRadius.circular(6),
@@ -336,6 +403,48 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _TerminalSelectableLine extends StatefulWidget {
+  const _TerminalSelectableLine({required this.empty, required this.child});
+
+  final bool empty;
+  final Widget child;
+
+  @override
+  State<_TerminalSelectableLine> createState() =>
+      _TerminalSelectableLineState();
+}
+
+class _TerminalSelectableLineState extends State<_TerminalSelectableLine> {
+  final _delegate = _TerminalLineSelectionDelegate();
+
+  @override
+  void dispose() {
+    _delegate.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _delegate.empty = widget.empty;
+    return SelectionContainer(delegate: _delegate, child: widget.child);
+  }
+}
+
+class _TerminalLineSelectionDelegate extends StaticSelectionContainerDelegate {
+  bool empty = false;
+
+  @override
+  SelectedContent? getSelectedContent() {
+    final content = super.getSelectedContent();
+    if (content == null) return null;
+    final text = empty ? '' : content.plainText;
+    // Scrollable concatenates selections from separate paragraphs verbatim.
+    return SelectedContent(
+      plainText: getSelection()?.endOffset == contentLength ? '$text\n' : text,
     );
   }
 }
@@ -420,16 +529,12 @@ Color _readableAnsiForeground(Color foreground, Color background) {
   return Color.lerp(foreground, endpoint, high)!;
 }
 
-final RegExp _kAnsiSeqRe = RegExp(
-  r'\x1B\[([0-?]*[ -/]*)([@-~])|\x1B\][^\x07]*(?:\x07|\x1B\\)',
+final _ansiSequence = RegExp(
+  r'\x1B\[([0-?]*[ -/]*)([@-~])|\x1B\][\s\S]*?(?:\x07|\x1B\\)',
 );
+final _incompleteAnsiSequence = RegExp(r'\x1B(?:\[[0-?]*[ -/]*|\][\s\S]*)?$');
 
-/// Parses ANSI SGR escape sequences and basic VT100 control sequences into
-/// styled Flutter [TextSpan]s.
-///
-/// Live terminals retain cells to the right of the cursor until erased.
-/// For a standalone progress log, the last unterminated update replaces
-/// the previous status instead of exposing leftover text.
+/// Parses ANSI text for callers that need a single sequence of styled spans.
 List<TextSpan> parseAnsiToTextSpans(
   String raw, {
   bool liveTerminal = false,
@@ -437,19 +542,47 @@ List<TextSpan> parseAnsiToTextSpans(
   required bool isDark,
   Color? terminalBackground,
 }) {
-  if (raw.isEmpty) return const [];
-
-  final standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight;
-  final bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
   final background =
       terminalBackground ?? (isDark ? const Color(0xFF0E1116) : Colors.white);
+  final buffer = _AnsiLineBuffer(baseStyle, isDark, background)..append(raw);
+  if (!liveTerminal && buffer.progressUpdate && buffer.column > 0) {
+    buffer.eraseLine(0);
+  }
+  return [
+    for (final (index, line) in buffer.lines.indexed) ...[
+      ...line,
+      TextSpan(text: '\n', style: buffer.lineBreakStyles[index]),
+    ],
+    ...buffer.tail,
+  ];
+}
+
+class _AnsiLineBuffer {
+  _AnsiLineBuffer(this.baseStyle, bool isDark, this.background)
+    : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
+      bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
+
+  final TextStyle baseStyle;
+  final Color background;
+  final List<Color> standard;
+  final List<Color> bright;
+  final lines = <List<TextSpan>>[];
+  final lineBreakStyles = <TextStyle>[];
+  final _line = <({int rune, TextStyle style})>[];
+  List<TextSpan>? _tail;
+  TextStyle? _style;
+  String _pendingEscape = '';
+  int column = 0;
+  bool progressUpdate = false;
   Color? fg;
   Color? bg;
-  var bold = false;
-  var dim = false;
-  var italic = false;
-  var underline = false;
-  var inverse = false;
+  bool bold = false;
+  bool dim = false;
+  bool italic = false;
+  bool underline = false;
+  bool inverse = false;
+
+  TextStyle get _currentStyle => _style ??= currentStyle();
 
   TextStyle currentStyle() {
     var effFg = fg ?? baseStyle.color;
@@ -477,15 +610,13 @@ List<TextSpan> parseAnsiToTextSpans(
     );
   }
 
-  final spans = <TextSpan>[];
-  final line = <({int rune, TextStyle style})>[];
-  var column = 0;
-  var progressUpdate = false;
+  List<TextSpan> get tail => _tail ??= _buildLine();
 
-  void flushLine() {
+  List<TextSpan> _buildLine() {
+    final spans = <TextSpan>[];
     TextStyle? style;
     final chunk = StringBuffer();
-    for (final cell in line) {
+    for (final cell in _line) {
       if (cell.style != style) {
         if (chunk.isNotEmpty) {
           spans.add(TextSpan(text: chunk.toString(), style: style));
@@ -495,78 +626,135 @@ List<TextSpan> parseAnsiToTextSpans(
       }
       chunk.writeCharCode(cell.rune);
     }
-    if (chunk.isNotEmpty) spans.add(TextSpan(text: chunk.toString(), style: style));
-    line.clear();
-    progressUpdate = false;
-    column = 0;
+    if (chunk.isNotEmpty) {
+      spans.add(TextSpan(text: chunk.toString(), style: style));
+    }
+    return spans;
   }
 
-  void writeText(String text) {
-    final style = currentStyle();
+  void _writeText(String text) {
+    final style = _currentStyle;
     for (final rune in text.runes) {
       switch (rune) {
         case 0x0d: // Carriage return
-          progressUpdate = line.isNotEmpty;
+          progressUpdate = _line.isNotEmpty;
           column = 0;
         case 0x0a: // Line feed
-          line.add((rune: rune, style: style));
-          flushLine();
+          lines.add(tail);
+          lineBreakStyles.add(style);
+          _line.clear();
+          _tail = null;
+          progressUpdate = false;
+          column = 0;
         case 0x08: // Backspace
           if (column > 0) column--;
         default:
           if (rune < 0x20 && rune != 0x09) continue;
-          while (line.length < column) {
-            line.add((rune: 0x20, style: style));
+          while (_line.length < column) {
+            _line.add((rune: 0x20, style: style));
           }
           final cell = (rune: rune, style: style);
-          if (column == line.length) {
-            line.add(cell);
+          if (column == _line.length) {
+            _line.add(cell);
           } else {
-            line[column] = cell;
+            _line[column] = cell;
           }
+          _tail = null;
           column++;
       }
     }
   }
 
   void eraseLine(int mode) {
-    if (mode == 0 && column < line.length) {
-      line.length = column;
-    } else if (mode == 1) {
-      final style = currentStyle();
-      for (var i = 0; i <= column && i < line.length; i++) {
-        line[i] = (rune: 0x20, style: style);
+    switch (mode) {
+      case 0:
+        if (column < _line.length) _line.length = column;
+      case 1:
+        _eraseCells(0, column + 1);
+      case 2:
+        _line.clear();
+    }
+    _tail = null;
+  }
+
+  void _eraseCells(int start, int end) {
+    final style = _currentStyle;
+    for (var i = start; i < end && i < _line.length; i++) {
+      _line[i] = (rune: 0x20, style: style);
+    }
+    _tail = null;
+  }
+
+  void _clearHistory() {
+    lines.clear();
+    lineBreakStyles.clear();
+  }
+
+  void append(String appended) {
+    final raw = _pendingEscape + appended;
+    _pendingEscape = '';
+    var offset = 0;
+    while (offset < raw.length) {
+      final escape = raw.indexOf('\x1b', offset);
+      if (escape < 0) {
+        _writeText(raw.substring(offset));
+        return;
       }
-    } else if (mode == 2) {
-      line.clear();
+      if (escape > offset) _writeText(raw.substring(offset, escape));
+      final sequence = _ansiSequence.matchAsPrefix(raw, escape);
+      if (sequence == null) {
+        if (_incompleteAnsiSequence.matchAsPrefix(raw, escape) != null) {
+          _pendingEscape = raw.substring(escape);
+          return;
+        }
+        offset = escape + 1;
+      } else {
+        _control(sequence.group(2), sequence.group(1) ?? '');
+        offset = sequence.end;
+      }
     }
   }
 
-  var cursor = 0;
-  for (final m in _kAnsiSeqRe.allMatches(raw)) {
-    if (m.start > cursor) writeText(raw.substring(cursor, m.start));
-    cursor = m.end;
-    final cmd = m.group(2);
-    final paramsRaw = m.group(1) ?? '';
-    if (cmd == 'K') {
-      eraseLine(int.tryParse(paramsRaw) ?? 0);
-    } else if (cmd == 'J') {
-      switch (int.tryParse(paramsRaw) ?? 0) {
-        case 0:
-          eraseLine(0);
-        case 1:
-          spans.clear();
-          eraseLine(1);
-        case 2:
-          spans.clear();
-          line.clear();
-          progressUpdate = false;
-          column = 0;
-        case 3:
-          spans.clear();
-      }
+  void _control(String? command, String paramsRaw) {
+    final param = int.tryParse(paramsRaw) ?? 0;
+    final distance = math.max(1, param);
+    const maxColumn = 100000;
+    switch (command) {
+      case 'C':
+      case 'a':
+        column = math.min(maxColumn, column + math.min(distance, maxColumn));
+      case 'D':
+        column = math.max(0, column - distance);
+      case 'G':
+      case '`':
+        column = math.min(maxColumn, distance - 1);
+      case 'K':
+        eraseLine(param);
+      case 'X':
+        _eraseCells(column, column + math.min(distance, _line.length));
+      case 'J':
+        switch (param) {
+          case 0:
+            eraseLine(0);
+          case 1:
+            _clearHistory();
+            eraseLine(1);
+          case 2:
+            _clearHistory();
+            _line.clear();
+            _tail = null;
+            progressUpdate = false;
+            column = 0;
+          case 3:
+            _clearHistory();
+        }
+      case 'm':
+        _applySgr(paramsRaw);
     }
-    if (cmd != 'm') continue;
+  }
+
+  void _applySgr(String paramsRaw) {
+    _style = null;
     final codes = paramsRaw.isEmpty
         ? const [0]
         : paramsRaw.split(';').map((s) => int.tryParse(s) ?? 0).toList();
@@ -642,8 +830,4 @@ List<TextSpan> parseAnsiToTextSpans(
       }
     }
   }
-  if (cursor < raw.length) writeText(raw.substring(cursor));
-  if (!liveTerminal && progressUpdate && column > 0) eraseLine(0);
-  flushLine();
-  return spans;
 }

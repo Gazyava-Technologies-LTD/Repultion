@@ -218,18 +218,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
               borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
             ),
             clipBehavior: Clip.antiAlias,
-            child: ListenableBuilder(
-              listenable: Listenable.merge([
-                widget.controller.settingsChanges,
-                widget.controller.serverChanges,
-                widget.controller.sidebarChanges,
-                widget.controller.extensionsChanges,
-              ]),
-              builder: (context, _) => SettingsPage(
-                controller: widget.controller,
-                initialOpenAccount: openAccount,
-                onBackToChat: close,
-              ),
+            child: SettingsPage(
+              controller: widget.controller,
+              initialOpenAccount: openAccount,
+              onBackToChat: close,
             ),
           ),
         );
@@ -1283,42 +1275,35 @@ class _InspectorWorkspace extends StatelessWidget {
         children: [
           switcher,
           Expanded(
-            child: ListenableBuilder(
-              listenable: Listenable.merge([
-                ctrl.conversationChanges,
-                ctrl.workspaceChanges,
-                ctrl.terminalChanges,
-              ]),
-              builder: (context, _) => InspectorPanel(
-                controller: ctrl,
-                activeTab: shell._inspectorTab,
-                isTerminalVisible: shell._isTerminalVisible,
-                focusDiffUri: shell._focusDiffUri,
-                isExpandedWidth: shell._inspectorExpanded,
-                onToggleExpandWidth: () => shell._updateShell(
-                  () => shell._inspectorExpanded = !shell._inspectorExpanded,
-                ),
-                onTabChanged: (tab) =>
-                    shell._updateShell(() => shell._inspectorTab = tab),
-                onOpenPlugins: () => shell._updateShell(() {
-                  shell._section = _ShellSection.tools;
-                  shell._extensionsTab = 1;
-                }),
-                onOpenSideQuestion: (cascadeId) => shell._openSplitConversation(
-                  ctrl,
-                  cascadeId,
-                  isSideQuestion: true,
-                ),
-                onNewSideQuestion: () {
-                  shell._updateShell(() {
-                    shell._section = _ShellSection.chat;
-                    shell._inspectorPreferredSplitId = null;
-                  });
-                  ctrl.askSideQuestion('');
-                },
-                onClose: () =>
-                    shell._updateShell(() => shell._inspectorOpen = false),
+            child: InspectorPanel(
+              controller: ctrl,
+              activeTab: shell._inspectorTab,
+              isTerminalVisible: shell._isTerminalVisible,
+              focusDiffUri: shell._focusDiffUri,
+              isExpandedWidth: shell._inspectorExpanded,
+              onToggleExpandWidth: () => shell._updateShell(
+                () => shell._inspectorExpanded = !shell._inspectorExpanded,
               ),
+              onTabChanged: (tab) =>
+                  shell._updateShell(() => shell._inspectorTab = tab),
+              onOpenPlugins: () => shell._updateShell(() {
+                shell._section = _ShellSection.tools;
+                shell._extensionsTab = 1;
+              }),
+              onOpenSideQuestion: (cascadeId) => shell._openSplitConversation(
+                ctrl,
+                cascadeId,
+                isSideQuestion: true,
+              ),
+              onNewSideQuestion: () {
+                shell._updateShell(() {
+                  shell._section = _ShellSection.chat;
+                  shell._inspectorPreferredSplitId = null;
+                });
+                ctrl.askSideQuestion('');
+              },
+              onClose: () =>
+                  shell._updateShell(() => shell._inspectorOpen = false),
             ),
           ),
         ],

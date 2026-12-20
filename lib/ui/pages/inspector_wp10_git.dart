@@ -348,6 +348,7 @@ class _InspectorGitTab extends StatelessWidget {
                   filePath: state._gitInlineDiffPath!,
                   original: state._gitInlineDiffOrig,
                   modified: state._gitInlineDiffMod,
+                  precomputedDiff: state._gitInlineDiff!,
                   fontSize: ctrl.settings.codeFontSize - 0.5,
                 ),
         ),

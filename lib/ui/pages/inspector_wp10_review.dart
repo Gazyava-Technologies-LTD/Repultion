@@ -310,6 +310,7 @@ class _InspectorReviewTab extends StatelessWidget {
         );
       }
       final asyncDiff = state._cachedDiffOrScheduleAsync(d);
+      final failed = state._diffFailed(d.uri);
       return ReviewDiffFile(
         uri: d.uri,
         filePath: fsPath,
@@ -318,7 +319,13 @@ class _InspectorReviewTab extends StatelessWidget {
         diff:
             asyncDiff ??
             const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
-        loading: asyncDiff == null,
+        loading: asyncDiff == null && !failed,
+        customCardBuilder: failed && !state._collapsedDiffUris.contains(d.uri)
+            ? (_) => Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text('Could not compute diff for ${d.displayName}.'),
+              )
+            : null,
         collapsed: state._collapsedDiffUris.contains(d.uri),
         accepted: state._acceptedDiffsByUri.containsKey(d.uri),
       );
@@ -695,8 +702,15 @@ class _InspectorReviewTab extends StatelessWidget {
         },
         onRevertHunk: (uri, hunkIdx) async {
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
-          if (target == null) return;
-          final patched = revertReviewHunkContent(target, hunkIdx);
+          final rendered = reviewFiles
+              .where((file) => file.uri == uri)
+              .firstOrNull;
+          if (target == null || rendered == null || rendered.loading) return;
+          final patched = revertReviewHunkContent(
+            target,
+            hunkIdx,
+            precomputedDiff: rendered.diff,
+          );
           final ok = await ctrl.revertFileDiff(target, patched: patched);
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(

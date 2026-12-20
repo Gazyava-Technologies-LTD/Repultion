@@ -27,11 +27,65 @@ enum _Slice {
   server,
   settings,
   conversation,
+  mainConversation,
+  splitConversation,
   workspace,
   terminal,
   extensions,
   sidebar,
 }
+
+bool _jsonEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_jsonEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map && b is Map) {
+    return a.length == b.length &&
+        a.entries.every(
+          (entry) =>
+              b.containsKey(entry.key) &&
+              _jsonEquals(entry.value, b[entry.key]),
+        );
+  }
+  return a == b;
+}
+
+bool _sameSidebarSummary(ConversationSummary? a, ConversationSummary? b) =>
+    identical(a, b) ||
+    (a != null &&
+        b != null &&
+        a.cascadeId == b.cascadeId &&
+        a.title == b.title &&
+        a.lastModifiedTime == b.lastModifiedTime &&
+        a.createdTime == b.createdTime &&
+        a.isRunning == b.isRunning &&
+        a.isWaitingForUser == b.isWaitingForUser &&
+        a.pinned == b.pinned &&
+        a.starred == b.starred &&
+        a.archived == b.archived &&
+        a.isCloud == b.isCloud &&
+        a.workspaceName == b.workspaceName &&
+        a.projectId == b.projectId &&
+        a.backgroundTaskCount == b.backgroundTaskCount &&
+        a.hasRunningSubagents == b.hasRunningSubagents &&
+        listEquals(a.workspaceUris, b.workspaceUris));
+
+bool _sameSummary(ConversationSummary? a, ConversationSummary? b) =>
+    identical(a, b) ||
+    (a != null &&
+        b != null &&
+        _sameSidebarSummary(a, b) &&
+        a.trajectoryId == b.trajectoryId &&
+        a.snippet == b.snippet &&
+        a.stepCount == b.stepCount &&
+        a.status == b.status &&
+        a.notFullyIdle == b.notFullyIdle &&
+        a.waitingStepCount == b.waitingStepCount);
 
 const Set<String> _kImageExtensions = {
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
@@ -168,6 +222,7 @@ class AgyController extends ChangeNotifier {
   final _reconnectTimers = <String, Timer>{};
   final _retryDelays = <String, int>{};
   Timer? _cloudSyncTimer;
+  ({int context, int selection})? _activeSync;
   final _stopSettingsWatches = <void Function()>[];
   @visibleForTesting
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
@@ -264,6 +319,9 @@ class AgyController extends ChangeNotifier {
   ChatStep? _optimisticUserStep;
   List<ChatStep>? _activeStepsCache;
   List<ChatStep>? _splitStepsCache;
+  ({List<ChatStep> source, List<ChatStep> visible, bool showTools})?
+  _activeVisibleStepsCache;
+  ({List<ChatStep> source, List<ChatStep> visible})? _splitVisibleStepsCache;
   List<ProjectItem>? _visibleProjectsCache;
   final Map<int, StepTokenUsage> _stepTokenUsage = {};
   final Map<String, ({int maxStep, StepTokenUsage usage})> _genCallUsage = {};
@@ -281,6 +339,10 @@ class AgyController extends ChangeNotifier {
   Listenable get serverChanges => _sliceChanges[_Slice.server]!;
   Listenable get settingsChanges => _sliceChanges[_Slice.settings]!;
   Listenable get conversationChanges => _sliceChanges[_Slice.conversation]!;
+  Listenable get mainConversationChanges =>
+      _sliceChanges[_Slice.mainConversation]!;
+  Listenable get splitConversationChanges =>
+      _sliceChanges[_Slice.splitConversation]!;
   Listenable get workspaceChanges => _sliceChanges[_Slice.workspace]!;
   Listenable get terminalChanges => _sliceChanges[_Slice.terminal]!;
   Listenable get extensionsChanges => _sliceChanges[_Slice.extensions]!;
@@ -516,15 +578,26 @@ class AgyController extends ChangeNotifier {
   ModelOption? get splitSelectedModel => _splitSelectedModel ?? selectedModelOption;
   List<({String cascadeId, String title})> get sideQuestions =>
       List.unmodifiable(_sideQuestions);
-  List<ChatStep> get splitSteps =>
-      _splitStepsCache ??= [
-        ..._splitSteps.values,
-        ?_optimisticSplitStep,
-      ];
+  List<ChatStep> get splitSteps => _splitStepsCache ??= List.unmodifiable([
+    ..._splitSteps.values,
+    ?_optimisticSplitStep,
+  ]);
+  List<ChatStep> get splitVisibleSteps {
+    final steps = splitSteps;
+    final cached = _splitVisibleStepsCache;
+    if (cached != null && identical(cached.source, steps)) {
+      return cached.visible;
+    }
+    final visible = List<ChatStep>.unmodifiable(
+      steps.where((step) => !step.isInternalStep),
+    );
+    _splitVisibleStepsCache = (source: steps, visible: visible);
+    return visible;
+  }
 
   void selectSplitModel(ModelOption model) {
     _splitSelectedModel = model;
-    _notify({_Slice.conversation});
+    _notify({_Slice.splitConversation});
   }
   bool get loadingConversation => _loadingConversation;
   List<QueuedChatMessage> get queuedMessages => _messagesFor(_activeCascadeId);
@@ -532,21 +605,66 @@ class AgyController extends ChangeNotifier {
   List<QueuedChatMessage> _messagesFor(String? id) =>
       List.unmodifiable(_messageQueues[id]?.messages ?? const []);
   bool get creatingConversation =>
-      _activeCascadeId == null && _startingConversations.contains(_draftKey(null));
-  List<ChatStep> get activeSteps =>
-      _activeStepsCache ??= [
-        ..._activeSteps.values,
-        ?_optimisticUserStep,
-      ];
+      _activeCascadeId == null &&
+      _startingConversations.contains(_draftKey(null));
+  List<ChatStep> get activeSteps => _activeStepsCache ??= List.unmodifiable([
+    ..._activeSteps.values,
+    ?_optimisticUserStep,
+  ]);
+
+  List<ChatStep> get activeVisibleSteps {
+    final steps = activeSteps;
+    final showTools = settings.showToolSteps && !isKnowledgeLayout;
+    final cached = _activeVisibleStepsCache;
+    if (cached != null &&
+        identical(cached.source, steps) &&
+        cached.showTools == showTools) {
+      return cached.visible;
+    }
+    final visible = List<ChatStep>.unmodifiable(
+      steps.where(
+        (step) =>
+            !step.isInternalStep &&
+            (showTools ||
+                step.kind == ChatStepKind.userInput ||
+                step.kind == ChatStepKind.plannerResponse ||
+                step.kind == ChatStepKind.notifyUser ||
+                step.kind == ChatStepKind.error ||
+                step.waitingForInteraction),
+      ),
+    );
+    _activeVisibleStepsCache = (
+      source: steps,
+      visible: visible,
+      showTools: showTools,
+    );
+    return visible;
+  }
+
+  void _invalidateSteps({required bool split}) {
+    if (split) {
+      _splitStepsCache = null;
+      _splitVisibleStepsCache = null;
+    } else {
+      _activeStepsCache = null;
+      _activeVisibleStepsCache = null;
+    }
+  }
+
+  Set<_Slice> _conversationSlicesFor(String id) => {
+    _Slice.conversation,
+    if (id == _activeCascadeId) _Slice.mainConversation,
+    if (id == _splitCascadeId) _Slice.splitConversation,
+  };
 
   @override
   void notifyListeners() => _notify(_Slice.values.toSet());
 
   void _notify(Set<_Slice> slices, {bool shellVisible = false}) {
     if (_disposed) return;
-    if (slices.contains(_Slice.conversation)) {
-      _activeStepsCache = null;
-      _splitStepsCache = null;
+    if (slices.contains(_Slice.mainConversation) ||
+        slices.contains(_Slice.splitConversation)) {
+      slices.add(_Slice.conversation);
     }
     if (slices.contains(_Slice.sidebar)) _visibleProjectsCache = null;
     // Errors can surface during an operation that also changes a pane.
@@ -561,7 +679,15 @@ class AgyController extends ChangeNotifier {
       _sliceChanges[slice]!.notifyListeners();
     }
     if (notifyShell) _shellChanges.notifyListeners();
-    if (notifyShell || slices.any((slice) => slice != _Slice.conversation)) {
+    if (notifyShell ||
+        slices.any(
+          (slice) => switch (slice) {
+            _Slice.conversation ||
+            _Slice.mainConversation ||
+            _Slice.splitConversation => false,
+            _ => true,
+          },
+        )) {
       super.notifyListeners();
     }
   }
@@ -571,9 +697,29 @@ class AgyController extends ChangeNotifier {
   ConversationSummary? get activeConversationSummary {
     final id = _activeCascadeId;
     if (id == null) return null;
-    return _streamedSummaries[id] ??
-        _conversations.where((c) => c.cascadeId == id).firstOrNull;
+    return _summaryFor(id);
   }
+
+  ConversationSummary? _listedSummary(String? id) => id == null
+      ? null
+      : _conversations.where((summary) => summary.cascadeId == id).firstOrNull;
+
+  Set<_Slice> _summaryPaneChanges(
+    ConversationSummary? previousActive,
+    ConversationSummary? previousListedActive,
+    (String?, ({String status, bool idle})) previousSplit,
+  ) => {
+    if (!_sameSummary(previousActive, activeConversationSummary) ||
+        !_sameSidebarSummary(
+          previousListedActive,
+          _listedSummary(_activeCascadeId),
+        ))
+      _Slice.mainConversation,
+    if (previousSplit != _splitSummaryState) _Slice.splitConversation,
+  };
+
+  (String?, ({String status, bool idle})) get _splitSummaryState =>
+      (_listedSummary(_splitCascadeId)?.title, _stateFor(_splitCascadeId));
 
   int get activeBackgroundTaskCount =>
       activeConversationSummary?.backgroundTaskCount ?? 0;
@@ -815,7 +961,11 @@ class AgyController extends ChangeNotifier {
       _draftTexts[key] = text;
     }
     _draftChanges.notifyListeners();
-    _notify({_Slice.conversation});
+    _notify({
+      key.startsWith('split/')
+          ? _Slice.splitConversation
+          : _Slice.mainConversation,
+    });
   }
 
   List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
@@ -835,7 +985,7 @@ class AgyController extends ChangeNotifier {
       _draftAttachments[key] = List.of(items);
     }
     _draftChanges.notifyListeners();
-    _notify({_Slice.conversation});
+    _notify({_Slice.mainConversation});
   }
 
   void clearDraft(String? cascadeId, {bool split = false}) {
@@ -845,7 +995,7 @@ class AgyController extends ChangeNotifier {
     final attachments = split ? null : _draftAttachments.remove(key);
     if (!_disposed && (text != null || attachments != null)) {
       _draftChanges.notifyListeners();
-      _notify({_Slice.conversation});
+      _notify({split ? _Slice.splitConversation : _Slice.mainConversation});
     }
   }
 
@@ -1349,7 +1499,9 @@ class AgyController extends ChangeNotifier {
       Isolate.run(() => _readGeminiConfig(file));
 
   void _adoptGeminiUserSettings(GeminiUserSettings settings) {
-    if (jsonEncode(settings.toJsonPatch()) == jsonEncode(_geminiUserSettings.toJsonPatch())) return;
+    if (_jsonEquals(settings.toJsonPatch(), _geminiUserSettings.toJsonPatch())) {
+      return;
+    }
     _geminiUserSettings = settings;
     _notify({_Slice.settings});
   }
@@ -1358,9 +1510,10 @@ class AgyController extends ChangeNotifier {
     if (_disposed) return Future.value();
     final previous = _geminiUserSettings.toJsonPatch();
     final after = next.toJsonPatch();
-    final edited = {...previous.keys, ...after.keys}.where(
-      (key) => jsonEncode(previous[key]) != jsonEncode(after[key]),
-    ).toList();
+    final edited = {
+      ...previous.keys,
+      ...after.keys,
+    }.where((key) => !_jsonEquals(previous[key], after[key])).toList();
     if (edited.isEmpty) return Future.value();
     final queued = _queuedGeminiSettings ?? (
       after: <String, dynamic>{}, edited: <String>{}, done: Completer<void>(),
@@ -1682,7 +1835,8 @@ class AgyController extends ChangeNotifier {
       _clearPendingRpcs('Server restarted');
       _resetTerminals();
       slices.addAll({
-        _Slice.conversation,
+        _Slice.mainConversation,
+        _Slice.splitConversation,
         _Slice.sidebar,
         _Slice.workspace,
         _Slice.terminal,
@@ -1713,7 +1867,8 @@ class AgyController extends ChangeNotifier {
       _resetTerminals();
       _clearPendingRpcs('Server stopped');
       slices.addAll({
-        _Slice.conversation,
+        _Slice.mainConversation,
+        _Slice.splitConversation,
         _Slice.sidebar,
         _Slice.workspace,
         _Slice.terminal,
@@ -1753,7 +1908,8 @@ class AgyController extends ChangeNotifier {
       _resetWorkspaceWatch();
       _clearTransientRunState();
       slices.addAll({
-        _Slice.conversation,
+        _Slice.mainConversation,
+        _Slice.splitConversation,
         _Slice.sidebar,
         _Slice.workspace,
         _Slice.terminal,
@@ -1765,7 +1921,12 @@ class AgyController extends ChangeNotifier {
       );
     } else if (!status.isRunning) {
       _clearTransientRunState();
-      slices.addAll({_Slice.conversation, _Slice.sidebar, _Slice.workspace});
+      slices.addAll({
+        _Slice.mainConversation,
+        _Slice.splitConversation,
+        _Slice.sidebar,
+        _Slice.workspace,
+      });
     }
     final newlyRunning = status.isRunning &&
         (!previous.isRunning || serverChanged || _serverProfileId == null ||
@@ -2026,7 +2187,7 @@ class AgyController extends ChangeNotifier {
           knownSelected,
       ],
     );
-    if (jsonEncode(merged.toJson()) == jsonEncode(_settings.toJson())) return;
+    if (_jsonEquals(merged.toJson(), _settings.toJson())) return;
     final backendPathsChanged = merged.managedBackendsDir != _settings.managedBackendsDir ||
         merged.languageServerPath != _settings.languageServerPath;
     final previous = activeAccount;
@@ -2080,6 +2241,9 @@ class AgyController extends ChangeNotifier {
 
     try {
       _backend.rpcAsync(rid, service, method, body);
+      if (_pendingRpcs.length == 1 && !_backend.supportsEventWakeup) {
+        _scheduleNextPoll(onlyIfFaster: true);
+      }
     } catch (e) {
       _pendingRpcs.remove(rid);
       timer.cancel();
@@ -2193,6 +2357,9 @@ class AgyController extends ChangeNotifier {
 
     try {
       _backend.poolRpcAsync(rid, trimmed, service, method, body);
+      if (_pendingRpcs.length == 1 && !_backend.supportsEventWakeup) {
+        _scheduleNextPoll(onlyIfFaster: true);
+      }
     } catch (e) {
       _pendingRpcs.remove(rid);
       timer.cancel();
@@ -2236,11 +2403,12 @@ class AgyController extends ChangeNotifier {
     _backend.stopStream(streamId);
   }
 
-  void _scheduleNextPoll() {
+  Duration? _pollTimerInterval;
+
+  void _scheduleNextPoll({bool onlyIfFaster = false}) {
     if (_disposed || _pollInFlight || _pollQueued) return;
     final supportsEventWakeup = _backend.supportsEventWakeup;
     if (supportsEventWakeup && _pollTimer?.isActive == true) return;
-    _pollTimer?.cancel();
     final interval = computePollInterval(
       inTray: _inTray,
       activeIsRunning: activeIsRunning || harness.isRunning,
@@ -2252,6 +2420,14 @@ class AgyController extends ChangeNotifier {
       hasTerminalOutput: _receivedTerminalOutput,
       supportsEventWakeup: supportsEventWakeup,
     );
+    if (onlyIfFaster &&
+        _pollTimer?.isActive == true &&
+        _pollTimerInterval != null &&
+        interval >= _pollTimerInterval!) {
+      return;
+    }
+    _pollTimer?.cancel();
+    _pollTimerInterval = interval;
     _pollTimer = Timer(interval, () => unawaited(_pollEvents()));
   }
 
@@ -2972,6 +3148,7 @@ class AgyController extends ChangeNotifier {
     _activeOpenElsewhere = false;
     _openElsewhereDismissed = false;
     _activeSteps.clear();
+    _invalidateSteps(split: false);
     _optimisticUserStep = null;
     _stepTokenUsage.clear();
     _genCallUsage.clear();
@@ -2996,7 +3173,8 @@ class AgyController extends ChangeNotifier {
       _draftChanges.notifyListeners();
       _notify({
         _Slice.settings,
-        _Slice.conversation,
+        _Slice.mainConversation,
+        _Slice.splitConversation,
         _Slice.sidebar,
         _Slice.workspace,
         _Slice.extensions,
@@ -3291,7 +3469,7 @@ class AgyController extends ChangeNotifier {
   void setPlannerMode(String mode) {
     if (mode != 'planning' && mode != 'fast') return;
     updateClientSettings(_settings.copyWith(plannerMode: mode));
-    _notify({_Slice.conversation});
+    _notify({_Slice.mainConversation});
   }
 
   void setExecutionMode(String mode) {
@@ -3308,7 +3486,7 @@ class AgyController extends ChangeNotifier {
     if (proj != null && proj.workspaceUris.isNotEmpty) {
       unawaited(openWorkspace(proj.workspaceUris.first));
     }
-    _notify({_Slice.conversation}, shellVisible: true);
+    _notify({_Slice.mainConversation}, shellVisible: true);
   }
 
   Future<void> createProjectFromFolder(String folderPathOrUri, {String? name}) async {
@@ -3496,7 +3674,7 @@ class AgyController extends ChangeNotifier {
       if (_draftProject?.id == projectId) {
         _draftProject = null;
       }
-      _notify({_Slice.sidebar, _Slice.conversation});
+      _notify({_Slice.sidebar, _Slice.mainConversation});
       await refreshConversations();
     } catch (e) {
       if (_disposed || context != _serverContext) return;
@@ -3513,7 +3691,7 @@ class AgyController extends ChangeNotifier {
     if (saveAsGlobal) {
       _globalPermissionPreset = preset;
     }
-    _notify({_Slice.conversation, if (saveAsGlobal) _Slice.settings});
+    _notify({_Slice.mainConversation, if (saveAsGlobal) _Slice.settings});
     if (saveAsGlobal && _serverStatus.isRunning) {
       final context = _serverContext;
       try {
@@ -3860,6 +4038,9 @@ class AgyController extends ChangeNotifier {
           final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
           return tb.compareTo(ta);
         });
+      final previousActive = activeConversationSummary;
+      final previousListedActive = _listedSummary(_activeCascadeId);
+      final previousSplit = _splitSummaryState;
       _conversations = parsed;
       for (final entry in summaryUpdates.entries) {
         final id = entry.key;
@@ -3885,7 +4066,15 @@ class AgyController extends ChangeNotifier {
           );
         }
       }
-      _notify({_Slice.sidebar, _Slice.conversation});
+      _notify({
+        _Slice.sidebar,
+        _Slice.conversation,
+        ..._summaryPaneChanges(
+          previousActive,
+          previousListedActive,
+          previousSplit,
+        ),
+      });
     } catch (e) {
       if (!current()) return;
       _lastError = e.toString();
@@ -3894,11 +4083,17 @@ class AgyController extends ChangeNotifier {
   }
 
   void _ensureCloudSyncTimer(String cascadeId) {
-    _cloudSyncTimer?.cancel();
-    if (_disposed || !_serverStatus.isRunning) return;
+    if (_disposed ||
+        _inTray ||
+        !_serverStatus.isRunning ||
+        _activeCascadeId != cascadeId ||
+        _cloudSyncTimer?.isActive == true) {
+      return;
+    }
     final context = _serverContext;
     _cloudSyncTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
       if (_disposed ||
+          _inTray ||
           context != _serverContext ||
           _activeCascadeId != cascadeId ||
           !_serverStatus.isRunning) {
@@ -3909,7 +4104,7 @@ class AgyController extends ChangeNotifier {
         timer.cancel();
         return;
       }
-      if (!activeIsRunning) return;
+      if (_activeSync != null || !activeIsRunning) return;
       unawaited(_syncActiveTrajectory(cascadeId));
     });
   }
@@ -3918,6 +4113,9 @@ class AgyController extends ChangeNotifier {
     if (_disposed || !_serverStatus.isRunning || _activeCascadeId != cascadeId) return;
     final context = _serverContext;
     final revision = _activeSelectionRevision;
+    final sync = (context: context, selection: revision);
+    if (_activeSync == sync) return;
+    _activeSync = sync;
     final previous = Map<int, ChatStep>.of(_activeSteps);
     try {
       final stepsResp = await rpc(
@@ -3932,11 +4130,13 @@ class AgyController extends ChangeNotifier {
         return;
       }
       final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
-      var changed = false;
+      var stepsChanged = false;
       var newUserStep = false;
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
-        if (item is Map<String, dynamic> && identical(_activeSteps[i], previous[i])) {
+        if (item is Map<String, dynamic> &&
+            identical(_activeSteps[i], previous[i]) &&
+            !_jsonEquals(previous[i]?.raw, item)) {
           var step = ChatStep.fromJson(i, item);
           if (step.kind == ChatStepKind.userInput &&
               _activeSteps[i]?.kind != ChatStepKind.userInput) {
@@ -3944,13 +4144,22 @@ class AgyController extends ChangeNotifier {
             step = _confirmUserStep(step);
           }
           _activeSteps[i] = step;
-          changed = true;
+          stepsChanged = true;
         }
       }
-      if (_activeSteps.isNotEmpty || rawSteps.isEmpty) {
+      if (stepsChanged) {
+        _invalidateSteps(split: false);
+      }
+      if (stepsChanged ||
+          (rawSteps.isEmpty && !_knownSteps.containsKey(cascadeId))) {
         _recordKnownSteps(cascadeId, _activeSteps);
       }
-      final turnObserved = _hasObservedPendingTurn(cascadeId, _activeSteps.values) ||
+      final previousRun = _stateFor(cascadeId);
+      final previousExecutionStatus = _activeExecutionStatus;
+      final hadPendingTurns =
+          _messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+      final turnObserved =
+          _hasObservedPendingTurn(cascadeId, _activeSteps.values) ||
           (newUserStep && previous.isNotEmpty);
       // Reconcile stuck running/resuming state against streamed summary metadata.
       final summary = _streamedSummaries[cascadeId] ??
@@ -3976,7 +4185,6 @@ class AgyController extends ChangeNotifier {
           ready: true,
           turnObserved: turnObserved,
         );
-        changed = true;
       } else if (turnObserved) {
         _updateQueueReadiness(
           cascadeId,
@@ -3984,12 +4192,26 @@ class AgyController extends ChangeNotifier {
           turnObserved: true,
         );
       }
-      if (changed) {
-        unawaited(_loadGeneratorMetadata(cascadeId));
-        _notify({_Slice.conversation});
+      final statusChanged =
+          previousRun != _stateFor(cascadeId) ||
+          hadPendingTurns !=
+              (_messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
+      if (stepsChanged ||
+          statusChanged ||
+          previousExecutionStatus != _activeExecutionStatus) {
+        _notify({
+          _Slice.mainConversation,
+          if (statusChanged && _splitCascadeId == cascadeId)
+            _Slice.splitConversation,
+        });
+      }
+      if (stepsChanged) {
+        await _loadGeneratorMetadata(cascadeId);
       }
     } catch (e) {
       _reportCaught('SYNC_TRAJECTORY', e);
+    } finally {
+      if (_activeSync == sync) _activeSync = null;
     }
   }
 
@@ -4015,7 +4237,9 @@ class AgyController extends ChangeNotifier {
       var newUserStep = false;
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
-        if (item is Map<String, dynamic> && identical(_splitSteps[i], previous[i])) {
+        if (item is Map<String, dynamic> &&
+            identical(_splitSteps[i], previous[i]) &&
+            !_jsonEquals(previous[i]?.raw, item)) {
           var step = ChatStep.fromJson(i, item);
           if (step.kind == ChatStepKind.userInput &&
               _splitSteps[i]?.kind != ChatStepKind.userInput) {
@@ -4026,10 +4250,17 @@ class AgyController extends ChangeNotifier {
           changed = true;
         }
       }
-      if (_splitSteps.isNotEmpty || rawSteps.isEmpty) {
+      if (changed) {
+        _invalidateSteps(split: true);
+      }
+      if (changed ||
+          (rawSteps.isEmpty && !_knownSteps.containsKey(cascadeId))) {
         _recordKnownSteps(cascadeId, _splitSteps);
       }
-      final turnObserved = _hasObservedPendingTurn(cascadeId, _splitSteps.values) ||
+      final hadPendingTurns =
+          _messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+      final turnObserved =
+          _hasObservedPendingTurn(cascadeId, _splitSteps.values) ||
           (newUserStep && previous.isNotEmpty);
       if (_activeCascadeId != cascadeId) {
         final summary = _streamedSummaries[cascadeId] ??
@@ -4070,7 +4301,16 @@ class AgyController extends ChangeNotifier {
           turnObserved: true,
         );
       }
-      if (changed) _notify({_Slice.conversation});
+      final pendingChanged =
+          hadPendingTurns !=
+          (_messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
+      if (changed || pendingChanged) {
+        _notify({
+          _Slice.splitConversation,
+          if (pendingChanged && _activeCascadeId == cascadeId)
+            _Slice.mainConversation,
+        });
+      }
     } catch (e) {
       _reportCaught('SYNC_SPLIT', e);
     }
@@ -4088,8 +4328,9 @@ class AgyController extends ChangeNotifier {
     _splitCascadeId = cascadeId;
     _splitIsSideQuestion = isSideQuestion;
     _splitSteps.clear();
+    _invalidateSteps(split: true);
     if (switching) releaseInactiveCaches();
-    _notify({_Slice.conversation}, shellVisible: true);
+    _notify({_Slice.splitConversation}, shellVisible: true);
 
     final startEpoch = _agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId, split: true);
@@ -4128,7 +4369,11 @@ class AgyController extends ChangeNotifier {
           turnObserved: true,
         );
       }
-      _notify({_Slice.conversation});
+      _notify({
+        _Slice.splitConversation,
+        if (observedTurn && _activeCascadeId == cascadeId)
+          _Slice.mainConversation,
+      });
     } catch (e) {
       _reportCaught('OPEN_SPLIT', e);
     }
@@ -4142,9 +4387,10 @@ class AgyController extends ChangeNotifier {
     _splitCascadeId = null;
     _splitIsSideQuestion = false;
     _splitSteps.clear();
+    _invalidateSteps(split: true);
     if (notify) {
       if (closing) releaseInactiveCaches();
-      _notify({_Slice.conversation}, shellVisible: true);
+      _notify({_Slice.splitConversation}, shellVisible: true);
     }
   }
 
@@ -4248,7 +4494,7 @@ class AgyController extends ChangeNotifier {
       queue.messages.add(
         QueuedChatMessage._(cascadeId, text, const [], request),
       );
-      _notify({_Slice.conversation});
+      _notify(_conversationSlicesFor(cascadeId));
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
@@ -4293,7 +4539,7 @@ class AgyController extends ChangeNotifier {
       if (_splitSelectionRevision == selection) {
         await openSplitConversation(newId, isSideQuestion: true);
       } else {
-        _notify({_Slice.conversation});
+        _notify({_Slice.splitConversation});
       }
       if (!_disposed &&
           context == _serverContext &&
@@ -4315,8 +4561,7 @@ class AgyController extends ChangeNotifier {
   }
 
   ConversationSummary? _summaryFor(String cascadeId) =>
-      _streamedSummaries[cascadeId] ??
-      _conversations.where((c) => c.cascadeId == cascadeId).firstOrNull;
+      _streamedSummaries[cascadeId] ?? _listedSummary(cascadeId);
 
   ({String status, bool idle}) _stateFor(String? cascadeId) {
     if (cascadeId == null) return (status: '', idle: true);
@@ -4355,11 +4600,16 @@ class AgyController extends ChangeNotifier {
     List<dynamic> rawSteps, {
     String? cascadeId,
   }) {
+    assert(identical(steps, _activeSteps) || identical(steps, _splitSteps));
+    final previousLength = steps.length;
     for (var index = 0; index < rawSteps.length; index++) {
       final item = rawSteps[index];
       if (item is Map<String, dynamic>) {
         steps.putIfAbsent(index, () => ChatStep.fromJson(index, item));
       }
+    }
+    if (steps.length != previousLength) {
+      _invalidateSteps(split: identical(steps, _splitSteps));
     }
     if (cascadeId == null) return false;
     _recordKnownSteps(cascadeId, steps);
@@ -4375,6 +4625,7 @@ class AgyController extends ChangeNotifier {
     _activeCascadeId = cascadeId;
     _loadingConversation = true;
     _activeSteps.clear();
+    _invalidateSteps(split: false);
     _optimisticUserStep = null;
     _stepTokenUsage.clear();
     _genCallUsage.clear();
@@ -4386,7 +4637,7 @@ class AgyController extends ChangeNotifier {
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
     if (switching) releaseInactiveCaches();
-    _notify({_Slice.conversation}, shellVisible: true);
+    _notify({_Slice.mainConversation}, shellVisible: true);
     _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
@@ -4434,11 +4685,17 @@ class AgyController extends ChangeNotifier {
     if (activeIsCloud) {
       _ensureCloudSyncTimer(cascadeId);
     }
-    _notify({_Slice.conversation});
+    _notify({
+      _Slice.mainConversation,
+      if (observedTurn && _splitCascadeId == cascadeId)
+        _Slice.splitConversation,
+    });
   }
 
   Future<void> _loadGeneratorMetadata(String cascadeId) async {
-    if (!_serverStatus.isRunning) return;
+    if (_disposed || !_serverStatus.isRunning || _activeCascadeId != cascadeId) {
+      return;
+    }
     final context = _serverContext;
     final revision = _activeSelectionRevision;
     try {
@@ -4455,7 +4712,7 @@ class AgyController extends ChangeNotifier {
       }
       final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
       _ingestGeneratorMetadatas(list);
-      _notify({_Slice.conversation});
+      _notify({_Slice.mainConversation});
     } catch (e) {
       _reportCaught('GEN_METADATA', e, null, 'DEBUG');
     }
@@ -4508,7 +4765,7 @@ class AgyController extends ChangeNotifier {
       return;
     }
     _pruneMessageQueue(id, queue);
-    _notify({_Slice.conversation});
+    _notify(_conversationSlicesFor(id));
     unawaited(_dispatchQueuedMessage(id));
   }
 
@@ -4523,7 +4780,7 @@ class AgyController extends ChangeNotifier {
       return;
     }
     message._error = null;
-    _notify({_Slice.conversation});
+    _notify(_conversationSlicesFor(id));
     unawaited(_dispatchQueuedMessage(id));
   }
 
@@ -4753,14 +5010,14 @@ class AgyController extends ChangeNotifier {
       message._error = error.toString();
     }
     _pruneMessageQueue(id, queue);
-    _notify({_Slice.conversation});
+    _notify(_conversationSlicesFor(id));
     if (error == null) unawaited(_dispatchQueuedMessage(id));
   }
 
   void dismissOpenElsewhereBanner() {
     if (_openElsewhereDismissed) return;
     _openElsewhereDismissed = true;
-    _notify({_Slice.conversation});
+    _notify({_Slice.mainConversation});
   }
 
   Future<void> reloadActiveConversation() async {
@@ -4784,6 +5041,7 @@ class AgyController extends ChangeNotifier {
     _draftProject = project ?? (preserveDraft && hasUnsentDraft ? _draftProject : null);
     _localPermissionPreset = null;
     _activeSteps.clear();
+    _invalidateSteps(split: false);
     _optimisticUserStep = null;
     _stepTokenUsage.clear();
     _genCallUsage.clear();
@@ -4796,7 +5054,7 @@ class AgyController extends ChangeNotifier {
     _lastWaitingStepIndex = -1;
     if (switching) releaseInactiveCaches();
     if (!preserveDraft) clearDraft(null);
-    _notify({_Slice.conversation}, shellVisible: true);
+    _notify({_Slice.mainConversation}, shellVisible: true);
   }
 
   Future<String?> createNewConversation({String? workspaceUri}) async {
@@ -4907,13 +5165,13 @@ class AgyController extends ChangeNotifier {
     var cascadeId = selectedId;
     if (cascadeId == null) {
       if (!_startingConversations.add(sourceDraft._key)) return;
-      _notify({_Slice.conversation});
+      _notify({_Slice.mainConversation});
       try {
         cascadeId = await createNewConversation();
       } finally {
         if (sourceDraft._accountRevision == _conversationAccountRevision) {
           _startingConversations.remove(sourceDraft._key);
-          _notify({_Slice.conversation});
+          _notify({_Slice.mainConversation});
         }
       }
       if (_disposed ||
@@ -4953,7 +5211,7 @@ class AgyController extends ChangeNotifier {
         (wasActivelyGenerating || _messageQueues.containsKey(cascadeId))) {
       final queue = _messageQueues.putIfAbsent(cascadeId, _ConversationMessageQueue.new);
       queue.messages.add(QueuedChatMessage._(cascadeId, trimmed, staged, request));
-      _notify({_Slice.conversation});
+      _notify(_conversationSlicesFor(cascadeId));
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
@@ -4999,7 +5257,7 @@ class AgyController extends ChangeNotifier {
       }
     }
     _pruneMessageQueue(cascadeId, queue);
-    _notify({_Slice.conversation});
+    _notify(_conversationSlicesFor(cascadeId));
     if (error == null) unawaited(_dispatchQueuedMessage(cascadeId));
   }
 
@@ -5071,8 +5329,14 @@ class AgyController extends ChangeNotifier {
     queue.pendingTurns.add(turn);
     queue.inFlight++;
     final optimistic = _optimisticMessage(text, attachments);
-    if (_activeCascadeId == cascadeId) _optimisticUserStep = optimistic;
-    if (_splitCascadeId == cascadeId) _optimisticSplitStep = optimistic;
+    if (_activeCascadeId == cascadeId) {
+      _optimisticUserStep = optimistic;
+      _invalidateSteps(split: false);
+    }
+    if (_splitCascadeId == cascadeId) {
+      _optimisticSplitStep = optimistic;
+      _invalidateSteps(split: true);
+    }
 
     final context = _serverContext;
     try {
@@ -5088,7 +5352,7 @@ class AgyController extends ChangeNotifier {
         if (attachments.isNotEmpty)
           'media': [for (final attachment in attachments) attachment.toMediaJson()],
       });
-      _notify({_Slice.conversation});
+      _notify(_conversationSlicesFor(cascadeId));
       _scheduleNextPoll();
       final rpcResp = await response;
       if (!_disposed &&
@@ -5114,8 +5378,14 @@ class AgyController extends ChangeNotifier {
       if (queue.pendingTurns.remove(turn) && queue.pendingTurns.isEmpty) {
         queue.ready = queue.readyBeforeSend;
       }
-      if (identical(_optimisticUserStep, optimistic)) _optimisticUserStep = null;
-      if (identical(_optimisticSplitStep, optimistic)) _optimisticSplitStep = null;
+      if (identical(_optimisticUserStep, optimistic)) {
+        _optimisticUserStep = null;
+        _invalidateSteps(split: false);
+      }
+      if (identical(_optimisticSplitStep, optimistic)) {
+        _optimisticSplitStep = null;
+        _invalidateSteps(split: true);
+      }
       return e;
     } finally {
       queue.inFlight--;
@@ -5382,7 +5652,7 @@ class AgyController extends ChangeNotifier {
       return false;
     }
     message._editing = true;
-    _notify({_Slice.conversation});
+    _notify(_conversationSlicesFor(message._cascadeId));
     return true;
   }
 
@@ -5399,7 +5669,7 @@ class AgyController extends ChangeNotifier {
       message._error = null;
     }
     message._editing = false;
-    _notify({_Slice.conversation});
+    _notify(_conversationSlicesFor(id));
     unawaited(_dispatchQueuedMessage(id));
   }
 
@@ -5749,7 +6019,7 @@ class AgyController extends ChangeNotifier {
         _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
       }
       if (_disposed || context != _serverContext) return;
-      _notify({_Slice.workspace, _Slice.conversation});
+      _notify({_Slice.workspace, _Slice.mainConversation});
     } catch (e) {
       _reportCaught('WORKSPACES', e);
     }
@@ -7131,6 +7401,11 @@ class AgyController extends ChangeNotifier {
           final stepMap = steps[i];
           if (stepMap is! Map<String, dynamic>) continue;
           final stepIdx = i < indices.length ? (indices[i] as num).toInt() : i;
+          final previousStep = _splitSteps[stepIdx];
+          if (previousStep != null && _jsonEquals(previousStep.raw, stepMap)) {
+            waitingStep |= previousStep.waitingForInteraction;
+            continue;
+          }
           var step = ChatStep.fromJson(stepIdx, stepMap);
           final alreadyKnownUser =
               _knownSteps[splitId]?.userInputs[stepIdx] == step.text.trim();
@@ -7140,6 +7415,7 @@ class AgyController extends ChangeNotifier {
             step = _confirmUserStep(step, split: true);
           }
           _splitSteps[stepIdx] = step;
+          _invalidateSteps(split: true);
           _recordKnownStepUpdate(splitId, stepIdx, step);
           waitingStep |= step.waitingForInteraction;
         }
@@ -7156,7 +7432,7 @@ class AgyController extends ChangeNotifier {
               _hasObservedPendingTurn(splitId, _splitSteps.values),
         );
       }
-      slices.add(_Slice.conversation);
+      slices.add(_Slice.splitConversation);
       if (previousRun != _stateFor(splitId)) slices.add(_Slice.sidebar);
       return;
     }
@@ -7170,6 +7446,8 @@ class AgyController extends ChangeNotifier {
         return;
       }
       final previousRun = _stateFor(activeId);
+      final hadPendingTurns =
+          _messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
@@ -7217,6 +7495,12 @@ class AgyController extends ChangeNotifier {
             final stepMap = steps[i];
             if (stepMap is Map<String, dynamic>) {
               final stepIdx = i < indices.length ? indices[i] : i;
+              final previousStep = _activeSteps[stepIdx];
+              if (previousStep != null &&
+                  _jsonEquals(previousStep.raw, stepMap)) {
+                waitingStep |= previousStep.waitingForInteraction;
+                continue;
+              }
               var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
               final alreadyKnownUser =
                   _knownSteps[activeId]?.userInputs[stepIdx] ==
@@ -7227,6 +7511,7 @@ class AgyController extends ChangeNotifier {
                 parsedStep = _confirmUserStep(parsedStep);
               }
               _activeSteps[stepIdx] = parsedStep;
+              _invalidateSteps(split: false);
               _recordKnownStepUpdate(activeId, stepIdx, parsedStep);
               waitingStep |= parsedStep.waitingForInteraction;
               if (_loadingConversation) {
@@ -7290,8 +7575,16 @@ class AgyController extends ChangeNotifier {
               _hasObservedPendingTurn(activeId, _activeSteps.values),
         );
       }
-      slices.add(_Slice.conversation);
-      if (previousRun != _stateFor(activeId)) slices.add(_Slice.sidebar);
+      slices.add(_Slice.mainConversation);
+      final runChanged = previousRun != _stateFor(activeId);
+      if (runChanged) slices.add(_Slice.sidebar);
+      if (activeId == _splitCascadeId &&
+          (runChanged ||
+              hadPendingTurns !=
+                  (_messageQueues[activeId]?.pendingTurns.isNotEmpty ==
+                      true))) {
+        slices.add(_Slice.splitConversation);
+      }
       return;
     }
 
@@ -7299,6 +7592,10 @@ class AgyController extends ChangeNotifier {
       final isCloudStream = streamId == 'summaries_cloud';
       final updates = payload['updates'];
       final deletes = payload['deletes'] as List<dynamic>? ?? const [];
+      final previousActive = activeConversationSummary;
+      final previousListedActive = _listedSummary(_activeCascadeId);
+      final previousSplit = _splitSummaryState;
+      final removedIds = <String>{};
       var changed = false;
 
       if (updates is Map<String, dynamic>) {
@@ -7306,7 +7603,10 @@ class AgyController extends ChangeNotifier {
           if (val is Map<String, dynamic>) {
             final parsed = ConversationSummary.fromMapEntry(id, val);
             if (isCloudStream || parsed.isCloud) {
-              _sessionCloudConversations.remove(id);
+              if (_sessionCloudConversations.remove(id) != null &&
+                  id == _activeCascadeId) {
+                slices.add(_Slice.mainConversation);
+              }
             }
             if (id != _activeCascadeId && id != _splitCascadeId) {
               final notIdle = val['notFullyIdle'];
@@ -7328,12 +7628,13 @@ class AgyController extends ChangeNotifier {
               }
             }
             if (parsed.isHiddenFromSidebar) {
-              if (_streamedSummaries.remove(id) != null) {
-                changed = true;
+              if (_streamedSummaries.remove(id) != null ||
+                  _listedSummary(id) != null) {
+                removedIds.add(id);
               }
               return;
             }
-            _streamedSummaries[id] = isCloudStream && !parsed.isCloud
+            final next = isCloudStream && !parsed.isCloud
                 ? ConversationSummary(
                     cascadeId: parsed.cascadeId,
                     trajectoryId: parsed.trajectoryId,
@@ -7356,22 +7657,55 @@ class AgyController extends ChangeNotifier {
                     projectId: parsed.projectId,
                   )
                 : parsed;
-            changed = true;
+            if (!_sameSummary(_streamedSummaries[id], next)) {
+              _streamedSummaries[id] = next;
+              changed = true;
+            }
           }
         });
       }
 
       for (final d in deletes) {
         final id = d.toString();
-        if (_streamedSummaries.remove(id) != null) {
-          changed = true;
+        if (_streamedSummaries.remove(id) != null ||
+            _listedSummary(id) != null) {
+          removedIds.add(id);
         }
-        _sessionCloudConversations.remove(id);
+        if (_sessionCloudConversations.remove(id) != null &&
+            id == _activeCascadeId) {
+          slices.add(_Slice.mainConversation);
+        }
       }
 
-      if (changed) {
-        _mergeStreamedSummariesIntoState();
-        slices.addAll({_Slice.sidebar, _Slice.conversation});
+      if (changed || removedIds.isNotEmpty) {
+        final previousConversations = _conversations;
+        final previousProjects = _projects;
+        _mergeStreamedSummariesIntoState(removedIds);
+        final sidebarChanged =
+            previousConversations.length != _conversations.length ||
+            Iterable<int>.generate(_conversations.length).any(
+              (i) => !_sameSidebarSummary(
+                previousConversations[i],
+                _conversations[i],
+              ),
+            ) ||
+            Iterable<int>.generate(_projects.length).any(
+              (i) =>
+                  previousProjects[i].updatedAt != _projects[i].updatedAt ||
+                  !listEquals(
+                    previousProjects[i].conversationIds,
+                    _projects[i].conversationIds,
+                  ),
+            );
+        if (sidebarChanged) slices.add(_Slice.sidebar);
+        slices.add(_Slice.conversation);
+        slices.addAll(
+          _summaryPaneChanges(
+            previousActive,
+            previousListedActive,
+            previousSplit,
+          ),
+        );
       }
       return;
     }
@@ -7437,9 +7771,10 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  void _mergeStreamedSummariesIntoState() {
+  void _mergeStreamedSummariesIntoState(Set<String> removedIds) {
     final byId = <String, ConversationSummary>{
-      for (final c in _conversations) c.cascadeId: c,
+      for (final c in _conversations)
+        if (!removedIds.contains(c.cascadeId)) c.cascadeId: c,
     };
     for (final entry in _streamedSummaries.entries) {
       final prev = byId[entry.key];
@@ -7477,7 +7812,10 @@ class AgyController extends ChangeNotifier {
     if (_projects.isNotEmpty) {
       final updatedProjects = <ProjectItem>[];
       for (final proj in _projects) {
-        final matched = List<String>.from(proj.conversationIds);
+        final matched = [
+          for (final id in proj.conversationIds)
+            if (!removedIds.contains(id)) id,
+        ];
         for (final conv in byId.values) {
           if (conv.projectId.isNotEmpty &&
               conv.projectId == proj.id &&

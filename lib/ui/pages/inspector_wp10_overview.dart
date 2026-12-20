@@ -8,7 +8,10 @@ class _InspectorOverviewTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.conversationChanges,
+    listenable: Listenable.merge([
+      ctrl.conversationChanges,
+      ctrl.workspaceChanges,
+    ]),
     builder: (context, _) => _buildContent(context),
   );
 

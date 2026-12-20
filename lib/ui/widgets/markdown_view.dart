@@ -20,6 +20,7 @@ var _mdBlockCacheBytes = 0;
 void clearMarkdownBlockCache() {
   _mdBlockCache.clear();
   _mdBlockCacheBytes = 0;
+  clearRichRendererCaches();
 }
 
 @visibleForTesting
@@ -1160,6 +1161,30 @@ class _MarkdownCodeBlock extends StatelessWidget {
   final _MdBlock block;
   final double codeFontSize;
 
+  TextSpan _highlightedCode(Brightness brightness, TextStyle style) {
+    final lines = block.text.split('\n');
+    final language = block.language.toLowerCase();
+    return TextSpan(
+      style: style,
+      children: [
+        for (var i = 0; i < lines.length; i++) ...[
+          if (i > 0) const TextSpan(text: '\n'),
+          for (final span in highlightCodeLineCached(
+            lines[i],
+            brightness: brightness,
+            baseStyle: const TextStyle(),
+            language: language,
+          ))
+            // The shared cache supplies token colors. The block owns typography.
+            TextSpan(
+              text: span.text,
+              style: TextStyle(color: span.style?.color),
+            ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -1203,11 +1228,9 @@ class _MarkdownCodeBlock extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(14),
             child: Text.rich(
-              highlightCodeBlock(
-                block.text,
-                brightness: Theme.of(context).brightness,
-                language: block.language.toLowerCase(),
-                baseStyle: TextStyle(
+              _highlightedCode(
+                Theme.of(context).brightness,
+                TextStyle(
                   fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize,
                   height: 1.5,

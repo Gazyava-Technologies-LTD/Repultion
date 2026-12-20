@@ -10,7 +10,7 @@ import 'model_picker_popover.dart';
 import 'work_steps_group.dart';
 
 /// Compact secondary chat pane for Split View and /btw side questions.
-class SplitChatPane extends StatelessWidget {
+class SplitChatPane extends StatefulWidget {
   const SplitChatPane({
     super.key,
     required this.controller,
@@ -21,8 +21,27 @@ class SplitChatPane extends StatelessWidget {
   final ValueChanged<String> onOpenFile;
 
   @override
-  Widget build(BuildContext context) {
+  State<SplitChatPane> createState() => _SplitChatPaneState();
+}
+
+class _SplitChatPaneState extends State<SplitChatPane> {
+  // Keep the pane's content mounted across the shell's shared notifications.
+  late Widget _content = Builder(builder: _buildPane);
+
+  @override
+  void didUpdateWidget(covariant SplitChatPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _content = Builder(builder: _buildPane);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _content;
+
+  Widget _buildPane(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final controller = widget.controller;
     return Material(
       color: scheme.surface,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
@@ -38,7 +57,12 @@ class SplitChatPane extends StatelessWidget {
             child: LayoutBuilder(
               builder: (context, constraints) => Column(
                 children: [
-                  Expanded(child: _SplitHistory(controller, onOpenFile)),
+                  Expanded(
+                    child: _SplitHistory(
+                      controller,
+                      (uri) => widget.onOpenFile(uri),
+                    ),
+                  ),
                   _SplitQueue(
                     controller,
                     maxHeight: constraints.maxHeight * 0.24,
@@ -70,7 +94,7 @@ class _SplitHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.conversationChanges,
+    listenable: ctrl.splitConversationChanges,
     builder: (context, _) => _buildHeader(context),
   );
 
@@ -140,6 +164,9 @@ class _SplitHistory extends StatefulWidget {
 
 class _SplitHistoryState extends State<_SplitHistory> {
   final _scrollController = SmoothScrollController(keepScrollOffset: false);
+  List<ChatStep>? _cachedSteps;
+  List<ChatTimelineEntry> _entries = const [];
+  List<String> _entryIds = const [];
 
   AgyController get ctrl => widget.ctrl;
 
@@ -152,17 +179,14 @@ class _SplitHistoryState extends State<_SplitHistory> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
-      ctrl.conversationChanges,
+      ctrl.splitConversationChanges,
       ctrl.settingsChanges,
+      ctrl.serverChanges,
     ]),
     builder: (context, _) => _buildHistory(context),
   );
 
-  Widget _buildHistory(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final cascadeId = ctrl.splitCascadeId;
-    final visible = ctrl.splitSteps.where((s) => !s.isInternalStep);
+  List<ChatTimelineEntry> _buildEntries(List<ChatStep> visible) {
     var workBuf = <ChatStep>[];
     String? activeFocus;
     final entries = <ChatTimelineEntry>[];
@@ -198,9 +222,21 @@ class _SplitHistoryState extends State<_SplitHistory> {
       }
     }
     flushWork();
+    return entries;
+  }
 
-    final ids = ChatTimelineEntry.idsFor(entries);
-    final newestFirst = entries.reversed.toList();
+  Widget _buildHistory(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final cascadeId = ctrl.splitCascadeId;
+    final visible = ctrl.splitVisibleSteps;
+    if (!identical(_cachedSteps, visible)) {
+      _cachedSteps = visible;
+      _entries = _buildEntries(visible).reversed.toList(growable: false);
+      final ids = ChatTimelineEntry.idsFor(_entries.reversed);
+      _entryIds = [for (final entry in _entries) ids[entry]!];
+    }
+    final entries = _entries;
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     bool isActive(ChatTimelineEntry entry) =>
         ctrl.splitIsRunning &&
@@ -233,9 +269,9 @@ class _SplitHistoryState extends State<_SplitHistory> {
               scopeId: (ctrl, cascadeId),
               scrollController: _scrollController,
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-              entryIds: [for (final entry in newestFirst) ids[entry]!],
+              entryIds: _entryIds,
               estimateExtent: (index) {
-                final entry = newestFirst[index];
+                final entry = entries[index];
                 return entry.estimateExtent(
                   width: constraints.maxWidth - 24,
                   textScale: textScale,
@@ -244,7 +280,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
                 );
               },
               itemBuilder: (context, index) {
-                final entry = newestFirst[index];
+                final entry = entries[index];
                 final step = entry.step;
                 if (step == null) {
                   return WorkStepsGroupCard(
@@ -298,7 +334,7 @@ class _SplitQueue extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.conversationChanges,
+    listenable: ctrl.splitConversationChanges,
     builder: (context, _) => ctrl.splitQueuedMessages.isEmpty
         ? const SizedBox.shrink()
         : ConstrainedBox(
@@ -421,12 +457,12 @@ class _SplitComposerState extends State<_SplitComposer> {
   }
 
   void _listenToDraft(AgyController ctrl) {
-    ctrl.conversationChanges.addListener(_syncDraft);
+    ctrl.splitConversationChanges.addListener(_syncDraft);
     ctrl.draftChanges.addListener(_syncDraft);
   }
 
   void _stopListeningToDraft(AgyController ctrl) {
-    ctrl.conversationChanges.removeListener(_syncDraft);
+    ctrl.splitConversationChanges.removeListener(_syncDraft);
     ctrl.draftChanges.removeListener(_syncDraft);
   }
 
@@ -505,7 +541,7 @@ class _SplitComposerState extends State<_SplitComposer> {
     final ctrl = widget.controller;
     return ListenableBuilder(
       listenable: Listenable.merge([
-        ctrl.conversationChanges,
+        ctrl.splitConversationChanges,
         ctrl.settingsChanges,
         ctrl.serverChanges,
       ]),
