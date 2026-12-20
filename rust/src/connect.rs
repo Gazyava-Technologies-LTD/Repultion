@@ -103,7 +103,30 @@ pub struct ConnectClient {
     csrf_token: String,
 }
 
-const STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+struct StreamTimeouts {
+    headers: Duration,
+    error_body: Duration,
+    partial_frame: Duration,
+}
+
+impl Default for StreamTimeouts {
+    fn default() -> Self {
+        Self {
+            headers: Duration::from_secs(30),
+            error_body: Duration::from_secs(15),
+            partial_frame: Duration::from_secs(30),
+        }
+    }
+}
+
+fn reject_redirect(status: reqwest::StatusCode, method: &str) -> CoreResult<()> {
+    if status.is_redirection() {
+        return Err(CoreError::Transport(format!(
+            "{method}: HTTP redirect ({status}) refused for loopback RPC"
+        )));
+    }
+    Ok(())
+}
 
 fn parse_connect_http_error(status: reqwest::StatusCode, bytes: &[u8]) -> CoreError {
     let text = String::from_utf8_lossy(bytes);
@@ -148,6 +171,7 @@ impl ConnectClient {
         // Mirrors official `setupLocalCertTrust` / `mendelFlagSync`: strictly loopback 127.0.0.1
         // with the server's bundled self-signed cert, authenticated via x-codeium-csrf-token.
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(true)
             .connect_timeout(Duration::from_secs(5))
             .http2_keep_alive_interval(Some(Duration::from_secs(15)))
@@ -157,6 +181,7 @@ impl ConnectClient {
             .map_err(|e| CoreError::Transport(e.to_string()))?;
 
         let stream_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(true)
             .connect_timeout(Duration::from_secs(5))
             .http2_keep_alive_interval(Some(Duration::from_secs(15)))
@@ -189,9 +214,19 @@ impl ConnectClient {
 
     /// Executes a Connect Protocol v1 unary JSON RPC.
     pub async fn call_unary(&self, service: &str, method: &str, body: &Value) -> CoreResult<Value> {
+        self.call_unary_json(service, method, serde_json::to_vec(body)?, |_| Ok(()))
+            .await
+    }
+
+    pub(crate) async fn call_unary_json(
+        &self,
+        service: &str,
+        method: &str,
+        payload: Vec<u8>,
+        reserve_response: impl FnMut(usize) -> CoreResult<()>,
+    ) -> CoreResult<Value> {
         let url = format!("{}/{service}/{method}", self.base_url);
         let headers = self.build_headers("application/json")?;
-        let payload = serde_json::to_vec(body)?;
         check_rpc_body_size(payload.len(), method)?;
         let timeout = if method == "Login" || method.contains("SignIn") {
             Duration::from_secs(600)
@@ -219,7 +254,8 @@ impl ConnectClient {
             })?;
 
         let status = resp.status();
-        let bytes = read_rpc_body(resp, method).await?;
+        reject_redirect(status, method)?;
+        let bytes = read_rpc_body(resp, method, reserve_response).await?;
 
         if !status.is_success() {
             return Err(parse_connect_http_error(status, &bytes));
@@ -263,22 +299,22 @@ impl ConnectClient {
         F: FnMut(Value, usize) -> Fut,
         Fut: Future<Output = CoreResult<()>>,
     {
-        self.call_server_stream_with_header_timeout(
+        self.call_server_stream_with_timeouts(
             service,
             method,
             body,
-            STREAM_HEADER_TIMEOUT,
+            StreamTimeouts::default(),
             on_message,
         )
         .await
     }
 
-    pub(crate) async fn call_server_stream_with_header_timeout<F, Fut>(
+    async fn call_server_stream_with_timeouts<F, Fut>(
         &self,
         service: &str,
         method: &str,
         body: &Value,
-        header_timeout: Duration,
+        timeouts: StreamTimeouts,
         on_message: F,
     ) -> CoreResult<()>
     where
@@ -292,7 +328,7 @@ impl ConnectClient {
         let framed = encode_connect_frame(0x00, &json_bytes)?;
 
         let resp = tokio::time::timeout(
-            header_timeout,
+            timeouts.headers,
             self.stream_http
                 .post(&url)
                 .headers(headers)
@@ -303,22 +339,41 @@ impl ConnectClient {
         .map_err(|_| {
             CoreError::Transport(format!(
                 "{method} stream: timed out waiting for response headers after {}",
-                format_timeout(header_timeout)
+                format_timeout(timeouts.headers)
             ))
         })?
         .map_err(|e| CoreError::Transport(format!("{method} stream: {e}")))?;
 
         let status = resp.status();
+        reject_redirect(status, method)?;
         if !status.is_success() {
-            let bytes = read_rpc_body(resp, method).await?;
+            let bytes =
+                tokio::time::timeout(timeouts.error_body, read_rpc_body(resp, method, |_| Ok(())))
+                    .await
+                    .map_err(|_| {
+                        CoreError::Transport(format!(
+                            "{method} stream: timed out reading HTTP {status} error body after {}",
+                            format_timeout(timeouts.error_body)
+                        ))
+                    })??;
             return Err(parse_connect_http_error(status, &bytes));
         }
 
-        read_connect_stream(resp.bytes_stream(), method, on_message).await
+        read_connect_stream(
+            resp.bytes_stream(),
+            method,
+            timeouts.partial_frame,
+            on_message,
+        )
+        .await
     }
 }
 
-async fn read_rpc_body(mut response: reqwest::Response, method: &str) -> CoreResult<Vec<u8>> {
+async fn read_rpc_body(
+    mut response: reqwest::Response,
+    method: &str,
+    mut reserve: impl FnMut(usize) -> CoreResult<()>,
+) -> CoreResult<Vec<u8>> {
     let too_large = || CoreError::Transport(format!("{method}: response body too large"));
     if response
         .content_length()
@@ -335,6 +390,7 @@ async fn read_rpc_body(mut response: reqwest::Response, method: &str) -> CoreRes
         if chunk.len() > MAX_RPC_BODY_BYTES - body.len() {
             return Err(too_large());
         }
+        reserve(chunk.len())?;
         body.extend_from_slice(&chunk);
     }
     Ok(body)
@@ -343,6 +399,7 @@ async fn read_rpc_body(mut response: reqwest::Response, method: &str) -> CoreRes
 async fn read_connect_stream<E, F, Fut>(
     chunks: impl Stream<Item = Result<Bytes, E>>,
     method: &str,
+    partial_timeout: Duration,
     mut on_message: F,
 ) -> CoreResult<()>
 where
@@ -351,12 +408,26 @@ where
     Fut: Future<Output = CoreResult<()>>,
 {
     let mut decoder = ConnectFrameDecoder::new();
+    let mut partial_deadline = None;
     futures_util::pin_mut!(chunks);
-    while let Some(chunk) = chunks.next().await {
+    loop {
+        let chunk = match partial_deadline {
+            None => chunks.next().await,
+            Some(deadline) => tokio::time::timeout_at(deadline, chunks.next())
+                .await
+                .map_err(|_| {
+                    CoreError::Transport(format!(
+                        "{method} stream: timed out reading incomplete Connect frame after {}",
+                        format_timeout(partial_timeout)
+                    ))
+                })?,
+        };
+        let Some(chunk) = chunk else { break };
         let chunk =
             chunk.map_err(|e| CoreError::Transport(format!("{method} stream read: {e}")))?;
         decoder.push(&chunk);
         while let Some(frame) = decoder.next_frame()? {
+            partial_deadline = None;
             if frame.is_compressed() {
                 return Err(CoreError::Transport(format!(
                     "{method}: unexpected compressed Connect frame"
@@ -393,6 +464,9 @@ where
                 drop(frame);
                 on_message(message, size).await?;
             }
+        }
+        if !decoder.is_empty() && partial_deadline.is_none() {
+            partial_deadline = Some(tokio::time::Instant::now() + partial_timeout);
         }
     }
     let reason = if decoder.is_empty() {
@@ -444,6 +518,7 @@ mod tests {
         read_connect_stream(
             futures_util::stream::iter(bytes.into_iter().map(Ok::<_, std::io::Error>)),
             "Subscribe",
+            StreamTimeouts::default().partial_frame,
             |message, _| {
                 messages.push(message);
                 ready(Ok(()))
@@ -520,11 +595,14 @@ mod tests {
                 .unwrap();
         let start = std::time::Instant::now();
         let error = client
-            .call_server_stream_with_header_timeout(
+            .call_server_stream_with_timeouts(
                 "svc",
                 "StreamUpdates",
                 &serde_json::json!({}),
-                Duration::from_millis(50),
+                StreamTimeouts {
+                    headers: Duration::from_millis(50),
+                    ..StreamTimeouts::default()
+                },
                 |_, _| ready(Ok(())),
             )
             .await
@@ -570,11 +648,14 @@ mod tests {
                 .unwrap();
         let mut received = Vec::new();
         client
-            .call_server_stream_with_header_timeout(
+            .call_server_stream_with_timeouts(
                 "svc",
                 "StreamUpdates",
                 &serde_json::json!({}),
-                Duration::from_millis(50),
+                StreamTimeouts {
+                    headers: Duration::from_millis(50),
+                    ..StreamTimeouts::default()
+                },
                 |msg, _| {
                     received.push(msg);
                     ready(Ok(()))
@@ -635,5 +716,146 @@ mod tests {
             matches!(err_text, CoreError::Rpc { code, message } if code == "502" && message == "bad gateway")
         );
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn loopback_clients_refuse_redirects() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ConnectClient::new_with_scheme(
+            origin.local_addr().unwrap().port(),
+            false,
+            "test-token".to_string(),
+        )
+        .unwrap();
+        let response = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            destination.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = origin.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let requests = async {
+            let body = serde_json::json!({});
+            let unary = client.call_unary("svc", "Unary", &body).await.unwrap_err();
+            let stream = client
+                .call_server_stream("svc", "Stream", &body, |_| {})
+                .await
+                .unwrap_err();
+            for error in [unary, stream] {
+                assert!(error.to_string().contains("HTTP redirect (307"));
+            }
+        };
+        tokio::select! {
+            biased;
+            connection = destination.accept() => panic!("redirect was followed: {connection:?}"),
+            result = tokio::time::timeout(Duration::from_secs(2), requests) => result.unwrap(),
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stream_bounds_stalled_error_body_and_partial_frames() {
+        let frame = encode_connect_frame(0, br#"{"update":1}"#).unwrap();
+        for (status, prefix, expected) in [
+            ("503 Service Unavailable", &b"{"[..], "error body"),
+            ("200 OK", &frame[..1], "incomplete Connect frame"),
+            (
+                "200 OK",
+                &frame[..frame.len() - 1],
+                "incomplete Connect frame",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = ConnectClient::new_with_scheme(
+                listener.local_addr().unwrap().port(),
+                false,
+                "test-token".to_string(),
+            )
+            .unwrap();
+            let mut response =
+                format!("HTTP/1.1 {status}\r\nContent-Length: 100\r\n\r\n").into_bytes();
+            response.extend_from_slice(prefix);
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+                socket.write_all(&response).await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let error = tokio::time::timeout(
+                Duration::from_secs(2),
+                client.call_server_stream_with_timeouts(
+                    "svc",
+                    "Stream",
+                    &serde_json::json!({}),
+                    StreamTimeouts {
+                        error_body: Duration::from_millis(40),
+                        partial_frame: Duration::from_millis(40),
+                        ..StreamTimeouts::default()
+                    },
+                    |_, _| ready(Ok(())),
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(error.to_string().contains("timed out"), "{error}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_allows_idle_time_between_complete_frames() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ConnectClient::new_with_scheme(
+            listener.local_addr().unwrap().port(),
+            false,
+            "test-token".to_string(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let frame = encode_connect_frame(0, br#"{"update":1}"#).unwrap();
+            let end = encode_connect_frame(CONNECT_FLAG_END_STREAM, b"{}").unwrap();
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                frame.len() + end.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(&frame).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            socket.write_all(&end).await.unwrap();
+        });
+        let mut messages = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call_server_stream_with_timeouts(
+                "svc",
+                "Stream",
+                &serde_json::json!({}),
+                StreamTimeouts {
+                    partial_frame: Duration::from_millis(40),
+                    ..StreamTimeouts::default()
+                },
+                |message, _| {
+                    messages.push(message);
+                    ready(Ok(()))
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(messages, [serde_json::json!({"update":1})]);
+        server.await.unwrap();
     }
 }

@@ -1,19 +1,25 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use futures_util::future::{AbortHandle as RpcAbortHandle, Abortable};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::runtime::{Handle, Runtime};
-use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{
+    oneshot, watch, Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore,
+};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::config::{
     apply_prevent_sleep, discover_language_server_binary_in, load_settings, profile_gemini_dir,
     save_settings, ClientSettings,
 };
-use crate::connect::{ConnectClient, MAX_CONNECT_FRAME_BYTES};
+#[cfg(test)]
+use crate::connect::ConnectClient;
+use crate::connect::MAX_CONNECT_FRAME_BYTES;
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::server::{
@@ -22,7 +28,14 @@ use crate::server::{
 };
 
 const MAX_EVENT_QUEUE: usize = 1024;
-const MAX_BATCH_STREAM_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BATCH_EVENTS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RPC_BYTES: usize = 32 * 1024 * 1024;
+const RPC_RESULT_RESERVE: usize = 256;
+const MAX_POOL_WORKERS: usize = 16;
+const MAX_ACTIVE_STREAMS: usize = 32;
+const MAX_OPEN_URLS: usize = 32;
+const MAX_STREAM_EVENTS: usize =
+    MAX_EVENT_QUEUE - MAX_PENDING_RPCS - MAX_ACTIVE_STREAMS - MAX_OPEN_URLS - MAX_POOL_WORKERS - 2;
 const MAX_PENDING_RPCS: usize = 96;
 const MAX_STREAM_EVENTS_PER_ID: usize = MAX_EVENT_QUEUE / 2;
 // Let each subscription queue at least one full frame while reserving space for others.
@@ -89,155 +102,226 @@ struct StreamBacklog {
     bytes: usize,
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum EventOwner {
+    Primary { generation: u64 },
+    Pool { profile_id: String, generation: u64 },
+    Global,
+}
+
+fn json_bytes(value: &impl Serialize) -> usize {
+    #[derive(Default)]
+    struct Counter(usize);
+
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter::default();
+    serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
+}
+
 struct QueuedEvent {
+    owner: EventOwner,
     event: CoreEvent,
+    event_bytes: usize,
+    stream_generation: Option<u64>,
     stream_bytes: usize,
-    rpc_slot: Option<OwnedSemaphorePermit>,
+    _slot: Option<OwnedSemaphorePermit>,
+    _rpc_bytes: Option<OwnedSemaphorePermit>,
+}
+
+impl QueuedEvent {
+    fn new(owner: EventOwner, event: CoreEvent) -> Self {
+        Self {
+            event_bytes: json_bytes(&event),
+            owner,
+            event,
+            stream_generation: None,
+            stream_bytes: 0,
+            _slot: None,
+            _rpc_bytes: None,
+        }
+    }
 }
 
 #[derive(Default)]
 struct EventQueue {
     events: VecDeque<QueuedEvent>,
     log_count: usize,
+    url_count: usize,
     streams: StreamBacklog,
-    stream_backlogs: HashMap<String, StreamBacklog>,
+    stream_backlogs: HashMap<(EventOwner, String), StreamBacklog>,
     stream_capacity: Arc<Notify>,
 }
 
 impl EventQueue {
-    fn push(&mut self, event: CoreEvent) -> Option<CoreEvent> {
-        let stream_bytes = match &event {
-            CoreEvent::StreamMessage { payload, .. } => payload.to_string().len(),
-            _ => 0,
-        };
-        self.push_sized(event, stream_bytes)
-    }
-
-    fn push_sized(&mut self, mut event: CoreEvent, stream_bytes: usize) -> Option<CoreEvent> {
+    fn push_owned(&mut self, owner: EventOwner, mut event: CoreEvent) {
         match &mut event {
-            CoreEvent::LogLine { line } => {
-                if line.capacity() > MAX_LOG_BYTES {
-                    *line = bounded_log_line(line).to_owned();
-                }
-                if self.log_count == MAX_EVENT_QUEUE {
-                    let oldest = self
-                        .events
-                        .iter()
-                        .position(|item| matches!(item.event, CoreEvent::LogLine { .. }));
-                    if let Some(index) = oldest {
-                        self.events.remove(index);
-                    }
-                } else {
-                    self.log_count += 1;
-                }
+            CoreEvent::LogLine { line } if line.capacity() > MAX_LOG_BYTES => {
+                *line = bounded_log_line(line).to_owned();
             }
-            CoreEvent::StreamMessage { stream_id, .. } => {
-                if self.streams.count >= MAX_EVENT_QUEUE
-                    || self.streams.bytes + stream_bytes > MAX_STREAM_BYTES
-                    || stream_bytes > MAX_STREAM_BYTES_PER_ID
+            CoreEvent::OpenExternalUrl { .. } if self.url_count == MAX_OPEN_URLS => {
+                if let Some(index) = self
+                    .events
+                    .iter()
+                    .position(|item| matches!(item.event, CoreEvent::OpenExternalUrl { .. }))
                 {
-                    return Some(event);
+                    self.remove(index);
                 }
-                let backlog = self.stream_backlogs.entry(stream_id.clone()).or_default();
-                if backlog.count >= MAX_STREAM_EVENTS_PER_ID
-                    || backlog.bytes + stream_bytes > MAX_STREAM_BYTES_PER_ID
-                {
-                    return Some(event);
-                }
-                backlog.count += 1;
-                backlog.bytes += stream_bytes;
-                self.streams.count += 1;
-                self.streams.bytes += stream_bytes;
             }
             _ => {}
         }
-        self.events.push_back(QueuedEvent {
-            event,
-            stream_bytes,
-            rpc_slot: None,
-        });
+        let status_index = match &event {
+            CoreEvent::ServerStatus { .. } => self.events.iter().position(|item| {
+                item.owner == owner && matches!(item.event, CoreEvent::ServerStatus { .. })
+            }),
+            CoreEvent::PoolWorkerStatus { profile_id, .. } => self.events.iter().position(|item| {
+                matches!(&item.event, CoreEvent::PoolWorkerStatus { profile_id: id, .. } if id == profile_id)
+            }),
+            _ => None,
+        };
+        let item = QueuedEvent::new(owner, event);
+        if let Some(index) = status_index {
+            self.events[index] = item;
+        } else {
+            self.insert(item);
+        }
+    }
+
+    fn push_stream(&mut self, item: QueuedEvent) -> Option<QueuedEvent> {
+        let CoreEvent::StreamMessage { stream_id, .. } = &item.event else {
+            return Some(item);
+        };
+        let bytes = item.stream_bytes;
+        if self.streams.count >= MAX_STREAM_EVENTS
+            || self.streams.bytes + bytes > MAX_STREAM_BYTES
+            || bytes > MAX_STREAM_BYTES_PER_ID
+        {
+            return Some(item);
+        }
+        let key = (item.owner.clone(), stream_id.clone());
+        if self.stream_backlogs.get(&key).is_some_and(|backlog| {
+            backlog.count >= MAX_STREAM_EVENTS_PER_ID
+                || backlog.bytes + bytes > MAX_STREAM_BYTES_PER_ID
+        }) {
+            return Some(item);
+        }
+        self.insert(item)
+    }
+
+    fn insert(&mut self, item: QueuedEvent) -> Option<QueuedEvent> {
+        if self.events.len() == MAX_EVENT_QUEUE {
+            // Stream messages leave room for statuses and for the reserved completion slots.
+            if let Some(index) = self
+                .events
+                .iter()
+                .position(|item| matches!(item.event, CoreEvent::LogLine { .. }))
+            {
+                self.remove(index);
+            } else {
+                return Some(item);
+            }
+        }
+        match &item.event {
+            CoreEvent::LogLine { .. } => self.log_count += 1,
+            CoreEvent::OpenExternalUrl { .. } => self.url_count += 1,
+            CoreEvent::StreamMessage { stream_id, .. } => {
+                let backlog = self
+                    .stream_backlogs
+                    .entry((item.owner.clone(), stream_id.clone()))
+                    .or_default();
+                backlog.count += 1;
+                backlog.bytes += item.stream_bytes;
+                self.streams.count += 1;
+                self.streams.bytes += item.stream_bytes;
+            }
+            _ => {}
+        }
+        self.events.push_back(item);
         None
     }
 
-    fn push_rpc_result(&mut self, event: CoreEvent, slot: OwnedSemaphorePermit) {
-        self.events.push_back(QueuedEvent {
-            event,
-            stream_bytes: 0,
-            rpc_slot: Some(slot),
-        });
+    fn remove(&mut self, index: usize) -> Option<QueuedEvent> {
+        let item = self.events.remove(index)?;
+        match &item.event {
+            CoreEvent::LogLine { .. } => self.log_count -= 1,
+            CoreEvent::OpenExternalUrl { .. } => self.url_count -= 1,
+            CoreEvent::StreamMessage { stream_id, .. } => {
+                self.streams.count -= 1;
+                self.streams.bytes -= item.stream_bytes;
+                let key = (item.owner.clone(), stream_id.clone());
+                if let Some(backlog) = self.stream_backlogs.get_mut(&key) {
+                    backlog.count -= 1;
+                    backlog.bytes -= item.stream_bytes;
+                    if backlog.count == 0 {
+                        self.stream_backlogs.remove(&key);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(item)
     }
 
-    fn discard_stream_events(&mut self, stream_id: Option<&str>) {
-        self.events.retain(|item| match &item.event {
-            CoreEvent::StreamMessage {
-                stream_id: queued_id,
-                ..
+    fn discard_where(&mut self, should_discard: impl Fn(&QueuedEvent) -> bool) {
+        for index in (0..self.events.len()).rev() {
+            if should_discard(&self.events[index]) {
+                self.remove(index);
             }
-            | CoreEvent::StreamClosed {
-                stream_id: queued_id,
-                ..
-            } => stream_id.is_some_and(|id| id != queued_id),
-            _ => true,
-        });
-        if let Some(id) = stream_id {
-            if let Some(backlog) = self.stream_backlogs.remove(id) {
-                self.streams.count -= backlog.count;
-                self.streams.bytes -= backlog.bytes;
-            }
-        } else {
-            self.streams = StreamBacklog::default();
-            self.stream_backlogs.clear();
         }
         self.stream_capacity.notify_waiters();
     }
 
-    fn discard_previous_server_events(&mut self) {
-        self.events
-            .retain(|item| matches!(item.event, CoreEvent::RpcResult { .. }));
-        self.log_count = 0;
-        self.streams = StreamBacklog::default();
-        self.stream_backlogs.clear();
-        self.stream_capacity.notify_waiters();
+    fn discard_stream_events(&mut self, owner: Option<&EventOwner>, stream_id: Option<&str>) {
+        self.discard_where(|item| {
+            item.stream_generation.is_some()
+                && owner.is_none_or(|owner| owner == &item.owner)
+                && match &item.event {
+                    CoreEvent::StreamMessage { stream_id: id, .. }
+                    | CoreEvent::StreamClosed { stream_id: id, .. } => {
+                        stream_id.is_none_or(|stream_id| stream_id == id)
+                    }
+                    _ => false,
+                }
+        });
+    }
+
+    fn discard_owner_events(&mut self, owner: &EventOwner) {
+        // Completed RPC results still resolve their callers after a server change.
+        self.discard_where(|item| {
+            &item.owner == owner && !matches!(item.event, CoreEvent::RpcResult { .. })
+        });
     }
 
     fn drain_batch(&mut self) -> Vec<CoreEvent> {
-        let mut bytes = 0;
-        let count = self
-            .events
-            .iter()
-            .take(256)
-            .enumerate()
-            .take_while(|(index, item)| {
-                bytes += item.stream_bytes;
-                // An oversized first message must be delivered to keep the queue moving.
-                *index == 0 || bytes <= MAX_BATCH_STREAM_BYTES
-            })
-            .count();
-        let before = self.streams.count;
-        let mut batch = Vec::with_capacity(count);
-        for QueuedEvent {
-            event,
-            stream_bytes,
-            rpc_slot: _rpc_slot,
-        } in self.events.drain(..count)
-        {
-            match &event {
-                CoreEvent::LogLine { .. } => self.log_count -= 1,
-                CoreEvent::StreamMessage { stream_id, .. } => {
-                    self.streams.count -= 1;
-                    self.streams.bytes -= stream_bytes;
-                    let backlog = self.stream_backlogs.get_mut(stream_id).unwrap();
-                    backlog.count -= 1;
-                    backlog.bytes -= stream_bytes;
-                    if backlog.count == 0 {
-                        self.stream_backlogs.remove(stream_id);
-                    }
-                }
-                _ => {}
+        let mut bytes = 2;
+        let mut batch = Vec::new();
+        while batch.len() < 256 {
+            let Some(item) = self.events.front() else {
+                break;
+            };
+            bytes = item
+                .event_bytes
+                .saturating_add(bytes + usize::from(!batch.is_empty()));
+            if !batch.is_empty() && bytes > MAX_BATCH_EVENTS_BYTES {
+                break;
             }
-            batch.push(event);
+            if let Some(item) = self.remove(0) {
+                batch.push(item.event);
+            }
+            if bytes >= MAX_BATCH_EVENTS_BYTES {
+                break;
+            }
         }
-        if self.streams.count < before {
+        if !batch.is_empty() {
             self.stream_capacity.notify_waiters();
         }
         if self.events.is_empty() && self.events.capacity() > 512 {
@@ -249,18 +333,21 @@ impl EventQueue {
 
 #[derive(Default)]
 struct ServerState {
+    pool_profile: Option<String>,
     generation: u64,
     next_subscription: u64,
     subscriptions: HashMap<String, Subscription>,
     status: ServerStatus,
     starting: Option<PendingStart>,
     running: Option<RunningServer>,
+    process_lease: Option<OwnedMutexGuard<()>>,
     terminating: Option<watch::Receiver<bool>>,
 }
 
 struct Subscription {
     generation: u64,
     task: AbortHandle,
+    close_slot: OwnedSemaphorePermit,
 }
 
 struct PendingStart {
@@ -269,10 +356,38 @@ struct PendingStart {
 }
 
 impl ServerState {
-    fn advance_generation(&mut self, events: &Mutex<EventQueue>) {
-        self.generation += 1;
+    fn owner(&self) -> EventOwner {
+        match &self.pool_profile {
+            Some(profile_id) => EventOwner::Pool {
+                profile_id: profile_id.clone(),
+                generation: self.generation,
+            },
+            None => EventOwner::Primary {
+                generation: self.generation,
+            },
+        }
+    }
+
+    fn advance_generation(
+        &mut self,
+        events: &Mutex<EventQueue>,
+        rpcs: &Mutex<RpcRegistry>,
+        generation: u64,
+    ) {
+        let owner = self.owner();
+        lock_or_recover(rpcs).cancel_owner(&owner);
+        self.generation = generation;
         self.abort_streams();
-        lock_or_recover(events).discard_previous_server_events();
+        lock_or_recover(events).discard_owner_events(&owner);
+    }
+
+    fn has_process(&self) -> bool {
+        self.running.is_some()
+            || self.starting.is_some()
+            || self
+                .terminating
+                .as_ref()
+                .is_some_and(|done| !*done.borrow() && done.has_changed().is_ok())
     }
 
     fn abort_streams(&mut self) {
@@ -291,7 +406,7 @@ impl ServerState {
         if let Some(subscription) = self.subscriptions.remove(stream_id) {
             subscription.task.abort();
         }
-        lock_or_recover(events).discard_stream_events(Some(stream_id));
+        lock_or_recover(events).discard_stream_events(Some(&self.owner()), Some(stream_id));
     }
 
     fn finish_stream(
@@ -302,22 +417,52 @@ impl ServerState {
         events: &Mutex<EventQueue>,
     ) {
         if self.is_current_stream(&stream_id, generation) {
-            self.subscriptions.remove(&stream_id);
-            AgyService::push_event_into(events, CoreEvent::StreamClosed { stream_id, error });
+            if let Some(subscription) = self.subscriptions.remove(&stream_id) {
+                let error = error.map(|error| {
+                    if error.capacity() > MAX_LOG_BYTES {
+                        bounded_log_line(&error).to_owned()
+                    } else {
+                        error
+                    }
+                });
+                let mut item =
+                    QueuedEvent::new(self.owner(), CoreEvent::StreamClosed { stream_id, error });
+                item.stream_generation = Some(generation);
+                item._slot = Some(subscription.close_slot);
+                lock_or_recover(events).insert(item);
+            }
         }
     }
 
     fn set_status(&mut self, events: &Mutex<EventQueue>, next: ServerStatus) {
         crate::diag_log::log_line(
-            if next.state == "error" { "ERROR" } else { "INFO" },
-            "SERVER",
+            if next.state == "error" {
+                "ERROR"
+            } else {
+                "INFO"
+            },
+            if self.pool_profile.is_some() {
+                "POOL"
+            } else {
+                "SERVER"
+            },
             &format!(
-                "state={} port={} pid={:?} err={:?}",
-                next.state, next.port, next.pid, next.last_error
+                "profile={:?} state={} port={} pid={:?} err={:?}",
+                self.pool_profile, next.state, next.port, next.pid, next.last_error
             ),
         );
         self.status = next.clone();
-        AgyService::push_event_into(events, CoreEvent::ServerStatus { status: next });
+        lock_or_recover(events).push_owned(self.owner(), self.status_event(next));
+    }
+
+    fn status_event(&self, status: ServerStatus) -> CoreEvent {
+        match &self.pool_profile {
+            Some(profile_id) => CoreEvent::PoolWorkerStatus {
+                profile_id: profile_id.clone(),
+                status,
+            },
+            None => CoreEvent::ServerStatus { status },
+        }
     }
 
     fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
@@ -326,15 +471,55 @@ impl ServerState {
             self.terminating = Some(starting.done);
         }
         if let Some(mut running) = self.running.take() {
+            let lease = self.process_lease.take();
             let (done, receiver) = watch::channel(false);
             runtime.spawn(async move {
                 running.terminate().await;
                 drop(running);
+                drop(lease);
                 let _ = done.send(true);
             });
             self.terminating = Some(receiver);
         }
         self.terminating.clone()
+    }
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+enum RpcKey {
+    Request(String),
+    Unary(u64),
+}
+
+enum RpcDestination {
+    Event(String),
+    Unary(oneshot::Sender<CoreResult<Value>>),
+}
+
+struct PendingRpc {
+    owner: EventOwner,
+    abort: RpcAbortHandle,
+    task: tokio::task::Id,
+}
+
+#[derive(Default)]
+struct RpcRegistry {
+    pending: HashMap<RpcKey, PendingRpc>,
+    shutting_down: bool,
+}
+
+impl RpcRegistry {
+    fn cancel_owner(&self, owner: &EventOwner) {
+        for rpc in self.pending.values().filter(|rpc| &rpc.owner == owner) {
+            rpc.abort.abort();
+        }
+    }
+
+    fn ensure_open(&self) -> CoreResult<()> {
+        if self.shutting_down {
+            return Err(CoreError::Transport("service is shutting down".to_string()));
+        }
+        Ok(())
     }
 }
 
@@ -344,10 +529,15 @@ pub struct AgyService {
     settings: Mutex<ClientSettings>,
     active_profile_id: Mutex<String>,
     server: Arc<Mutex<ServerState>>,
-    pool: Arc<Mutex<HashMap<String, Arc<Mutex<ServerState>>>>>,
+    pool: Mutex<HashMap<String, Arc<Mutex<ServerState>>>>,
+    lifecycle: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
+    next_generation: Arc<AtomicU64>,
     logs: Arc<Mutex<VecDeque<String>>>,
     events: Arc<Mutex<EventQueue>>,
     rpc_slots: Arc<Semaphore>,
+    rpc_bytes: Arc<Semaphore>,
+    rpcs: Arc<Mutex<RpcRegistry>>,
+    stream_slots: Arc<Semaphore>,
 }
 
 impl AgyService {
@@ -371,17 +561,16 @@ impl AgyService {
             settings: Mutex::new(settings),
             active_profile_id: Mutex::new(active_profile_id),
             server: Arc::new(Mutex::new(ServerState::default())),
-            pool: Arc::new(Mutex::new(HashMap::new())),
+            pool: Mutex::new(HashMap::new()),
+            lifecycle: Mutex::new(HashMap::new()),
+            next_generation: Arc::new(AtomicU64::new(1)),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             events: Arc::new(Mutex::new(EventQueue::default())),
             rpc_slots: Arc::new(Semaphore::new(MAX_PENDING_RPCS)),
+            rpc_bytes: Arc::new(Semaphore::new(MAX_RPC_BYTES)),
+            rpcs: Arc::new(Mutex::new(RpcRegistry::default())),
+            stream_slots: Arc::new(Semaphore::new(MAX_ACTIVE_STREAMS)),
         })
-    }
-
-    fn push_event_into(queue: &Mutex<EventQueue>, event: CoreEvent) {
-        if lock_or_recover(queue).push(event).is_some() {
-            tracing::error!("stream event sent without backpressure");
-        }
     }
 
     async fn push_stream_event_into(
@@ -393,10 +582,15 @@ impl AgyService {
         stream_bytes: usize,
     ) -> CoreResult<()> {
         let capacity = Arc::clone(&lock_or_recover(events).stream_capacity);
-        let mut event = CoreEvent::StreamMessage {
+        let event = CoreEvent::StreamMessage {
             stream_id: stream_id.to_string(),
             payload,
         };
+        let owner = lock_or_recover(server).owner();
+        let mut item = QueuedEvent::new(owner, event);
+        item.stream_generation = Some(generation);
+        item.stream_bytes = stream_bytes;
+        item.event_bytes = item.event_bytes.max(stream_bytes);
         loop {
             // Register before checking capacity so a concurrent drain cannot be missed.
             let available = capacity.notified();
@@ -406,9 +600,9 @@ impl AgyService {
                     return Err(CoreError::StartSuperseded);
                 }
                 let mut queue = lock_or_recover(events);
-                match queue.push_sized(event, stream_bytes) {
+                match queue.push_stream(item) {
                     None => return Ok(()),
-                    Some(pending) => event = pending,
+                    Some(pending) => item = pending,
                 }
             }
             available.await;
@@ -525,7 +719,10 @@ impl AgyService {
     }
 
     pub fn stop_server(&self) -> CoreResult<ServerStatus> {
-        let (status, terminating) = self.begin_server_stop();
+        let (status, terminating) = {
+            let _lifecycle = lock_or_recover(&self.lifecycle);
+            self.stop_state(&self.server)
+        };
         if let Some(mut done) = terminating {
             let _ = self.rt.block_on(done.wait_for(|done| *done));
         }
@@ -533,44 +730,44 @@ impl AgyService {
     }
 
     pub fn stop_server_async(&self) -> ServerStatus {
-        self.begin_server_stop().0
+        let _lifecycle = lock_or_recover(&self.lifecycle);
+        self.stop_state(&self.server).0
     }
 
-    fn begin_server_stop(&self) -> (ServerStatus, Option<watch::Receiver<bool>>) {
+    fn new_generation(&self) -> u64 {
+        self.next_generation.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn stop_state(
+        &self,
+        server: &Mutex<ServerState>,
+    ) -> (ServerStatus, Option<watch::Receiver<bool>>) {
         let status = ServerStatus::default();
-        let mut server = lock_or_recover(&self.server);
-        server.advance_generation(&self.events);
+        let mut server = lock_or_recover(server);
+        if server.pool_profile.is_some()
+            && server.status.state == "stopped"
+            && server.starting.is_none()
+            && server.running.is_none()
+        {
+            return (status, server.terminating.clone());
+        }
+        server.advance_generation(&self.events, &self.rpcs, self.new_generation());
         server.set_status(&self.events, status.clone());
         (status, server.terminate_previous(self.rt.handle()))
     }
 
-    fn current_client(&self) -> CoreResult<ConnectClient> {
-        let server = lock_or_recover(&self.server);
-        server
-            .running
-            .as_ref()
-            .map(|running| running.client.clone())
-            .ok_or(CoreError::NotRunning)
-    }
-
     pub fn rpc_unary(&self, service: &str, method: &str, body_json: &str) -> CoreResult<Value> {
-        let _slot = self.reserve_rpc(body_json)?;
-        let client = self.current_client()?;
-        let body: Value = if body_json.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(body_json)?
-        };
-        self.rt.block_on(client.call_unary(service, method, &body))
-    }
-
-    fn reserve_rpc(&self, body_json: &str) -> CoreResult<OwnedSemaphorePermit> {
-        crate::connect::check_rpc_body_size(body_json.len(), "request")?;
-        self.rpc_slots.clone().try_acquire_owned().map_err(|_| {
-            CoreError::Transport(
-                "too many pending RPCs; try again after polling events".to_string(),
-            )
-        })
+        let (send, receive) = oneshot::channel();
+        self.queue_rpc(
+            Some(&self.server),
+            RpcDestination::Unary(send),
+            service.to_owned(),
+            method.to_owned(),
+            body_json.to_owned(),
+        )?;
+        self.rt
+            .block_on(receive)
+            .map_err(|error| CoreError::Transport(error.to_string()))?
     }
 
     pub fn rpc_async(
@@ -580,48 +777,229 @@ impl AgyService {
         method: String,
         body_json: String,
     ) -> CoreResult<()> {
-        let slot = self.reserve_rpc(&body_json)?;
-        let client = self.current_client();
-        let events = Arc::clone(&self.events);
-        let complete = move |result: CoreResult<Value>| {
-            let (data, error) = match result {
-                Ok(value) => (Some(value), None),
-                Err(error) => (None, Some(error.to_string())),
-            };
-            lock_or_recover(&events).push_rpc_result(
-                CoreEvent::RpcResult {
-                    request_id,
-                    ok: data.is_some(),
-                    data,
-                    error,
-                },
+        self.queue_rpc(
+            Some(&self.server),
+            RpcDestination::Event(request_id),
+            service,
+            method,
+            body_json,
+        )
+    }
+
+    pub fn cancel_rpc(&self, request_id: &str) -> bool {
+        let mut rpcs = lock_or_recover(&self.rpcs);
+        if let Some(rpc) = rpcs.pending.remove(&RpcKey::Request(request_id.to_owned())) {
+            rpc.abort.abort();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reserve_rpc_bytes(
+        budget: &Arc<Semaphore>,
+        bytes: usize,
+    ) -> CoreResult<OwnedSemaphorePermit> {
+        let exhausted = || CoreError::Transport("global RPC byte budget exceeded".to_string());
+        let bytes = u32::try_from(bytes).map_err(|_| exhausted())?;
+        Arc::clone(budget)
+            .try_acquire_many_owned(bytes)
+            .map_err(|_| exhausted())
+    }
+
+    fn queue_rpc(
+        &self,
+        server: Option<&Mutex<ServerState>>,
+        destination: RpcDestination,
+        service: String,
+        method: String,
+        body_json: String,
+    ) -> CoreResult<()> {
+        crate::connect::check_rpc_body_size(body_json.len(), "request")?;
+        let current = server.map(lock_or_recover);
+        let mut rpcs = lock_or_recover(&self.rpcs);
+        rpcs.ensure_open()?;
+        let (key, result_reserve) = match &destination {
+            RpcDestination::Event(id) => (
+                RpcKey::Request(id.clone()),
+                RPC_RESULT_RESERVE.saturating_add(json_bytes(id)),
+            ),
+            RpcDestination::Unary(_) => (RpcKey::Unary(self.new_generation()), RPC_RESULT_RESERVE),
+        };
+        if rpcs.pending.contains_key(&key) {
+            return Err(CoreError::InvalidInput(
+                "RPC requestId is already in flight".to_string(),
+            ));
+        }
+        let slot = Arc::clone(&self.rpc_slots)
+            .try_acquire_owned()
+            .map_err(|_| {
+                CoreError::Transport(
+                    "too many pending RPCs; try again after polling events".to_string(),
+                )
+            })?;
+        let mut bytes = Self::reserve_rpc_bytes(&self.rpc_bytes, result_reserve)?;
+        let owner = current
+            .as_ref()
+            .map_or(EventOwner::Global, |state| state.owner());
+        let client = current
+            .as_ref()
+            .and_then(|state| state.running.as_ref())
+            .map(|running| running.client.clone());
+        let Some(client) = client else {
+            Self::finish_rpc(
+                &self.events,
+                &self.rpc_bytes,
+                owner,
+                destination,
+                Err(CoreError::NotRunning),
                 slot,
+                bytes,
             );
+            return Ok(());
         };
 
-        let client = match client {
-            Ok(client) => client,
-            Err(error) => {
-                complete(Err(error));
-                return Ok(());
+        let request_bytes = Self::reserve_rpc_bytes(
+            &self.rpc_bytes,
+            body_json
+                .len()
+                .saturating_add(service.len())
+                .saturating_add(method.len()),
+        )?;
+        let budget = Arc::clone(&self.rpc_bytes);
+        let events = Arc::clone(&self.events);
+        let registry = Arc::clone(&self.rpcs);
+        let task_key = key.clone();
+        let task_owner = owner.clone();
+        let (abort, registration) = RpcAbortHandle::new_pair();
+        let handle = self.rt.spawn(async move {
+            let reply = Abortable::new(
+                async {
+                    let mut request_bytes = request_bytes;
+                    let body: Value = if body_json.trim().is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_str::<Value>(&body_json).map_err(|error| {
+                            CoreError::InvalidInput(format!("invalid json body: {error}"))
+                        })?
+                    };
+                    let input_bytes = body_json.len();
+                    drop(body_json);
+                    let payload_bytes = json_bytes(&body);
+                    crate::connect::check_rpc_body_size(payload_bytes, &method)?;
+                    if payload_bytes > input_bytes {
+                        request_bytes.merge(Self::reserve_rpc_bytes(
+                            &budget,
+                            payload_bytes - input_bytes,
+                        )?);
+                    }
+                    let payload = serde_json::to_vec(&body)?;
+                    drop(body);
+                    client
+                        .call_unary_json(&service, &method, payload, |len| {
+                            bytes.merge(Self::reserve_rpc_bytes(&budget, len)?);
+                            Ok(())
+                        })
+                        .await
+                },
+                registration,
+            )
+            .await;
+
+            let mut rpcs = lock_or_recover(&registry);
+            let Some(pending) = rpcs.pending.get(&task_key) else {
+                return;
+            };
+            if pending.task != tokio::task::id() {
+                return;
+            }
+            let result = if pending.abort.is_aborted() {
+                Err(CoreError::Transport(
+                    "RPC cancelled because the server stopped".to_string(),
+                ))
+            } else {
+                reply.unwrap_or_else(|_| Err(CoreError::Transport("RPC cancelled".to_string())))
+            };
+            rpcs.pending.remove(&task_key);
+            Self::finish_rpc(
+                &events,
+                &budget,
+                task_owner,
+                destination,
+                result,
+                slot,
+                bytes,
+            );
+        });
+        rpcs.pending.insert(
+            key,
+            PendingRpc {
+                owner,
+                abort,
+                task: handle.id(),
+            },
+        );
+        Ok(())
+    }
+
+    fn finish_rpc(
+        events: &Mutex<EventQueue>,
+        budget: &Arc<Semaphore>,
+        owner: EventOwner,
+        destination: RpcDestination,
+        result: CoreResult<Value>,
+        slot: OwnedSemaphorePermit,
+        mut bytes: OwnedSemaphorePermit,
+    ) {
+        let request_id = match destination {
+            RpcDestination::Event(request_id) => request_id,
+            RpcDestination::Unary(sender) => {
+                let _ = sender.send(result);
+                return;
             }
         };
-        self.rt.spawn(async move {
-            let result = async {
-                let body = if body_json.trim().is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str(&body_json).map_err(|error| {
-                        CoreError::InvalidInput(format!("invalid json body: {error}"))
-                    })?
-                };
-                drop(body_json);
-                client.call_unary(&service, &method, &body).await
+        let event = match result {
+            Ok(data) => CoreEvent::RpcResult {
+                request_id,
+                ok: true,
+                data: Some(data),
+                error: None,
+            },
+            Err(error) => CoreEvent::RpcResult {
+                request_id,
+                ok: false,
+                data: None,
+                error: Some(error.to_string()),
+            },
+        };
+        let mut item = QueuedEvent::new(owner, event);
+        let extra = item.event_bytes.saturating_sub(bytes.num_permits());
+        if extra != 0 {
+            match Self::reserve_rpc_bytes(budget, extra) {
+                Ok(extra) => bytes.merge(extra),
+                Err(error) => {
+                    if let CoreEvent::RpcResult {
+                        ok,
+                        data,
+                        error: event_error,
+                        ..
+                    } = &mut item.event
+                    {
+                        *ok = false;
+                        *data = None;
+                        *event_error = Some(error.to_string());
+                    }
+                    item.event_bytes = json_bytes(&item.event);
+                }
             }
-            .await;
-            complete(result);
-        });
-        Ok(())
+        }
+        let Some(reservation) = bytes.split(item.event_bytes) else {
+            tracing::error!("RPC result exceeds its byte reservation");
+            return;
+        };
+        item._slot = Some(slot);
+        item._rpc_bytes = Some(reservation);
+        lock_or_recover(events).insert(item);
     }
 
     pub fn start_server_async(&self, opts: StartServerOptions) {
@@ -629,17 +1007,47 @@ impl AgyService {
     }
 
     fn queue_server_start(&self, opts: StartServerOptions) -> JoinHandle<CoreResult<ServerStatus>> {
-        let settings = self.get_settings();
-        let normalized_profile = opts
+        let profile_id = opts
             .profile_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("default")
-            .to_string();
-        // Avoid running two language_server instances for the same profile simultaneously.
-        self.pool_stop_worker(&normalized_profile);
-        *lock_or_recover(&self.active_profile_id) = normalized_profile;
+            .to_owned();
+        let mut lifecycle = lock_or_recover(&self.lifecycle);
+        if let Err(error) = lock_or_recover(&self.rpcs).ensure_open() {
+            return self.rt.spawn(async { Err(error) });
+        }
+        if let Some(worker) = lock_or_recover(&self.pool).get(&profile_id) {
+            self.stop_state(worker);
+        }
+        *lock_or_recover(&self.active_profile_id) = profile_id.clone();
+        let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
+        self.queue_start(Arc::clone(&self.server), profile_lock, &profile_id, opts)
+            .1
+    }
+
+    fn profile_lock(
+        lifecycle: &mut HashMap<String, Weak<AsyncMutex<()>>>,
+        profile_id: &str,
+    ) -> Arc<AsyncMutex<()>> {
+        lifecycle.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = lifecycle.get(profile_id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        lifecycle.insert(profile_id.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    fn queue_start(
+        &self,
+        server: Arc<Mutex<ServerState>>,
+        profile_lock: Arc<AsyncMutex<()>>,
+        profile_id: &str,
+        opts: StartServerOptions,
+    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        let settings = self.get_settings();
         let binary = if let Some(path) = opts
             .binary_path
             .as_deref()
@@ -677,54 +1085,66 @@ impl AgyService {
 
         let (cancel, mut cancelled) = watch::channel(false);
         let (start_done, done) = watch::channel(false);
-        let (generation, terminating) = {
-            let mut server = lock_or_recover(&self.server);
-            server.advance_generation(&self.events);
-            server.set_status(&self.events, initial_status);
-            let terminating = server.terminate_previous(self.rt.handle());
+        let generation = self.new_generation();
+        let (terminating, is_primary) = {
+            let mut current = lock_or_recover(&server);
+            current.advance_generation(&self.events, &self.rpcs, generation);
+            current.set_status(&self.events, initial_status.clone());
+            let terminating = current.terminate_previous(self.rt.handle());
             if binary.is_ok() {
-                server.starting = Some(PendingStart { cancel, done });
+                current.starting = Some(PendingStart { cancel, done });
             }
-            (server.generation, terminating)
+            (terminating, current.pool_profile.is_none())
         };
-        let server = Arc::clone(&self.server);
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
+        let rpcs = Arc::clone(&self.rpcs);
+        let next_generation = Arc::clone(&self.next_generation);
         let data_dir = lock_or_recover(&self.data_dir).clone();
+        let isolate = opts.isolated || (!is_primary && profile_id != "default");
         let (gemini_dir, force_file_storage) =
-            self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
+            self.resolve_profile_isolation(Some(profile_id), isolate);
 
-        self.rt.spawn(async move {
-            // Closing the channel lets Stop and replacement starts proceed after cleanup.
+        let task = self.rt.spawn(async move {
+            // Keep the pending start visible to Stop until process and pipe cleanup finishes.
             let _start_done = start_done;
             if let Some(mut done) = terminating {
                 let _ = done.wait_for(|done| *done).await;
             }
             let binary_path = binary?;
+            let lease = tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|cancelled| *cancelled) => return Err(CoreError::StartSuperseded),
+                lease = profile_lock.lock_owned() => lease,
+            };
             {
                 let current = lock_or_recover(&server);
                 if current.generation != generation {
                     return Err(CoreError::StartSuperseded);
                 }
-                lock_or_recover(&logs).clear();
+                if is_primary {
+                    lock_or_recover(&logs).clear();
+                }
             }
 
             let callback_events = Arc::clone(&events);
-            let callback_server = Arc::clone(&server);
+            let callback_server = Arc::downgrade(&server);
             let on_event = Arc::new(move |event| {
-                let current = lock_or_recover(&callback_server);
+                let Some(server) = callback_server.upgrade() else { return };
+                let current = lock_or_recover(&server);
                 if current.generation != generation {
                     return;
                 }
                 let event = match event {
-                    ServerEvent::StatusChanged(status) => CoreEvent::ServerStatus { status },
-                    ServerEvent::OpenExternalUrl(url) => CoreEvent::OpenExternalUrl { url },
-                    ServerEvent::LogLine(line) => {
+                    ServerEvent::StatusChanged(status) => current.status_event(status),
+                    ServerEvent::OpenExternalUrl(url) if is_primary => CoreEvent::OpenExternalUrl { url },
+                    ServerEvent::LogLine(line) if is_primary => {
                         append_log(&logs, &line);
                         CoreEvent::LogLine { line }
                     }
+                    _ => return,
                 };
-                Self::push_event_into(&callback_events, event);
+                lock_or_recover(&callback_events).push_owned(current.owner(), event);
             });
             let spawned = spawn_language_server_cancellable(
                 binary_path.clone(),
@@ -762,6 +1182,7 @@ impl AgyService {
             };
             {
                 let mut current = lock_or_recover(&server);
+                // Pool entries with a pending start or process cannot be pruned.
                 if current.generation == generation {
                     let status = ServerStatus {
                         state: "running".to_string(),
@@ -773,23 +1194,31 @@ impl AgyService {
                     };
                     current.starting = None;
                     current.running = Some(running);
+                    current.process_lease = Some(lease);
                     current.set_status(&events, status.clone());
                     tokio::spawn(Self::monitor_server(
                         Arc::clone(&server),
                         Arc::clone(&events),
+                        rpcs,
+                        next_generation,
                         generation,
                     ));
                     return Ok(status);
                 }
             }
             running.terminate().await;
+            drop(running);
+            drop(lease);
             Err(CoreError::StartSuperseded)
-        })
+        });
+        (initial_status, task)
     }
 
     async fn monitor_server(
         server: Arc<Mutex<ServerState>>,
         events: Arc<Mutex<EventQueue>>,
+        rpcs: Arc<Mutex<RpcRegistry>>,
+        next_generation: Arc<AtomicU64>,
         generation: u64,
     ) {
         loop {
@@ -813,7 +1242,11 @@ impl AgyService {
                         last_error: Some(error.to_string()),
                         ..ServerStatus::default()
                     };
-                    current.abort_streams();
+                    current.advance_generation(
+                        &events,
+                        &rpcs,
+                        next_generation.fetch_add(1, Ordering::Relaxed),
+                    );
                     current.terminate_previous(&Handle::current());
                     current.set_status(&events, status);
                     return;
@@ -831,7 +1264,26 @@ impl AgyService {
         body_json: String,
     ) -> CoreResult<()> {
         crate::connect::check_rpc_body_size(body_json.len(), "stream")?;
-        let mut current = lock_or_recover(&self.server);
+        let _lifecycle = lock_or_recover(&self.lifecycle);
+        self.start_stream_on(
+            Arc::clone(&self.server),
+            stream_id,
+            service,
+            method,
+            body_json,
+        )
+    }
+
+    fn start_stream_on(
+        &self,
+        server: Arc<Mutex<ServerState>>,
+        stream_id: String,
+        service: String,
+        method: String,
+        body_json: String,
+    ) -> CoreResult<()> {
+        lock_or_recover(&self.rpcs).ensure_open()?;
+        let mut current = lock_or_recover(&server);
         let client = current
             .running
             .as_ref()
@@ -845,11 +1297,19 @@ impl AgyService {
 
         // Invalidate queued messages and completion even if the old task already returned.
         current.stop_stream(&stream_id, &self.events);
+        // Keep the reservation until the stream ends and its closure has been polled.
+        let close_slot = Arc::clone(&self.stream_slots)
+            .try_acquire_owned()
+            .map_err(|_| {
+                CoreError::Transport(
+                    "too many active streams or undelivered stream closures".to_string(),
+                )
+            })?;
         current.next_subscription += 1;
         let generation = current.next_subscription;
 
         let events = Arc::clone(&self.events);
-        let server = Arc::clone(&self.server);
+        let server = Arc::clone(&server);
         let id_clone = stream_id.clone();
 
         let handle = self.rt.spawn(async move {
@@ -893,12 +1353,14 @@ impl AgyService {
             Subscription {
                 generation,
                 task: handle.abort_handle(),
+                close_slot,
             },
         );
         Ok(())
     }
 
     pub fn stop_stream(&self, stream_id: &str) {
+        let _lifecycle = lock_or_recover(&self.lifecycle);
         lock_or_recover(&self.server).stop_stream(stream_id, &self.events);
         let workers: Vec<Arc<Mutex<ServerState>>> =
             lock_or_recover(&self.pool).values().cloned().collect();
@@ -908,6 +1370,7 @@ impl AgyService {
     }
 
     pub fn stop_all_streams(&self) {
+        let _lifecycle = lock_or_recover(&self.lifecycle);
         let mut current = lock_or_recover(&self.server);
         current.abort_streams();
         let workers: Vec<Arc<Mutex<ServerState>>> =
@@ -915,31 +1378,7 @@ impl AgyService {
         for worker in workers {
             lock_or_recover(&worker).abort_streams();
         }
-        lock_or_recover(&self.events).discard_stream_events(None);
-    }
-
-    fn set_pool_worker_status(
-        profile_id: &str,
-        worker: &mut ServerState,
-        events: &Mutex<EventQueue>,
-        next: ServerStatus,
-    ) {
-        crate::diag_log::log_line(
-            if next.state == "error" { "ERROR" } else { "INFO" },
-            "POOL",
-            &format!(
-                "profile={} state={} port={} pid={:?} err={:?}",
-                profile_id, next.state, next.port, next.pid, next.last_error
-            ),
-        );
-        worker.status = next.clone();
-        Self::push_event_into(
-            events,
-            CoreEvent::PoolWorkerStatus {
-                profile_id: profile_id.to_string(),
-                status: next,
-            },
-        );
+        lock_or_recover(&self.events).discard_stream_events(None, None);
     }
 
     fn resolve_server_for_profile(&self, profile_id: &str) -> Option<Arc<Mutex<ServerState>>> {
@@ -947,29 +1386,35 @@ impl AgyService {
         if trimmed.is_empty() {
             return Some(Arc::clone(&self.server));
         }
-        if let Some(worker) = lock_or_recover(&self.pool).get(trimmed).cloned() {
-            return Some(worker);
-        }
-        let active = lock_or_recover(&self.active_profile_id).clone();
-        if active == trimmed {
+        let active = *lock_or_recover(&self.active_profile_id) == trimmed;
+        if active
+            && matches!(
+                lock_or_recover(&self.server).status.state.as_str(),
+                "running" | "starting"
+            )
+        {
             return Some(Arc::clone(&self.server));
         }
-        None
+        if let Some(worker) = lock_or_recover(&self.pool).get(trimmed) {
+            if lock_or_recover(worker).status.state != "stopped" {
+                return Some(Arc::clone(worker));
+            }
+        }
+        active.then(|| Arc::clone(&self.server))
     }
 
     pub fn pool_statuses(&self) -> HashMap<String, ServerStatus> {
+        let _lifecycle = lock_or_recover(&self.lifecycle);
         let mut out = HashMap::new();
         let active_id = lock_or_recover(&self.active_profile_id).clone();
-        let primary_status = lock_or_recover(&self.server).status.clone();
         if !active_id.is_empty() {
-            out.insert(active_id, primary_status);
+            out.insert(active_id, self.get_status());
         }
-        let workers: Vec<(String, Arc<Mutex<ServerState>>)> = lock_or_recover(&self.pool)
-            .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v)))
-            .collect();
-        for (pid, state) in workers {
-            out.insert(pid, lock_or_recover(&state).status.clone());
+        for (profile, worker) in lock_or_recover(&self.pool).iter() {
+            let status = &lock_or_recover(worker).status;
+            if status.state != "stopped" {
+                out.insert(profile.clone(), status.clone());
+            }
         }
         out
     }
@@ -981,42 +1426,16 @@ impl AgyService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| CoreError::InvalidInput("profileId is required".to_string()))?
-            .to_string();
+            .to_owned();
+        let mut lifecycle = lock_or_recover(&self.lifecycle);
+        lock_or_recover(&self.rpcs).ensure_open()?;
 
-        // Reuse the primary server if it is already running/starting for this exact profile.
-        {
-            let active_id = lock_or_recover(&self.active_profile_id).clone();
-            if active_id == profile_id {
-                let primary = lock_or_recover(&self.server);
-                if primary.status.state == "running" || primary.status.state == "starting" {
-                    let status = primary.status.clone();
-                    Self::push_event_into(
-                        &self.events,
-                        CoreEvent::PoolWorkerStatus {
-                            profile_id,
-                            status: status.clone(),
-                        },
-                    );
-                    return Ok(status);
-                }
-            }
-        }
-
-        let worker_state = {
-            let mut pool = lock_or_recover(&self.pool);
-            Arc::clone(
-                pool.entry(profile_id.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(ServerState::default()))),
-            )
-        };
-
-        // If already running or starting, emit current status and return without respawning.
-        {
-            let guard = lock_or_recover(&worker_state);
-            if guard.status.state == "running" || guard.status.state == "starting" {
-                let status = guard.status.clone();
-                Self::push_event_into(
-                    &self.events,
+        if *lock_or_recover(&self.active_profile_id) == profile_id {
+            let primary = lock_or_recover(&self.server);
+            if matches!(primary.status.state.as_str(), "running" | "starting") {
+                let status = primary.status.clone();
+                lock_or_recover(&self.events).push_owned(
+                    primary.owner(),
                     CoreEvent::PoolWorkerStatus {
                         profile_id,
                         status: status.clone(),
@@ -1026,236 +1445,63 @@ impl AgyService {
             }
         }
 
-        let settings = self.get_settings();
-        let binary = if let Some(path) = opts
-            .binary_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-        {
-            let binary = PathBuf::from(path);
-            binary
-                .is_file()
-                .then_some(binary)
-                .ok_or_else(|| CoreError::BinaryNotFound(path.to_string()))
-        } else {
-            discover_language_server_binary_in(
-                settings.language_server_path.as_deref(),
-                settings.managed_backends_dir.as_deref(),
-            )
-            .ok_or_else(|| {
-                CoreError::BinaryNotFound(settings.language_server_path.unwrap_or_else(|| {
-                    "Antigravity language_server binary not found in default locations".to_string()
-                }))
-            })
-        };
-
-        let initial_status = match &binary {
-            Ok(path) => ServerStatus {
-                state: "starting".to_string(),
-                binary_path: Some(path.to_string_lossy().to_string()),
-                ..ServerStatus::default()
-            },
-            Err(err) => ServerStatus {
-                state: "error".to_string(),
-                last_error: Some(err.to_string()),
-                ..ServerStatus::default()
-            },
-        };
-
-        let (cancel, mut cancelled) = watch::channel(false);
-        let (start_done, done) = watch::channel(false);
-        let (generation, terminating) = {
-            let mut worker = lock_or_recover(&worker_state);
-            worker.generation += 1;
-            worker.abort_streams();
-            Self::set_pool_worker_status(
-                &profile_id,
-                &mut worker,
-                &self.events,
-                initial_status.clone(),
-            );
-            let terminating = worker.terminate_previous(self.rt.handle());
-            if binary.is_ok() {
-                worker.starting = Some(PendingStart { cancel, done });
-            }
-            (worker.generation, terminating)
-        };
-
-        if binary.is_err() {
-            return Ok(initial_status);
-        }
-
-        let isolated = opts.isolated || profile_id != "default";
-        let (gemini_dir, force_file_storage) =
-            self.resolve_profile_isolation(Some(&profile_id), isolated);
-        let data_dir = lock_or_recover(&self.data_dir).clone();
-        let events = Arc::clone(&self.events);
-        let worker_for_task = Arc::clone(&worker_state);
-        let pid_for_task = profile_id.clone();
-
-        self.rt.spawn(async move {
-            let _start_done = start_done;
-            if let Some(mut done) = terminating {
-                let _ = done.wait_for(|done| *done).await;
-            }
-            let Ok(binary_path) = binary else {
-                return;
-            };
-            {
-                let current = lock_or_recover(&worker_for_task);
-                if current.generation != generation {
-                    return;
-                }
-            }
-            let callback_events = Arc::clone(&events);
-            let callback_worker = Arc::clone(&worker_for_task);
-            let callback_pid = pid_for_task.clone();
-            let on_event = Arc::new(move |event| {
-                let current = lock_or_recover(&callback_worker);
-                if current.generation != generation {
-                    return;
-                }
-                if let ServerEvent::StatusChanged(status) = event {
-                    Self::push_event_into(
-                        &callback_events,
-                        CoreEvent::PoolWorkerStatus {
-                            profile_id: callback_pid.clone(),
-                            status,
-                        },
-                    );
-                }
-            });
-            let spawned = spawn_language_server_cancellable(
-                binary_path.clone(),
-                opts.app_data_dir,
-                gemini_dir,
-                force_file_storage,
-                settings.kill_on_exit_job,
-                settings.alpha_channel_override,
-                data_dir,
-                on_event,
-                async {
-                    let _ = cancelled.wait_for(|cancelled| *cancelled).await;
-                },
-            )
-            .await;
-
-            let mut running = match spawned {
-                Ok(running) => running,
-                Err(err) => {
-                    let mut current = lock_or_recover(&worker_for_task);
-                    if current.generation == generation {
-                        current.starting = None;
-                        Self::set_pool_worker_status(
-                            &pid_for_task,
-                            &mut current,
-                            &events,
-                            ServerStatus {
-                                state: "error".to_string(),
-                                binary_path: Some(binary_path.to_string_lossy().to_string()),
-                                last_error: Some(err.to_string()),
-                                ..ServerStatus::default()
-                            },
-                        );
+        let worker = {
+            let mut pool = lock_or_recover(&self.pool);
+            if !pool.contains_key(&profile_id) && pool.len() >= MAX_POOL_WORKERS {
+                pool.retain(|_, worker| {
+                    let worker = lock_or_recover(worker);
+                    if worker.has_process() {
+                        return true;
                     }
-                    return;
-                }
-            };
-            {
-                let mut current = lock_or_recover(&worker_for_task);
-                if current.generation == generation {
-                    let status = ServerStatus {
-                        state: "running".to_string(),
-                        port: running.port,
-                        pid: running.pid,
-                        binary_path: Some(running.binary_path.to_string_lossy().to_string()),
-                        base_url: Some(running.client.base_url().to_string()),
-                        last_error: None,
-                    };
-                    current.starting = None;
-                    current.running = Some(running);
-                    Self::set_pool_worker_status(&pid_for_task, &mut current, &events, status);
-                    tokio::spawn(Self::monitor_pool_worker(
-                        pid_for_task,
-                        Arc::clone(&worker_for_task),
-                        Arc::clone(&events),
-                        generation,
+                    lock_or_recover(&self.events).discard_owner_events(&worker.owner());
+                    false
+                });
+                if pool.len() >= MAX_POOL_WORKERS {
+                    return Err(CoreError::Transport(
+                        "too many active pool workers".to_string(),
                     ));
-                    return;
                 }
             }
-            running.terminate().await;
-        });
-
-        Ok(initial_status)
-    }
-
-    async fn monitor_pool_worker(
-        profile_id: String,
-        worker: Arc<Mutex<ServerState>>,
-        events: Arc<Mutex<EventQueue>>,
-        generation: u64,
-    ) {
-        loop {
-            {
-                let mut current = lock_or_recover(&worker);
-                if current.generation != generation {
-                    return;
-                }
-                let Some(running) = current.running.as_mut() else {
-                    return;
-                };
-                let error = match running.child.try_wait() {
-                    Ok(None) => None,
-                    Ok(Some(exit)) => Some(CoreError::ProcessExited(exit.to_string())),
-                    Err(err) => Some(CoreError::Io(err)),
-                };
-                if let Some(error) = error {
-                    let status = ServerStatus {
-                        state: "error".to_string(),
-                        binary_path: current.status.binary_path.clone(),
-                        last_error: Some(error.to_string()),
-                        ..ServerStatus::default()
-                    };
-                    current.abort_streams();
-                    current.terminate_previous(&Handle::current());
-                    Self::set_pool_worker_status(&profile_id, &mut current, &events, status);
-                    return;
-                }
+            Arc::clone(pool.entry(profile_id.clone()).or_insert_with(|| {
+                Arc::new(Mutex::new(ServerState {
+                    pool_profile: Some(profile_id.clone()),
+                    ..ServerState::default()
+                }))
+            }))
+        };
+        {
+            let current = lock_or_recover(&worker);
+            if matches!(current.status.state.as_str(), "running" | "starting") {
+                let status = current.status.clone();
+                lock_or_recover(&self.events)
+                    .push_owned(current.owner(), current.status_event(status.clone()));
+                return Ok(status);
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
         }
+        let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
+        Ok(self.queue_start(worker, profile_lock, &profile_id, opts).0)
     }
 
     pub fn pool_stop_worker(&self, profile_id: &str) -> ServerStatus {
-        let trimmed = profile_id.trim();
-        let removed = lock_or_recover(&self.pool).remove(trimmed);
-        let status = ServerStatus::default();
-        if let Some(worker) = removed {
-            let mut guard = lock_or_recover(&worker);
-            guard.generation += 1;
-            guard.abort_streams();
-            Self::set_pool_worker_status(trimmed, &mut guard, &self.events, status.clone());
-            let _ = guard.terminate_previous(self.rt.handle());
+        let _lifecycle = lock_or_recover(&self.lifecycle);
+        let pool = lock_or_recover(&self.pool);
+        if let Some(worker) = pool.get(profile_id.trim()) {
+            self.stop_state(worker).0
+        } else {
+            ServerStatus::default()
         }
-        status
     }
 
     pub fn pool_stop_all(&self) -> Vec<watch::Receiver<bool>> {
-        let drained: Vec<(String, Arc<Mutex<ServerState>>)> =
-            lock_or_recover(&self.pool).drain().collect();
-        let mut waiters = Vec::new();
-        for (pid, worker) in drained {
-            let mut guard = lock_or_recover(&worker);
-            guard.generation += 1;
-            guard.abort_streams();
-            Self::set_pool_worker_status(&pid, &mut guard, &self.events, ServerStatus::default());
-            if let Some(rx) = guard.terminate_previous(self.rt.handle()) {
-                waiters.push(rx);
-            }
-        }
-        waiters
+        let _lifecycle = lock_or_recover(&self.lifecycle);
+        self.stop_pool()
+    }
+
+    fn stop_pool(&self) -> Vec<watch::Receiver<bool>> {
+        lock_or_recover(&self.pool)
+            .values()
+            .filter_map(|worker| self.stop_state(worker).1)
+            .collect()
     }
 
     pub fn pool_rpc_async(
@@ -1266,55 +1512,15 @@ impl AgyService {
         method: String,
         body_json: String,
     ) -> CoreResult<()> {
-        let slot = self.reserve_rpc(&body_json)?;
-        let client = match self.resolve_server_for_profile(&profile_id) {
-            Some(target) => lock_or_recover(&target)
-                .running
-                .as_ref()
-                .map(|r| r.client.clone())
-                .ok_or(CoreError::NotRunning),
-            None => Err(CoreError::NotRunning),
-        };
-        let events = Arc::clone(&self.events);
-        let complete = move |result: CoreResult<Value>| {
-            let (data, error) = match result {
-                Ok(value) => (Some(value), None),
-                Err(error) => (None, Some(error.to_string())),
-            };
-            lock_or_recover(&events).push_rpc_result(
-                CoreEvent::RpcResult {
-                    request_id,
-                    ok: data.is_some(),
-                    data,
-                    error,
-                },
-                slot,
-            );
-        };
-
-        let client = match client {
-            Ok(client) => client,
-            Err(error) => {
-                complete(Err(error));
-                return Ok(());
-            }
-        };
-        self.rt.spawn(async move {
-            let result = async {
-                let body = if body_json.trim().is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str(&body_json).map_err(|error| {
-                        CoreError::InvalidInput(format!("invalid json body: {error}"))
-                    })?
-                };
-                drop(body_json);
-                client.call_unary(&service, &method, &body).await
-            }
-            .await;
-            complete(result);
-        });
-        Ok(())
+        let _lifecycle = lock_or_recover(&self.lifecycle);
+        let target = self.resolve_server_for_profile(&profile_id);
+        self.queue_rpc(
+            target.as_deref(),
+            RpcDestination::Event(request_id),
+            service,
+            method,
+            body_json,
+        )
     }
 
     pub fn pool_start_stream(
@@ -1326,73 +1532,11 @@ impl AgyService {
         body_json: String,
     ) -> CoreResult<()> {
         crate::connect::check_rpc_body_size(body_json.len(), "stream")?;
+        let _lifecycle = lock_or_recover(&self.lifecycle);
         let target = self
             .resolve_server_for_profile(&profile_id)
             .ok_or(CoreError::NotRunning)?;
-        let mut current = lock_or_recover(&target);
-        let client = current
-            .running
-            .as_ref()
-            .map(|running| running.client.clone())
-            .ok_or(CoreError::NotRunning)?;
-        let body: Value = if body_json.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(&body_json)?
-        };
-
-        current.stop_stream(&stream_id, &self.events);
-        current.next_subscription += 1;
-        let generation = current.next_subscription;
-
-        let events = Arc::clone(&self.events);
-        let server = Arc::clone(&target);
-        let id_clone = stream_id.clone();
-
-        let handle = self.rt.spawn(async move {
-            let events_for_msg = Arc::clone(&events);
-            let server_for_msg = Arc::clone(&server);
-            let id_for_msg = id_clone.clone();
-            let res = client
-                .call_server_stream_with_backpressure(
-                    &service,
-                    &method,
-                    &body,
-                    move |payload, stream_bytes| {
-                        let events = Arc::clone(&events_for_msg);
-                        let server = Arc::clone(&server_for_msg);
-                        let stream_id = id_for_msg.clone();
-                        async move {
-                            Self::push_stream_event_into(
-                                &server,
-                                generation,
-                                &events,
-                                &stream_id,
-                                payload,
-                                stream_bytes,
-                            )
-                            .await
-                        }
-                    },
-                )
-                .await;
-
-            lock_or_recover(&server).finish_stream(
-                id_clone,
-                generation,
-                res.err().map(|e| e.to_string()),
-                &events,
-            );
-        });
-
-        current.subscriptions.insert(
-            stream_id,
-            Subscription {
-                generation,
-                task: handle.abort_handle(),
-            },
-        );
-        Ok(())
+        self.start_stream_on(target, stream_id, service, method, body_json)
     }
 
     pub fn poll_events(&self) -> Vec<CoreEvent> {
@@ -1459,23 +1603,61 @@ impl AgyService {
         crate::diag_log::log_line("INFO", "CORE", "shutdown requested");
         crate::diag_log::stop_watchdog();
         apply_prevent_sleep(false);
-        let pool_waiters = self.pool_stop_all();
-        let _ = self.stop_server();
-        for mut rx in pool_waiters {
-            self.rt.block_on(async {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(4),
-                    rx.wait_for(|done| *done),
-                )
-                .await;
-            });
-        }
+        let waiters = {
+            let _lifecycle = lock_or_recover(&self.lifecycle);
+            {
+                let mut rpcs = lock_or_recover(&self.rpcs);
+                rpcs.shutting_down = true;
+                for rpc in rpcs.pending.values() {
+                    rpc.abort.abort();
+                }
+            }
+            let mut waiters = self.stop_pool();
+            waiters.extend(self.stop_state(&self.server).1);
+            waiters
+        };
+        self.rt.block_on(async {
+            for mut done in waiters {
+                let _ = done.wait_for(|done| *done).await;
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_OWNER: EventOwner = EventOwner::Primary { generation: 0 };
+
+    impl EventQueue {
+        fn push(&mut self, event: CoreEvent) -> Option<CoreEvent> {
+            if let CoreEvent::StreamMessage { payload, .. } = &event {
+                let bytes = json_bytes(payload);
+                self.push_sized(event, bytes)
+            } else if matches!(event, CoreEvent::StreamClosed { .. }) {
+                let mut item = QueuedEvent::new(TEST_OWNER, event);
+                item.stream_generation = Some(1);
+                self.insert(item);
+                None
+            } else {
+                self.push_owned(TEST_OWNER, event);
+                None
+            }
+        }
+
+        fn push_sized(&mut self, event: CoreEvent, stream_bytes: usize) -> Option<CoreEvent> {
+            let mut item = QueuedEvent::new(TEST_OWNER, event);
+            item.stream_bytes = stream_bytes;
+            item.stream_generation = Some(1);
+            item.event_bytes = item.event_bytes.max(stream_bytes);
+            self.push_stream(item).map(|item| item.event)
+        }
+    }
+
+    fn test_close_slot() -> OwnedSemaphorePermit {
+        Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()
+    }
 
     #[test]
     fn service_recovers_poisoned_server_mutex() {
@@ -1503,9 +1685,14 @@ mod tests {
 
     fn register_test_stream(server: &Mutex<ServerState>, stream_id: &str, generation: u64) {
         let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
-        lock_or_recover(server)
-            .subscriptions
-            .insert(stream_id.to_string(), Subscription { generation, task });
+        lock_or_recover(server).subscriptions.insert(
+            stream_id.to_string(),
+            Subscription {
+                generation,
+                task,
+                close_slot: test_close_slot(),
+            },
+        );
     }
 
     #[test]
@@ -1568,7 +1755,7 @@ mod tests {
             })
             .collect();
         assert_eq!(preserved, ["update", "url", "close"]);
-        assert_eq!(queue.events.len() + first.len(), MAX_EVENT_QUEUE + 3);
+        assert_eq!(queue.events.len() + first.len(), MAX_EVENT_QUEUE);
     }
 
     #[test]
@@ -1615,7 +1802,7 @@ mod tests {
     #[test]
     fn poll_events_splits_stream_bytes_at_four_mib_in_fifo_order() {
         let service = AgyService::new().unwrap();
-        let half_batch = 2 * 1024 * 1024;
+        let half_batch = MAX_BATCH_EVENTS_BYTES / 2 - 2;
         {
             let mut queue = lock_or_recover(&service.events);
             for index in 0..3 {
@@ -1728,7 +1915,11 @@ mod tests {
         tokio::pin!(pending);
         assert!(futures_util::poll!(&mut pending).is_pending());
 
-        lock_or_recover(&server).advance_generation(&events);
+        lock_or_recover(&server).advance_generation(
+            &events,
+            &Mutex::new(RpcRegistry::default()),
+            1,
+        );
         let resumed = tokio::time::timeout(Duration::from_secs(1), pending)
             .await
             .unwrap();
@@ -1783,10 +1974,12 @@ mod tests {
         AgyService::push_stream_event_into(&server, 3, &events, "agent_state", json!(3), 1)
             .await
             .unwrap();
-        assert!(matches!(lock_or_recover(&events).drain_batch().as_slice(), [
+        assert!(
+            matches!(lock_or_recover(&events).drain_batch().as_slice(), [
             CoreEvent::StreamMessage { stream_id: other_id, payload: other },
             CoreEvent::StreamMessage { stream_id: new_id, payload: new },
-        ] if other_id == "summaries_cloud" && *other == json!(2) && new_id == "agent_state" && *new == json!(3)));
+        ] if other_id == "summaries_cloud" && *other == json!(2) && new_id == "agent_state" && *new == json!(3))
+        );
     }
 
     #[cfg(unix)]
@@ -1804,7 +1997,6 @@ mod tests {
         (path, options)
     }
 
-    #[cfg(unix)]
     fn until<T>(mut observe: impl FnMut() -> Option<T>) -> T {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
@@ -1872,7 +2064,9 @@ mod tests {
         };
 
         command.stdout(std::process::Stdio::piped());
-        let mut running = service.rt.block_on(async { RunningServer::spawn_test(command) });
+        let mut running = service
+            .rt
+            .block_on(async { RunningServer::spawn_test(command) });
         #[cfg(unix)]
         let pid = child_pid(&service, &path);
         #[cfg(unix)]
@@ -1921,7 +2115,10 @@ mod tests {
 
             #[link(name = "kernel32")]
             extern "system" {
-                fn WaitForSingleObject(handle: std::os::windows::io::RawHandle, timeout: u32) -> u32;
+                fn WaitForSingleObject(
+                    handle: std::os::windows::io::RawHandle,
+                    timeout: u32,
+                ) -> u32;
             }
 
             const WAIT_OBJECT_0: u32 = 0;
@@ -2033,28 +2230,22 @@ mod tests {
     #[test]
     fn log_burst_preserves_rpc_result_and_status() {
         let service = AgyService::new().unwrap();
-        AgyService::push_event_into(
-            &service.events,
-            CoreEvent::RpcResult {
+        {
+            let mut queue = lock_or_recover(&service.events);
+            queue.push(CoreEvent::RpcResult {
                 request_id: "req_1".to_string(),
                 ok: true,
                 data: Some(json!({"saved": true})),
                 error: None,
-            },
-        );
-        AgyService::push_event_into(
-            &service.events,
-            CoreEvent::ServerStatus {
+            });
+            queue.push(CoreEvent::ServerStatus {
                 status: ServerStatus::default(),
-            },
-        );
-        for index in 0..MAX_EVENT_QUEUE + 10 {
-            AgyService::push_event_into(
-                &service.events,
-                CoreEvent::LogLine {
+            });
+            for index in 0..MAX_EVENT_QUEUE + 10 {
+                queue.push(CoreEvent::LogLine {
                     line: index.to_string(),
-                },
-            );
+                });
+            }
         }
 
         let mut batch = service.poll_events().into_iter();
@@ -2063,7 +2254,7 @@ mod tests {
             Some(CoreEvent::RpcResult { ok: true, .. })
         ));
         assert!(matches!(batch.next(), Some(CoreEvent::ServerStatus { .. })));
-        assert!(matches!(batch.next(), Some(CoreEvent::LogLine { line }) if line == "10"));
+        assert!(matches!(batch.next(), Some(CoreEvent::LogLine { line }) if line == "12"));
         let mut logs = 1 + batch.count();
         loop {
             let batch = service.poll_events();
@@ -2072,7 +2263,7 @@ mod tests {
             }
             logs += batch.len();
         }
-        assert_eq!(logs, MAX_EVENT_QUEUE);
+        assert_eq!(logs, MAX_EVENT_QUEUE - 2);
     }
 
     #[test]
@@ -2126,20 +2317,9 @@ mod tests {
     fn child_exit_clears_the_current_server_and_notifies_clients() {
         let service = AgyService::new().unwrap();
         service.rt.block_on(async {
-            let child = tokio::process::Command::new("sh")
-                .args(["-c", "exit 7"])
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            let running = RunningServer {
-                pid: child.id(),
-                child,
-                port: 12345,
-                csrf_token: "test".to_string(),
-                binary_path: PathBuf::from("sh"),
-                client: ConnectClient::new(12345, "test".to_string()).unwrap(),
-                process_group: None,
-            };
+            let mut command = tokio::process::Command::new("sh");
+            command.args(["-c", "exit 7"]);
+            let running = RunningServer::spawn_test(command);
             {
                 let mut server = lock_or_recover(&service.server);
                 server.generation = 1;
@@ -2152,14 +2332,22 @@ mod tests {
                 };
                 server.running = Some(running);
             }
-            AgyService::monitor_server(Arc::clone(&service.server), Arc::clone(&service.events), 0)
-                .await;
-            assert!(service.current_client().is_ok());
+            AgyService::monitor_server(
+                Arc::clone(&service.server),
+                Arc::clone(&service.events),
+                Arc::clone(&service.rpcs),
+                Arc::clone(&service.next_generation),
+                0,
+            )
+            .await;
+            assert!(lock_or_recover(&service.server).running.is_some());
             tokio::time::timeout(
                 Duration::from_secs(2),
                 AgyService::monitor_server(
                     Arc::clone(&service.server),
                     Arc::clone(&service.events),
+                    Arc::clone(&service.rpcs),
+                    Arc::clone(&service.next_generation),
                     1,
                 ),
             )
@@ -2170,10 +2358,7 @@ mod tests {
             assert_eq!(status.pid, None);
             assert_eq!(status.port, 0);
             assert!(status.last_error.as_deref().unwrap().contains('7'));
-            assert!(matches!(
-                service.current_client(),
-                Err(CoreError::NotRunning)
-            ));
+            assert!(lock_or_recover(&service.server).running.is_none());
             assert!(matches!(
                 service.poll_events().as_slice(),
                 [CoreEvent::ServerStatus { status: event_status }] if event_status == &status
@@ -2224,24 +2409,17 @@ mod tests {
     fn monitor_server_aborts_active_streams_on_process_exit() {
         let service = AgyService::new().unwrap();
         service.rt.block_on(async {
-            let child = tokio::process::Command::new("sh")
-                .args(["-c", "exit 3"])
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            let running = RunningServer {
-                pid: child.id(),
-                child,
-                port: 12345,
-                csrf_token: "test".to_string(),
-                binary_path: PathBuf::from("sh"),
-                client: ConnectClient::new(12345, "test".to_string()).unwrap(),
-                process_group: None,
-            };
+            let mut command = tokio::process::Command::new("sh");
+            command.args(["-c", "exit 3"]);
+            let running = RunningServer::spawn_test(command);
 
-            assert!(lock_or_recover(&service.events)
-                .push_sized(stream_message("agent_state", json!(0)), MAX_STREAM_BYTES_PER_ID)
-                .is_none());
+            let mut item = QueuedEvent::new(
+                EventOwner::Primary { generation: 1 },
+                stream_message("agent_state", json!(0)),
+            );
+            item.stream_generation = Some(1);
+            item.stream_bytes = MAX_STREAM_BYTES_PER_ID;
+            assert!(lock_or_recover(&service.events).push_stream(item).is_none());
 
             let parked_events = Arc::clone(&service.events);
             let parked_server = Arc::clone(&service.server);
@@ -2265,6 +2443,7 @@ mod tests {
                     Subscription {
                         generation: 1,
                         task: parked.abort_handle(),
+                        close_slot: test_close_slot(),
                     },
                 );
                 parked
@@ -2276,6 +2455,8 @@ mod tests {
                 AgyService::monitor_server(
                     Arc::clone(&service.server),
                     Arc::clone(&service.events),
+                    Arc::clone(&service.rpcs),
+                    Arc::clone(&service.next_generation),
                     1,
                 ),
             )
@@ -2285,19 +2466,565 @@ mod tests {
             assert!(lock_or_recover(&service.server).subscriptions.is_empty());
             assert!(parked.await.unwrap_err().is_cancelled());
 
-            let first_batch = service.poll_events();
             assert!(matches!(
-                first_batch.as_slice(),
-                [CoreEvent::StreamMessage { stream_id, payload }]
-                    if stream_id == "agent_state" && *payload == json!(0)
-            ));
-            let second_batch = service.poll_events();
-            assert!(matches!(
-                second_batch.as_slice(),
+                service.poll_events().as_slice(),
                 [CoreEvent::ServerStatus { status }] if status.state == "error"
             ));
             assert!(service.poll_events().is_empty());
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pool_restart_and_primary_promotion_reap_previous_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = AgyService::new().unwrap();
+        let (old_path, mut old) = stalled_backend(&dir, "worker-old");
+        let (new_path, mut new) = stalled_backend(&dir, "worker-new");
+        let (primary_path, mut primary) = stalled_backend(&dir, "primary");
+        for options in [&mut old, &mut new, &mut primary] {
+            options.profile_id = Some("default".to_owned());
+        }
+        let pid = |path: &std::path::Path| {
+            until(|| {
+                std::fs::read_to_string(path.with_extension("pid"))
+                    .ok()?
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+            })
+        };
+        let assert_reaped = |old_pid: i32| {
+            assert_eq!(unsafe { libc::kill(old_pid, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        };
+
+        service.pool_start_worker_async(old).unwrap();
+        let old_pid = pid(&old_path);
+        service.pool_stop_worker("default");
+        service.pool_start_worker_async(new).unwrap();
+        let new_pid = pid(&new_path);
+        assert_ne!(old_pid, new_pid);
+        assert_reaped(old_pid);
+
+        service.start_server_async(primary.clone());
+        assert_eq!(
+            service.pool_start_worker_async(primary).unwrap().state,
+            "starting"
+        );
+        let primary_pid = pid(&primary_path);
+        assert_ne!(new_pid, primary_pid);
+        assert_reaped(new_pid);
+        service.stop_server().unwrap();
+        assert_reaped(primary_pid);
+    }
+
+    #[test]
+    fn starts_wait_for_the_same_profile_lease_during_stop_and_promotion() {
+        let service = AgyService::new().unwrap();
+        let bad_backend = tempfile::NamedTempFile::new().unwrap();
+        let options = StartServerOptions {
+            profile_id: Some("default".to_string()),
+            binary_path: Some(bad_backend.path().to_string_lossy().into_owned()),
+            ..StartServerOptions::default()
+        };
+        let profile_lock =
+            AgyService::profile_lock(&mut lock_or_recover(&service.lifecycle), "default");
+        let lease = Arc::clone(&profile_lock).try_lock_owned().unwrap();
+        assert_eq!(
+            service
+                .pool_start_worker_async(options.clone())
+                .unwrap()
+                .state,
+            "starting"
+        );
+        service.pool_stop_worker("default");
+        assert_eq!(
+            service
+                .pool_start_worker_async(options.clone())
+                .unwrap()
+                .state,
+            "starting"
+        );
+
+        service
+            .rt
+            .block_on(async { tokio::time::sleep(Duration::from_millis(75)).await });
+        assert_eq!(service.pool_statuses()["default"].state, "starting");
+        let waiting = service.queue_server_start(options);
+        assert_eq!(service.get_status().state, "starting");
+        assert!(service.rt.block_on(async {
+            let mut waiting = std::pin::pin!(waiting);
+            let held = tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+                .await
+                .is_err();
+            drop(lease);
+            assert!(waiting.await.unwrap().is_err());
+            held
+        }));
+        assert_eq!(service.get_status().state, "error");
+    }
+
+    #[test]
+    fn pool_limit_keeps_pending_workers_and_prunes_inactive_entries() {
+        let service = AgyService::new().unwrap();
+        let bad_backend = tempfile::NamedTempFile::new().unwrap();
+        let options = |id: &str| StartServerOptions {
+            profile_id: Some(id.to_owned()),
+            binary_path: Some(bad_backend.path().to_string_lossy().into_owned()),
+            ..StartServerOptions::default()
+        };
+        let mut leases = Vec::new();
+        for index in 0..MAX_POOL_WORKERS {
+            let profile_id = format!("worker-{index}");
+            let lock =
+                AgyService::profile_lock(&mut lock_or_recover(&service.lifecycle), &profile_id);
+            leases.push(lock.try_lock_owned().unwrap());
+            assert_eq!(
+                service
+                    .pool_start_worker_async(options(&profile_id))
+                    .unwrap()
+                    .state,
+                "starting"
+            );
+        }
+        let extra = options("extra");
+        assert!(service
+            .pool_start_worker_async(extra.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("too many active pool workers"));
+        for mut waiter in service.pool_stop_all() {
+            service.rt.block_on(async {
+                let _ = waiter.wait_for(|done| *done).await;
+            });
+        }
+        drop(leases);
+
+        let dir = tempfile::tempdir().unwrap();
+        let invalid = StartServerOptions {
+            binary_path: Some(dir.path().join("missing").to_string_lossy().into_owned()),
+            ..extra
+        };
+        assert_eq!(
+            service.pool_start_worker_async(invalid).unwrap().state,
+            "error"
+        );
+        assert_eq!(lock_or_recover(&service.pool).len(), 1);
+    }
+
+    #[test]
+    fn primary_restart_and_worker_stop_discard_only_their_own_events() {
+        let service = AgyService::new().unwrap();
+        let (a, b) = {
+            let mut pool = lock_or_recover(&service.pool);
+            let mut create = |id: &str| {
+                let worker = Arc::new(Mutex::new(ServerState {
+                    pool_profile: Some(id.to_owned()),
+                    generation: service.new_generation(),
+                    status: ServerStatus {
+                        state: "running".to_string(),
+                        ..ServerStatus::default()
+                    },
+                    ..ServerState::default()
+                }));
+                pool.insert(id.to_owned(), Arc::clone(&worker));
+                worker
+            };
+            (create("A"), create("B"))
+        };
+        let owner_a = lock_or_recover(&a).owner();
+        let owner_b = lock_or_recover(&b).owner();
+        let primary_owner = lock_or_recover(&service.server).owner();
+        {
+            let mut queue = lock_or_recover(&service.events);
+            for (owner, payload, wire_bytes) in [
+                (owner_a.clone(), "A", MAX_STREAM_BYTES_PER_ID),
+                (owner_b.clone(), "B", MAX_STREAM_BYTES_PER_ID - 10),
+                (primary_owner.clone(), "primary", 10),
+            ] {
+                let mut item =
+                    QueuedEvent::new(owner.clone(), stream_message("shared", json!(payload)));
+                item.stream_generation = Some(1);
+                item.stream_bytes = wire_bytes;
+                assert!(queue.push_stream(item).is_none());
+                let mut close = QueuedEvent::new(
+                    owner.clone(),
+                    CoreEvent::StreamClosed {
+                        stream_id: "shared".to_owned(),
+                        error: Some(payload.to_owned()),
+                    },
+                );
+                close.stream_generation = Some(1);
+                queue.insert(close);
+                queue.push_owned(
+                    owner,
+                    CoreEvent::LogLine {
+                        line: payload.to_owned(),
+                    },
+                );
+            }
+            for worker in [&a, &b] {
+                let worker = lock_or_recover(worker);
+                queue.push_owned(
+                    worker.owner(),
+                    worker.status_event(ServerStatus {
+                        state: "running".to_string(),
+                        ..ServerStatus::default()
+                    }),
+                );
+            }
+            queue.push_owned(
+                EventOwner::Global,
+                CoreEvent::LogLine {
+                    line: "global".to_owned(),
+                },
+            );
+            assert_eq!(queue.stream_backlogs.len(), 3);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(service
+            .start_server(StartServerOptions {
+                binary_path: Some(dir.path().join("missing").to_string_lossy().into_owned()),
+                ..StartServerOptions::default()
+            })
+            .is_err());
+
+        {
+            let queue = lock_or_recover(&service.events);
+            assert!(queue.events.iter().all(|item| item.owner != primary_owner));
+            assert_eq!(queue.stream_backlogs.len(), 2);
+            assert_eq!(queue.streams.count, 2);
+            assert_eq!(queue.log_count, 3);
+        }
+
+        service.pool_stop_worker("A");
+        {
+            let queue = lock_or_recover(&service.events);
+            assert!(queue.events.iter().all(|item| item.owner != owner_a));
+            assert_eq!(queue.stream_backlogs.len(), 1);
+            assert_eq!(queue.streams.bytes, MAX_STREAM_BYTES_PER_ID - 10);
+            assert_eq!(queue.log_count, 2);
+        }
+        let events = service.poll_events();
+        assert!(events.iter().any(|event| matches!(event, CoreEvent::StreamMessage { stream_id, payload } if stream_id == "shared" && payload == "B")));
+        assert!(events.iter().any(|event| matches!(event, CoreEvent::StreamClosed { error: Some(error), .. } if error == "B")));
+        assert!(events.iter().any(|event| matches!(event, CoreEvent::PoolWorkerStatus { profile_id, status } if profile_id == "B" && status.state == "running")));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::LogLine { line } if line == "global")));
+        let queue = lock_or_recover(&service.events);
+        assert!(queue.stream_backlogs.is_empty());
+        assert_eq!(queue.streams.count, 0);
+        assert_eq!(queue.streams.bytes, 0);
+        assert_eq!(queue.log_count, 0);
+    }
+
+    #[test]
+    fn batch_byte_limit_counts_rpc_payloads_and_releases_budget_in_fifo_order() {
+        let service = AgyService::new().unwrap();
+        let enqueue = |id: &str, data: Value| {
+            AgyService::finish_rpc(
+                &service.events,
+                &service.rpc_bytes,
+                TEST_OWNER,
+                RpcDestination::Event(id.to_owned()),
+                Ok(data),
+                Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
+                AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
+            );
+        };
+        for id in ["first", "second", "third"] {
+            enqueue(id, json!("a".repeat(2 * 1024 * 1024)));
+        }
+        {
+            let queue = lock_or_recover(&service.events);
+            assert_eq!(
+                MAX_RPC_BYTES - service.rpc_bytes.available_permits(),
+                queue
+                    .events
+                    .iter()
+                    .map(|item| item.event_bytes)
+                    .sum::<usize>()
+            );
+        }
+        for id in ["first", "second", "third"] {
+            let batch = service.poll_events();
+            assert!(
+                matches!(batch.as_slice(), [CoreEvent::RpcResult { request_id, ok: true, .. }] if request_id == id)
+            );
+            assert!(serde_json::to_vec(&batch).unwrap().len() <= MAX_BATCH_EVENTS_BYTES);
+        }
+        assert_eq!(service.rpc_bytes.available_permits(), MAX_RPC_BYTES);
+
+        let _reserved =
+            AgyService::reserve_rpc_bytes(&service.rpc_bytes, MAX_RPC_BYTES - 1024).unwrap();
+        enqueue("oversized", json!("a".repeat(2048)));
+        assert!(matches!(
+            service.poll_events().as_slice(),
+            [CoreEvent::RpcResult { request_id, ok: false, error: Some(error), .. }]
+                if request_id == "oversized" && error.contains("RPC byte budget")
+        ));
+    }
+
+    #[test]
+    fn statuses_coalesce_and_urls_keep_only_the_most_recent_entries() {
+        let mut queue = EventQueue::default();
+        for index in 0..MAX_OPEN_URLS * 3 {
+            let status = ServerStatus {
+                port: index as u16,
+                ..ServerStatus::default()
+            };
+            queue.push_owned(
+                TEST_OWNER,
+                CoreEvent::ServerStatus {
+                    status: status.clone(),
+                },
+            );
+            queue.push_owned(
+                EventOwner::Pool {
+                    profile_id: "A".to_owned(),
+                    generation: index as u64,
+                },
+                CoreEvent::PoolWorkerStatus {
+                    profile_id: "A".to_owned(),
+                    status,
+                },
+            );
+            queue.push_owned(
+                EventOwner::Global,
+                CoreEvent::OpenExternalUrl {
+                    url: format!("https://example.test/{index}"),
+                },
+            );
+        }
+        assert_eq!(queue.events.len(), MAX_OPEN_URLS + 2);
+        assert_eq!(queue.url_count, MAX_OPEN_URLS);
+        let batch = queue.drain_batch();
+        let last_port = (MAX_OPEN_URLS * 3 - 1) as u16;
+        assert!(matches!(&batch[..2], [
+            CoreEvent::ServerStatus { status: primary },
+            CoreEvent::PoolWorkerStatus { status: worker, .. },
+        ] if primary.port == last_port && worker.port == last_port));
+        for (index, event) in (MAX_OPEN_URLS * 2..).zip(&batch[2..]) {
+            assert!(
+                matches!(event, CoreEvent::OpenExternalUrl { url } if url == &format!("https://example.test/{index}"))
+            );
+        }
+        assert_eq!(queue.url_count, 0);
+    }
+
+    #[cfg(any(unix, windows))]
+    fn test_server(service: &AgyService, port: u16) -> RunningServer {
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("sleep");
+            command.arg("30");
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ]);
+            command
+        };
+        command.stdout(std::process::Stdio::null());
+        let mut running = service
+            .rt
+            .block_on(async { RunningServer::spawn_test(command) });
+        running.client =
+            ConnectClient::new_with_scheme(port, false, "test-token".to_owned()).unwrap();
+        running
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn active_stream_limit_is_shared_by_primary_and_pool() {
+        let service = AgyService::new().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        lock_or_recover(&service.server).running = Some(test_server(&service, port));
+        lock_or_recover(&service.pool).insert(
+            "A".to_owned(),
+            Arc::new(Mutex::new(ServerState {
+                pool_profile: Some("A".to_owned()),
+                status: ServerStatus {
+                    state: "running".to_owned(),
+                    ..ServerStatus::default()
+                },
+                running: Some(test_server(&service, port)),
+                ..ServerState::default()
+            })),
+        );
+        let start = |id: usize| {
+            if id.is_multiple_of(2) {
+                service.start_stream(
+                    id.to_string(),
+                    "svc".to_owned(),
+                    "Stream".to_owned(),
+                    "{}".to_owned(),
+                )
+            } else {
+                service.pool_start_stream(
+                    id.to_string(),
+                    "A".to_owned(),
+                    "svc".to_owned(),
+                    "Stream".to_owned(),
+                    "{}".to_owned(),
+                )
+            }
+        };
+        for id in 0..MAX_ACTIVE_STREAMS {
+            start(id).unwrap();
+        }
+        assert!(start(MAX_ACTIVE_STREAMS)
+            .unwrap_err()
+            .to_string()
+            .contains("too many active streams"));
+        start(0).unwrap();
+        {
+            let worker = lock_or_recover(&service.pool).get("A").cloned().unwrap();
+            let mut worker = lock_or_recover(&worker);
+            let stream = worker.subscriptions.get("1").unwrap();
+            stream.task.abort();
+            let generation = stream.generation;
+            worker.finish_stream("1".to_owned(), generation, None, &service.events);
+        }
+        assert!(start(MAX_ACTIVE_STREAMS).is_err());
+        assert!(matches!(
+            service.poll_events().as_slice(),
+            [CoreEvent::StreamClosed { stream_id, error: None }] if stream_id == "1"
+        ));
+        start(MAX_ACTIVE_STREAMS).unwrap();
+        service.stop_all_streams();
+        assert_eq!(service.stream_slots.available_permits(), MAX_ACTIVE_STREAMS);
+        service.shutdown();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let service = AgyService::new().unwrap();
+        let listener = service
+            .rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        lock_or_recover(&service.server).running = Some(test_server(&service, port));
+        let reserved =
+            AgyService::reserve_rpc_bytes(&service.rpc_bytes, MAX_RPC_BYTES - 1024).unwrap();
+        service
+            .rpc_async(
+                "budget".to_owned(),
+                "svc".to_owned(),
+                "Unary".to_owned(),
+                "{}".to_owned(),
+            )
+            .unwrap();
+        service.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+                let payload = json!("a".repeat(2048)).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+        until(|| {
+            lock_or_recover(&service.rpcs)
+                .pending
+                .is_empty()
+                .then_some(())
+        });
+        assert!(matches!(
+            service.poll_events().as_slice(),
+            [CoreEvent::RpcResult { request_id, ok: false, error: Some(error), .. }]
+                if request_id == "budget" && error.contains("global RPC byte budget exceeded")
+        ));
+        drop(reserved);
+        assert_eq!(service.rpc_bytes.available_permits(), MAX_RPC_BYTES);
+        service.shutdown();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
+        use tokio::io::AsyncReadExt;
+
+        let service = AgyService::new().unwrap();
+        let listener = service
+            .rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        lock_or_recover(&service.server).running =
+            Some(test_server(&service, listener.local_addr().unwrap().port()));
+        let enqueue = |id: &str| {
+            service.rpc_async(
+                id.to_owned(),
+                "svc".to_owned(),
+                "Unary".to_owned(),
+                "{}".to_owned(),
+            )
+        };
+        enqueue("cancel").unwrap();
+        let mut socket = service.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+                socket
+            })
+            .await
+            .unwrap()
+        });
+        assert_eq!(service.rpc_slots.available_permits(), MAX_PENDING_RPCS - 1);
+        assert!(service.cancel_rpc("cancel"));
+        assert!(!service.cancel_rpc("cancel"));
+        service.rt.block_on(async {
+            let mut remainder = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut remainder))
+                .await
+                .unwrap()
+                .unwrap();
+        });
+        until(|| (service.rpc_slots.available_permits() == MAX_PENDING_RPCS).then_some(()));
+        assert_eq!(service.rpc_bytes.available_permits(), MAX_RPC_BYTES);
+        assert!(service.poll_events().is_empty());
+
+        enqueue("owner-stop").unwrap();
+        service.stop_server_async();
+        until(|| {
+            lock_or_recover(&service.rpcs)
+                .pending
+                .is_empty()
+                .then_some(())
+        });
+        assert!(service.poll_events().iter().any(|event| matches!(event,
+            CoreEvent::RpcResult { request_id, ok: false, error: Some(error), .. }
+                if request_id == "owner-stop" && error.contains("cancelled")
+        )));
+        service.shutdown();
+        assert!(enqueue("late")
+            .unwrap_err()
+            .to_string()
+            .contains("shutting down"));
     }
 
     #[test]
