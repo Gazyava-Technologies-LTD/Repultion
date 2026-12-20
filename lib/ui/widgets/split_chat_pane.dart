@@ -5,6 +5,7 @@ import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import 'chat_composer_shortcuts.dart';
 import 'chat_step_card.dart';
+import 'chat_timeline_view.dart';
 import 'model_picker_popover.dart';
 import 'work_steps_group.dart';
 
@@ -127,11 +128,26 @@ class _SplitHeader extends StatelessWidget {
   }
 }
 
-class _SplitHistory extends StatelessWidget {
+class _SplitHistory extends StatefulWidget {
   const _SplitHistory(this.ctrl, this.onOpenFile);
 
   final AgyController ctrl;
   final ValueChanged<String> onOpenFile;
+
+  @override
+  State<_SplitHistory> createState() => _SplitHistoryState();
+}
+
+class _SplitHistoryState extends State<_SplitHistory> {
+  final _scrollController = SmoothScrollController(keepScrollOffset: false);
+
+  AgyController get ctrl => widget.ctrl;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -145,24 +161,17 @@ class _SplitHistory extends StatelessWidget {
   Widget _buildHistory(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final visible = ctrl.splitSteps.where((s) => !s.isInternalStep).toList();
-    final workBuf = <ChatStep>[];
+    final cascadeId = ctrl.splitCascadeId;
+    final visible = ctrl.splitSteps.where((s) => !s.isInternalStep);
+    var workBuf = <ChatStep>[];
     String? activeFocus;
-    final items = <Widget>[];
+    final entries = <ChatTimelineEntry>[];
     void flushWork() {
       if (workBuf.isNotEmpty) {
-        items.add(
-          WorkStepsGroupCard(
-            steps: List<ChatStep>.unmodifiable(workBuf),
-            showThinking: ctrl.settings.showThinking,
-            codeFontSize: ctrl.settings.codeFontSize,
-            isActiveTurn:
-                ctrl.splitIsRunning && workBuf.any((w) => w.isRunning),
-            focusTitle: activeFocus,
-            onOpenFile: onOpenFile,
-          ),
+        entries.add(
+          ChatTimelineEntry.workGroup(workBuf, focusTitle: activeFocus),
         );
-        workBuf.clear();
+        workBuf = <ChatStep>[];
       }
     }
 
@@ -175,29 +184,33 @@ class _SplitHistory extends StatelessWidget {
       final isReply =
           s.kind == ChatStepKind.plannerResponse &&
           (s.text.trim().isNotEmpty || s.mediaBase64.isNotEmpty);
-      if (s.kind == ChatStepKind.userInput ||
+      if (s.waitingForInteraction ||
+          s.kind == ChatStepKind.userInput ||
           s.kind == ChatStepKind.updateSteps ||
           isReply ||
           s.kind == ChatStepKind.error ||
           s.kind == ChatStepKind.notifyUser) {
         flushWork();
         if (s.kind == ChatStepKind.userInput) activeFocus = null;
-        items.add(
-          ChatStepCard(
-            step: s,
-            showThinking: ctrl.settings.showThinking,
-            codeFontSize: ctrl.settings.codeFontSize,
-            showActionBar: isReply,
-            onOpenFile: onOpenFile,
-          ),
-        );
+        entries.add(ChatTimelineEntry.single(s));
       } else {
         workBuf.add(s);
       }
     }
     flushWork();
 
-    return items.isEmpty
+    final ids = ChatTimelineEntry.idsFor(entries);
+    final newestFirst = entries.reversed.toList();
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    bool isActive(ChatTimelineEntry entry) =>
+        ctrl.splitIsRunning &&
+        entry.workGroup?.any((step) => step.isRunning) == true;
+    bool isReply(ChatTimelineEntry entry) =>
+        entry.step?.kind == ChatStepKind.plannerResponse &&
+        (entry.step!.text.trim().isNotEmpty ||
+            entry.step!.mediaBase64.isNotEmpty);
+
+    return entries.isEmpty || cascadeId == null
         ? Center(
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -215,11 +228,64 @@ class _SplitHistory extends StatelessWidget {
               ),
             ),
           )
-        : ListView.separated(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-            itemCount: items.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (_, i) => items[i],
+        : LayoutBuilder(
+            builder: (context, constraints) => ChatTimelineView(
+              scopeId: (ctrl, cascadeId),
+              scrollController: _scrollController,
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+              entryIds: [for (final entry in newestFirst) ids[entry]!],
+              estimateExtent: (index) {
+                final entry = newestFirst[index];
+                return entry.estimateExtent(
+                  width: constraints.maxWidth - 24,
+                  textScale: textScale,
+                  isActiveTurn: isActive(entry),
+                  showActionBar: isReply(entry),
+                );
+              },
+              itemBuilder: (context, index) {
+                final entry = newestFirst[index];
+                final step = entry.step;
+                if (step == null) {
+                  return WorkStepsGroupCard(
+                    steps: entry.workGroup!,
+                    showThinking: ctrl.settings.showThinking,
+                    codeFontSize: ctrl.settings.codeFontSize,
+                    isActiveTurn: isActive(entry),
+                    focusTitle: entry.focusTitle,
+                    onOpenFile: widget.onOpenFile,
+                  );
+                }
+
+                void respond(bool allow) {
+                  ctrl.respondToInteraction(
+                    cascadeId: cascadeId,
+                    stepIndex: step.index,
+                    interactionPayload: chatInteractionDecision(
+                      step.kind,
+                      allow,
+                    ),
+                  );
+                }
+
+                return ChatStepCard(
+                  step: step,
+                  showThinking: ctrl.settings.showThinking,
+                  codeFontSize: ctrl.settings.codeFontSize,
+                  showActionBar: isReply(entry),
+                  onOpenFile: widget.onOpenFile,
+                  onApproveInteraction: () => respond(true),
+                  onRejectInteraction: () => respond(false),
+                  onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
+                      ctrl.submitAskQuestion(
+                        step.index,
+                        responses,
+                        cancelled: cancelled,
+                        cascadeId: cascadeId,
+                      ),
+                );
+              },
+            ),
           );
   }
 }

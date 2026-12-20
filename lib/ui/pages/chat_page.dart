@@ -17,6 +17,7 @@ import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
+import '../widgets/chat_timeline_view.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
 import '../widgets/conversation_delete_dialog.dart';
@@ -61,7 +62,7 @@ class _ChatPageState extends State<ChatPage> {
   bool _chatSearchOpen = false;
   String _chatSearchQuery = '';
   late final FocusNode _inputFocusNode;
-  final ScrollController _scrollCtrl = SmoothScrollController();
+  final _scrollCtrl = SmoothScrollController(keepScrollOffset: false);
   final _composerStatusScrollCtrl = ScrollController(keepScrollOffset: false);
   final _mentionScrollCtrl = ScrollController(keepScrollOffset: false);
   final _slashScrollCtrl = ScrollController(keepScrollOffset: false);
@@ -77,10 +78,13 @@ class _ChatPageState extends State<ChatPage> {
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
-  bool _showScrollToBottom = false;
+  final _showScrollToBottom = ValueNotifier<bool>(false);
+  int _conversationSelectionRevision = 0;
+  int _userScrollRevision = 0;
   final Set<int> _expandedTurnChangeSteps = {};
   List<ChatStep>? _cachedTimelineSteps;
-  List<_TimelineEntry> _cachedTimelineEntries = const [];
+  List<ChatTimelineEntry> _cachedTimelineEntries = const [];
+  Map<ChatTimelineEntry, String> _timelineIds = const {};
 
   static const List<SlashCommandItem> _builtinSlashCommands = [
     SlashCommandItem(
@@ -212,6 +216,8 @@ class _ChatPageState extends State<ChatPage> {
     oldWidget.controller.draftChanges.removeListener(_syncDraft);
     widget.controller.addListener(_syncDraft);
     widget.controller.draftChanges.addListener(_syncDraft);
+    _conversationSelectionRevision++;
+    _showScrollToBottom.value = false;
     _syncDraft();
   }
 
@@ -224,19 +230,14 @@ class _ChatPageState extends State<ChatPage> {
     _lastCascadeId = id;
     _lastNewDraftRevision = revision;
     if (changedConversation) {
+      _conversationSelectionRevision++;
+      _showScrollToBottom.value = false;
       setState(() {
         _chatSearchOpen = false;
         _chatSearchQuery = '';
-        _showScrollToBottom = false;
         _expandedTurnChangeSteps.clear();
       });
       _chatSearchCtrl.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && ctrl.activeCascadeId == id &&
-            ctrl.newDraftRevision == revision) {
-          _scrollToBottom(animate: false);
-        }
-      });
     }
     final text = ctrl.getDraftText(id);
     if (text != _inputCtrl.text) {
@@ -287,16 +288,15 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _onScrollChanged() {
-    if (!_scrollCtrl.hasClients) return;
-    final show = _scrollCtrl.offset > 220;
-    if (show != _showScrollToBottom) {
-      setState(() => _showScrollToBottom = show);
-    }
+    if (_scrollCtrl.positions.length != 1) return;
+    _showScrollToBottom.value = _scrollCtrl.offset > 220;
   }
 
-  void _scrollToBottom({bool animate = true}) {
-    if (!_scrollCtrl.hasClients) return;
-    if (animate && !MediaQuery.disableAnimationsOf(context)) {
+  void _scrollToBottom() {
+    if (_scrollCtrl.positions.length != 1 || _scrollCtrl.isThumbDragActive) {
+      return;
+    }
+    if (!MediaQuery.disableAnimationsOf(context)) {
       _scrollCtrl.animateTo(
         0.0,
         duration: const Duration(milliseconds: 240),
@@ -713,6 +713,7 @@ class _ChatPageState extends State<ChatPage> {
     _chatSearchFocusNode.dispose();
     _inputFocusNode.dispose();
     _scrollCtrl.dispose();
+    _showScrollToBottom.dispose();
     _composerStatusScrollCtrl.dispose();
     _mentionScrollCtrl.dispose();
     _slashScrollCtrl.dispose();
@@ -745,12 +746,18 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     final conversation = _lastCascadeId;
+    final selectionRevision = _conversationSelectionRevision;
+    final userScrollRevision = _userScrollRevision;
     await ctrl.sendMessage(text, attachments: staged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && ctrl.activeCascadeId == conversation) {
-        _scrollToBottom(animate: true);
+      if (mounted &&
+          ctrl.activeCascadeId == conversation &&
+          _conversationSelectionRevision == selectionRevision &&
+          _userScrollRevision == userScrollRevision) {
+        _scrollToBottom();
       }
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> _pickFolderContext() async {
@@ -981,7 +988,16 @@ class _ChatPageState extends State<ChatPage> {
         Expanded(
           child: isEmptyDraft
               ? _buildEmptyHero(context, ctrl)
-              : _buildTimeline(context, ctrl, steps, horizontalInset),
+              : _buildTimeline(
+                  context,
+                  ctrl,
+                  steps,
+                  horizontalInset,
+                  math.min(
+                    contentWidth,
+                    constraints.maxWidth - 2 * horizontalInset,
+                  ),
+                ),
         ),
         Padding(
           padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 16),
@@ -1273,20 +1289,20 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  List<_TimelineEntry> _buildTimelineEntries(List<ChatStep> steps) {
+  List<ChatTimelineEntry> _buildTimelineEntries(List<ChatStep> steps) {
     // Match Antigravity 2.0 (1:1):
     // - Every `update_focus` starts a new collapsible work phase (`Worked for Xm >`
     //   when done, or `<focus>  1m 24s v` when active).
     // - `update_steps` renders only the latest live checklist card for each turn.
     // - Visible assistant plannerResponses, userInputs, notifyUser, and errors stay outside.
-    final entries = <_TimelineEntry>[];
+    final entries = <ChatTimelineEntry>[];
     var workBuf = <ChatStep>[];
     String? activeFocus;
     int? turnChecklistEntryIdx;
 
     void flushWork() {
       if (workBuf.isNotEmpty) {
-        entries.add(_TimelineEntry.workGroup(
+        entries.add(ChatTimelineEntry.workGroup(
           List<ChatStep>.unmodifiable(workBuf),
           focusTitle: activeFocus,
         ));
@@ -1299,10 +1315,10 @@ class _ChatPageState extends State<ChatPage> {
         flushWork();
         if (turnChecklistEntryIdx != null &&
             turnChecklistEntryIdx < entries.length) {
-          entries[turnChecklistEntryIdx] = _TimelineEntry.single(step);
+          entries[turnChecklistEntryIdx] = ChatTimelineEntry.single(step);
         } else {
           turnChecklistEntryIdx = entries.length;
-          entries.add(_TimelineEntry.single(step));
+          entries.add(ChatTimelineEntry.single(step));
         }
         continue;
       }
@@ -1330,7 +1346,7 @@ class _ChatPageState extends State<ChatPage> {
           activeFocus = null;
           turnChecklistEntryIdx = null;
         }
-        entries.add(_TimelineEntry.single(step));
+        entries.add(ChatTimelineEntry.single(step));
       }
     }
     flushWork();
@@ -1342,6 +1358,7 @@ class _ChatPageState extends State<ChatPage> {
     AgyController ctrl,
     List<ChatStep> steps,
     double horizontalInset,
+    double contentWidth,
   ) {
     if (steps.isEmpty) {
       return _TimelineEmptyState(loading: ctrl.loadingConversation);
@@ -1350,6 +1367,7 @@ class _ChatPageState extends State<ChatPage> {
     if (!identical(_cachedTimelineSteps, steps)) {
       _cachedTimelineSteps = steps;
       _cachedTimelineEntries = _buildTimelineEntries(steps);
+      _timelineIds = ChatTimelineEntry.idsFor(_cachedTimelineEntries);
     }
     final entries = _chatSearchQuery.isEmpty
         ? _cachedTimelineEntries
@@ -1370,14 +1388,29 @@ class _ChatPageState extends State<ChatPage> {
             return false;
           }).toList();
 
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    bool isFinalTurnResponse(int entryIndex) =>
+        entries[entryIndex].step?.kind == ChatStepKind.plannerResponse &&
+        (entryIndex == entries.length - 1 ||
+            entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
     return Stack(
       children: [
-        ListView.separated(
-          controller: _scrollCtrl,
-          reverse: true,
+        ChatTimelineView(
+          scopeId: (ctrl.activeCascadeId, _conversationSelectionRevision),
+          scrollController: _scrollCtrl,
           padding: EdgeInsets.fromLTRB(horizontalInset, 14, horizontalInset, 16),
-          itemCount: entries.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 10),
+          maxContentWidth: ctrl.settings.conversationMaxWidth,
+          entryIds: [for (final entry in entries.reversed) _timelineIds[entry]!],
+          estimateExtent: (index) {
+            final entryIndex = entries.length - 1 - index;
+            return entries[entryIndex].estimateExtent(
+              width: contentWidth,
+              textScale: textScale,
+              isActiveTurn: index == 0 && ctrl.activeIsRunning,
+              showActionBar: isFinalTurnResponse(entryIndex),
+            );
+          },
+          onUserScrollGesture: () => _userScrollRevision++,
           itemBuilder: (context, index) {
             final entryIndex = entries.length - 1 - index;
             final entry = entries[entryIndex];
@@ -1386,11 +1419,8 @@ class _ChatPageState extends State<ChatPage> {
             // Revert, Tokens) only on the final response of a turn (right before
             // the next user message or at the end of the conversation), not under
             // every short intermediate progress message.
-            final isFinalTurnResponse = entry.step != null &&
-                entry.step!.kind == ChatStepKind.plannerResponse &&
-                (entryIndex == entries.length - 1 ||
-                    entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
-            final turnChanges = isFinalTurnResponse
+            final showActionBar = isFinalTurnResponse(entryIndex);
+            final turnChanges = showActionBar
                 ? _turnChangeStatsForStep(ctrl, entry.step!.index)
                 : null;
             return RepaintBoundary(
@@ -1403,7 +1433,6 @@ class _ChatPageState extends State<ChatPage> {
                     width: double.infinity,
                     child: entry.workGroup != null
                         ? WorkStepsGroupCard(
-                            key: ValueKey('work_${entry.workGroup!.first.index}'),
                             steps: entry.workGroup!,
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
@@ -1415,12 +1444,11 @@ class _ChatPageState extends State<ChatPage> {
                             },
                           )
                         : ChatStepCard(
-                            key: ValueKey('step_${entry.step!.index}'),
                             step: entry.step!,
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
-                            showActionBar: isFinalTurnResponse,
-                            tokenUsage: isFinalTurnResponse
+                            showActionBar: showActionBar,
+                            tokenUsage: showActionBar
                                 ? ctrl.turnTokenUsageForStep(entry.step!.index)
                                 : null,
                             turnFooter: turnChanges != null && turnChanges.files > 0
@@ -1470,10 +1498,12 @@ class _ChatPageState extends State<ChatPage> {
             );
           },
         ),
-        if (_showScrollToBottom)
-          _ScrollToLatestButton(
-            onPressed: () => _scrollToBottom(animate: true),
-          ),
+        ValueListenableBuilder<bool>(
+          valueListenable: _showScrollToBottom,
+          child: _ScrollToLatestButton(onPressed: _scrollToBottom),
+          builder: (context, show, child) =>
+              show ? child! : const SizedBox.shrink(),
+        ),
       ],
     );
   }
@@ -1609,18 +1639,10 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _handleInteraction(AgyController ctrl, ChatStep step, {required bool allow}) {
-    final payload = switch (step.kind) {
-      ChatStepKind.runCommand => {
-          'runCommand': {'confirm': allow},
-        },
-      ChatStepKind.mcpTool => {
-          'mcp': {'confirm': allow},
-        },
-      _ => {
-          'permission': {'allow': allow},
-        },
-    };
-    ctrl.respondToInteraction(stepIndex: step.index, interactionPayload: payload);
+    ctrl.respondToInteraction(
+      stepIndex: step.index,
+      interactionPayload: chatInteractionDecision(step.kind, allow),
+    );
   }
 
   _TurnChanges _turnChangeStatsForStep(AgyController ctrl, int endStepIndex) {
@@ -2413,17 +2435,6 @@ class _AntigravityEmblemPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _AntigravityEmblemPainter oldDelegate) =>
       topColor != oldDelegate.topColor || bottomColor != oldDelegate.bottomColor;
-}
-
-class _TimelineEntry {
-  const _TimelineEntry.single(this.step)
-      : workGroup = null,
-        focusTitle = null;
-  const _TimelineEntry.workGroup(this.workGroup, {this.focusTitle}) : step = null;
-
-  final ChatStep? step;
-  final List<ChatStep>? workGroup;
-  final String? focusTitle;
 }
 
 class _MentionCandidate {

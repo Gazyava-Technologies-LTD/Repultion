@@ -224,7 +224,10 @@ void _registerSweep() {
               final timeline = find
                   .descendant(
                     of: find
-                        .descendant(of: chat, matching: find.byType(ListView))
+                        .descendant(
+                          of: chat,
+                          matching: find.byType(CustomScrollView),
+                        )
                         .first,
                     matching: find.byType(Scrollable),
                   )

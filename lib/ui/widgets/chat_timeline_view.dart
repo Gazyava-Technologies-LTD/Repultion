@@ -1,0 +1,660 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show precisionErrorTolerance;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models.dart';
+
+class ChatTimelineEntry {
+  const ChatTimelineEntry.single(this.step)
+    : workGroup = null,
+      focusTitle = null;
+  const ChatTimelineEntry.workGroup(this.workGroup, {this.focusTitle})
+    : step = null;
+
+  final ChatStep? step;
+  final List<ChatStep>? workGroup;
+  final String? focusTitle;
+
+  static Map<ChatTimelineEntry, String> idsFor(
+    Iterable<ChatTimelineEntry> entries,
+  ) {
+    final counts = <String, int>{};
+    return {for (final entry in entries) entry: entry._uniqueId(counts)};
+  }
+
+  String _uniqueId(Map<String, int> counts) {
+    final first = step ?? workGroup!.first;
+    final kind = step == null ? 'work' : 'step';
+    final id = first.index >= 0
+        ? '${kind}_${first.index}'
+        : first.messageId.isNotEmpty
+        ? '${kind}_message_${Uri.encodeComponent(first.messageId)}'
+        : '${kind}_local';
+    final count = counts.update(id, (count) => count + 1, ifAbsent: () => 0);
+    return count == 0 ? id : '$id:$count';
+  }
+
+  double estimateExtent({
+    required double width,
+    required double textScale,
+    required bool isActiveTurn,
+    required bool showActionBar,
+  }) {
+    final step = this.step;
+    if (step == null) {
+      final expanded = isActiveTurn && (focusTitle?.isNotEmpty ?? false);
+      return (36 + (expanded ? 40 * workGroup!.length : 0)) * textScale;
+    }
+
+    final columns = math.max(12, ((width - 32) / (8 * textScale)).floor());
+    var lines = 0;
+    var inFence = false;
+    var fences = 0;
+    for (final line in step.text.split('\n')) {
+      if (line.trimLeft().startsWith('```') ||
+          line.trimLeft().startsWith('~~~')) {
+        inFence = !inFence;
+        if (inFence) fences++;
+      } else {
+        lines += inFence ? 1 : math.max(1, (line.length / columns).ceil());
+      }
+    }
+    final images = step.mediaBase64.where((item) => item.isImage).length;
+    final imageSize = step.kind == ChatStepKind.userInput ? 120.0 : 180.0;
+    final imageColumns = math.max(1, (width / (imageSize + 8)).floor());
+    return (28 +
+                lines * 21 +
+                fences * 42 +
+                step.checklistItems.length * 28 +
+                (showActionBar ? 38 : 0) +
+                (step.waitingForInteraction ? 84 : 0)) *
+            textScale +
+        (images / imageColumns).ceil() * (imageSize + 8);
+  }
+}
+
+Map<String, dynamic> chatInteractionDecision(ChatStepKind kind, bool allow) =>
+    switch (kind) {
+      ChatStepKind.runCommand => {
+        'runCommand': {'confirm': allow},
+      },
+      ChatStepKind.mcpTool => {
+        'mcp': {'confirm': allow},
+      },
+      _ => {
+        'permission': {'allow': allow},
+      },
+    };
+
+/// A lazy timeline with entry IDs and builder indices ordered newest first.
+class ChatTimelineView extends StatefulWidget {
+  const ChatTimelineView({
+    super.key,
+    required this.scopeId,
+    required this.scrollController,
+    required this.padding,
+    required this.entryIds,
+    required this.estimateExtent,
+    required this.itemBuilder,
+    this.maxContentWidth = double.infinity,
+    this.separatorExtent = 10,
+    this.onUserScrollGesture,
+  });
+
+  final Object? scopeId;
+  final SmoothScrollController scrollController;
+  final EdgeInsets padding;
+  final List<String> entryIds;
+  final double Function(int reverseIndex) estimateExtent;
+  final IndexedWidgetBuilder itemBuilder;
+  final double maxContentWidth;
+  final double separatorExtent;
+  final VoidCallback? onUserScrollGesture;
+
+  @override
+  State<ChatTimelineView> createState() => _ChatTimelineViewState();
+}
+
+class _ChatTimelineViewState extends State<ChatTimelineView> {
+  final _heights = <String, double>{};
+  final _pendingHeights = <String, double>{};
+  final _metricsChanges = ValueNotifier<int>(0);
+  (Object?, int, int)? _measurementScope;
+  Object _measurementGeneration = Object();
+  bool _measurementScheduled = false;
+
+  void _reportExtent(Object generation, String id, double extent) {
+    if (generation != _measurementGeneration ||
+        (_pendingHeights[id] ?? _heights[id]) == extent) {
+      return;
+    }
+    _pendingHeights[id] = extent;
+    _scheduleMeasurements();
+  }
+
+  void _scheduleMeasurements() {
+    if (_pendingHeights.isEmpty ||
+        _measurementScheduled ||
+        widget.scrollController.isThumbDragActive) {
+      return;
+    }
+    _measurementScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measurementScheduled = false;
+      if (!mounted ||
+          _pendingHeights.isEmpty ||
+          widget.scrollController.isThumbDragActive) {
+        return;
+      }
+      setState(() {
+        _heights.addAll(_pendingHeights);
+        _pendingHeights.clear();
+      });
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  void dispose() {
+    _metricsChanges.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final contentWidth = math.min(
+        constraints.maxWidth - widget.padding.horizontal,
+        widget.maxContentWidth,
+      );
+      final scope = (
+        widget.scopeId,
+        (contentWidth / 8).floor(),
+        (MediaQuery.textScalerOf(context).scale(14) * 4).round(),
+      );
+      if (scope != _measurementScope) {
+        _measurementScope = scope;
+        _measurementGeneration = Object();
+        _heights.clear();
+        _pendingHeights.clear();
+      }
+
+      final ids = widget.entryIds;
+      final indexByKey = <Key, int>{};
+      final prefixOffsets = <double>[0];
+      for (var index = 0; index < ids.length; index++) {
+        final id = ids[index];
+        indexByKey[ValueKey('entry_$id')] = index;
+        final extent = _heights[id] ?? widget.estimateExtent(index);
+        final separator = index == ids.length - 1
+            ? 0.0
+            : widget.separatorExtent;
+        prefixOffsets.add(prefixOffsets.last + extent + separator);
+      }
+
+      final controller = widget.scrollController;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          NotificationListener<ScrollMetricsNotification>(
+            onNotification: (notification) {
+              if (notification.depth == 0) _metricsChanges.value++;
+              return false;
+            },
+            child: NotificationListener<ScrollStartNotification>(
+              onNotification: (notification) {
+                if (notification.depth == 0 &&
+                    notification.dragDetails != null) {
+                  widget.onUserScrollGesture?.call();
+                }
+                return false;
+              },
+              child: Listener(
+                onPointerSignal: (event) {
+                  if (event is PointerScrollEvent &&
+                      event.scrollDelta.dy != 0) {
+                    widget.onUserScrollGesture?.call();
+                  }
+                },
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context)
+                      .copyWith(scrollbars: false),
+                  child: CustomScrollView(
+                    key: ValueKey((widget.scopeId, controller)),
+                    controller: controller,
+                    primary: false,
+                    reverse: true,
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                    slivers: [
+                      SliverPadding(
+                        padding: widget.padding,
+                        sliver: SliverList.builder(
+                          itemCount: ids.length,
+                          findChildIndexCallback: (key) => indexByKey[key],
+                          itemBuilder: (context, index) {
+                            final id = ids[index];
+                            return Padding(
+                              key: ValueKey('entry_$id'),
+                              padding: EdgeInsets.only(
+                                top: index == ids.length - 1
+                                    ? 0
+                                    : widget.separatorExtent,
+                              ),
+                              child: _MeasureExtent(
+                                id: id,
+                                generation: _measurementGeneration,
+                                onExtent: _reportExtent,
+                                child: widget.itemBuilder(context, index),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            bottom: 0,
+            right: 0,
+            width: 14,
+            child: _TimelineScrollbar(
+              scopeId: widget.scopeId,
+              controller: controller,
+              metricsChanges: _metricsChanges,
+              prefixOffsets: prefixOffsets,
+              verticalPadding: widget.padding.vertical,
+              onUserScrollGesture: widget.onUserScrollGesture,
+              onDragEnd: _scheduleMeasurements,
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Geometry in the scrollbar rail's local coordinate space.
+class TimelineScrollbarMetrics {
+  const TimelineScrollbarMetrics({
+    required this.trackRect,
+    required this.thumbRect,
+    required this.isDragging,
+    required this.dragOffset,
+  });
+
+  final Rect trackRect;
+  final Rect thumbRect;
+  final bool isDragging;
+  final double? dragOffset;
+}
+
+class TimelineScrollbarPainter extends CustomPainter {
+  const TimelineScrollbarPainter(this.metrics, this.color);
+
+  final TimelineScrollbarMetrics metrics;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(metrics.thumbRect, const Radius.circular(3.5)),
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(TimelineScrollbarPainter oldDelegate) =>
+      metrics.thumbRect != oldDelegate.metrics.thumbRect ||
+      color != oldDelegate.color;
+}
+
+class _ThumbDrag {
+  _ThumbDrag({
+    required this.pointer,
+    required this.track,
+    required this.thumbHeight,
+    required this.grabOffset,
+    required this.prefixOffsets,
+    required this.verticalPadding,
+    required this.initialMaxExtent,
+    required this.viewportHeight,
+    required this.fraction,
+  });
+
+  final int pointer;
+  final Rect track;
+  final double thumbHeight;
+  final double grabOffset;
+  final List<double> prefixOffsets;
+  final double verticalPadding;
+  final double initialMaxExtent;
+  final double viewportHeight;
+  double fraction;
+
+  double get travel => track.height - thumbHeight;
+  double get totalExtent => _timelineExtent(
+    prefixOffsets,
+    verticalPadding,
+    viewportHeight,
+    initialMaxExtent,
+  );
+  double get scrollExtent => totalExtent - viewportHeight;
+}
+
+double _timelineExtent(
+  List<double> prefixOffsets,
+  double padding,
+  double viewport,
+  double maxExtent,
+) {
+  final estimated = prefixOffsets.last + padding;
+  return estimated > viewport ? estimated : viewport + maxExtent;
+}
+
+class _TimelineScrollbar extends StatefulWidget {
+  const _TimelineScrollbar({
+    required this.scopeId,
+    required this.controller,
+    required this.metricsChanges,
+    required this.prefixOffsets,
+    required this.verticalPadding,
+    required this.onUserScrollGesture,
+    required this.onDragEnd,
+  });
+
+  final Object? scopeId;
+  final SmoothScrollController controller;
+  final Listenable metricsChanges;
+  final List<double> prefixOffsets;
+  final double verticalPadding;
+  final VoidCallback? onUserScrollGesture;
+  final VoidCallback onDragEnd;
+
+  @override
+  State<_TimelineScrollbar> createState() => _TimelineScrollbarState();
+}
+
+class _TimelineScrollbarState extends State<_TimelineScrollbar> {
+  _ThumbDrag? _drag;
+  _ThumbDrag? _oldestEdge;
+
+  ScrollPosition? get _position {
+    final controller = widget.controller;
+    if (controller.positions.length != 1) return null;
+    final position = controller.position;
+    return position.hasContentDimensions ? position : null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _TimelineScrollbar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.scopeId != widget.scopeId ||
+        oldWidget.controller != widget.controller) {
+      if (_drag != null) oldWidget.controller.setThumbDragActive(false);
+      _drag = null;
+      _oldestEdge = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_drag != null) widget.controller.setThumbDragActive(false);
+    _drag = null;
+    _oldestEdge = null;
+    super.dispose();
+  }
+
+  void _startDrag(PointerDownEvent event, TimelineScrollbarMetrics metrics) {
+    final position = _position;
+    if (_drag != null || position == null || event.buttons != kPrimaryButton) {
+      return;
+    }
+
+    final track = metrics.trackRect;
+    final thumb = metrics.thumbRect;
+    final travel = track.height - thumb.height;
+    if (travel <= 0) return;
+    final y = event.localPosition.dy;
+    final isOnThumb = y >= thumb.top && y <= thumb.bottom;
+    widget.controller.cancelWheel();
+    widget.onUserScrollGesture?.call();
+    widget.controller.setThumbDragActive(true);
+    _oldestEdge = null;
+    position.jumpTo(position.pixels);
+    final drag = _ThumbDrag(
+      pointer: event.pointer,
+      track: track,
+      thumbHeight: thumb.height,
+      grabOffset: isOnThumb ? y - thumb.top : thumb.height / 2,
+      prefixOffsets: widget.prefixOffsets,
+      verticalPadding: widget.verticalPadding,
+      initialMaxExtent: position.maxScrollExtent,
+      viewportHeight: position.viewportDimension,
+      fraction: (thumb.top - track.top) / travel,
+    );
+    setState(() => _drag = drag);
+    if (!isOnThumb) _moveDrag(event);
+  }
+
+  void _moveDrag(PointerEvent event) {
+    final drag = _drag;
+    final position = _position;
+    if (drag == null || event.pointer != drag.pointer || position == null) {
+      return;
+    }
+    final travel = event.localPosition.dy - drag.track.top - drag.grabOffset;
+    final fraction = travel <= precisionErrorTolerance
+        ? 0.0
+        : travel >= drag.travel - precisionErrorTolerance
+        ? 1.0
+        : travel / drag.travel;
+    if (fraction == drag.fraction) return;
+    final towardOldest = fraction < drag.fraction;
+    setState(() => drag.fraction = fraction);
+    _oldestEdge = fraction == 0 ? drag : null;
+    final maxExtent = position.maxScrollExtent;
+    final double target;
+    if (fraction == 0) {
+      target = maxExtent;
+      _followOldestEdge(drag, position, target);
+    } else if (fraction == 1) {
+      target = 0;
+    } else {
+      final logicalOffset = (1 - fraction) * drag.scrollExtent;
+      final mapped = logicalOffset / drag.scrollExtent * maxExtent;
+      // The sliver can revise its extent as differently sized children enter layout.
+      target =
+          (towardOldest
+                  ? math.max(mapped, position.pixels)
+                  : math.min(mapped, position.pixels))
+              .clamp(0.0, maxExtent);
+    }
+    if (target != position.pixels) position.jumpTo(target);
+  }
+
+  void _followOldestEdge(
+    _ThumbDrag drag,
+    ScrollPosition position,
+    double previousTarget,
+  ) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _oldestEdge != drag || _position != position) return;
+      final target = position.maxScrollExtent;
+      if (target == position.pixels ||
+          (_drag == null &&
+              (position.pixels != previousTarget ||
+                  position.isScrollingNotifier.value))) {
+        _oldestEdge = null;
+        return;
+      }
+      position.jumpTo(target);
+      _followOldestEdge(drag, position, target);
+    });
+  }
+
+  void _endDrag(PointerEvent event) {
+    if (event.pointer != _drag?.pointer) return;
+    widget.controller.setThumbDragActive(false);
+    setState(() => _drag = null);
+    widget.onDragEnd();
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => ListenableBuilder(
+      listenable: Listenable.merge([widget.controller, widget.metricsChanges]),
+      builder: (context, _) {
+        final drag = _drag;
+        final position = _position;
+        final maxExtent = position?.maxScrollExtent ?? 0;
+        final viewport = position?.viewportDimension ?? 0;
+        if (drag == null &&
+            (maxExtent <= 0 || viewport <= 0 || constraints.maxHeight <= 8)) {
+          return const SizedBox.shrink();
+        }
+
+        final track =
+            drag?.track ??
+            Rect.fromLTRB(
+              0,
+              4,
+              constraints.maxWidth,
+              constraints.maxHeight - 4,
+            );
+        final totalExtent =
+            drag?.totalExtent ??
+            _timelineExtent(
+              widget.prefixOffsets,
+              widget.verticalPadding,
+              viewport,
+              maxExtent,
+            );
+        final thumbHeight =
+            drag?.thumbHeight ??
+            (track.height * viewport / totalExtent).clamp(
+              math.min(32.0, track.height),
+              track.height,
+            );
+        final fraction =
+            drag?.fraction ??
+            (1 - position!.pixels / maxExtent).clamp(0.0, 1.0);
+        final metrics = TimelineScrollbarMetrics(
+          trackRect: track,
+          thumbRect: Rect.fromLTWH(
+            track.center.dx - 3.5,
+            track.top + fraction * (track.height - thumbHeight),
+            7,
+            thumbHeight,
+          ),
+          isDragging: drag != null,
+          dragOffset: drag?.grabOffset,
+        );
+        final color = _thumbColor(Theme.of(context).colorScheme);
+        return MouseRegion(
+          cursor: drag != null
+              ? SystemMouseCursors.grabbing
+              : SystemMouseCursors.click,
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (event) => _startDrag(event, metrics),
+            onPointerSignal: (event) {
+              final position = _position;
+              if (_drag != null || position == null) return;
+              if (event is PointerScrollEvent && event.scrollDelta.dy != 0) {
+                GestureBinding.instance.pointerSignalResolver.register(event, (
+                  _,
+                ) {
+                  widget.onUserScrollGesture?.call();
+                  position.pointerScroll(-event.scrollDelta.dy);
+                });
+              } else if (event is PointerScrollInertiaCancelEvent) {
+                position.pointerScroll(0);
+              }
+            },
+            onPointerMove: _moveDrag,
+            onPointerUp: _endDrag,
+            onPointerCancel: _endDrag,
+            child: CustomPaint(
+              key: const ValueKey('chat_timeline_scrollbar'),
+              painter: TimelineScrollbarPainter(metrics, color),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+
+  Color _thumbColor(ColorScheme scheme) {
+    final surface = scheme.surface.computeLuminance();
+    double contrast(Color color) {
+      final luminance = color.computeLuminance();
+      return (math.max(surface, luminance) + 0.05) /
+          (math.min(surface, luminance) + 0.05);
+    }
+
+    final blended = Color.lerp(scheme.surface, scheme.onSurfaceVariant, 0.78)!;
+    if (contrast(blended) >= 3) return blended;
+    if (contrast(scheme.onSurface) >= 3) return scheme.onSurface;
+    return contrast(Colors.black) > contrast(Colors.white)
+        ? Colors.black
+        : Colors.white;
+  }
+}
+
+typedef _ExtentCallback = void Function(
+  Object generation,
+  String id,
+  double extent,
+);
+
+class _MeasureExtent extends SingleChildRenderObjectWidget {
+  const _MeasureExtent({
+    required this.id,
+    required this.generation,
+    required this.onExtent,
+    required super.child,
+  });
+
+  final String id;
+  final Object generation;
+  final _ExtentCallback onExtent;
+
+  @override
+  _ExtentBox createRenderObject(BuildContext context) =>
+      _ExtentBox(id, generation, onExtent);
+
+  @override
+  void updateRenderObject(BuildContext context, _ExtentBox renderObject) {
+    renderObject.update(id, generation, onExtent);
+  }
+}
+
+class _ExtentBox extends RenderProxyBox {
+  _ExtentBox(this._id, this._generation, this._onExtent);
+
+  String _id;
+  Object _generation;
+  _ExtentCallback _onExtent;
+
+  void update(String id, Object generation, _ExtentCallback onExtent) {
+    _onExtent = onExtent;
+    if (_id == id && _generation == generation) return;
+    _id = id;
+    _generation = generation;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _onExtent(_generation, _id, size.height);
+  }
+}

@@ -4929,8 +4929,10 @@ class AgyController extends ChangeNotifier {
     int stepIndex,
     List<Map<String, dynamic>> responses, {
     bool cancelled = false,
+    String? cascadeId,
   }) async {
     await respondToInteraction(
+      cascadeId: cascadeId,
       stepIndex: stepIndex,
       interactionPayload: {
         'askQuestion': {
@@ -5052,8 +5054,9 @@ class AgyController extends ChangeNotifier {
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,
+    String? cascadeId,
   }) async {
-    final id = _activeCascadeId;
+    final id = cascadeId ?? _activeCascadeId;
     if (id == null || !_serverStatus.isRunning) return;
     final context = _serverContext;
     try {
