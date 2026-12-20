@@ -153,8 +153,11 @@ class AgyController extends ChangeNotifier {
   int _backendSwitchRequest = 0;
 
   Timer? _pollTimer;
-  bool _pollingEvents = false;
+  bool _pollInFlight = false;
+  bool _pollQueued = false;
+  bool _receivedTerminalOutput = false;
   Timer? _heartbeatTimer;
+  bool _heartbeatReady = false;
   String _lastBreadcrumb = 'init';
   Timer? _followupTimer;
   Timer? _modelsRetryTimer;
@@ -690,18 +693,20 @@ class AgyController extends ChangeNotifier {
 
   void _recordBreadcrumb(String name) {
     _lastBreadcrumb = name;
-    if (_backend.isNativeLoaded) {
-      _backend.uiHeartbeat(name, paused: _inTray);
+    if (_heartbeatReady && !_disposed && !_inTray) {
+      _backend.uiHeartbeat(name);
     }
   }
 
   void _startHeartbeatTimer() {
     _heartbeatTimer?.cancel();
-    if (!_backend.isNativeLoaded || _disposed) return;
+    _heartbeatTimer = null;
+    if (!_heartbeatReady || _disposed) return;
     _backend.uiHeartbeat(_lastBreadcrumb, paused: _inTray);
+    if (_inTray) return;
     _heartbeatTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed) return;
-      _backend.uiHeartbeat(_lastBreadcrumb, paused: _inTray);
+      _backend.uiHeartbeat(_lastBreadcrumb);
     });
   }
 
@@ -714,7 +719,10 @@ class AgyController extends ChangeNotifier {
     required bool isStarting,
     required bool loadingConversation,
     required bool hasTerminals,
+    bool hasTerminalOutput = false,
+    bool supportsEventWakeup = false,
   }) {
+    if (supportsEventWakeup) return Duration(seconds: inTray ? 15 : 5);
     if (inTray) {
       return Duration(
         milliseconds: (activeIsRunning || hasPendingRpcs) ? 350 : 1500,
@@ -724,7 +732,7 @@ class AgyController extends ChangeNotifier {
         hasPendingRpcs ||
         isStarting ||
         loadingConversation ||
-        hasTerminals;
+        (hasTerminals && hasTerminalOutput);
     return Duration(milliseconds: needsFastPoll ? 33 : 200);
   }
 
@@ -745,9 +753,11 @@ class AgyController extends ChangeNotifier {
 
   void setInTray(bool inTray) {
     if (_disposed || _inTray == inTray) return;
+    _pollTimer?.cancel();
     _trayMode.value = inTray;
     logDiag('INFO', 'TRAY', 'inTray=$inTray');
-    _recordBreadcrumb(inTray ? 'in_tray' : 'restored_from_tray');
+    _lastBreadcrumb = inTray ? 'in_tray' : 'restored_from_tray';
+    _startHeartbeatTimer();
     if (_inTray) {
       _cloudSyncTimer?.cancel();
       releaseInactiveCaches(includeLiveImages: true);
@@ -1529,6 +1539,10 @@ class AgyController extends ChangeNotifier {
     }
     try {
       _settings = _backend.init(dataDir: dataDir);
+      _heartbeatReady = _backend.isNativeLoaded;
+      if (_backend.supportsEventWakeup) {
+        _backend.setEventWakeup(_onBackendEventWakeup);
+      }
       _discoveredBinaryPath = _backend.discoverBinary();
       _serverStatus = _backend.getServerStatus();
       if (_serverStatus.isRunning) _serverProfileId = activeAccount.id;
@@ -2223,8 +2237,10 @@ class AgyController extends ChangeNotifier {
   }
 
   void _scheduleNextPoll() {
+    if (_disposed || _pollInFlight || _pollQueued) return;
+    final supportsEventWakeup = _backend.supportsEventWakeup;
+    if (supportsEventWakeup && _pollTimer?.isActive == true) return;
     _pollTimer?.cancel();
-    if (_disposed || _pollingEvents) return;
     final interval = computePollInterval(
       inTray: _inTray,
       activeIsRunning: activeIsRunning || harness.isRunning,
@@ -2233,6 +2249,8 @@ class AgyController extends ChangeNotifier {
           _poolWorkers.values.any((worker) => worker.status.isStarting),
       loadingConversation: _loadingConversation,
       hasTerminals: _terminals.isNotEmpty,
+      hasTerminalOutput: _receivedTerminalOutput,
+      supportsEventWakeup: supportsEventWakeup,
     );
     _pollTimer = Timer(interval, () => unawaited(_pollEvents()));
   }
@@ -2321,26 +2339,48 @@ class AgyController extends ChangeNotifier {
     });
   }
 
+  void _onBackendEventWakeup() {
+    if (_disposed || _pollQueued || !_backend.hasPendingEvents()) return;
+    _pollQueued = true;
+    if (!_pollInFlight) scheduleMicrotask(() => unawaited(_pollEvents()));
+  }
+
   Future<void> _pollEvents() async {
-    if (_disposed || _pollingEvents) return;
-    _pollingEvents = true;
-    final context = _serverContext;
-    final streamGenerations = Map<String, int>.of(_streamGenerations);
+    if (_disposed || _pollInFlight) return;
+    _pollTimer?.cancel();
+    _pollInFlight = true;
     try {
-      final events = await _backend.pollEventsAsync();
-      if (_disposed) return;
-      if (context == _serverContext) {
-        _applyPolledEvents(events, streamGenerations);
-      } else {
-        // The native queue was drained before the profile switch. Keep replies
-        // owned by surviving workers, without replaying old primary events.
-        final replies = events.where((event) =>
-            event.type == 'rpcResult' &&
-            _pendingRpcs[event.raw['requestId']]?.quotaWorkerId != null);
-        _applyPolledEvents(replies.toList(), streamGenerations);
-      }
+      do {
+        _pollQueued = false;
+        final context = _serverContext;
+        final streamGenerations = Map<String, int>.of(_streamGenerations);
+        _receivedTerminalOutput = false;
+        final events = await _backend.pollEventsAsync();
+        if (_disposed) return;
+        if (context == _serverContext) {
+          _applyPolledEvents(events, streamGenerations);
+        } else {
+          // Keep replies owned by surviving workers after a profile switch.
+          final replies = events.where(
+            (event) =>
+                event.type == 'rpcResult' &&
+                _pendingRpcs[event.raw['requestId']]?.quotaWorkerId != null,
+          );
+          _applyPolledEvents(replies.toList(), streamGenerations);
+        }
+        if (_disposed ||
+            !_backend.supportsEventWakeup ||
+            !_backend.hasPendingEvents()) {
+          break;
+        }
+        // Give the UI event loop a turn during a sustained burst.
+        await Future<void>.delayed(Duration.zero);
+      } while (!_disposed);
+    } catch (e, stack) {
+      _reportCaught('POLL_EVENTS', e, stack);
     } finally {
-      _pollingEvents = false;
+      _pollQueued = false;
+      _pollInFlight = false;
       _scheduleNextPoll();
     }
   }
@@ -7373,6 +7413,7 @@ class AgyController extends ChangeNotifier {
       var next = existing;
       if (payload['output'] is String) {
         final decoded = decodeBase64Utf8(payload['output'] as String);
+        if (decoded.isNotEmpty) _receivedTerminalOutput = true;
         final combined = next.output + decoded;
         next = next.copyWith(
           output: combined.length > 100000
@@ -7519,6 +7560,7 @@ class AgyController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
     _clearWatches();
     _pollTimer?.cancel();
     _heartbeatTimer?.cancel();

@@ -1,8 +1,9 @@
 use std::collections::{HashMap, VecDeque};
+use std::future::{poll_fn, Future};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::task::Poll;
 
 use futures_util::future::{AbortHandle as RpcAbortHandle, Abortable};
 use serde::{Deserialize, Serialize};
@@ -152,7 +153,8 @@ impl QueuedEvent {
     }
 }
 
-#[derive(Default)]
+type WakeupCallback = Arc<RwLock<Option<extern "C" fn()>>>;
+
 struct EventQueue {
     events: VecDeque<QueuedEvent>,
     log_count: usize,
@@ -160,10 +162,31 @@ struct EventQueue {
     streams: StreamBacklog,
     stream_backlogs: HashMap<(EventOwner, String), StreamBacklog>,
     stream_capacity: Arc<Notify>,
+    has_pending: Arc<AtomicBool>,
+    wakeup_cb: WakeupCallback,
+    wakeup_armed: bool,
+    wakeup_due: bool,
+}
+
+impl Default for EventQueue {
+    fn default() -> Self {
+        Self {
+            events: VecDeque::new(),
+            log_count: 0,
+            url_count: 0,
+            streams: StreamBacklog::default(),
+            stream_backlogs: HashMap::new(),
+            stream_capacity: Arc::new(Notify::new()),
+            has_pending: Arc::new(AtomicBool::new(false)),
+            wakeup_cb: Arc::new(RwLock::new(None)),
+            wakeup_armed: true,
+            wakeup_due: false,
+        }
+    }
 }
 
 impl EventQueue {
-    fn push_owned(&mut self, owner: EventOwner, mut event: CoreEvent) {
+    fn push_owned(&mut self, owner: EventOwner, mut event: CoreEvent) -> Option<WakeupCallback> {
         match &mut event {
             CoreEvent::LogLine { line } if line.capacity() > MAX_LOG_BYTES => {
                 *line = bounded_log_line(line).to_owned();
@@ -191,33 +214,63 @@ impl EventQueue {
         let item = QueuedEvent::new(owner, event);
         if let Some(index) = status_index {
             self.events[index] = item;
+            self.request_wakeup()
         } else {
-            self.insert(item);
+            self.insert(item).1
         }
     }
 
-    fn push_stream(&mut self, item: QueuedEvent) -> Option<QueuedEvent> {
+    fn request_wakeup(&mut self) -> Option<WakeupCallback> {
+        if self.events.is_empty() || !self.wakeup_armed {
+            return None;
+        }
+        self.wakeup_armed = false;
+        self.wakeup_due = true;
+        Some(Arc::clone(&self.wakeup_cb))
+    }
+
+    fn notify_wakeup(events: &Mutex<Self>, wakeup: Option<WakeupCallback>) {
+        let Some(wakeup) = wakeup else { return };
+        let callback = wakeup.read().unwrap_or_else(|err| err.into_inner());
+        if let Some(cb) = *callback {
+            // Claim any pending wakeup once, even if a producer races with registration.
+            let due = std::mem::take(&mut lock_or_recover(events).wakeup_due);
+            if due {
+                cb();
+            }
+        }
+    }
+
+    fn rearm_if_empty(&mut self) {
+        if self.events.is_empty() {
+            self.has_pending.store(false, Ordering::Release);
+            self.wakeup_armed = true;
+            self.wakeup_due = false;
+        }
+    }
+
+    fn push_stream(&mut self, item: QueuedEvent) -> (Option<QueuedEvent>, Option<WakeupCallback>) {
         let CoreEvent::StreamMessage { stream_id, .. } = &item.event else {
-            return Some(item);
+            return (Some(item), None);
         };
         let bytes = item.stream_bytes;
         if self.streams.count >= MAX_STREAM_EVENTS
             || self.streams.bytes + bytes > MAX_STREAM_BYTES
             || bytes > MAX_STREAM_BYTES_PER_ID
         {
-            return Some(item);
+            return (Some(item), None);
         }
         let key = (item.owner.clone(), stream_id.clone());
         if self.stream_backlogs.get(&key).is_some_and(|backlog| {
             backlog.count >= MAX_STREAM_EVENTS_PER_ID
                 || backlog.bytes + bytes > MAX_STREAM_BYTES_PER_ID
         }) {
-            return Some(item);
+            return (Some(item), None);
         }
         self.insert(item)
     }
 
-    fn insert(&mut self, item: QueuedEvent) -> Option<QueuedEvent> {
+    fn insert(&mut self, item: QueuedEvent) -> (Option<QueuedEvent>, Option<WakeupCallback>) {
         if self.events.len() == MAX_EVENT_QUEUE {
             // Stream messages leave room for statuses and for the reserved completion slots.
             if let Some(index) = self
@@ -227,7 +280,7 @@ impl EventQueue {
             {
                 self.remove(index);
             } else {
-                return Some(item);
+                return (Some(item), None);
             }
         }
         match &item.event {
@@ -245,8 +298,12 @@ impl EventQueue {
             }
             _ => {}
         }
+        let was_empty = self.events.is_empty();
         self.events.push_back(item);
-        None
+        if was_empty {
+            self.has_pending.store(true, Ordering::Release);
+        }
+        (None, self.request_wakeup())
     }
 
     fn remove(&mut self, index: usize) -> Option<QueuedEvent> {
@@ -277,6 +334,7 @@ impl EventQueue {
                 self.remove(index);
             }
         }
+        self.rearm_if_empty();
         self.stream_capacity.notify_waiters();
     }
 
@@ -324,6 +382,7 @@ impl EventQueue {
         if !batch.is_empty() {
             self.stream_capacity.notify_waiters();
         }
+        self.rearm_if_empty();
         if self.events.is_empty() && self.events.capacity() > 512 {
             self.events.shrink_to(256);
         }
@@ -340,6 +399,7 @@ struct ServerState {
     status: ServerStatus,
     starting: Option<PendingStart>,
     running: Option<RunningServer>,
+    stop_monitor: Option<oneshot::Sender<()>>,
     process_lease: Option<OwnedMutexGuard<()>>,
     terminating: Option<watch::Receiver<bool>>,
 }
@@ -364,8 +424,11 @@ struct StartupCompletion {
 
 impl StartupCompletion {
     fn fail(&self, message: impl Into<String>) {
-        let mut current = lock_or_recover(&self.server);
-        if current.generation == self.generation && current.status.state == "starting" {
+        let wakeup = {
+            let mut current = lock_or_recover(&self.server);
+            if current.generation != self.generation || current.status.state != "starting" {
+                return;
+            }
             current.starting = None;
             let status = ServerStatus {
                 state: "error".to_owned(),
@@ -373,8 +436,9 @@ impl StartupCompletion {
                 last_error: Some(message.into()),
                 ..ServerStatus::default()
             };
-            current.set_status(&self.events, status);
-        }
+            current.set_status(&self.events, status)
+        };
+        EventQueue::notify_wakeup(&self.events, wakeup);
     }
 }
 
@@ -449,7 +513,7 @@ impl ServerState {
         generation: u64,
         error: Option<String>,
         events: &Mutex<EventQueue>,
-    ) {
+    ) -> Option<WakeupCallback> {
         if self.is_current_stream(&stream_id, generation) {
             if let Some(subscription) = self.subscriptions.remove(&stream_id) {
                 let error = error.map(|error| {
@@ -463,12 +527,17 @@ impl ServerState {
                     QueuedEvent::new(self.owner(), CoreEvent::StreamClosed { stream_id, error });
                 item.stream_generation = Some(generation);
                 item._slot = Some(subscription.close_slot);
-                lock_or_recover(events).insert(item);
+                return lock_or_recover(events).insert(item).1;
             }
         }
+        None
     }
 
-    fn set_status(&mut self, events: &Mutex<EventQueue>, next: ServerStatus) {
+    fn set_status(
+        &mut self,
+        events: &Mutex<EventQueue>,
+        next: ServerStatus,
+    ) -> Option<WakeupCallback> {
         crate::diag_log::log_line(
             if next.state == "error" {
                 "ERROR"
@@ -486,7 +555,7 @@ impl ServerState {
             ),
         );
         self.status = next.clone();
-        lock_or_recover(events).push_owned(self.owner(), self.status_event(next));
+        lock_or_recover(events).push_owned(self.owner(), self.status_event(next))
     }
 
     fn status_event(&self, status: ServerStatus) -> CoreEvent {
@@ -500,6 +569,7 @@ impl ServerState {
     }
 
     fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
+        drop(self.stop_monitor.take());
         if let Some(starting) = self.starting.take() {
             let _ = starting.cancel.send(true);
             self.terminating = Some(starting.done);
@@ -568,6 +638,8 @@ pub struct AgyService {
     next_generation: Arc<AtomicU64>,
     logs: Arc<Mutex<VecDeque<String>>>,
     events: Arc<Mutex<EventQueue>>,
+    has_pending: Arc<AtomicBool>,
+    wakeup_cb: WakeupCallback,
     rpc_slots: Arc<Semaphore>,
     rpc_bytes: Arc<Semaphore>,
     rpcs: Arc<Mutex<RpcRegistry>>,
@@ -589,6 +661,7 @@ impl AgyService {
         } else {
             settings.active_account_id.clone()
         };
+        let events = EventQueue::default();
         Ok(Self {
             rt,
             data_dir: Mutex::new(None),
@@ -599,7 +672,9 @@ impl AgyService {
             lifecycle: Mutex::new(HashMap::new()),
             next_generation: Arc::new(AtomicU64::new(1)),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
-            events: Arc::new(Mutex::new(EventQueue::default())),
+            has_pending: Arc::clone(&events.has_pending),
+            wakeup_cb: Arc::clone(&events.wakeup_cb),
+            events: Arc::new(Mutex::new(events)),
             rpc_slots: Arc::new(Semaphore::new(MAX_PENDING_RPCS)),
             rpc_bytes: Arc::new(Semaphore::new(MAX_RPC_BYTES)),
             rpcs: Arc::new(Mutex::new(RpcRegistry::default())),
@@ -628,17 +703,18 @@ impl AgyService {
         loop {
             // Register before checking capacity so a concurrent drain cannot be missed.
             let available = capacity.notified();
-            {
+            let (pending, wakeup) = {
                 let active = lock_or_recover(server);
                 if !active.is_current_stream(stream_id, generation) {
                     return Err(CoreError::StartSuperseded);
                 }
-                let mut queue = lock_or_recover(events);
-                match queue.push_stream(item) {
-                    None => return Ok(()),
-                    Some(pending) => item = pending,
-                }
-            }
+                lock_or_recover(events).push_stream(item)
+            };
+            let Some(pending) = pending else {
+                EventQueue::notify_wakeup(events, wakeup);
+                return Ok(());
+            };
+            item = pending;
             available.await;
         }
     }
@@ -786,8 +862,11 @@ impl AgyService {
             return (status, server.terminating.clone());
         }
         server.advance_generation(&self.events, &self.rpcs, self.new_generation());
-        server.set_status(&self.events, status.clone());
-        (status, server.terminate_previous(self.rt.handle()))
+        let wakeup = server.set_status(&self.events, status.clone());
+        let terminating = server.terminate_previous(self.rt.handle());
+        drop(server);
+        EventQueue::notify_wakeup(&self.events, wakeup);
+        (status, terminating)
     }
 
     pub fn rpc_unary(&self, service: &str, method: &str, body_json: &str) -> CoreResult<Value> {
@@ -881,7 +960,7 @@ impl AgyService {
             .and_then(|state| state.running.as_ref())
             .map(|running| running.client.clone());
         let Some(client) = client else {
-            Self::finish_rpc(
+            let wakeup = Self::finish_rpc(
                 &self.events,
                 &self.rpc_bytes,
                 owner,
@@ -890,6 +969,9 @@ impl AgyService {
                 slot,
                 bytes,
             );
+            drop(rpcs);
+            drop(current);
+            EventQueue::notify_wakeup(&self.events, wakeup);
             return Ok(());
         };
 
@@ -955,7 +1037,7 @@ impl AgyService {
                 reply.unwrap_or_else(|_| Err(CoreError::Transport("RPC cancelled".to_string())))
             };
             rpcs.pending.remove(&task_key);
-            Self::finish_rpc(
+            let wakeup = Self::finish_rpc(
                 &events,
                 &budget,
                 task_owner,
@@ -964,6 +1046,8 @@ impl AgyService {
                 slot,
                 bytes,
             );
+            drop(rpcs);
+            EventQueue::notify_wakeup(&events, wakeup);
         });
         rpcs.pending.insert(
             key,
@@ -984,12 +1068,12 @@ impl AgyService {
         result: CoreResult<Value>,
         slot: OwnedSemaphorePermit,
         mut bytes: OwnedSemaphorePermit,
-    ) {
+    ) -> Option<WakeupCallback> {
         let request_id = match destination {
             RpcDestination::Event(request_id) => request_id,
             RpcDestination::Unary(sender) => {
                 let _ = sender.send(result);
-                return;
+                return None;
             }
         };
         let event = match result {
@@ -1029,11 +1113,11 @@ impl AgyService {
         }
         let Some(reservation) = bytes.split(item.event_bytes) else {
             tracing::error!("RPC result exceeds its byte reservation");
-            return;
+            return None;
         };
         item._slot = Some(slot);
         item._rpc_bytes = Some(reservation);
-        lock_or_recover(events).insert(item);
+        lock_or_recover(events).insert(item).1
     }
 
     pub fn start_server_async(&self, opts: StartServerOptions) {
@@ -1120,16 +1204,17 @@ impl AgyService {
         let (cancel, mut cancelled) = watch::channel(false);
         let (start_done, done) = watch::channel(false);
         let generation = self.new_generation();
-        let (terminating, is_primary) = {
+        let (terminating, is_primary, wakeup) = {
             let mut current = lock_or_recover(&server);
             current.advance_generation(&self.events, &self.rpcs, generation);
-            current.set_status(&self.events, initial_status.clone());
+            let wakeup = current.set_status(&self.events, initial_status.clone());
             let terminating = current.terminate_previous(self.rt.handle());
             if binary.is_ok() {
                 current.starting = Some(PendingStart { cancel, done });
             }
-            (terminating, current.pool_profile.is_none())
+            (terminating, current.pool_profile.is_none(), wakeup)
         };
+        EventQueue::notify_wakeup(&self.events, wakeup);
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
         let rpcs = Arc::clone(&self.rpcs);
@@ -1184,7 +1269,9 @@ impl AgyService {
                     }
                     _ => return,
                 };
-                lock_or_recover(&callback_events).push_owned(current.owner(), event);
+                let wakeup = lock_or_recover(&callback_events).push_owned(current.owner(), event);
+                drop(current);
+                EventQueue::notify_wakeup(&callback_events, wakeup);
             });
             let spawned = spawn_language_server_cancellable(
                 binary_path.clone(),
@@ -1223,7 +1310,9 @@ impl AgyService {
                     current.starting = None;
                     current.running = Some(running);
                     current.process_lease = Some(lease);
-                    current.set_status(&events, status.clone());
+                    let wakeup = current.set_status(&events, status.clone());
+                    drop(current);
+                    EventQueue::notify_wakeup(&events, wakeup);
                     tokio::spawn(Self::monitor_server(
                         Arc::clone(&server),
                         Arc::clone(&events),
@@ -1249,39 +1338,55 @@ impl AgyService {
         next_generation: Arc<AtomicU64>,
         generation: u64,
     ) {
-        loop {
-            {
-                let mut current = lock_or_recover(&server);
-                if current.generation != generation {
-                    return;
-                }
-                let Some(running) = current.running.as_mut() else {
-                    return;
-                };
-                let error = match running.child.try_wait() {
-                    Ok(None) => None,
-                    Ok(Some(exit)) => Some(CoreError::ProcessExited(exit.to_string())),
-                    Err(err) => Some(CoreError::Io(err)),
-                };
-                if let Some(error) = error {
-                    let status = ServerStatus {
-                        state: "error".to_string(),
-                        binary_path: current.status.binary_path.clone(),
-                        last_error: Some(error.to_string()),
-                        ..ServerStatus::default()
-                    };
-                    current.advance_generation(
-                        &events,
-                        &rpcs,
-                        next_generation.fetch_add(1, Ordering::Relaxed),
-                    );
-                    current.terminate_previous(&Handle::current());
-                    current.set_status(&events, status);
-                    return;
-                }
+        let (stop, stopped) = oneshot::channel();
+        {
+            let mut current = lock_or_recover(&server);
+            if current.generation != generation || current.running.is_none() {
+                return;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            current.stop_monitor = Some(stop);
         }
+        let exit = poll_fn(|cx| {
+            let mut current = lock_or_recover(&server);
+            if current.generation != generation {
+                return Poll::Ready(None);
+            }
+            let Some(running) = current.running.as_mut() else {
+                return Poll::Ready(None);
+            };
+            // Tokio stores the wait registration on Child. The state lock only spans one poll.
+            let wait = std::pin::pin!(running.child.wait());
+            wait.poll(cx).map(Some)
+        });
+        let error = tokio::select! {
+            biased;
+            _ = stopped => return,
+            exit = exit => match exit {
+                None => return,
+                Some(Ok(exit)) => CoreError::ProcessExited(exit.to_string()),
+                Some(Err(err)) => CoreError::Io(err),
+            },
+        };
+        let wakeup = {
+            let mut current = lock_or_recover(&server);
+            if current.generation != generation {
+                return;
+            }
+            let status = ServerStatus {
+                state: "error".to_string(),
+                binary_path: current.status.binary_path.clone(),
+                last_error: Some(error.to_string()),
+                ..ServerStatus::default()
+            };
+            current.advance_generation(
+                &events,
+                &rpcs,
+                next_generation.fetch_add(1, Ordering::Relaxed),
+            );
+            current.terminate_previous(&Handle::current());
+            current.set_status(&events, status)
+        };
+        EventQueue::notify_wakeup(&events, wakeup);
     }
 
     pub fn start_stream(
@@ -1368,12 +1473,13 @@ impl AgyService {
                 )
                 .await;
 
-            lock_or_recover(&server).finish_stream(
+            let wakeup = lock_or_recover(&server).finish_stream(
                 id_clone,
                 generation,
                 res.err().map(|e| e.to_string()),
                 &events,
             );
+            EventQueue::notify_wakeup(&events, wakeup);
         });
 
         current.subscriptions.insert(
@@ -1462,13 +1568,15 @@ impl AgyService {
             let primary = lock_or_recover(&self.server);
             if matches!(primary.status.state.as_str(), "running" | "starting") {
                 let status = primary.status.clone();
-                lock_or_recover(&self.events).push_owned(
+                let wakeup = lock_or_recover(&self.events).push_owned(
                     primary.owner(),
                     CoreEvent::PoolWorkerStatus {
                         profile_id,
                         status: status.clone(),
                     },
                 );
+                drop(primary);
+                EventQueue::notify_wakeup(&self.events, wakeup);
                 return Ok(status);
             }
         }
@@ -1501,8 +1609,10 @@ impl AgyService {
             let current = lock_or_recover(&worker);
             if matches!(current.status.state.as_str(), "running" | "starting") {
                 let status = current.status.clone();
-                lock_or_recover(&self.events)
+                let wakeup = lock_or_recover(&self.events)
                     .push_owned(current.owner(), current.status_event(status.clone()));
+                drop(current);
+                EventQueue::notify_wakeup(&self.events, wakeup);
                 return Ok(status);
             }
         }
@@ -1571,6 +1681,28 @@ impl AgyService {
         lock_or_recover(&self.events).drain_batch()
     }
 
+    pub fn has_pending_events(&self) -> bool {
+        self.has_pending.load(Ordering::Acquire)
+    }
+
+    pub fn set_event_wakeup(&self, cb: Option<extern "C" fn()>) {
+        let wakeup = {
+            let mut callback = self
+                .wakeup_cb
+                .write()
+                .unwrap_or_else(|err| err.into_inner());
+            *callback = cb;
+            if cb.is_none() {
+                return;
+            }
+            let mut queue = lock_or_recover(&self.events);
+            // A new listener must see pending events even if the old one was already notified.
+            queue.wakeup_armed = true;
+            queue.request_wakeup()
+        };
+        EventQueue::notify_wakeup(&self.events, wakeup);
+    }
+
     /// Non-blocking snapshot used by the native UI-freeze watchdog.
     /// Uses `try_lock` everywhere so a mutex deadlock is reported instead of hanging the watchdog.
     pub fn diagnostic_snapshot(&self) -> String {
@@ -1628,6 +1760,7 @@ impl AgyService {
     }
 
     pub fn shutdown(&self) {
+        self.set_event_wakeup(None);
         crate::diag_log::log_line("INFO", "CORE", "shutdown requested");
         crate::diag_log::stop_watchdog();
         apply_prevent_sleep(false);
@@ -1654,7 +1787,101 @@ impl AgyService {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    #[test]
+    fn pending_events_wake_once_per_burst_and_rearm_after_emptying() {
+        static WAKEUPS: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn wakeup() {
+            WAKEUPS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let service = AgyService::new().unwrap();
+        let push_log = || {
+            let wakeup = lock_or_recover(&service.events).push_owned(
+                TEST_OWNER,
+                CoreEvent::LogLine {
+                    line: "test".into(),
+                },
+            );
+            EventQueue::notify_wakeup(&service.events, wakeup);
+        };
+
+        assert!(!service.has_pending_events());
+        service.set_event_wakeup(Some(wakeup));
+        for _ in 0..257 {
+            push_log();
+        }
+        assert!(service.has_pending_events());
+        assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+        assert_eq!(service.poll_events().len(), 256);
+        push_log();
+        assert!(service.has_pending_events());
+        assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+        assert_eq!(service.poll_events().len(), 2);
+        assert!(!service.has_pending_events());
+
+        push_log();
+        assert_eq!(WAKEUPS.load(Ordering::Relaxed), 2);
+        lock_or_recover(&service.events).discard_owner_events(&TEST_OWNER);
+        assert!(!service.has_pending_events());
+        push_log();
+        assert_eq!(WAKEUPS.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn registration_wakes_pending_events_and_unregistration_stops_callbacks() {
+        static WAKEUPS: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn wakeup() {
+            WAKEUPS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let service = AgyService::new().unwrap();
+        service.stop_server_async();
+        assert!(service.has_pending_events());
+        service.set_event_wakeup(Some(wakeup));
+        assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+        service.set_event_wakeup(None);
+        service.poll_events();
+        service.stop_server_async();
+        assert!(service.has_pending_events());
+        assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn wakeup_holds_the_callback_read_lock_without_holding_queue_or_server_locks() {
+        use std::sync::mpsc::{channel, Receiver, Sender};
+
+        static HANDSHAKE: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
+        extern "C" fn wakeup() {
+            let handshake = lock_or_recover(&HANDSHAKE).take();
+            if let Some((entered, resume)) = handshake {
+                let _ = entered.send(());
+                let _ = resume.recv_timeout(Duration::from_secs(5));
+            }
+        }
+
+        let service = AgyService::new().unwrap();
+        service.set_event_wakeup(Some(wakeup));
+        let (entered, wait) = channel();
+        let (resume, paused) = channel();
+        *lock_or_recover(&HANDSHAKE) = Some((entered, paused));
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(|| service.stop_server_async());
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let callback_locked = matches!(
+                service.wakeup_cb.try_write(),
+                Err(std::sync::TryLockError::WouldBlock)
+            );
+            let queue_unlocked = service.events.try_lock().is_ok();
+            let server_unlocked = service.server.try_lock().is_ok();
+            resume.send(()).unwrap();
+            producer.join().unwrap();
+            assert!(callback_locked && queue_unlocked && server_unlocked);
+        });
+    }
 
     #[tokio::test]
     async fn startup_panic_and_task_abort_publish_error_for_the_current_owner() {
@@ -1770,7 +1997,7 @@ mod tests {
             item.stream_bytes = stream_bytes;
             item.stream_generation = Some(1);
             item.event_bytes = item.event_bytes.max(stream_bytes);
-            self.push_stream(item).map(|item| item.event)
+            self.push_stream(item).0.map(|item| item.event)
         }
     }
 
@@ -2538,7 +2765,10 @@ mod tests {
             );
             item.stream_generation = Some(1);
             item.stream_bytes = MAX_STREAM_BYTES_PER_ID;
-            assert!(lock_or_recover(&service.events).push_stream(item).is_none());
+            assert!(lock_or_recover(&service.events)
+                .push_stream(item)
+                .0
+                .is_none());
 
             let parked_events = Arc::clone(&service.events);
             let parked_server = Arc::clone(&service.server);
@@ -2769,7 +2999,7 @@ mod tests {
                     QueuedEvent::new(owner.clone(), stream_message("shared", json!(payload)));
                 item.stream_generation = Some(1);
                 item.stream_bytes = wire_bytes;
-                assert!(queue.push_stream(item).is_none());
+                assert!(queue.push_stream(item).0.is_none());
                 let mut close = QueuedEvent::new(
                     owner.clone(),
                     CoreEvent::StreamClosed {

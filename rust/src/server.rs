@@ -348,12 +348,9 @@ impl ProcessGroup {
 
     async fn wait_until_gone(&self, child: &mut Child, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, async {
-            loop {
-                // Reap the direct child so it stops counting as a member of the group.
-                let _ = child.try_wait();
-                if !self.exists() {
-                    break;
-                }
+            let _ = child.wait().await;
+            // Descendants can outlive the direct child and have no Child handle to wait on.
+            while self.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

@@ -4,7 +4,8 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show VoidCallback, protected, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
@@ -37,6 +38,9 @@ abstract class AgyCoreBackend {
   void stopStream(String streamId);
   List<CoreEvent> pollEvents();
   Future<List<CoreEvent>> pollEventsAsync();
+  bool get supportsEventWakeup => false;
+  bool hasPendingEvents() => true;
+  void setEventWakeup(VoidCallback? onWakeup) {}
   Map<String, dynamic> readClipboardMedia();
   Map<String, dynamic> getAlphaGateState();
   void logDiag(String level, String tag, String message);
@@ -74,6 +78,14 @@ typedef _FreeStrDart = void Function(Pointer<Utf8>);
 typedef _NoArgNative = Pointer<Utf8> Function();
 typedef _NoArgDart = Pointer<Utf8> Function();
 
+typedef _WakeupCallback = Void Function();
+typedef _SetWakeupNative = Void Function(
+  Pointer<NativeFunction<_WakeupCallback>>,
+);
+typedef _SetWakeupDart = void Function(
+  Pointer<NativeFunction<_WakeupCallback>>,
+);
+
 typedef _Str1Native = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str1Dart = Pointer<Utf8> Function(Pointer<Utf8>);
 
@@ -90,7 +102,7 @@ typedef _Str4Dart = Pointer<Utf8> Function(
   Pointer<Utf8>,
 );
 
-class AgyCoreFfi implements AgyCoreBackend {
+class AgyCoreFfi extends AgyCoreBackend {
   AgyCoreFfi._(this._lib) {
     _freeStr = _lib.lookupFunction<_FreeStrNative, _FreeStrDart>('agy_core_free_string');
     _init = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_init');
@@ -111,6 +123,16 @@ class AgyCoreFfi implements AgyCoreBackend {
     _streamStart = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_stream_start');
     _streamStop = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_stream_stop');
     _pollEvents = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_poll_events');
+    if (_lib.providesSymbol('agy_core_has_pending_events') &&
+        _lib.providesSymbol('agy_core_set_event_wakeup')) {
+      _hasPendingEvents = _lib.lookupFunction<Uint8 Function(), int Function()>(
+        'agy_core_has_pending_events',
+        isLeaf: true,
+      );
+      _setEventWakeup = _lib.lookupFunction<_SetWakeupNative, _SetWakeupDart>(
+        'agy_core_set_event_wakeup',
+      );
+    }
     _readClipboardMedia =
         _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_read_clipboard_media');
     _getAlphaGateState =
@@ -155,6 +177,9 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _Str4Dart _streamStart;
   late final _Str1Dart _streamStop;
   late final _NoArgDart _pollEvents;
+  int Function()? _hasPendingEvents;
+  _SetWakeupDart? _setEventWakeup;
+  NativeCallable<_WakeupCallback>? _eventWakeup;
   late final _NoArgDart _readClipboardMedia;
   late final _NoArgDart _getAlphaGateState;
   late final _Str1Dart _logLine;
@@ -366,6 +391,7 @@ class AgyCoreFfi implements AgyCoreBackend {
 
   @override
   Future<List<CoreEvent>> pollEventsAsync() {
+    if (!hasPendingEvents()) return Future.value(const []);
     final ptr = _pollEvents();
     final String raw;
     final int byteLength;
@@ -376,6 +402,27 @@ class AgyCoreFfi implements AgyCoreBackend {
       _freeStr(ptr);
     }
     return decodePollEventsAsync(raw, byteLength: byteLength);
+  }
+
+  @override
+  bool get supportsEventWakeup => _setEventWakeup != null;
+
+  @override
+  bool hasPendingEvents() => (_hasPendingEvents?.call() ?? 1) != 0;
+
+  @override
+  void setEventWakeup(VoidCallback? onWakeup) {
+    final setWakeup = _setEventWakeup;
+    if (setWakeup == null) return;
+    // Rust waits for in-flight invocations before the old callable is closed.
+    setWakeup(nullptr);
+    _eventWakeup?.close();
+    _eventWakeup = null;
+    if (onWakeup != null) {
+      final callable = NativeCallable<_WakeupCallback>.listener(onWakeup);
+      _eventWakeup = callable;
+      setWakeup(callable.nativeFunction);
+    }
   }
 
   @visibleForTesting
@@ -538,12 +585,13 @@ class AgyCoreFfi implements AgyCoreBackend {
 
   @override
   void shutdown() {
+    if (_eventWakeup != null) setEventWakeup(null);
     _consume(_shutdown());
   }
 }
 
 /// Offline mock backend used in widget tests or when `agy_core` DLL is absent.
-class MockAgyCoreBackend implements AgyCoreBackend {
+class MockAgyCoreBackend extends AgyCoreBackend {
   MockAgyCoreBackend({this.loadError});
 
   @override
@@ -555,6 +603,12 @@ class MockAgyCoreBackend implements AgyCoreBackend {
   ClientSettings _settings = const ClientSettings(autoStartServer: false);
   ServerStatus _status = const ServerStatus(state: 'stopped');
   final List<CoreEvent> _queue = [];
+
+  @protected
+  bool get hasQueuedEvents => _queue.isNotEmpty;
+
+  @protected
+  void enqueueEvent(CoreEvent event) => _queue.add(event);
 
   @override
   ClientSettings init({String? dataDir}) => _settings;
@@ -573,17 +627,19 @@ class MockAgyCoreBackend implements AgyCoreBackend {
       state: 'error',
       lastError: loadError ?? 'Native agy_core library is not loaded',
     );
-    _queue.add(CoreEvent(
-      type: 'serverStatus',
-      raw: {
-        'type': 'serverStatus',
-        'status': {
-          'state': _status.state,
-          'port': 0,
-          'lastError': _status.lastError,
+    enqueueEvent(
+      CoreEvent(
+        type: 'serverStatus',
+        raw: {
+          'type': 'serverStatus',
+          'status': {
+            'state': _status.state,
+            'port': 0,
+            'lastError': _status.lastError,
+          },
         },
-      },
-    ));
+      ),
+    );
   }
 
   @override
@@ -621,15 +677,17 @@ class MockAgyCoreBackend implements AgyCoreBackend {
     String method,
     Map<String, dynamic> body,
   ) {
-    _queue.add(CoreEvent(
-      type: 'rpcResult',
-      raw: {
-        'type': 'rpcResult',
-        'requestId': requestId,
-        'ok': false,
-        'error': loadError ?? 'Native agy_core library not loaded',
-      },
-    ));
+    enqueueEvent(
+      CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': requestId,
+          'ok': false,
+          'error': loadError ?? 'Native agy_core library not loaded',
+        },
+      ),
+    );
   }
 
   @override
@@ -699,15 +757,17 @@ class MockAgyCoreBackend implements AgyCoreBackend {
     String method,
     Map<String, dynamic> body,
   ) {
-    _queue.add(CoreEvent(
-      type: 'rpcResult',
-      raw: {
-        'type': 'rpcResult',
-        'requestId': requestId,
-        'ok': false,
-        'error': loadError ?? 'Native agy_core library not loaded',
-      },
-    ));
+    enqueueEvent(
+      CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': requestId,
+          'ok': false,
+          'error': loadError ?? 'Native agy_core library not loaded',
+        },
+      ),
+    );
   }
 
   @override

@@ -1,5 +1,6 @@
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:flutter/foundation.dart' show VoidCallback;
 
 class FakeNativeBackend extends MockAgyCoreBackend {
   FakeNativeBackend({
@@ -7,6 +8,7 @@ class FakeNativeBackend extends MockAgyCoreBackend {
     this.alphaState = 'unpatched',
     this.canRestore = false,
     this.serverState = 'stopped',
+    this.supportsEventWakeup = false,
     ClientSettings? initialSettings,
   }) : _storedSettings = initialSettings ?? const ClientSettings();
 
@@ -14,6 +16,9 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   String alphaState;
   bool canRestore;
   String serverState;
+  @override
+  final bool supportsEventWakeup;
+  VoidCallback? eventWakeup;
   ClientSettings _storedSettings;
   int startServerCalls = 0;
   int stopServerCalls = 0;
@@ -22,6 +27,30 @@ class FakeNativeBackend extends MockAgyCoreBackend {
 
   @override
   bool get isNativeLoaded => nativeLoaded;
+
+  @override
+  bool hasPendingEvents() => !supportsEventWakeup || hasQueuedEvents;
+
+  @override
+  void setEventWakeup(VoidCallback? onWakeup) {
+    eventWakeup = onWakeup;
+    if (hasQueuedEvents) onWakeup?.call();
+  }
+
+  @override
+  void enqueueEvent(CoreEvent event) {
+    final wasEmpty = !hasQueuedEvents;
+    super.enqueueEvent(event);
+    if (wasEmpty) eventWakeup?.call();
+  }
+
+  void enqueueEvents(Iterable<CoreEvent> events, {bool wakeup = true}) {
+    final wasEmpty = !hasQueuedEvents;
+    for (final event in events) {
+      super.enqueueEvent(event);
+    }
+    if (wakeup && wasEmpty && hasQueuedEvents) eventWakeup?.call();
+  }
 
   @override
   ClientSettings init({String? dataDir}) => _storedSettings;

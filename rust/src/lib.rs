@@ -332,6 +332,22 @@ pub extern "C" fn agy_core_poll_events() -> *mut c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn agy_core_has_pending_events() -> u8 {
+    u8::from(SERVICE.get().is_some_and(AgyService::has_pending_events))
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_set_event_wakeup(callback: Option<extern "C" fn()>) {
+    if let Err(payload) = catch_unwind(|| {
+        if let Some(service) = SERVICE.get() {
+            service.set_event_wakeup(callback);
+        }
+    }) {
+        std::mem::forget(payload);
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn agy_core_read_clipboard_media() -> *mut c_char {
     ffi_boundary("agy_core_read_clipboard_media", err_json, || {
         ok_json(crate::clipboard::read_clipboard_media())
