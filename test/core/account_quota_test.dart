@@ -14,16 +14,18 @@ AccountProfile _profile(String id) => AccountProfile(
 );
 
 class _QuotaBackend extends FakeNativeBackend {
-  _QuotaBackend(List<AccountProfile> profiles)
-    : emails = {for (final profile in profiles) profile.id: profile.email},
-      super(
-        nativeLoaded: false,
-        serverState: 'running',
-        initialSettings: ClientSettings(
-          autoStartServer: false,
-          accounts: profiles,
-        ),
-      );
+  _QuotaBackend(
+    List<AccountProfile> profiles, {
+    super.nativeLoaded = false,
+    super.supportsEventWakeup = false,
+  }) : emails = {for (final profile in profiles) profile.id: profile.email},
+       super(
+         serverState: 'running',
+         initialSettings: ClientSettings(
+           autoStartServer: false,
+           accounts: profiles,
+         ),
+       );
 
   final Map<String, String> emails;
   final titles = <String, String>{};
@@ -33,11 +35,37 @@ class _QuotaBackend extends FakeNativeBackend {
   final _events = <CoreEvent>[];
   final workerStatuses = <String, ServerStatus>{};
   int poolStartCalls = 0;
+  int probeStartCalls = 0;
+  bool asyncProbeStartup = false;
+  final activeProbeWorkers = <String>{};
+  int maxConcurrentProbes = 0;
+  final startedProbeIds = <String>[];
+  final stoppedWorkers = <String>[];
+  final unauthenticatedProfiles = <String>{};
+  final userEmailOverrides = <String, String>{};
+  int _nextPid = 9001;
   String? failingQuotaProfile;
   String? holdNextQuotaFor;
   CoreEvent? heldQuota;
   Completer<void>? holdNextPoll;
   bool signedIn = true;
+
+  void _pushEvent(CoreEvent event) {
+    final wasEmpty = _events.isEmpty;
+    _events.add(event);
+    if (supportsEventWakeup && wasEmpty) {
+      eventWakeup?.call();
+    }
+  }
+
+  @override
+  bool hasPendingEvents() => !supportsEventWakeup || _events.isNotEmpty;
+
+  @override
+  void setEventWakeup(void Function()? onWakeup) {
+    eventWakeup = onWakeup;
+    if (_events.isNotEmpty) onWakeup?.call();
+  }
 
   @override
   ServerStatus getServerStatus() {
@@ -63,7 +91,7 @@ class _QuotaBackend extends FakeNativeBackend {
       return;
     }
     if (method == 'AuthLogout') signedIn = false;
-    _events.add(
+    _pushEvent(
       _reply(requestId, switch (method) {
         'GetAuthStatus' => {
           'authResult': {'hasValidAuth': signedIn},
@@ -84,8 +112,23 @@ class _QuotaBackend extends FakeNativeBackend {
     String method,
     Map<String, dynamic> body,
   ) {
-    expect(method, 'RetrieveUserQuotaSummary');
-    _quotaReply(requestId, profileId, body, pool: true);
+    if (method == 'RetrieveUserQuotaSummary') {
+      _quotaReply(requestId, profileId, body, pool: true);
+      return;
+    }
+    final isAuth = !unauthenticatedProfiles.contains(profileId);
+    final email = userEmailOverrides[profileId] ?? emails[profileId];
+    _pushEvent(
+      _reply(requestId, switch (method) {
+        'GetAuthStatus' => {
+          'authResult': {'hasValidAuth': isAuth},
+        },
+        'GetUserStatus' => {
+          'userStatus': {if (isAuth && email != null) 'email': email},
+        },
+        _ => throw StateError('Unexpected pool RPC: $method'),
+      }),
+    );
   }
 
   @override
@@ -99,19 +142,72 @@ class _QuotaBackend extends FakeNativeBackend {
     bool isolated = true,
   }) {
     poolStartCalls++;
-    return const ServerStatus(state: 'running', pid: 9001, port: 9000);
+    final existing = workerStatuses[profileId];
+    if (existing != null && (existing.isRunning || existing.isStarting)) {
+      return existing;
+    }
+    final status = ServerStatus(state: 'running', pid: _nextPid++, port: 9000);
+    workerStatuses[profileId] = status;
+    return status;
   }
 
-  void emitWorkerStatus(String id, String state) => _events.add(
-    CoreEvent.fromJson({
-      'type': 'poolWorkerStatus',
-      'profileId': id,
-      'status': {
-        'state': state,
-        if (state == 'running') ...{'pid': 9001, 'port': 9000},
-      },
-    }),
-  );
+  @override
+  ServerStatus poolStartProbeWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) {
+    probeStartCalls++;
+    startedProbeIds.add(profileId);
+    activeProbeWorkers.add(profileId);
+    if (activeProbeWorkers.length > maxConcurrentProbes) {
+      maxConcurrentProbes = activeProbeWorkers.length;
+    }
+    final status = asyncProbeStartup
+        ? const ServerStatus(state: 'starting')
+        : ServerStatus(state: 'running', pid: _nextPid++, port: 9000);
+    workerStatuses[profileId] = status;
+    return status;
+  }
+
+  @override
+  ServerStatus poolStopWorker(String profileId) {
+    stoppedWorkers.add(profileId);
+    activeProbeWorkers.remove(profileId);
+    workerStatuses.remove(profileId);
+    return const ServerStatus(state: 'stopped');
+  }
+
+  @override
+  void poolStopAll() {
+    stoppedWorkers.addAll(workerStatuses.keys);
+    activeProbeWorkers.clear();
+    workerStatuses.clear();
+  }
+
+  void emitWorkerStatus(String id, String state) {
+    final existing = workerStatuses[id];
+    final pid = existing?.pid ?? 9001;
+    final status = state == 'running'
+        ? ServerStatus(state: state, pid: pid, port: 9000)
+        : ServerStatus(state: state);
+    if (state == 'stopped') {
+      workerStatuses.remove(id);
+    } else {
+      workerStatuses[id] = status;
+    }
+    _pushEvent(
+      CoreEvent.fromJson({
+        'type': 'poolWorkerStatus',
+        'profileId': id,
+        'status': {
+          'state': state,
+          if (state == 'running') ...{'pid': pid, 'port': 9000},
+        },
+      }),
+    );
+  }
 
   void _quotaReply(
     String requestId,
@@ -145,12 +241,12 @@ class _QuotaBackend extends FakeNativeBackend {
       holdNextQuotaFor = null;
       heldQuota = reply;
     } else {
-      _events.add(reply);
+      _pushEvent(reply);
     }
   }
 
   void deliverHeldQuota() {
-    _events.add(heldQuota!);
+    _pushEvent(heldQuota!);
     heldQuota = null;
   }
 
@@ -179,6 +275,25 @@ class _QuotaBackend extends FakeNativeBackend {
     }
     return events;
   }
+}
+
+class _TestQuotaController extends AgyController {
+  _TestQuotaController({
+    required super.backend,
+    super.quotaNow,
+    super.quotaRefreshInterval,
+  }) {
+    debugSettingsWatcher = (_) => const Stream.empty();
+  }
+
+  @override
+  Future<void> checkBackendUpdates({bool silent = false}) async {}
+
+  @override
+  Future<void> loadGeminiUserSettings() async {}
+
+  @override
+  Future<void> refreshWslDistros() async {}
 }
 
 List<String>? _quotaTitles(AgyController ctrl, AccountProfile account) => ctrl
@@ -661,5 +776,394 @@ void main() {
     expect(_quotaTitles(ctrl, primary), ['default']);
     expect(_quotaTitles(ctrl, secondary), ['secondary']);
     expect(ctrl.quotaGroups.single.displayName, 'secondary');
+  });
+
+  testWidgets('forced refresh bypasses the 1-minute cooldown', (tester) async {
+    var now = DateTime.utc(2026, 6, 1);
+    final backend = _QuotaBackend([primary]);
+    final ctrl = await initialize(tester, backend, quotaNow: () => now);
+    backend.titles[primary.id] = 'Manual fresh';
+    backend.quotaCalls.clear();
+
+    now = now.add(const Duration(seconds: 5));
+    await _poll(tester, ctrl.refreshAccountQuotas());
+    expect(backend.quotaCalls, isEmpty);
+    expect(_quotaTitles(ctrl, primary), [primary.id]);
+
+    await _poll(tester, ctrl.refreshAccountQuotas(force: true));
+    expect(backend.quotaCalls.single, (
+      id: primary.id,
+      pool: false,
+      forceRefresh: true,
+    ));
+    expect(_quotaTitles(ctrl, primary), ['Manual fresh']);
+  });
+
+  testWidgets(
+    'probeSleeping probes sleeping accounts with bounded concurrency 2 and stops ephemeral workers',
+    (tester) async {
+      final acc1 = _profile('acc1');
+      final acc2 = _profile('acc2');
+      final acc3 = _profile('acc3');
+      final backend = _QuotaBackend(
+        [primary, acc1, acc2, acc3],
+        nativeLoaded: true,
+        supportsEventWakeup: true,
+      )..asyncProbeStartup = true;
+      final ctrl = _TestQuotaController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump();
+      await tester.pump(Duration.zero);
+      expect(_quotaTitles(ctrl, primary), [primary.id]);
+      expect(ctrl.quotaForAccount(acc1), isNull);
+      expect(ctrl.quotaForAccount(acc2), isNull);
+      expect(ctrl.quotaForAccount(acc3), isNull);
+
+      backend.quotaCalls.clear();
+      final refresh = ctrl.refreshAccountQuotas(
+        force: true,
+        probeSleeping: true,
+      );
+      expect(ctrl.refreshingAccountQuotas, isTrue);
+      // Bounded concurrency = 2: only the first 2 sleeping workers start initially.
+      expect(backend.startedProbeIds, [acc1.id, acc2.id]);
+      expect(backend.maxConcurrentProbes, 2);
+
+      // Deliver running status for the first 2 probes; they verify auth/email,
+      // fetch quota, stop themselves, and free slots for acc3.
+      backend.emitWorkerStatus(acc1.id, 'running');
+      backend.emitWorkerStatus(acc2.id, 'running');
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+
+      expect(_quotaTitles(ctrl, acc1), [acc1.id]);
+      expect(_quotaTitles(ctrl, acc2), [acc2.id]);
+      expect(backend.stoppedWorkers, containsAll([acc1.id, acc2.id]));
+      expect(backend.startedProbeIds, [acc1.id, acc2.id, acc3.id]);
+      expect(backend.maxConcurrentProbes, 2);
+
+      backend.emitWorkerStatus(acc3.id, 'running');
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      await refresh;
+
+      expect(ctrl.refreshingAccountQuotas, isFalse);
+      expect(_quotaTitles(ctrl, acc3), [acc3.id]);
+      expect(backend.probeStartCalls, 3);
+      expect(backend.poolStartCalls, 0);
+      expect(backend.stoppedWorkers, unorderedEquals([acc1.id, acc2.id, acc3.id]));
+      expect(ctrl.poolWorkerStatuses, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'startPoolWorker replaces a mid-probe sidecar-less worker with a full worker that probe cleanup does not stop',
+    (tester) async {
+      final backend = _QuotaBackend(
+        [primary, secondary],
+        nativeLoaded: true,
+        supportsEventWakeup: true,
+      );
+      final ctrl = _TestQuotaController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump();
+      await tester.pump(Duration.zero);
+
+      backend.holdNextQuotaFor = secondary.id;
+      final refresh = ctrl.refreshAccountQuotas(
+        force: true,
+        probeSleeping: true,
+      );
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      expect(backend.heldQuota, isNotNull);
+      expect(ctrl.isQuotaProbeWorker(secondary.id), isTrue);
+      final probePid = ctrl.poolWorkerStatusFor(secondary.id).pid;
+
+      // Account Cluster claims the worker mid-probe: replaces sidecar-less probe
+      // with a full sidecar-enabled worker.
+      final fullWorker = ctrl.startPoolWorker(secondary.id);
+      expect(fullWorker.isRunning, isTrue);
+      expect(fullWorker.pid, isNot(probePid));
+      expect(ctrl.isQuotaProbeWorker(secondary.id), isFalse);
+      expect(backend.poolStartCalls, 1);
+      expect(backend.stoppedWorkers, [secondary.id]);
+
+      backend.deliverHeldQuota();
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      await refresh;
+
+      // Probe's finally block must not stop the newly started full worker.
+      expect(backend.stoppedWorkers, [secondary.id]);
+      expect(ctrl.poolWorkerStatusFor(secondary.id).isRunning, isTrue);
+      expect(ctrl.poolWorkerStatusFor(secondary.id).pid, fullWorker.pid);
+    },
+  );
+
+  testWidgets(
+    'probeSleeping stops ephemeral worker cleanly when profile previously had error status',
+    (tester) async {
+      final backend = _QuotaBackend(
+        [primary, secondary],
+        nativeLoaded: true,
+        supportsEventWakeup: true,
+      );
+      final ctrl = _TestQuotaController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump();
+      await tester.pump(Duration.zero);
+
+      // Seed a stale error entry for secondary before probing.
+      backend.emitWorkerStatus(secondary.id, 'error');
+      await tester.pump();
+      await tester.pump(Duration.zero);
+      expect(ctrl.poolWorkerStatusFor(secondary.id).isError, isTrue);
+      backend.stoppedWorkers.clear();
+
+      final refresh = ctrl.refreshAccountQuotas(
+        force: true,
+        probeSleeping: true,
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      await refresh;
+
+      expect(_quotaTitles(ctrl, secondary), [secondary.id]);
+      expect(ctrl.isQuotaProbeWorker(secondary.id), isFalse);
+      expect(backend.stoppedWorkers, [secondary.id]);
+      expect(ctrl.poolWorkerStatuses, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'setInTray(false) skips immediate quota catch-up when a refresh is already in progress',
+    (tester) async {
+      var now = DateTime.utc(2026, 6, 1, 12, 0);
+      final backend = _QuotaBackend(
+        [primary],
+        nativeLoaded: true,
+        supportsEventWakeup: true,
+      );
+      final ctrl = _TestQuotaController(backend: backend, quotaNow: () => now);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump(const Duration(seconds: 4));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+
+      backend.quotaCalls.clear();
+      backend.holdNextQuotaFor = primary.id;
+      final inFlight = ctrl.refreshAccountQuotas(force: true);
+      await tester.pump();
+      expect(backend.quotaCalls, hasLength(1));
+
+      ctrl.setInTray(true);
+      now = now.add(const Duration(minutes: 6));
+      await tester.pump(const Duration(minutes: 6));
+
+      // Restoring while a refresh is still active must not fire a duplicate catch-up.
+      ctrl.setInTray(false);
+      await tester.pump();
+      expect(backend.quotaCalls, hasLength(1));
+
+      backend.deliverHeldQuota();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      await inFlight;
+    },
+  );
+
+  testWidgets(
+    'probeSleeping rejects unauthenticated or mismatched-email profiles and still stops probe workers',
+    (tester) async {
+      final unauth = _profile('unauth');
+      final wrongEmail = _profile('wrong');
+      final backend = _QuotaBackend(
+        [primary, unauth, wrongEmail],
+        nativeLoaded: true,
+        supportsEventWakeup: true,
+      )
+        ..unauthenticatedProfiles.add(unauth.id)
+        ..userEmailOverrides[wrongEmail.id] = 'someone-else@example.com';
+      final ctrl = _TestQuotaController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump();
+      await tester.pump(Duration.zero);
+
+      backend.quotaCalls.clear();
+      final refresh = ctrl.refreshAccountQuotas(
+        force: true,
+        probeSleeping: true,
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      await refresh;
+
+      expect(ctrl.quotaForAccount(unauth), isNull);
+      expect(ctrl.quotaForAccount(wrongEmail), isNull);
+      expect(
+        backend.quotaCalls.where((c) => c.id == unauth.id || c.id == wrongEmail.id),
+        isEmpty,
+      );
+      expect(backend.stoppedWorkers, unorderedEquals([unauth.id, wrongEmail.id]));
+      expect(ctrl.poolWorkerStatuses, isEmpty);
+    },
+  );
+
+  testWidgets('probeSleeping skips spawning when native backend is not loaded', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary, secondary], nativeLoaded: false);
+    final ctrl = await initialize(tester, backend);
+    backend.quotaCalls.clear();
+
+    await _poll(
+      tester,
+      ctrl.refreshAccountQuotas(force: true, probeSleeping: true),
+    );
+    expect(backend.probeStartCalls, 0);
+    expect(backend.poolStartCalls, 0);
+    expect(backend.quotaCalls.single.id, primary.id);
+    expect(ctrl.quotaForAccount(secondary), isNull);
+  });
+
+  testWidgets(
+    '5-minute auto-refresh fires periodically, resets after manual refresh, pauses in tray, and stops cleanly offline',
+    (tester) async {
+      var now = DateTime.utc(2026, 6, 1, 12, 0);
+      final backend = _QuotaBackend(
+        [primary, secondary],
+        nativeLoaded: true,
+        supportsEventWakeup: true,
+      );
+      final ctrl = _TestQuotaController(backend: backend, quotaNow: () => now);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      // Clear initial bootstrap + 3s follow-up refresh.
+      await tester.pump(const Duration(seconds: 4));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      backend.quotaCalls.clear();
+      backend.probeStartCalls = 0;
+      backend.titles[primary.id] = 'Auto 5m primary';
+      backend.titles[secondary.id] = 'Auto 5m secondary';
+
+      // Just before 5 minutes (4s already elapsed since init): no auto-refresh yet.
+      await tester.pump(const Duration(minutes: 4, seconds: 55));
+      expect(backend.quotaCalls, isEmpty);
+
+      // At 5 minutes: auto-refresh triggers for both active and sleeping accounts.
+      now = now.add(AgyController.quotaAutoRefreshInterval);
+      await tester.pump(const Duration(seconds: 1));
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      expect(
+        backend.quotaCalls.map((c) => c.id),
+        unorderedEquals([primary.id, secondary.id]),
+      );
+      expect(_quotaTitles(ctrl, primary), ['Auto 5m primary']);
+      expect(_quotaTitles(ctrl, secondary), ['Auto 5m secondary']);
+      expect(backend.probeStartCalls, 1);
+
+      // Manual refresh at +4m resets the 5-minute countdown.
+      backend.quotaCalls.clear();
+      await tester.pump(const Duration(minutes: 4));
+      now = now.add(const Duration(minutes: 4));
+      final manual = ctrl.refreshAccountQuotas(force: true, probeSleeping: true);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      await manual;
+      expect(backend.quotaCalls.map((c) => c.id), unorderedEquals([primary.id, secondary.id]));
+
+      // 2 minutes after manual (6m since previous auto): still no timer tick.
+      backend.quotaCalls.clear();
+      await tester.pump(const Duration(minutes: 2));
+      expect(backend.quotaCalls, isEmpty);
+
+      // Pause in tray for 6 minutes: no background refreshes while hidden.
+      ctrl.setInTray(true);
+      await tester.pump(const Duration(minutes: 6));
+      now = now.add(const Duration(minutes: 8));
+      expect(backend.quotaCalls, isEmpty);
+
+      // Restoring from tray after >= 5 minutes triggers an immediate refresh.
+      ctrl.setInTray(false);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+        await tester.pump(Duration.zero);
+      }
+      expect(
+        backend.quotaCalls.map((c) => c.id),
+        unorderedEquals([primary.id, secondary.id]),
+      );
+
+      // Stopping the server cancels the auto-refresh timer cleanly.
+      backend.quotaCalls.clear();
+      ctrl.stopServer();
+      await tester.pump(const Duration(minutes: 6));
+      expect(backend.quotaCalls, isEmpty);
+    },
+  );
+
+  testWidgets('custom quotaRefreshInterval controls periodic schedule', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend(
+      [primary],
+      nativeLoaded: true,
+      supportsEventWakeup: true,
+    );
+    final ctrl = _TestQuotaController(
+      backend: backend,
+      quotaRefreshInterval: const Duration(seconds: 30),
+    );
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await tester.pump(const Duration(seconds: 4));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump();
+      await tester.pump(Duration.zero);
+    }
+    backend.quotaCalls.clear();
+
+    await tester.pump(const Duration(seconds: 25));
+    expect(backend.quotaCalls, isEmpty);
+    await tester.pump(const Duration(seconds: 1));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+      await tester.pump(Duration.zero);
+    }
+    expect(backend.quotaCalls.single.id, primary.id);
   });
 }

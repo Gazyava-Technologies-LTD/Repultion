@@ -14,7 +14,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::config::{build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE};
+use crate::config::{
+    build_ls_args_with_sidecars, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE,
+};
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
@@ -504,6 +506,7 @@ pub(crate) async fn spawn_language_server_cancellable<F>(
     app_data_dir: Option<String>,
     profile_home_dir: Option<PathBuf>,
     force_file_token_storage: bool,
+    disable_sidecars: bool,
     kill_on_exit_job: bool,
     alpha_channel_override: bool,
     data_dir: Option<PathBuf>,
@@ -536,11 +539,12 @@ where
         None
     };
 
-    let args = build_ls_args(
+    let args = build_ls_args_with_sidecars(
         DEFAULT_IDE_VERSION,
         0,
         &data_dir_name,
         native_gemini_str.as_deref(),
+        !disable_sidecars,
     );
 
     if alpha_channel_override

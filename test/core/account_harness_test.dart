@@ -642,4 +642,193 @@ void main() {
       ctrl.dispose();
     }
   });
+
+  test('AccountHarness._ensureNodeRunning replaces an active quota probe worker with a full worker', () async {
+    final backend = _ProbeAwareClusterBackend(settings: _threeAccountSettings());
+    final ctrl = _ProbeTestClusterController(backend: backend);
+    await ctrl.initialize();
+    final harness = AccountHarnessOrchestrator(ctrl);
+    try {
+      backend.holdNextQuotaFor = 'acc_2';
+      final probeRefresh = ctrl.refreshAccountQuotas(
+        force: true,
+        probeSleeping: true,
+      );
+      // Wait for probe worker to start and reach held RetrieveUserQuotaSummary.
+      for (var i = 0; i < 30 && backend.heldQuota == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(backend.heldQuota, isNotNull);
+      expect(ctrl.isQuotaProbeWorker('acc_2'), isTrue);
+      expect(ctrl.poolWorkerStatusFor('acc_2').isRunning, isTrue);
+      final probePid = ctrl.poolWorkerStatusFor('acc_2').pid;
+
+      // Powering on via AccountHarness must not reuse the sidecar-less probe;
+      // it stops the probe and starts a full sidecar-enabled worker.
+      await harness.powerOnNode('acc_2');
+      expect(ctrl.isQuotaProbeWorker('acc_2'), isFalse);
+      expect(ctrl.poolWorkerStatusFor('acc_2').isRunning, isTrue);
+      expect(ctrl.poolWorkerStatusFor('acc_2').pid, isNot(probePid));
+      expect(backend.fullWorkerStarts, contains('acc_2'));
+      final fullPid = ctrl.poolWorkerStatusFor('acc_2').pid;
+
+      backend.deliverHeldQuota();
+      await probeRefresh;
+
+      // Probe completion must leave the Cluster's full worker running.
+      expect(ctrl.poolWorkerStatusFor('acc_2').isRunning, isTrue);
+      expect(ctrl.poolWorkerStatusFor('acc_2').pid, fullPid);
+    } finally {
+      harness.dispose();
+      ctrl.dispose();
+    }
+  });
+}
+
+class _ProbeAwareClusterBackend extends _ClusterBackend {
+  _ProbeAwareClusterBackend({required super.settings});
+
+  @override
+  bool get isNativeLoaded => true;
+
+  final List<String> fullWorkerStarts = [];
+  String? holdNextQuotaFor;
+  CoreEvent? heldQuota;
+  int _pidCounter = 7000;
+
+  @override
+  ServerStatus poolStartWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) {
+    fullWorkerStarts.add(profileId);
+    final st = ServerStatus(
+      state: 'running',
+      port: 9500 + fullWorkerStarts.length,
+      pid: _pidCounter++,
+    );
+    workers[profileId] = st;
+    return st;
+  }
+
+  @override
+  ServerStatus poolStartProbeWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) {
+    final st = ServerStatus(
+      state: 'running',
+      port: 9600,
+      pid: _pidCounter++,
+    );
+    workers[profileId] = st;
+    return st;
+  }
+
+  @override
+  void poolRpcAsync(
+    String requestId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    if (method == 'GetAuthStatus') {
+      enqueueEvent(CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': requestId,
+          'ok': true,
+          'data': {
+            'authResult': {'hasValidAuth': true},
+          },
+        },
+      ));
+      return;
+    }
+    if (method == 'GetUserStatus') {
+      final email = getClientSettings()
+          .accounts
+          .where((a) => a.id == profileId)
+          .firstOrNull
+          ?.email;
+      enqueueEvent(CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': requestId,
+          'ok': true,
+          'data': {
+            'userStatus': {'email': email ?? ''},
+          },
+        },
+      ));
+      return;
+    }
+    if (method == 'RetrieveUserQuotaSummary' && holdNextQuotaFor == profileId) {
+      holdNextQuotaFor = null;
+      heldQuota = CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': requestId,
+          'ok': true,
+          'data': {
+            'groups': [
+              {
+                'displayName': 'Gemini',
+                'buckets': [
+                  {'window': '5h', 'remainingFraction': 0.85},
+                ],
+              },
+            ],
+          },
+        },
+      );
+      return;
+    }
+    super.poolRpcAsync(requestId, profileId, service, method, body);
+  }
+
+  void deliverHeldQuota() {
+    final held = heldQuota;
+    if (held != null) {
+      heldQuota = null;
+      enqueueEvent(held);
+    }
+  }
+
+  @override
+  List<CoreEvent> pollEvents() => [...super.pollEvents(), ..._drainExtra()];
+
+  final List<CoreEvent> _extra = [];
+
+  @override
+  void enqueueEvent(CoreEvent event) => _extra.add(event);
+
+  List<CoreEvent> _drainExtra() {
+    final copy = List<CoreEvent>.of(_extra);
+    _extra.clear();
+    return copy;
+  }
+}
+
+class _ProbeTestClusterController extends AgyController {
+  _ProbeTestClusterController({required super.backend}) {
+    debugSettingsWatcher = (_) => const Stream.empty();
+  }
+
+  @override
+  Future<void> checkBackendUpdates({bool silent = false}) async {}
+
+  @override
+  Future<void> loadGeminiUserSettings() async {}
+
+  @override
+  Future<void> refreshWslDistros() async {}
 }

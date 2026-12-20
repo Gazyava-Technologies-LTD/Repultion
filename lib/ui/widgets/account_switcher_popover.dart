@@ -325,10 +325,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                   ctrl.switchAccount(id);
                 },
               ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Divider(height: 1),
-              ),
+              _buildQuotaDividerRow(context, ctrl),
               ...actions,
               if (!pinSettings) settings,
             ],
@@ -348,6 +345,106 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
               : menu,
         );
       },
+    );
+  }
+
+  Widget _buildQuotaDividerRow(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final refreshing = ctrl.refreshingAccountQuotas;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final fg = refreshing ? scheme.primary : scheme.onSurfaceVariant;
+    final tooltip = refreshing
+        ? 'Refreshing account limits…'
+        : 'Refresh account limits';
+    final onTap = refreshing
+        ? null
+        : () => unawaited(
+            ctrl.refreshAccountQuotas(
+              force: true,
+              probeSleeping: true,
+            ),
+          );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final showLabel =
+              constraints.maxWidth >=
+              MediaQuery.textScalerOf(context).scale(110);
+          return Row(
+            children: [
+              const Expanded(child: Divider(height: 1)),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: math.max(28.0, constraints.maxWidth - 24),
+                ),
+                child: Semantics(
+                  button: true,
+                  enabled: !refreshing,
+                  label: tooltip,
+                  onTap: onTap,
+                  excludeSemantics: true,
+                  child: Tooltip(
+                    message: tooltip,
+                    excludeFromSemantics: true,
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const ValueKey('refresh_account_quotas_button'),
+                        onTap: onTap,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (refreshing && !disableAnimations)
+                                SizedBox.square(
+                                  dimension: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: fg,
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  Icons.refresh_rounded,
+                                  size: 14,
+                                  color: fg,
+                                ),
+                              if (showLabel) ...[
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    refreshing ? 'Refreshing…' : 'Refresh',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: fg,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 

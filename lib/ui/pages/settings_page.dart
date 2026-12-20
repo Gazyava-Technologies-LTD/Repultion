@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,12 +9,14 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/app_updater.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../../core/update_checker.dart';
 import '../theme.dart';
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/dialog_lifecycle.dart';
 import '../widgets/permission_picker_popover.dart';
 
@@ -696,7 +699,7 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
       _SettingsPageId.application, Icons.apps_rounded,
       'Application',
       'prevent sleep auto-start language_server remote control version server logs updates '
-          'notifications wsl ssh connect host backends folder binary path',
+          'check for updates app update ota notifications wsl ssh connect host backends folder binary path',
     ),
     (
       _SettingsPageId.appearance, Icons.palette_outlined,
@@ -1904,33 +1907,9 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
   }
 
   List<Widget> _buildVersionAndLogs(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return [
-      const _SettingsHeading('Version'),
-      _SettingsGroup(
-        children: [
-          _SettingsTile(
-            child: _settingsActionRow(
-              label: Text(
-                'App version',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w500,
-                    ),
-              ),
-              action: Text(
-                const String.fromEnvironment(
-                  'APP_VERSION',
-                  defaultValue: '0.2.0',
-                ),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontFamily: kCodeFontFamily,
-                    ),
-              ),
-            ),
-          ),
-        ],
-      ),
+      const _SettingsHeading('Version & Updates'),
+      _AppUpdateVersionGroup(ctrl),
       const SizedBox(height: 12),
       Align(
         alignment: Alignment.centerLeft,
@@ -2110,6 +2089,157 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _AppUpdateVersionGroup extends StatelessWidget {
+  const _AppUpdateVersionGroup(this.ctrl);
+
+  final AgyController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final updater = ctrl.appUpdater;
+    return ListenableBuilder(
+      listenable: updater,
+      builder: (context, _) {
+        final scheme = Theme.of(context).colorScheme;
+        final textTheme = Theme.of(context).textTheme;
+        final reduceMotion = MediaQuery.disableAnimationsOf(context);
+        final state = updater.state;
+        final result = state.result;
+        final version = state.currentVersion.isNotEmpty
+            ? state.currentVersion
+            : kRepultionAppVersion;
+
+        final String statusText;
+        final Color? statusColor;
+        switch (state.phase) {
+          case AppUpdatePhase.checking:
+            statusText = 'Checking for updates…';
+            statusColor = scheme.onSurfaceVariant;
+          case AppUpdatePhase.upToDate:
+            statusText = 'Up to date';
+            statusColor = scheme.primary;
+          case AppUpdatePhase.available:
+            statusText = result != null && result.latestVersion.isNotEmpty
+                ? 'Update v${result.latestVersion} available'
+                : 'Update available';
+            statusColor = scheme.primary;
+          case AppUpdatePhase.downloading:
+          case AppUpdatePhase.verifying:
+          case AppUpdatePhase.applying:
+            statusText = state.stageMessage.isNotEmpty
+                ? state.stageMessage
+                : 'Updating Repultion…';
+            statusColor = scheme.primary;
+          case AppUpdatePhase.error:
+            statusText = state.errorMessage ?? 'Update check failed';
+            statusColor = scheme.error;
+          case AppUpdatePhase.idle:
+            statusText = 'Automatic desktop updates from GitHub Releases.';
+            statusColor = null;
+        }
+
+        final metaParts = result == null
+            ? const <String>[]
+            : <String>[
+                result.installKind.displayLabel,
+                if (result.formattedSize.isNotEmpty) result.formattedSize,
+                if (state.isSkipped) 'Skipped',
+              ];
+
+        return _SettingsGroup(
+          children: [
+            _SettingsTile(
+              child: _settingsActionRow(
+                label: _settingLabel(
+                  context,
+                  'Repultion v$version',
+                  statusText,
+                  subtitleColor: statusColor,
+                ),
+                action: FilledButton.tonalIcon(
+                  key: const ValueKey('settings_check_app_updates_button'),
+                  onPressed: (state.isChecking || state.isBusy)
+                      ? null
+                      : () => unawaited(updater.checkForUpdates(force: true)),
+                  icon: state.isChecking
+                      ? (reduceMotion
+                            ? const Icon(Icons.hourglass_top_rounded, size: 16)
+                            : const SizedBox.square(
+                                dimension: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ))
+                      : const Icon(Icons.refresh_rounded, size: 16),
+                  label: Text(
+                    state.isChecking ? 'Checking…' : 'Check for updates',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            ),
+            if (state.hasUpdate && result != null)
+              _SettingsTile(
+                color: scheme.secondaryContainer.withValues(alpha: 0.72),
+                onTap: () => showAppUpdateDialog(context, updater),
+                child: KeyedSubtree(
+                  key: const ValueKey('settings_app_update_card'),
+                  child: _settingsActionRow(
+                    label: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Repultion v$version → v${result.latestVersion}',
+                          style: textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                        if (metaParts.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            metaParts.join(' · '),
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSecondaryContainer.withValues(
+                                alpha: 0.8,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    action: Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        TextButton(
+                          onPressed: () => showAppUpdateDialog(context, updater),
+                          child: const Text('View notes'),
+                        ),
+                        FilledButton.icon(
+                          key: const ValueKey('settings_open_app_update_button'),
+                          onPressed: () => showAppUpdateDialog(context, updater),
+                          icon: Icon(
+                            result.openInBrowser
+                                ? Icons.open_in_new_rounded
+                                : Icons.download_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            result.openInBrowser ? 'Open release' : 'Update',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

@@ -798,19 +798,24 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   }) async {
     if (_disposed || isCancelled?.call() == true) return false;
     final current = _controller.poolWorkerStatusFor(profileId);
-    if (current.isRunning) return true;
-    if (!current.isStarting && _controller.startPoolWorker(profileId).isError) return false;
+    final isProbe = _controller.isQuotaProbeWorker(profileId);
+    if (current.isRunning && !isProbe) return true;
+    if ((isProbe || !current.isStarting) &&
+        _controller.startPoolWorker(profileId).isError) {
+      return false;
+    }
 
     final deadline = DateTime.now().add(const Duration(seconds: 35));
     while (DateTime.now().isBefore(deadline)) {
       if (_disposed || isCancelled?.call() == true) return false;
       if (!availableAccounts.any((account) => account.id == profileId)) return false;
       final st = _controller.poolWorkerStatusFor(profileId);
-      if (st.isRunning) return true;
+      if (st.isRunning && !_controller.isQuotaProbeWorker(profileId)) return true;
       if (st.isError) return false;
       await Future<void>.delayed(const Duration(milliseconds: 150));
     }
-    return _controller.poolWorkerStatusFor(profileId).isRunning;
+    return _controller.poolWorkerStatusFor(profileId).isRunning &&
+        !_controller.isQuotaProbeWorker(profileId);
   }
 
   /// Pre-flight checks auth status and model quota for a running worker before
