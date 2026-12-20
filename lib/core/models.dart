@@ -50,6 +50,9 @@ class ServerStatus {
   bool get isStarting => state == 'starting';
   bool get isError => state == 'error';
 
+  bool sameRunningProcess(ServerStatus? other) =>
+      isRunning && other != null && other.isRunning && pid == other.pid && port == other.port;
+
   factory ServerStatus.fromJson(Map<String, dynamic> json) => ServerStatus(
         state: json['state'] as String? ?? 'stopped',
         port: (json['port'] as num?)?.toInt() ?? 0,

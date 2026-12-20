@@ -81,14 +81,17 @@ class _QuotaBackend extends FakeNativeBackend {
     bool isolated = true,
   }) {
     poolStartCalls++;
-    return const ServerStatus(state: 'running', port: 9000);
+    return const ServerStatus(state: 'running', pid: 9001, port: 9000);
   }
 
   void emitWorkerStatus(String id, String state) => _events.add(
     CoreEvent.fromJson({
       'type': 'poolWorkerStatus',
       'profileId': id,
-      'status': {'state': state, 'port': state == 'running' ? 9000 : 0},
+      'status': {
+        'state': state,
+        if (state == 'running') ...{'pid': 9001, 'port': 9000},
+      },
     }),
   );
 
@@ -278,6 +281,26 @@ void main() {
     expect(backend.startServerCalls, 0);
     expect(backend.poolStartCalls, 0);
   });
+
+  testWidgets(
+    'preflight caches quota across a status update for the same worker',
+    (tester) async {
+      final backend = _QuotaBackend([primary, secondary]);
+      final ctrl = await initialize(tester, backend);
+      backend.emitWorkerStatus(secondary.id, 'running');
+      await _poll(tester);
+      backend.holdNextQuotaFor = secondary.id;
+      final preflight = ctrl.readPreflightQuota(secondary.id);
+      expect(backend.heldQuota, isNotNull);
+
+      backend.emitWorkerStatus(secondary.id, 'running');
+      await _poll(tester);
+      backend.deliverHeldQuota();
+      await _poll(tester);
+      expect((await preflight)['groups'], isNotEmpty);
+      expect(_quotaTitles(ctrl, secondary), [secondary.id]);
+    },
+  );
 
   testWidgets('menu retries empty responses and preserves valid quota', (
     tester,

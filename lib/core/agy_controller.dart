@@ -1882,8 +1882,7 @@ class AgyController extends ChangeNotifier {
     // Keep the worker bound to the identity it was started with.
     final previous = _poolWorkers[id];
     final sameSession = previous != null &&
-        (previous.status.isStarting || (previous.status.isRunning &&
-            previous.status.pid == status.pid && previous.status.port == status.port));
+        (previous.status.isStarting || previous.status.sameRunningProcess(status));
     final email = sameSession
         ? previous.email
         : accounts.where((account) => account.id == id).firstOrNull?.email;
@@ -2349,7 +2348,9 @@ class AgyController extends ChangeNotifier {
       const Duration(seconds: 6),
     );
     final email = worker?.email;
-    if (_disposed || email == null || worker != _poolWorkers[id] || id == activeAccount.id) {
+    final current = _poolWorkers[id];
+    if (_disposed || worker == null || email == null || current?.email != email ||
+        !worker.status.sameRunningProcess(current?.status) || id == activeAccount.id) {
       return raw;
     }
 
@@ -2413,7 +2414,8 @@ class AgyController extends ChangeNotifier {
       );
       if (_disposed || _quotaRequests[key] != request) return;
       final current = poolWorkerStatusFor(id);
-      if (!current.isRunning || server.pid != current.pid || server.port != current.port ||
+      if (!server.sameRunningProcess(current) ||
+          (!active && (_poolWorkers[id]?.email != account.email || id == activeAccount.id)) ||
           !accounts.any((a) => a.id == id && a.email == account.email)) {
         return;
       }
