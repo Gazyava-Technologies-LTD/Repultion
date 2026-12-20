@@ -14,22 +14,17 @@ import 'ui/widgets/code_syntax.dart';
 import 'ui/widgets/markdown_view.dart';
 
 Future<void> main(List<String> args) async {
-  AgyController? activeController;
   await runZonedGuarded<Future<void>>(() async {
     WidgetsFlutterBinding.ensureInitialized();
     PaintingBinding.instance.imageCache.maximumSizeBytes = 32 * 1024 * 1024;
     PaintingBinding.instance.imageCache.maximumSize = 128;
 
     FlutterError.onError = (FlutterErrorDetails details) {
-      activeController?.logDiag(
-        'ERROR',
-        'FLUTTER',
-        '${details.exceptionAsString()}\n${details.stack ?? ""}',
-      );
+      reportCaughtError('FLUTTER', details.exceptionAsString(), details.stack, 'ERROR');
       FlutterError.presentError(details);
     };
     PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
-      activeController?.logDiag('ERROR', 'PLATFORM', '$error\n$stack');
+      reportCaughtError('PLATFORM', error, stack, 'ERROR');
       return false;
     };
 
@@ -61,7 +56,6 @@ Future<void> main(List<String> args) async {
     }
 
     final controller = AgyController();
-    activeController = controller;
     unawaited(controller.initialize().then((_) {
       controller.logDiag(
         'INFO',
@@ -74,7 +68,7 @@ Future<void> main(List<String> args) async {
     }));
     runApp(AgyClientApp(controller: controller));
   }, (Object error, StackTrace stack) {
-    activeController?.logDiag('ERROR', 'ZONE', '$error\n$stack');
+    reportCaughtError('ZONE', error, stack, 'ERROR');
   });
 }
 

@@ -804,6 +804,9 @@ void main() {
         final initialRefresh = controller.refreshConversations();
         await pump(tester);
         await initialRefresh;
+        // Let the 3s cold-start follow-up refresh finish before testing queue transitions.
+        await tester.pump(const Duration(seconds: 3));
+        await pump(tester);
 
         await open(tester, controller, 'a');
         await controller.sendMessage('M1');

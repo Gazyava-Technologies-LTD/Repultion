@@ -34,6 +34,7 @@ abstract class AgyCoreBackend {
   ClientSettings saveClientSettings(ClientSettings settings);
   ClientSettings saveClientSettingsChanges(ClientSettings previous, ClientSettings next);
   void rpcAsync(String requestId, String service, String method, Map<String, dynamic> body);
+  bool cancelRpc(String requestId) => false;
   void startStream(String streamId, String service, String method, Map<String, dynamic> body);
   void stopStream(String streamId);
   List<CoreEvent> pollEvents();
@@ -120,6 +121,9 @@ class AgyCoreFfi extends AgyCoreBackend {
       'agy_core_save_client_settings_changes',
     );
     _rpcAsync = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_rpc_async');
+    if (_lib.providesSymbol('agy_core_cancel_rpc')) {
+      _cancelRpc = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_cancel_rpc');
+    }
     _streamStart = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_stream_start');
     _streamStop = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_stream_stop');
     _pollEvents = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_poll_events');
@@ -174,6 +178,7 @@ class AgyCoreFfi extends AgyCoreBackend {
   late final _Str1Dart _saveSettings;
   late final _Str1Dart _saveSettingsChanges;
   late final _Str4Dart _rpcAsync;
+  _Str1Dart? _cancelRpc;
   late final _Str4Dart _streamStart;
   late final _Str1Dart _streamStop;
   late final _NoArgDart _pollEvents;
@@ -369,6 +374,12 @@ class AgyCoreFfi extends AgyCoreBackend {
     Map<String, dynamic> body,
   ) {
     _call4(_rpcAsync, requestId, service, method, jsonEncode(body));
+  }
+
+  @override
+  bool cancelRpc(String requestId) {
+    final cancel = _cancelRpc;
+    return cancel != null && _call1(cancel, requestId) == true;
   }
 
   @override
