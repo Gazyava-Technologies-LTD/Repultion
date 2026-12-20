@@ -663,9 +663,12 @@ MermaidGraph parseMermaidDiagram(String source) {
   }
 
   // Flowchart / Graph parser
-  final edgeRe = RegExp(
-    r'([A-Za-z0-9_]+)(?:\s*(\(\(|\(\[|\[|\(|\{)([^\]\)\}]+)(?:\)\)|\]\)|\]|\)|\}))?\s*(--+>|==+>|-\.+->|-->)\s*(?:\|([^|]+)\|\s*)?([A-Za-z0-9_]+)(?:\s*(\(\(|\(\[|\[|\(|\{)([^\]\)\}]+)(?:\)\)|\]\)|\]|\)|\}))?',
-  );
+  const nodePattern =
+      r'([A-Za-z0-9_]+)(?:\s*(\(\(|\(\[|\[|\(|\{)([^\]\)\}]+)(?:\)\)|\]\)|\]|\)|\}))?';
+  const edgePattern =
+      r'\s*(--+>|==+>|-\.+->)\s*(?:\|([^|]+)\|\s*)?' + nodePattern;
+  final nodeRe = RegExp('$nodePattern(?=$edgePattern)');
+  final edgeRe = RegExp(edgePattern);
 
   MermaidNodeShape shapeFromOpen(String? open) => switch (open) {
         '{' => MermaidNodeShape.diamond,
@@ -686,26 +689,26 @@ MermaidGraph parseMermaidDiagram(String source) {
         line.startsWith('classDef ')) {
       continue;
     }
-    final m = edgeRe.firstMatch(line);
-    if (m != null) {
-      final from = m.group(1)!;
-      final fromOpen = m.group(2);
-      final fromLabel = m.group(3);
-      final arrow = m.group(4)!;
-      final edgeLabel = (m.group(5) ?? '').trim();
-      final to = m.group(6)!;
-      final toOpen = m.group(7);
-      final toLabel = m.group(8);
-
-      ensureNode(from, fromLabel, shapeFromOpen(fromOpen));
-      ensureNode(to, toLabel, shapeFromOpen(toOpen));
-      edges.add(MermaidEdge(
-        from: from,
-        to: to,
-        label: edgeLabel,
-        dashed: arrow.contains('.'),
-        thick: arrow.contains('='),
-      ));
+    final firstNode = nodeRe.firstMatch(line);
+    if (firstNode == null) continue;
+    var segment = edgeRe.matchAsPrefix(line, firstNode.end);
+    var from = firstNode.group(1)!;
+    ensureNode(from, firstNode.group(3), shapeFromOpen(firstNode.group(2)));
+    while (segment != null) {
+      final arrow = segment.group(1)!;
+      final to = segment.group(3)!;
+      ensureNode(to, segment.group(5), shapeFromOpen(segment.group(4)));
+      edges.add(
+        MermaidEdge(
+          from: from,
+          to: to,
+          label: (segment.group(2) ?? '').trim(),
+          dashed: arrow.contains('.'),
+          thick: arrow.contains('='),
+        ),
+      );
+      from = to;
+      segment = edgeRe.matchAsPrefix(line, segment.end);
     }
   }
 
@@ -728,7 +731,9 @@ class NativeMermaidCanvas extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final layout = _computeLayout(graph);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+    final layout = _computeLayout(graph, textScaler, textDirection);
 
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 420),
@@ -743,6 +748,8 @@ class NativeMermaidCanvas extends StatelessWidget {
             graph: graph,
             layout: layout,
             scheme: scheme,
+            textScaler: textScaler,
+            textDirection: textDirection,
           ),
         ),
       ),
@@ -754,19 +761,90 @@ class _MermaidLayout {
   const _MermaidLayout({
     required this.canvasSize,
     required this.nodeRects,
+    this.sequenceRowHeight = 0,
+    this.sequenceLabelOffset = 0,
   });
 
   final Size canvasSize;
   final Map<String, Rect> nodeRects;
+  final double sequenceRowHeight;
+  final double sequenceLabelOffset;
 }
 
-_MermaidLayout _computeLayout(MermaidGraph graph) {
-  const pad = 24.0;
+const _mermaidNodeStyle = TextStyle(fontSize: 12, fontWeight: FontWeight.w600);
+const _mermaidEdgeStyle = TextStyle(
+  fontSize: 10.5,
+  fontWeight: FontWeight.w500,
+);
+
+double _nodeLabelWidth(double width, MermaidNodeShape shape) => switch (shape) {
+  MermaidNodeShape.diamond => width / 2 - 8,
+  MermaidNodeShape.circle => width * 0.7 - 8,
+  _ => width - 14,
+};
+
+TextPainter _mermaidLabel(
+  String label,
+  TextStyle style,
+  TextScaler textScaler,
+  TextDirection textDirection, {
+  required int maxLines,
+  required double maxWidth,
+}) => TextPainter(
+  text: TextSpan(text: label, style: style),
+  textAlign: TextAlign.center,
+  maxLines: maxLines,
+  ellipsis: '…',
+  textScaler: textScaler,
+  textDirection: textDirection,
+)..layout(maxWidth: maxWidth);
+
+_MermaidLayout _computeLayout(
+  MermaidGraph graph,
+  TextScaler textScaler,
+  TextDirection textDirection,
+) {
+  final nodeScale = textScaler.scale(12) / 12;
+  final edgeScale = textScaler.scale(10.5) / 10.5;
+  final pad = 24 * math.max(1.0, edgeScale);
+  final boxW =
+      (graph.kind == MermaidDiagramKind.sequence ? 112.0 : 148.0) *
+      math.max(1.0, nodeScale);
+  var labelHeight = 0.0;
+  for (final node in graph.nodes) {
+    if (node.shape == MermaidNodeShape.startEnd) continue;
+    final painter = _mermaidLabel(
+      node.label,
+      _mermaidNodeStyle,
+      textScaler,
+      textDirection,
+      maxLines: 2,
+      maxWidth: _nodeLabelWidth(boxW, node.shape),
+    );
+    labelHeight = math.max(labelHeight, painter.height);
+    painter.dispose();
+  }
+  var edgeLabelHeight = 0.0;
+  var edgeLabelWidth = 0.0;
+  for (final edge in graph.edges) {
+    if (edge.label.isEmpty) continue;
+    final painter = _mermaidLabel(
+      edge.label,
+      _mermaidEdgeStyle,
+      textScaler,
+      textDirection,
+      maxLines: 1,
+      maxWidth: 140 * math.max(1.0, edgeScale),
+    );
+    edgeLabelHeight = math.max(edgeLabelHeight, painter.height + 4);
+    edgeLabelWidth = math.max(edgeLabelWidth, painter.width + 10);
+    painter.dispose();
+  }
   if (graph.kind == MermaidDiagramKind.sequence) {
-    const colW = 148.0;
-    const boxW = 112.0;
-    const boxH = 34.0;
-    const rowH = 44.0;
+    final colW = math.max(boxW + 36, edgeLabelWidth + 16);
+    final boxH = math.max(34 * nodeScale, labelHeight + 10);
+    final labelOffset = math.max(12.0, edgeLabelHeight / 2 + 4);
+    final rowH = math.max(44.0, labelOffset + edgeLabelHeight / 2 + 12);
     final rects = <String, Rect>{};
     for (var i = 0; i < graph.nodes.length; i++) {
       final cx = pad + i * colW + colW / 2;
@@ -779,9 +857,14 @@ _MermaidLayout _computeLayout(MermaidGraph graph) {
     final width = math.max(260.0, pad * 2 + graph.nodes.length * colW);
     final height = math.max(
       140.0,
-      pad * 2 + boxH + 24 + graph.edges.length * rowH + 24,
+      pad * 2 + boxH + graph.edges.length * rowH + labelOffset + 12,
     );
-    return _MermaidLayout(canvasSize: Size(width, height), nodeRects: rects);
+    return _MermaidLayout(
+      canvasSize: Size(width, height),
+      nodeRects: rects,
+      sequenceRowHeight: rowH,
+      sequenceLabelOffset: labelOffset,
+    );
   }
 
   // BFS topological layering for flowchart / stateDiagram.
@@ -827,9 +910,22 @@ _MermaidLayout _computeLayout(MermaidGraph graph) {
   }
   final sortedLayers = byLayer.keys.toList()..sort();
 
-  const nodeW = 148.0;
-  const nodeH = 44.0;
-  const gapMain = 56.0;
+  final nodeW = boxW;
+  final regularHeight = math.max(44 * nodeScale, labelHeight + 14);
+  double heightFor(MermaidNode node) => switch (node.shape) {
+    MermaidNodeShape.startEnd => 28,
+    MermaidNodeShape.diamond => math.max(regularHeight, labelHeight * 2 + 10),
+    MermaidNodeShape.circle => nodeW,
+    _ => regularHeight,
+  };
+  final nodeH = graph.nodes.fold(
+    regularHeight,
+    (h, n) => math.max(h, heightFor(n)),
+  );
+  final gapMain = math.max(
+    56.0,
+    (graph.horizontal ? edgeLabelWidth : edgeLabelHeight) + 16,
+  );
   const gapCross = 28.0;
 
   final rects = <String, Rect>{};
@@ -843,7 +939,7 @@ _MermaidLayout _computeLayout(MermaidGraph graph) {
       for (var gi = 0; gi < group.length; gi++) {
         final n = group[gi];
         final w = n.shape == MermaidNodeShape.startEnd ? 28.0 : nodeW;
-        final h = n.shape == MermaidNodeShape.startEnd ? 28.0 : nodeH;
+        final h = heightFor(n);
         final y = pad + gi * (nodeH + gapCross) + (nodeH - h) / 2;
         rects[n.id] = Rect.fromLTWH(x, y, w, h);
         maxW = math.max(maxW, x + w + pad);
@@ -857,11 +953,12 @@ _MermaidLayout _computeLayout(MermaidGraph graph) {
       for (var gi = 0; gi < group.length; gi++) {
         final n = group[gi];
         final w = n.shape == MermaidNodeShape.startEnd ? 28.0 : nodeW;
-        final h = n.shape == MermaidNodeShape.startEnd ? 28.0 : nodeH;
+        final h = heightFor(n);
         final x = pad + gi * (nodeW + gapCross) + (nodeW - w) / 2;
-        rects[n.id] = Rect.fromLTWH(x, y, w, h);
+        final centeredY = y + (nodeH - h) / 2;
+        rects[n.id] = Rect.fromLTWH(x, centeredY, w, h);
         maxW = math.max(maxW, x + w + pad);
-        maxH = math.max(maxH, y + h + pad);
+        maxH = math.max(maxH, centeredY + h + pad);
       }
     }
   }
@@ -877,11 +974,15 @@ class _MermaidPainter extends CustomPainter {
     required this.graph,
     required this.layout,
     required this.scheme,
+    required this.textScaler,
+    required this.textDirection,
   });
 
   final MermaidGraph graph;
   final _MermaidLayout layout;
   final ColorScheme scheme;
+  final TextScaler textScaler;
+  final TextDirection textDirection;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -923,8 +1024,10 @@ class _MermaidPainter extends CustomPainter {
       _paintNode(canvas, rect, node);
     }
 
-    const rowH = 44.0;
-    final startY = (layout.nodeRects.values.firstOrNull?.bottom ?? 56) + 28;
+    final rowH = layout.sequenceRowHeight;
+    final labelOffset = layout.sequenceLabelOffset;
+    final startY =
+        (layout.nodeRects.values.firstOrNull?.bottom ?? 56) + labelOffset + 16;
     final linePaint = Paint()
       ..color = scheme.primary
       ..strokeWidth = 1.5
@@ -947,7 +1050,7 @@ class _MermaidPainter extends CustomPainter {
       if (e.label.isNotEmpty) {
         _drawLabelPill(
           canvas,
-          Offset((p1.dx + p2.dx) / 2, y - 12),
+          Offset((p1.dx + p2.dx) / 2, y - labelOffset),
           e.label,
         );
       }
@@ -1046,20 +1149,14 @@ class _MermaidPainter extends CustomPainter {
         canvas.drawRRect(rrect, border);
     }
 
-    final tp = TextPainter(
-      text: TextSpan(
-        text: node.label,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          color: scheme.onSurface,
-        ),
-      ),
-      textAlign: TextAlign.center,
+    final tp = _mermaidLabel(
+      node.label,
+      _mermaidNodeStyle.copyWith(color: scheme.onSurface),
+      textScaler,
+      textDirection,
       maxLines: 2,
-      ellipsis: '…',
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: rect.width - 14);
+      maxWidth: _nodeLabelWidth(rect.width, node.shape),
+    );
     tp.paint(
       canvas,
       Offset(
@@ -1067,6 +1164,7 @@ class _MermaidPainter extends CustomPainter {
         rect.center.dy - tp.height / 2,
       ),
     );
+    tp.dispose();
   }
 
   void _drawArrowHead(Canvas canvas, Offset from, Offset to, Color color) {
@@ -1109,19 +1207,14 @@ class _MermaidPainter extends CustomPainter {
   }
 
   void _drawLabelPill(Canvas canvas, Offset center, String text) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w500,
-          color: scheme.primary,
-        ),
-      ),
+    final tp = _mermaidLabel(
+      text,
+      _mermaidEdgeStyle.copyWith(color: scheme.primary),
+      textScaler,
+      textDirection,
       maxLines: 1,
-      ellipsis: '…',
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: 140);
+      maxWidth: 140 * math.max(1.0, textScaler.scale(10.5) / 10.5),
+    );
     final rect = Rect.fromCenter(
       center: center,
       width: tp.width + 10,
@@ -1131,12 +1224,19 @@ class _MermaidPainter extends CustomPainter {
       RRect.fromRectAndRadius(rect, const Radius.circular(6)),
       Paint()..color = scheme.surfaceContainerLowest.withValues(alpha: 0.92),
     );
-    tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - tp.height / 2));
+    tp.paint(
+      canvas,
+      Offset(center.dx - tp.width / 2, center.dy - tp.height / 2),
+    );
+    tp.dispose();
   }
 
   @override
   bool shouldRepaint(covariant _MermaidPainter oldDelegate) =>
-      oldDelegate.graph != graph || oldDelegate.scheme != scheme;
+      oldDelegate.graph != graph ||
+      oldDelegate.scheme != scheme ||
+      oldDelegate.textScaler != textScaler ||
+      oldDelegate.textDirection != textDirection;
 }
 
 class _LatexNodeView extends StatelessWidget {

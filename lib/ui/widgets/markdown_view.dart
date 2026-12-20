@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 
@@ -175,21 +176,27 @@ class AgyMarkdownView extends StatelessWidget {
                 ? '•'
                 : (block.indentLevel == 1 ? '◦' : '▪'))
             : block.prefix;
+        final markerStyle = textTheme.bodyMedium?.copyWith(
+          color: isBullet ? scheme.onSurfaceVariant : scheme.onSurface,
+          fontWeight: isBullet ? FontWeight.w700 : FontWeight.w500,
+          height: 1.55,
+        );
+        final markerWidth = TextPainter.computeWidth(
+          text: TextSpan(text: marker, style: markerStyle),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        ).ceilToDouble();
         return Padding(
           padding: EdgeInsets.only(left: indentPx),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: isBullet ? 18 : 24,
-                child: Text(
-                  marker,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: isBullet ? scheme.onSurfaceVariant : scheme.onSurface,
-                    fontWeight: isBullet ? FontWeight.w700 : FontWeight.w500,
-                    height: 1.55,
-                  ),
+                width: (markerWidth + 4).clamp(
+                  isBullet ? 18.0 : 24.0,
+                  double.infinity,
                 ),
+                child: Text(marker, style: markerStyle),
               ),
               Expanded(
                 child: Text.rich(
@@ -397,9 +404,10 @@ class AgyMarkdownView extends StatelessWidget {
       child: Tooltip(
         message: isFile ? Uri.decodeFull(target.replaceFirst('file:///', '')) : target,
         waitDuration: const Duration(milliseconds: 450),
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
+        child: Semantics(
+          link: true,
+          child: InkWell(
+            mouseCursor: SystemMouseCursors.click,
             onTap: () => _handleLinkTap(target),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -545,7 +553,8 @@ List<_MdBlock> _parseBlocks(String input) {
     }
 
     // Markdown pipe table
-    if (trimmed.startsWith('|') &&
+    if (trimmed.length > 1 &&
+        trimmed.startsWith('|') &&
         trimmed.endsWith('|') &&
         idx < lines.length &&
         RegExp(r'^\|[\s:|-]+\|$').hasMatch(lines[idx].trim())) {
@@ -554,7 +563,11 @@ List<_MdBlock> _parseBlocks(String input) {
       idx++; // skip separator row
       while (idx < lines.length) {
         final nextTrim = lines[idx].trim();
-        if (!nextTrim.startsWith('|') || !nextTrim.endsWith('|')) break;
+        if (nextTrim.length <= 1 ||
+            !nextTrim.startsWith('|') ||
+            !nextTrim.endsWith('|')) {
+          break;
+        }
         tableRows.add(_splitTableRow(nextTrim));
         idx++;
       }
@@ -633,6 +646,7 @@ List<_MdBlock> _parseBlocks(String input) {
 }
 
 List<String> _splitTableRow(String line) {
+  if (line.length <= 1) return const [];
   final inner = line.substring(1, line.length - 1);
   return inner.split('|').map((c) => c.trim()).toList();
 }
@@ -860,7 +874,8 @@ class _MarkdownImageCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          GestureDetector(
+          ChatImagePreview(
+            label: alt.isNotEmpty ? alt : source,
             onTap: (isRemote || exists)
                 ? () => showDialog<void>(
                       context: context,
@@ -910,7 +925,7 @@ class _MarkdownImageCard extends StatelessWidget {
                       ),
                     )
                 : null,
-            child: ConstrainedBox(
+            image: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 340),
               child: imageWidget,
             ),
@@ -980,6 +995,38 @@ class _MarkdownImageCard extends StatelessWidget {
   }
 }
 
+class ChatImagePreview extends StatelessWidget {
+  const ChatImagePreview({
+    super.key,
+    required this.image,
+    required this.label,
+    required this.onTap,
+  });
+
+  final Widget image;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: onTap != null,
+    label: label,
+    child: Stack(
+      fit: StackFit.passthrough,
+      children: [
+        image,
+        if (onTap != null)
+          Positioned.fill(
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(onTap: onTap),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
 class _QuietCopyButton extends StatefulWidget {
   const _QuietCopyButton({required this.text});
 
@@ -991,15 +1038,22 @@ class _QuietCopyButton extends StatefulWidget {
 
 class _QuietCopyButtonState extends State<_QuietCopyButton> {
   bool _copied = false;
+  Timer? _copyReset;
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: widget.text));
     if (!mounted) return;
     setState(() => _copied = true);
-    await Future<void>.delayed(const Duration(milliseconds: 1600));
-    if (mounted) {
+    _copyReset?.cancel();
+    _copyReset = Timer(const Duration(milliseconds: 1600), () {
       setState(() => _copied = false);
-    }
+    });
+  }
+
+  @override
+  void dispose() {
+    _copyReset?.cancel();
+    super.dispose();
   }
 
   @override
@@ -1086,15 +1140,19 @@ class _MarkdownCodeBlock extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             child: Row(
               children: [
-                Text(
-                  block.language.isEmpty ? 'code' : block.language,
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontFamily: kCodeFontFamily,
-                    fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Text(
+                    block.language.isEmpty ? 'code' : block.language,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFamily: kCodeFontFamily,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 _QuietCopyButton(text: block.text),
               ],
             ),

@@ -59,6 +59,7 @@ class _ChatPageState extends State<ChatPage> {
   final TextEditingController _inputCtrl = TextEditingController();
   final TextEditingController _chatSearchCtrl = TextEditingController();
   final FocusNode _chatSearchFocusNode = FocusNode();
+  FocusNode? _focusBeforeChatSearch;
   bool _chatSearchOpen = false;
   String _chatSearchQuery = '';
   late final FocusNode _inputFocusNode;
@@ -232,6 +233,7 @@ class _ChatPageState extends State<ChatPage> {
     if (changedConversation) {
       _conversationSelectionRevision++;
       _showScrollToBottom.value = false;
+      _focusBeforeChatSearch = null;
       setState(() {
         _chatSearchOpen = false;
         _chatSearchQuery = '';
@@ -899,20 +901,19 @@ class _ChatPageState extends State<ChatPage> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
           if (!isEmptyDraft) {
-            setState(() => _chatSearchOpen = true);
+            if (!_chatSearchOpen) {
+              _focusBeforeChatSearch = FocusManager.instance.primaryFocus;
+              setState(() => _chatSearchOpen = true);
+            }
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              _chatSearchFocusNode.requestFocus();
+              if (mounted && _chatSearchOpen) {
+                _chatSearchFocusNode.requestFocus();
+              }
             });
           }
         },
         if (_chatSearchOpen)
-          const SingleActivator(LogicalKeyboardKey.escape): () {
-            setState(() {
-              _chatSearchOpen = false;
-              _chatSearchQuery = '';
-              _chatSearchCtrl.clear();
-            });
-          },
+          const SingleActivator(LogicalKeyboardKey.escape): _closeChatSearch,
       },
       child: LayoutBuilder(
         builder: (context, constraints) => _buildChatBody(
@@ -924,6 +925,25 @@ class _ChatPageState extends State<ChatPage> {
         ),
       ),
     );
+  }
+
+  void _closeChatSearch() {
+    final previousFocus = _focusBeforeChatSearch;
+    _focusBeforeChatSearch = null;
+    setState(() {
+      _chatSearchOpen = false;
+      _chatSearchQuery = '';
+      _chatSearchCtrl.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          !_chatSearchOpen &&
+          previousFocus != null &&
+          previousFocus.context?.mounted == true &&
+          previousFocus.canRequestFocus) {
+        previousFocus.requestFocus();
+      }
+    });
   }
 
   Widget _buildChatBody(
@@ -971,11 +991,7 @@ class _ChatPageState extends State<ChatPage> {
                           const SizedBox(width: 4),
                           IconButton(
                             tooltip: 'Close search (Esc)',
-                            onPressed: () => setState(() {
-                              _chatSearchOpen = false;
-                              _chatSearchQuery = '';
-                              _chatSearchCtrl.clear();
-                            }),
+                            onPressed: _closeChatSearch,
                             icon: const Icon(Icons.close_rounded, size: 16),
                           ),
                         ],

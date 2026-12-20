@@ -125,10 +125,10 @@ class _SyntaxPalette {
     return const _SyntaxPalette(
       plain: Color(0xFF1F2328),
       keyword: Color(0xFF0000FF),
-      typeName: Color(0xFF267F99),
+      typeName: Color(0xFF206B81),
       string: Color(0xFFA31515),
-      comment: Color(0xFF008000),
-      number: Color(0xFF098658),
+      comment: Color(0xFF007000),
+      number: Color(0xFF08744C),
       preprocessor: Color(0xFFAF00DB),
       functionName: Color(0xFF795E26),
     );
@@ -1430,6 +1430,10 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
       if (!mounted || !_scrollCtrl.hasClients) return;
       final desired = ((targetLine - 4).clamp(0, 1000000) * _lineHeight);
       final clamped = desired.clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _scrollCtrl.jumpTo(clamped);
+        return;
+      }
       _scrollCtrl.animateTo(
         clamped,
         duration: const Duration(milliseconds: 220),
@@ -1969,8 +1973,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       offset += _kFileGap;
     }
     final maxExtent = _scrollCtrl.position.maxScrollExtent;
+    final target = offset.clamp(0.0, maxExtent);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scrollCtrl.jumpTo(target);
+      return;
+    }
     _scrollCtrl.animateTo(
-      offset.clamp(0.0, maxExtent),
+      target,
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
     );

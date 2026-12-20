@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
+import 'chat_step_card.dart' show ChatRunningIndicator, ElapsedDurationLabel;
 import 'code_syntax.dart' show diffAddedForeground, diffRemovedForeground;
 import 'file_icon.dart';
 
@@ -40,33 +39,7 @@ class WorkStepsGroupCard extends StatefulWidget {
 class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   bool? _userExpandedOverride;
   final Set<int> _expandedStepIndices = <int>{};
-  Timer? _liveTicker;
-
   bool get _hasRunningStep => widget.steps.any((s) => s.isRunning);
-
-  @override
-  void initState() {
-    super.initState();
-    _syncLiveTicker();
-  }
-
-  void _syncLiveTicker() {
-    final shouldTick = widget.isActiveTurn;
-    if (shouldTick && _liveTicker == null) {
-      _liveTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
-    } else if (!shouldTick && _liveTicker != null) {
-      _liveTicker?.cancel();
-      _liveTicker = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _liveTicker?.cancel();
-    super.dispose();
-  }
 
   bool get _expanded {
     if (_userExpandedOverride != null) return _userExpandedOverride!;
@@ -79,7 +52,6 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   @override
   void didUpdateWidget(covariant WorkStepsGroupCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _syncLiveTicker();
     // When an active phase finishes, let it collapse back to `Worked for Xm >`
     // unless the user explicitly toggled it after completion.
     if (oldWidget.isActiveTurn && !widget.isActiveTurn) {
@@ -199,7 +171,6 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     if (visibleSteps.isEmpty) return const SizedBox.shrink();
 
     final isRunning = _hasRunningStep;
-    final headerText = _groupHeaderLabel();
     final taskStepCount = widget.steps
         .where((s) => s.kind == ChatStepKind.taskBoundary)
         .length;
@@ -216,21 +187,17 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (isRunning && (widget.focusTitle == null || widget.focusTitle!.isEmpty)) ...[
-                  SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: scheme.primary,
-                    ),
+                  ChatRunningIndicator(
+                    size: 12,
+                    strokeWidth: 1.8,
+                    color: scheme.primary,
                   ),
                   const SizedBox(width: 8),
                 ],
                 Flexible(
-                  child: Text(
-                    headerText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: ElapsedDurationLabel(
+                    active: widget.isActiveTurn,
+                    label: _groupHeaderLabel,
                     style: textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w500,
@@ -564,13 +531,10 @@ class _CompactStepHeader extends StatelessWidget {
     return Row(
       children: [
         if (step.isRunning) ...[
-          SizedBox(
-            width: 12,
-            height: 12,
-            child: CircularProgressIndicator(
-              strokeWidth: 1.7,
-              color: scheme.primary,
-            ),
+          ChatRunningIndicator(
+            size: 12,
+            strokeWidth: 1.7,
+            color: scheme.primary,
           ),
           const SizedBox(width: 8),
         ] else if (!isFileStep &&

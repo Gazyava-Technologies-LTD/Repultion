@@ -57,25 +57,26 @@ class _ChatStepCardState extends State<ChatStepCard> {
   bool _thinkingExpanded = false;
   bool _detailsExpanded = false;
   bool _hovered = false;
+  bool _actionsFocused = false;
   bool _copied = false;
   bool? _feedbackGiven; // true = up, false = down
-  Timer? _liveTimer;
+  Timer? _copyReset;
   DateTime? _localStart;
   Duration? _localCapturedDuration;
 
   @override
   void initState() {
     super.initState();
-    _syncLiveTimer();
+    _syncThinkingDuration();
   }
 
   @override
   void didUpdateWidget(covariant ChatStepCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _syncLiveTimer();
+    _syncThinkingDuration();
   }
 
-  void _syncLiveTimer() {
+  void _syncThinkingDuration() {
     final step = widget.step;
     final activelyThinking =
         step.kind == ChatStepKind.plannerResponse &&
@@ -85,24 +86,15 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
     if (activelyThinking) {
       _localStart ??= step.startedAt ?? DateTime.now();
-      _liveTimer ??= Timer.periodic(const Duration(milliseconds: 500), (_) {
-        if (mounted) setState(() {});
-      });
-    } else {
-      if (_liveTimer != null) {
-        _liveTimer?.cancel();
-        _liveTimer = null;
-        if (_localStart != null && _localCapturedDuration == null) {
-          final diff = DateTime.now().difference(_localStart!);
-          if (!diff.isNegative) _localCapturedDuration = diff;
-        }
-      }
+    } else if (_localStart != null && _localCapturedDuration == null) {
+      final diff = DateTime.now().difference(_localStart!);
+      if (!diff.isNegative) _localCapturedDuration = diff;
     }
   }
 
   @override
   void dispose() {
-    _liveTimer?.cancel();
+    _copyReset?.cancel();
     super.dispose();
   }
 
@@ -129,8 +121,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     setState(() => _copied = true);
-    Future<void>.delayed(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _copied = false);
+    _copyReset?.cancel();
+    _copyReset = Timer(const Duration(seconds: 2), () {
+      setState(() => _copied = false);
     });
   }
 
@@ -158,6 +151,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildUserBubble(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
+    final actionsVisible = _hovered || _actionsFocused;
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -252,41 +246,51 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 ),
               ),
             ),
-          AnimatedOpacity(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 140),
-            opacity: _hovered ? 1.0 : 0.0,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 4, right: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _miniAction(
-                    context,
-                    icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
-                    tooltip: 'Copy message',
-                    onTap: () => _copyText(step.text),
+          Focus(
+            canRequestFocus: false,
+            onFocusChange: (focused) =>
+                setState(() => _actionsFocused = focused),
+            child: IgnorePointer(
+              ignoring: !actionsVisible,
+              child: AnimatedOpacity(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 140),
+                opacity: actionsVisible ? 1.0 : 0.0,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4, right: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _miniAction(
+                        context,
+                        icon: _copied
+                            ? Icons.check_rounded
+                            : Icons.copy_rounded,
+                        tooltip: 'Copy message',
+                        onTap: () => _copyText(step.text),
+                      ),
+                      if (widget.onEditMessage != null) ...[
+                        const SizedBox(width: 2),
+                        _miniAction(
+                          context,
+                          icon: Icons.edit_outlined,
+                          tooltip: 'Edit & resend message',
+                          onTap: widget.onEditMessage!,
+                        ),
+                      ],
+                      if (widget.onRevertHere != null) ...[
+                        const SizedBox(width: 2),
+                        _miniAction(
+                          context,
+                          icon: Icons.history_rounded,
+                          tooltip: 'Revert to here',
+                          onTap: widget.onRevertHere!,
+                        ),
+                      ],
+                    ],
                   ),
-                  if (widget.onEditMessage != null) ...[
-                    const SizedBox(width: 2),
-                    _miniAction(
-                      context,
-                      icon: Icons.edit_outlined,
-                      tooltip: 'Edit & resend message',
-                      onTap: widget.onEditMessage!,
-                    ),
-                  ],
-                  if (widget.onRevertHere != null) ...[
-                    const SizedBox(width: 2),
-                    _miniAction(
-                      context,
-                      icon: Icons.history_rounded,
-                      tooltip: 'Revert to here',
-                      onTap: widget.onRevertHere!,
-                    ),
-                  ],
-                ],
+                ),
               ),
             ),
           ),
@@ -336,13 +340,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             _thinkingExpanded ? MainAxisSize.max : MainAxisSize.min,
                         children: [
                           if (activelyThinking)
-                            SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: scheme.primary,
-                              ),
+                            ChatRunningIndicator(
+                              size: 14,
+                              strokeWidth: 2,
+                              color: scheme.primary,
                             )
                           else
                             Icon(
@@ -351,18 +352,22 @@ class _ChatStepCardState extends State<ChatStepCard> {
                               color: scheme.primary,
                             ),
                           const SizedBox(width: 8),
-                          Text(
-                            _thinkingLabel(step),
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontWeight: FontWeight.w600,
-                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                ),
+                          Flexible(
+                            fit: _thinkingExpanded ? FlexFit.tight : FlexFit.loose,
+                            child: ElapsedDurationLabel(
+                              active: activelyThinking,
+                              label: () => _thinkingLabel(step),
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                            ),
                           ),
-                          if (_thinkingExpanded)
-                            const Spacer()
-                          else
-                            const SizedBox(width: 6),
+                          const SizedBox(width: 6),
                           AnimatedRotation(
                             turns: _thinkingExpanded ? 0.5 : 0.0,
                             duration: MediaQuery.disableAnimationsOf(context)
@@ -647,14 +652,12 @@ class _ChatStepCardState extends State<ChatStepCard> {
     if (img == null) return const SizedBox.shrink();
     return Tooltip(
       message: '${att.name} (click to preview)',
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
+      child: ClipRRect(
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        child: ChatImagePreview(
+          label: 'Preview ${att.name}',
           onTap: () => _openImageLightbox(context, att, bytes),
-          child: ClipRRect(
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-            child: img,
-          ),
+          image: img,
         ),
       ),
     );
@@ -726,13 +729,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
           color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
         );
       case 'in_progress':
-        return SizedBox(
-          width: 14,
-          height: 14,
-          child: CircularProgressIndicator(
-            strokeWidth: 1.8,
-            color: scheme.primary,
-          ),
+        return ChatRunningIndicator(
+          size: 14,
+          strokeWidth: 1.8,
+          color: scheme.primary,
         );
       case 'failed':
         return Icon(
@@ -773,11 +773,14 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 accent: ExpressiveAccent.primary,
               ),
               const SizedBox(width: 10),
-              Text(
-                step.title,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+              Expanded(
+                child: Text(
+                  step.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
               ),
             ],
           ),
@@ -793,7 +796,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
             const SizedBox(height: 10),
             ActionChip(
               avatar: const Icon(Icons.description_outlined, size: 16),
-              label: Text(step.subtitle),
+              label: Text(
+                step.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
               onPressed: () => widget.onOpenFile!(step.fileUri!),
             ),
           ],
@@ -1117,14 +1124,16 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
             ),
           ],
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          OverflowBar(
+            alignment: MainAxisAlignment.end,
+            spacing: 8,
+            overflowSpacing: 8,
+            overflowAlignment: OverflowBarAlignment.end,
             children: [
               TextButton(
                 onPressed: () => _submit(cancelled: true),
                 child: const Text('Skip'),
               ),
-              const SizedBox(width: 8),
               FilledButton(
                 onPressed: () => _submit(),
                 child: const Text('Submit'),
@@ -1135,6 +1144,90 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
       ),
     );
   }
+}
+
+class ChatRunningIndicator extends StatelessWidget {
+  const ChatRunningIndicator({
+    super.key,
+    required this.size,
+    required this.strokeWidth,
+    required this.color,
+  });
+
+  final double size;
+  final double strokeWidth;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: MediaQuery.disableAnimationsOf(context)
+        ? Icon(
+            Icons.hourglass_top_rounded,
+            size: size,
+            color: color,
+            semanticLabel: 'In progress',
+          )
+        : CircularProgressIndicator(strokeWidth: strokeWidth, color: color),
+  );
+}
+
+class ElapsedDurationLabel extends StatefulWidget {
+  const ElapsedDurationLabel({
+    super.key,
+    required this.active,
+    required this.label,
+    this.style,
+  });
+
+  final bool active;
+  final String Function() label;
+  final TextStyle? style;
+
+  @override
+  State<ElapsedDurationLabel> createState() => _ElapsedDurationLabelState();
+}
+
+class _ElapsedDurationLabelState extends State<ElapsedDurationLabel> {
+  Timer? _timer;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant ElapsedDurationLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (widget.active && visible) {
+      _timer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        setState(() {});
+      });
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(
+    widget.label(),
+    style: widget.style,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+  );
 }
 
 class _ToolPillHeader extends StatelessWidget {
@@ -1173,13 +1266,10 @@ class _ToolPillHeader extends StatelessWidget {
           return Row(
             children: [
               if (step.isRunning)
-                SizedBox(
-                  width: 15,
-                  height: 15,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: scheme.primary,
-                  ),
+                ChatRunningIndicator(
+                  size: 15,
+                  strokeWidth: 2,
+                  color: scheme.primary,
                 )
               else
                 Icon(icon, size: 17, color: scheme.primary),
