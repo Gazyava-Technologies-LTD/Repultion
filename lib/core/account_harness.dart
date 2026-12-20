@@ -820,13 +820,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
 
     try {
-      final quotaResp = await _controller.poolRpc(
-        profileId,
-        'RetrieveUserQuotaSummary',
-        const {},
-        kLanguageServerService,
-        const Duration(seconds: 6),
-      );
+      final quotaResp = await _controller.readPreflightQuota(profileId);
       final rawGroups = quotaResp['groups'] as List<dynamic>? ?? const [];
       final groups = rawGroups
           .whereType<Map<String, dynamic>>()

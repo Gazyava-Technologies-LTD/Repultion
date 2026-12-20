@@ -2314,6 +2314,40 @@ class AgyController extends ChangeNotifier {
   Future<void> refreshQuota({bool forceRefresh = true}) =>
       _fetchAccountQuota(activeAccount, forceRefresh: forceRefresh);
 
+  /// Reuse the cluster's existing read even if the worker goes to sleep before
+  /// the account menu opens. Preflight still gets the original RPC response.
+  Future<Map<String, dynamic>> readPreflightQuota(String id) async {
+    final worker = _poolWorkers[id];
+    final started = DateTime.now();
+    final raw = await poolRpc(
+      id,
+      'RetrieveUserQuotaSummary',
+      const {},
+      kLanguageServerService,
+      const Duration(seconds: 6),
+    );
+    final email = worker?.email;
+    if (_disposed || email == null || worker != _poolWorkers[id] || id == activeAccount.id) {
+      return raw;
+    }
+
+    final key = (id: id, email: email);
+    if (!_quotaRequests.containsKey(key) &&
+        !(_accountQuotas[key]?.fetchedAt.isAfter(started) ?? false) &&
+        accounts.any((a) => a.id == id && a.email == email)) {
+      try {
+        final snapshot = AccountQuotaSnapshot.fromJson(raw);
+        if (snapshot.groups.any((g) => g.buckets.isNotEmpty)) {
+          _accountQuotas[key] = snapshot;
+          _notify({_Slice.server});
+        }
+      } catch (e) {
+        _reportCaught('QUOTA', e);
+      }
+    }
+    return raw;
+  }
+
   /// Refresh the switcher without starting servers for sleeping profiles.
   Future<void> refreshAccountQuotas() async {
     final now = DateTime.now();
