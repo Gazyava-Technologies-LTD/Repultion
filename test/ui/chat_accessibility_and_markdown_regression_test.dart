@@ -193,7 +193,18 @@ void main() {
       final directory = Directory.systemTemp.createTempSync(
         'repultion-markdown-',
       );
-      addTearDown(() => directory.deleteSync(recursive: true));
+      addTearDown(() async {
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+        for (var i = 0; i < 20; i++) {
+          try {
+            if (directory.existsSync()) directory.deleteSync(recursive: true);
+            return;
+          } on PathAccessException {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
+        }
+      });
       final image = File('${directory.path}/preview.png')
         ..writeAsBytesSync(
           base64Decode(
@@ -224,6 +235,12 @@ void main() {
         ),
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      for (var i = 0; i < 40 && find.byType(Dialog).evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
       expect(find.byType(Dialog), findsOneWidget);
     },

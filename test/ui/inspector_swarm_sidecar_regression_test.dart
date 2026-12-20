@@ -364,7 +364,18 @@ void main() {
     'Swarm screenshot can be reached with Tab and opened with Enter',
     (tester) async {
       final directory = Directory.systemTemp.createTempSync('swarm_thumbnail_');
-      addTearDown(() => directory.deleteSync(recursive: true));
+      addTearDown(() async {
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+        for (var i = 0; i < 20; i++) {
+          try {
+            if (directory.existsSync()) directory.deleteSync(recursive: true);
+            return;
+          } on PathAccessException {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
+        }
+      });
       final image = File(p.join(directory.path, 'preview.png'))
         ..writeAsBytesSync(
           base64Decode(
