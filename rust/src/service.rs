@@ -95,6 +95,8 @@ pub struct StartServerOptions {
     pub profile_id: Option<String>,
     #[serde(default)]
     pub isolated: bool,
+    #[serde(default)]
+    pub disable_sidecars: bool,
 }
 
 #[derive(Default)]
@@ -1278,6 +1280,7 @@ impl AgyService {
                 opts.app_data_dir,
                 gemini_dir,
                 force_file_storage,
+                opts.disable_sidecars,
                 settings.kill_on_exit_job,
                 settings.alpha_channel_override,
                 data_dir,
@@ -3406,6 +3409,7 @@ mod tests {
                 app_data_dir: Some("antigravity".to_string()),
                 profile_id: Some("profile_alpha".to_string()),
                 isolated: true,
+                ..StartServerOptions::default()
             })
             .unwrap();
         assert_eq!(status.state, "error");
@@ -3436,5 +3440,16 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.to_string().contains("profileId"));
+    }
+
+    #[test]
+    fn start_server_options_parses_disable_sidecars_flag() {
+        let default_opts: StartServerOptions =
+            serde_json::from_str(r#"{"profileId":"p1"}"#).unwrap();
+        assert!(!default_opts.disable_sidecars);
+
+        let probe_opts: StartServerOptions =
+            serde_json::from_str(r#"{"profileId":"p1","disableSidecars":true}"#).unwrap();
+        assert!(probe_opts.disable_sidecars);
     }
 }

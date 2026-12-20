@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:agy_client/core/agy_controller.dart';
@@ -5,6 +6,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
 import 'package:agy_client/ui/widgets/popover_motion.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -31,7 +33,10 @@ class _QuotaController extends AgyController {
 
   final _snapshots = <String, AccountQuotaSnapshot>{};
   final switchedAccounts = <String>[];
-  int refreshCount = 0;
+  final refreshCalls = <({bool force, bool probeSleeping})>[];
+  int get refreshCount => refreshCalls.length;
+  bool _refreshing = false;
+  Completer<void>? pendingRefresh;
   AccountProfile _activeAccount = _primary;
 
   @override
@@ -44,11 +49,30 @@ class _QuotaController extends AgyController {
   Listenable get serverChanges => this;
 
   @override
+  bool get refreshingAccountQuotas => _refreshing;
+
+  @override
   AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
       _snapshots[account.id];
 
   @override
-  Future<void> refreshAccountQuotas() async => refreshCount++;
+  Future<void> refreshAccountQuotas({
+    bool force = false,
+    bool probeSleeping = false,
+  }) async {
+    refreshCalls.add((force: force, probeSleeping: probeSleeping));
+    final pending = pendingRefresh;
+    if (pending != null && !pending.isCompleted) {
+      _refreshing = true;
+      notifyListeners();
+      try {
+        await pending.future;
+      } finally {
+        _refreshing = false;
+        notifyListeners();
+      }
+    }
+  }
 
   @override
   Future<void> switchAccount(String accountId) async {
@@ -314,6 +338,12 @@ void main() {
     );
     expect(_expectQuota(tester, _primary, '7d', '0%'), contains('0%'));
     expect(_check(_primary).hitTestable(), findsOneWidget);
+    final refreshBtn = find.byKey(
+      const ValueKey('refresh_account_quotas_button'),
+    );
+    await tester.ensureVisible(refreshBtn);
+    await tester.pumpAndSettle();
+    expect(refreshBtn.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -427,4 +457,170 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'manual Refresh button forces refresh with sleeping probes, stays open, exposes tap semantics, and blocks rapid taps',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        final controller = _QuotaController();
+        await _pumpPill(tester, controller);
+        await _openMenu(tester);
+
+        expect(controller.refreshCalls, [(force: false, probeSleeping: false)]);
+
+        final refreshBtn = find.byKey(
+          const ValueKey('refresh_account_quotas_button'),
+        );
+        expect(refreshBtn.hitTestable(), findsOneWidget);
+        expect(_textIn(refreshBtn, 'Refresh'), findsOneWidget);
+
+        final idleSemantics = tester.getSemantics(refreshBtn);
+        expect(idleSemantics.label, 'Refresh account limits');
+        expect(
+          idleSemantics.getSemanticsData().hasAction(SemanticsAction.tap),
+          isTrue,
+        );
+
+        // Placed directly between the last account row and the footer actions.
+        final lastAccountBottom = tester.getRect(_row(_secondary)).bottom;
+        final refreshRect = tester.getRect(refreshBtn);
+        final addAccountTop = tester
+            .getRect(find.text('Add account (Pro / Google)'))
+            .top;
+        expect(refreshRect.top, greaterThanOrEqualTo(lastAccountBottom - 1));
+        expect(refreshRect.bottom, lessThanOrEqualTo(addAccountTop + 1));
+
+        // Empty inactive account tooltip points users to Refresh or switching.
+        final emptyMsg = _expectQuota(tester, _secondary, '5h', '—');
+        expect(emptyMsg, contains('Refresh'));
+
+        final pending = controller.pendingRefresh = Completer<void>();
+        await tester.tap(refreshBtn);
+        await tester.pump();
+
+        expect(controller.refreshCalls, [
+          (force: false, probeSleeping: false),
+          (force: true, probeSleeping: true),
+        ]);
+        // Popover remains open while refreshing.
+        expect(find.byType(PopoverFocus), findsOneWidget);
+        expect(_textIn(refreshBtn, 'Refreshing…'), findsOneWidget);
+        expect(tester.widget<InkWell>(refreshBtn).onTap, isNull);
+        final busySemantics = tester.getSemantics(refreshBtn);
+        expect(busySemantics.label, 'Refreshing account limits…');
+        expect(
+          busySemantics.getSemanticsData().hasAction(SemanticsAction.tap),
+          isFalse,
+        );
+
+        // Rapid duplicate tap while refreshing is ignored.
+        await tester.tap(refreshBtn, warnIfMissed: false);
+        await tester.pump();
+        expect(controller.refreshCount, 2);
+
+        // Publishing updated quota updates the rings live inside the open menu.
+        controller.publishQuota(_secondary, [
+          _group('Gemini', fiveHour: 0.8, weekly: 0.6, now: DateTime.now()),
+        ]);
+        pending.complete();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(PopoverFocus), findsOneWidget);
+        expect(_textIn(refreshBtn, 'Refresh'), findsOneWidget);
+        expect(tester.widget<InkWell>(refreshBtn).onTap, isNotNull);
+        expect(
+          tester
+              .getSemantics(refreshBtn)
+              .getSemanticsData()
+              .hasAction(SemanticsAction.tap),
+          isTrue,
+        );
+        expect(_expectQuota(tester, _secondary, '5h', '80%'), contains('80%'));
+        expect(_expectQuota(tester, _secondary, '7d', '60%'), contains('60%'));
+        expect(tester.takeException(), isNull);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'manual Refresh button shows spinner when animations are enabled and meets contrast in ${brightness.name}',
+      (tester) async {
+        final controller = _QuotaController();
+        addTearDown(controller.dispose);
+        tester.view.physicalSize = const Size(800, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final theme = buildAgyTheme(
+          brightness: brightness,
+          seedColor: const Color(kAgyDefaultSeedArgb),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomLeft,
+                child: SizedBox(
+                  width: 268,
+                  child: AccountSwitcherPill(
+                    controller: controller,
+                    onOpenSettings: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byType(AccountSwitcherPill));
+        await tester.pumpAndSettle();
+
+        final refreshBtn = find.byKey(
+          const ValueKey('refresh_account_quotas_button'),
+        );
+        final scheme = Theme.of(tester.element(refreshBtn)).colorScheme;
+        final idleText = tester.widget<Text>(_textIn(refreshBtn, 'Refresh'));
+        expect(
+          _contrast(idleText.style!.color!, scheme.surfaceContainerHigh),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Idle Refresh label contrast in ${brightness.name}',
+        );
+
+        final pending = controller.pendingRefresh = Completer<void>();
+        await tester.tap(refreshBtn);
+        await tester.pump();
+
+        expect(
+          find.descendant(
+            of: refreshBtn,
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsOneWidget,
+        );
+        final activeText = tester.widget<Text>(
+          _textIn(refreshBtn, 'Refreshing…'),
+        );
+        expect(
+          _contrast(activeText.style!.color!, scheme.surfaceContainerHigh),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Refreshing label contrast in ${brightness.name}',
+        );
+
+        pending.complete();
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: refreshBtn,
+            matching: find.byIcon(Icons.refresh_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }

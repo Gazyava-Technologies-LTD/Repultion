@@ -79,6 +79,7 @@ jobs:
           flutter build ${{ matrix.platform }} --release --no-pub
           --build-name=${{ steps.version.outputs.name }}
           --build-number=${{ steps.version.outputs.number }}
+          --dart-define=APP_VERSION=${{ steps.version.outputs.name }}
       - name: Pack Linux bundle
         if: runner.os == 'Linux'
         run: |
@@ -86,7 +87,7 @@ jobs:
           test -x "$bundle/repultion"
           test -s "$bundle/lib/libagy_core.so"
           test -s "$bundle/lib/libcnativeapi.so"
-          mkdir dist
+          mkdir -p dist
           tar -czf dist/Repultion-linux-x64.tar.gz -C "$bundle" .
       - name: Pack Windows bundle
         if: runner.os == 'Windows'
@@ -96,8 +97,21 @@ jobs:
           foreach ($file in 'repultion.exe', 'agy_core.dll', 'flutter_windows.dll') {
             if (!(Test-Path "$bundle/$file" -PathType Leaf)) { throw "Missing $file" }
           }
-          New-Item -ItemType Directory dist
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "$bundle/*" -DestinationPath dist/Repultion-windows-x64.zip
+      - name: Install Inno Setup
+        id: inno
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/inno-setup
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          pwsh -File tool/build_windows_installer.ps1
+          -AppVersion "${{ steps.version.outputs.name }}"
+          -BuildDir "build/windows/x64/runner/Release"
+          -OutputDir "dist"
+          -IsccPath "${{ steps.inno.outputs.iscc }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.platform }}
@@ -150,6 +164,14 @@ jobs:
             if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           fi
           cd dist
-          sha256sum Repultion-linux-x64.tar.gz Repultion-windows-x64.zip > SHA256SUMS
+          assets=(
+            Repultion-linux-x64.tar.gz
+            Repultion-windows-x64.zip
+            Repultion-windows-x64-setup.exe
+          )
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+          done
+          LC_ALL=C sha256sum "${assets[@]}" > SHA256SUMS
           gh release create "$tag" --target "$GITHUB_SHA" --title "Repultion $tag" \
-            --generate-notes --latest Repultion-linux-x64.tar.gz Repultion-windows-x64.zip SHA256SUMS
+            --generate-notes --latest "${assets[@]}" SHA256SUMS

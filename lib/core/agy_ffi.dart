@@ -53,6 +53,18 @@ abstract class AgyCoreBackend {
     String? appDataDir,
     bool isolated = true,
   });
+  ServerStatus poolStartProbeWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) =>
+      poolStartWorkerAsync(
+        profileId: profileId,
+        binaryPath: binaryPath,
+        appDataDir: appDataDir,
+        isolated: isolated,
+      );
   ServerStatus poolStopWorker(String profileId);
   void poolStopAll();
   Map<String, ServerStatus> poolStatuses();
@@ -516,6 +528,7 @@ class AgyCoreFfi extends AgyCoreBackend {
     String? binaryPath,
     String? appDataDir,
     bool isolated = true,
+    bool disableSidecars = false,
   }) {
     final data = _call1(
       _poolStartWorkerAsync,
@@ -524,10 +537,26 @@ class AgyCoreFfi extends AgyCoreBackend {
         'binaryPath': ?binaryPath,
         'appDataDir': ?appDataDir,
         'isolated': isolated,
+        if (disableSidecars) 'disableSidecars': true,
       }),
     );
     return ServerStatus.fromJson(data as Map<String, dynamic>);
   }
+
+  @override
+  ServerStatus poolStartProbeWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) =>
+      poolStartWorkerAsync(
+        profileId: profileId,
+        binaryPath: binaryPath,
+        appDataDir: appDataDir,
+        isolated: isolated,
+        disableSidecars: true,
+      );
 
   @override
   ServerStatus poolStopWorker(String profileId) {

@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'account_harness.dart';
 import 'agy_ffi.dart';
+import 'app_updater.dart';
 import 'diag_reporter.dart';
 import 'git_discard.dart';
 import 'models.dart';
@@ -205,15 +206,69 @@ class ChatDraftTarget {
 }
 
 class AgyController extends ChangeNotifier {
-  AgyController({AgyCoreBackend? backend, File? geminiConfigFile, DateTime Function()? quotaNow})
-      : _backend = backend ?? AgyCoreFfi.loadOrMock(),
+  static const Duration quotaAutoRefreshInterval = Duration(minutes: 5);
+  static const int _quotaProbeConcurrency = 2;
+  static const Duration _quotaProbeStartTimeout = Duration(seconds: 25);
+
+  AgyController({
+    AgyCoreBackend? backend,
+    File? geminiConfigFile,
+    DateTime Function()? quotaNow,
+    Duration? quotaRefreshInterval,
+    AppUpdateController? appUpdater,
+  })  : _backend = backend ?? AgyCoreFfi.loadOrMock(),
         _quotaNow = quotaNow ?? DateTime.now,
-        _geminiConfigOverride = geminiConfigFile;
+        _quotaRefreshInterval = quotaRefreshInterval ?? quotaAutoRefreshInterval,
+        _geminiConfigOverride = geminiConfigFile,
+        _ownsAppUpdater = appUpdater == null {
+    _appUpdater = appUpdater ??
+        AppUpdateController(
+          dataDirResolver: () async =>
+              _clientSettingsFile(_initializedDataDir).parent,
+          beforeRestart: _prepareForAppRestart,
+          exitProcess: _exitForAppRestart,
+        );
+  }
 
   final AgyCoreBackend _backend;
   late final DiagLogSink _diagSink = logDiag;
   final DateTime Function() _quotaNow;
+  final Duration _quotaRefreshInterval;
   final File? _geminiConfigOverride;
+  late final AppUpdateController _appUpdater;
+  final bool _ownsAppUpdater;
+  String? _initializedDataDir;
+
+  AppUpdateController get appUpdater => _appUpdater;
+  bool get _shouldRunAppAutoChecks =>
+      _backend.isNativeLoaded && (_backend is AgyCoreFfi || !_ownsAppUpdater);
+
+  Future<void> _prepareForAppRestart() async {
+    if (_disposed) return;
+    logDiag(
+      'INFO',
+      'APP_UPDATER',
+      'Shutting down backend before app update restart',
+    );
+    _pollTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    _cloudSyncTimer?.cancel();
+    _cancelQuotaRefreshTimer();
+    _appUpdater.pauseAutoChecks();
+    try {
+      _backend.shutdown();
+    } catch (e, st) {
+      _reportCaught('APP_UPDATER_SHUTDOWN', e, st);
+    }
+  }
+
+  Future<void> _exitForAppRestart() async {
+    if (Platform.isWindows) {
+      await quitApp();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+    exit(0);
+  }
   static Future<void> _geminiSettingsWrite = Future.value();
   ({Map<String, dynamic> after, Set<String> edited, Completer<void> done})?
       _queuedGeminiSettings;
@@ -237,6 +292,12 @@ class AgyController extends ChangeNotifier {
   final _reconnectTimers = <String, Timer>{};
   final _retryDelays = <String, int>{};
   Timer? _cloudSyncTimer;
+  Timer? _quotaRefreshTimer;
+  DateTime? _lastQuotaRefreshAt;
+  int _activeQuotaRefreshCount = 0;
+  Future<void>? _activeSleepingProbe;
+  final Set<String> _quotaProbeWorkers = <String>{};
+  final Map<String, Completer<ServerStatus>> _poolWorkerReadyWaiters = {};
   ({int context, int selection})? _activeSync;
   final _stopSettingsWatches = <void Function()>[];
   @visibleForTesting
@@ -587,6 +648,8 @@ class AgyController extends ChangeNotifier {
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
   bool get refreshingQuota => _quotaRequests.keys.any((key) => key.id == _serverProfileId);
+  bool get refreshingAccountQuotas =>
+      _activeQuotaRefreshCount > 0 || _quotaRequests.isNotEmpty;
   AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
       _accountQuotas[(id: account.id, email: account.email)]?.snapshot;
   Map<String, dynamic> get userSettingsRaw => _geminiUserSettings.toJsonPatch();
@@ -938,10 +1001,25 @@ class AgyController extends ChangeNotifier {
     _startHeartbeatTimer();
     if (_inTray) {
       _cloudSyncTimer?.cancel();
+      _cancelQuotaRefreshTimer();
+      _appUpdater.pauseAutoChecks();
       releaseInactiveCaches(includeLiveImages: true);
     } else {
       if (activeIsCloud && _activeCascadeId != null) {
         _ensureCloudSyncTimer(_activeCascadeId!);
+      }
+      final lastQuota = _lastQuotaRefreshAt;
+      if (_canScheduleQuotaAutoRefresh &&
+          !_quotaAutoRefreshBlocked &&
+          lastQuota != null &&
+          _quotaNow().difference(lastQuota) >= _quotaRefreshInterval) {
+        unawaited(refreshAccountQuotas(force: true, probeSleeping: true));
+      } else {
+        _scheduleQuotaRefreshTimer();
+      }
+      if (_shouldRunAppAutoChecks) {
+        _appUpdater.startAutoChecks();
+        _appUpdater.onAppResumed();
       }
       final pending = Set<_Slice>.of(_dirtyWhileInTray);
       _dirtyWhileInTray.clear();
@@ -1714,6 +1792,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> initialize({String? dataDir}) async {
     if (_disposed) return;
+    _initializedDataDir = dataDir;
     if (defaultTargetPlatform == TargetPlatform.windows) {
       try {
         _trayChannel.setMethodCallHandler((call) async {
@@ -1749,6 +1828,7 @@ class AgyController extends ChangeNotifier {
     unawaited(refreshWslDistros());
 
     _scheduleNextPoll();
+    _scheduleQuotaRefreshTimer();
     if (_backend.isNativeLoaded) {
       _startHeartbeatTimer();
       for (final stop in _stopSettingsWatches) {
@@ -1775,6 +1855,9 @@ class AgyController extends ChangeNotifier {
 
     if (_backend.isNativeLoaded) {
       unawaited(checkBackendUpdates(silent: true));
+    }
+    if (_shouldRunAppAutoChecks && !_disposed) {
+      _appUpdater.startAutoChecks(checkImmediately: true);
     }
   }
 
@@ -2008,6 +2091,7 @@ class AgyController extends ChangeNotifier {
         previous.isRunning != status.isRunning ||
         previous.isStarting != status.isStarting) {
       _scheduleNextPoll();
+      _scheduleQuotaRefreshTimer();
     }
     if (newlyRunning) unawaited(_bootstrapAfterConnect());
   }
@@ -2358,14 +2442,27 @@ class AgyController extends ChangeNotifier {
     return _poolWorkers[trimmed]?.status ?? const ServerStatus();
   }
 
+  bool isQuotaProbeWorker(String profileId) =>
+      _quotaProbeWorkers.contains(profileId.trim());
+
   void _removePoolWorker(String id) {
+    _quotaProbeWorkers.remove(id);
+    final waiter = _poolWorkerReadyWaiters.remove(id);
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete(const ServerStatus(state: 'stopped'));
+    }
     if (_poolWorkers.remove(id) != null && id != _serverProfileId) {
       _quotaRequests.removeWhere((key, _) => key.id == id);
     }
     _clearPendingRpcs('Worker stopped', workerId: id);
+    _scheduleQuotaRefreshTimer();
   }
 
-  void _updatePoolWorker(String id, ServerStatus status) {
+  void _updatePoolWorker(
+    String id,
+    ServerStatus status, {
+    bool isProbe = false,
+  }) {
     if (status.state == 'stopped') {
       _removePoolWorker(id);
       return;
@@ -2375,11 +2472,25 @@ class AgyController extends ChangeNotifier {
     final previous = _poolWorkers[id];
     final sameSession = previous != null &&
         (previous.status.isStarting || previous.status.sameRunningProcess(status));
-    if (!sameSession && previous != null) _removePoolWorker(id);
+    if (!sameSession && previous != null) {
+      _removePoolWorker(id);
+      if (isProbe) _quotaProbeWorkers.add(id);
+    }
     final email = sameSession
         ? previous.email
         : accounts.where((account) => account.id == id).firstOrNull?.email;
     _poolWorkers[id] = (status: status, email: email);
+    if (!status.isStarting) {
+      final waiter = _poolWorkerReadyWaiters.remove(id);
+      if (waiter != null && !waiter.isCompleted) {
+        waiter.complete(status);
+      }
+    }
+    if (status.isRunning && !_quotaProbeWorkers.contains(id)) {
+      _scheduleQuotaRefreshTimer();
+    } else if (!_canScheduleQuotaAutoRefresh) {
+      _cancelQuotaRefreshTimer();
+    }
   }
 
   ServerStatus startPoolWorker(String profileId) {
@@ -2399,6 +2510,16 @@ class AgyController extends ChangeNotifier {
         startServer();
       }
       return _serverStatus;
+    }
+    // Replace any sidecar-less ephemeral quota probe with a full worker so
+    // Cluster runs get sidecars and the probe's finally block cannot stop it.
+    if (_quotaProbeWorkers.remove(trimmed)) {
+      try {
+        _backend.poolStopWorker(trimmed);
+      } catch (e) {
+        _reportCaught('POOL_PROMOTE_PROBE', e);
+      }
+      _removePoolWorker(trimmed);
     }
     final status = _backend.poolStartWorkerAsync(
       profileId: trimmed,
@@ -2868,7 +2989,60 @@ class AgyController extends ChangeNotifier {
       return null;
     }
     _accountQuotas[key] = (snapshot: snapshot, retry: false);
+    _lastQuotaRefreshAt = snapshot.fetchedAt;
     return snapshot;
+  }
+
+  bool get _hasNonProbeRunningPoolWorker => _poolWorkers.entries.any(
+        (entry) =>
+            entry.value.status.isRunning &&
+            !_quotaProbeWorkers.contains(entry.key),
+      );
+
+  bool get _canScheduleQuotaAutoRefresh =>
+      !_disposed &&
+      !_inTray &&
+      _quotaRefreshInterval > Duration.zero &&
+      (_serverStatus.isRunning || _hasNonProbeRunningPoolWorker);
+
+  bool get _canProbeSleepingAccounts =>
+      !_disposed &&
+      _backend.isNativeLoaded &&
+      !_switchingProfile &&
+      !_loginInProgress &&
+      !harness.isRunning &&
+      !_inTray;
+
+  void _cancelQuotaRefreshTimer() {
+    _quotaRefreshTimer?.cancel();
+    _quotaRefreshTimer = null;
+  }
+
+  void _scheduleQuotaRefreshTimer({bool reset = false}) {
+    if (!_canScheduleQuotaAutoRefresh) {
+      _cancelQuotaRefreshTimer();
+      return;
+    }
+    if (!reset && _quotaRefreshTimer?.isActive == true) return;
+    _cancelQuotaRefreshTimer();
+    _quotaRefreshTimer = Timer(_quotaRefreshInterval, _onQuotaRefreshTimer);
+  }
+
+  bool get _quotaAutoRefreshBlocked =>
+      _switchingProfile ||
+      _loginInProgress ||
+      harness.isRunning ||
+      _activeQuotaRefreshCount > 0 ||
+      _activeSleepingProbe != null;
+
+  void _onQuotaRefreshTimer() {
+    _quotaRefreshTimer = null;
+    if (!_canScheduleQuotaAutoRefresh) return;
+    if (_quotaAutoRefreshBlocked) {
+      _scheduleQuotaRefreshTimer(reset: true);
+      return;
+    }
+    unawaited(refreshAccountQuotas(force: true, probeSleeping: true));
   }
 
   /// Reuse the cluster's existing read even if the worker goes to sleep before
@@ -2903,8 +3077,18 @@ class AgyController extends ChangeNotifier {
     return raw;
   }
 
-  /// Refresh the switcher without starting servers for sleeping profiles.
-  Future<void> refreshAccountQuotas() async {
+  /// Refreshes account quotas.
+  ///
+  /// By default (`force: false, probeSleeping: false`), queries only already-running
+  /// servers outside the 1-minute cooldown without spawning sleeping profiles.
+  /// Passing `force: true` bypasses the cooldown; passing `probeSleeping: true`
+  /// additionally probes sleeping profiles via ephemeral lightweight pool workers.
+  Future<void> refreshAccountQuotas({
+    bool force = false,
+    bool probeSleeping = false,
+  }) async {
+    if (_disposed) return;
+
     // A primary restart can discard a worker's queued "running" event.
     // Reconcile only workers that we already know are starting.
     if (_poolWorkers.values.any((worker) => worker.status.isStarting)) {
@@ -2928,6 +3112,7 @@ class AgyController extends ChangeNotifier {
 
     final now = _quotaNow();
     bool needsUpdate(AccountProfile account) {
+      if (force) return true;
       final cached = _accountQuotas[(id: account.id, email: account.email)];
       if (cached == null || cached.retry) return true;
       final snapshot = cached.snapshot;
@@ -2940,13 +3125,233 @@ class AgyController extends ChangeNotifier {
       }));
     }
 
-    await Future.wait([
+    final targets = [
       for (final account in accounts)
-        if (needsUpdate(account)) _fetchAccountQuota(account, forceRefresh: true),
+        if (needsUpdate(account)) account,
+    ];
+    final canProbeSleeping = probeSleeping && _canProbeSleepingAccounts;
+    final hasRunningTargets = targets.any((account) {
+      final id = account.id;
+      final active = id == activeAccount.id;
+      final server = poolWorkerStatusFor(id);
+      if (!server.isRunning) return false;
+      if (active) {
+        return _serverProfileId == id &&
+            _authStatus.hasValidAuth &&
+            (_authStatus.userEmail.isEmpty || _authStatus.userEmail == account.email);
+      }
+      return _poolWorkers[id]?.email == account.email;
+    });
+    final sleepingTargets = canProbeSleeping
+        ? targets.where(_isEligibleForSleepingProbe).toList()
+        : const <AccountProfile>[];
+    final hasWork =
+        hasRunningTargets ||
+        sleepingTargets.isNotEmpty ||
+        (canProbeSleeping && _activeSleepingProbe != null);
+
+    if (!hasWork) {
+      if (force || probeSleeping) {
+        _lastQuotaRefreshAt = _quotaNow();
+        _scheduleQuotaRefreshTimer(reset: true);
+      } else {
+        _scheduleQuotaRefreshTimer();
+      }
+      return;
+    }
+
+    _activeQuotaRefreshCount++;
+    if (_activeQuotaRefreshCount == 1) _notify({_Slice.server});
+    try {
+      final runningWork = Future.wait([
+        for (final account in targets)
+          _fetchAccountQuota(account, forceRefresh: true),
+      ]);
+      final probeWork = canProbeSleeping
+          ? _probeSleepingAccounts(sleepingTargets)
+          : Future<void>.value();
+      await Future.wait([runningWork, probeWork]);
+    } finally {
+      _activeQuotaRefreshCount--;
+      _lastQuotaRefreshAt = _quotaNow();
+      _scheduleQuotaRefreshTimer(reset: true);
+      if (!_disposed && _activeQuotaRefreshCount == 0) {
+        _notify({_Slice.server});
+      }
+    }
+  }
+
+  bool _isEligibleForSleepingProbe(AccountProfile account) {
+    final id = account.id;
+    if (id == activeAccount.id || id == _primaryProfileId) return false;
+    if (id != 'default' && account.email.trim().isEmpty) return false;
+    final status = poolWorkerStatusFor(id);
+    return !status.isRunning && !status.isStarting;
+  }
+
+  Future<void> _probeSleepingAccounts(List<AccountProfile> candidates) {
+    final existing = _activeSleepingProbe;
+    if (existing != null) return existing;
+    if (candidates.isEmpty) return Future<void>.value();
+    final future = _runSleepingAccountProbes(candidates);
+    _activeSleepingProbe = future;
+    return future.whenComplete(() {
+      if (identical(_activeSleepingProbe, future)) {
+        _activeSleepingProbe = null;
+      }
+    });
+  }
+
+  Future<void> _runSleepingAccountProbes(List<AccountProfile> candidates) async {
+    final queue = Queue<AccountProfile>.from(
+      candidates.where(_isEligibleForSleepingProbe),
+    );
+    if (queue.isEmpty) return;
+    final workerCount = min(_quotaProbeConcurrency, queue.length);
+    await Future.wait([
+      for (var i = 0; i < workerCount; i++)
+        () async {
+          while (queue.isNotEmpty) {
+            if (!_canProbeSleepingAccounts) break;
+            final account = queue.removeFirst();
+            await _probeSingleSleepingAccount(account);
+          }
+        }(),
     ]);
   }
 
-  Future<void> _fetchAccountQuota(AccountProfile account, {required bool forceRefresh}) async {
+  Future<void> _probeSingleSleepingAccount(AccountProfile account) async {
+    final id = account.id;
+    if (!_canProbeSleepingAccounts || !_isEligibleForSleepingProbe(account)) {
+      return;
+    }
+    if (!accounts.any((a) => a.id == id && a.email == account.email)) return;
+
+    if (_poolWorkers.containsKey(id)) _removePoolWorker(id);
+    _quotaProbeWorkers.add(id);
+    try {
+      final initial = _backend.poolStartProbeWorkerAsync(
+        profileId: id,
+        binaryPath: _settings.languageServerPath,
+        appDataDir: 'antigravity',
+        isolated: id != 'default',
+      );
+      if (_disposed) return;
+      _updatePoolWorker(id, initial, isProbe: true);
+      harness.onWorkerStatusChanged();
+
+      var ready = initial;
+      if (initial.isStarting) {
+        _scheduleNextPoll(onlyIfFaster: true);
+        final previousWaiter = _poolWorkerReadyWaiters.remove(id);
+        if (previousWaiter != null && !previousWaiter.isCompleted) {
+          previousWaiter.complete(const ServerStatus(state: 'stopped'));
+        }
+        final waiter = _poolWorkerReadyWaiters[id] = Completer<ServerStatus>();
+        ready = await waiter.future.timeout(
+          _quotaProbeStartTimeout,
+          onTimeout: () {
+            if (identical(_poolWorkerReadyWaiters[id], waiter)) {
+              _poolWorkerReadyWaiters.remove(id);
+            }
+            return const ServerStatus(
+              state: 'error',
+              lastError: 'Quota probe worker startup timed out',
+            );
+          },
+        );
+      }
+
+      if (_disposed ||
+          !ready.isRunning ||
+          id == activeAccount.id ||
+          id == _primaryProfileId ||
+          !accounts.any((a) => a.id == id && a.email == account.email)) {
+        return;
+      }
+
+      final verified = await _verifyProbeWorkerIdentity(account, ready);
+      if (!verified || _disposed) return;
+
+      await _fetchAccountQuota(
+        account,
+        forceRefresh: true,
+        poolTimeout: const Duration(seconds: 15),
+      );
+    } catch (e) {
+      _reportCaught('QUOTA_PROBE', e);
+    } finally {
+      if (_quotaProbeWorkers.remove(id) &&
+          !_disposed &&
+          id != _primaryProfileId &&
+          id != activeAccount.id) {
+        try {
+          _backend.poolStopWorker(id);
+        } catch (e) {
+          _reportCaught('QUOTA_PROBE_STOP', e);
+        }
+        _removePoolWorker(id);
+        harness.onWorkerStatusChanged();
+      }
+    }
+  }
+
+  Future<bool> _verifyProbeWorkerIdentity(
+    AccountProfile account,
+    ServerStatus startedServer,
+  ) async {
+    final id = account.id;
+    try {
+      final authFuture = poolRpc(
+        id,
+        'GetAuthStatus',
+        const {},
+        kLanguageServerService,
+        const Duration(seconds: 8),
+      );
+      final userFuture = poolRpc(
+        id,
+        'GetUserStatus',
+        const {},
+        kLanguageServerService,
+        const Duration(seconds: 8),
+      ).then<Map<String, dynamic>?>(
+        (v) => v,
+        onError: (Object e) {
+          _reportCaught('QUOTA_PROBE_USER', e, null, 'DEBUG');
+          return null;
+        },
+      );
+      final authResp = await authFuture;
+      final userResp = await userFuture;
+      if (_disposed ||
+          id == activeAccount.id ||
+          id == _primaryProfileId ||
+          !startedServer.sameRunningProcess(poolWorkerStatusFor(id))) {
+        return false;
+      }
+      final authRaw =
+          (authResp['authResult'] as Map<String, dynamic>?) ?? authResp;
+      if (authRaw['hasValidAuth'] != true) return false;
+      final expectedEmail = account.email.trim().toLowerCase();
+      if (expectedEmail.isNotEmpty) {
+        final userStatus = userResp?['userStatus'] as Map<String, dynamic>?;
+        final resolvedEmail =
+            userStatus?['email']?.toString().trim().toLowerCase() ?? '';
+        if (resolvedEmail != expectedEmail) return false;
+      }
+      return true;
+    } catch (e) {
+      _reportCaught('QUOTA_PROBE_AUTH', e);
+      return false;
+    }
+  }
+
+  Future<void> _fetchAccountQuota(
+    AccountProfile account, {
+    required bool forceRefresh,
+    Duration poolTimeout = const Duration(seconds: 6),
+  }) async {
     final id = account.id;
     final active = id == activeAccount.id;
     final server = poolWorkerStatusFor(id);
@@ -2967,7 +3372,7 @@ class AgyController extends ChangeNotifier {
         'RetrieveUserQuotaSummary',
         {if (forceRefresh) 'forceRefresh': true},
         kLanguageServerService,
-        active ? const Duration(seconds: 60) : const Duration(seconds: 6),
+        active ? const Duration(seconds: 60) : poolTimeout,
       );
       if (_disposed || _quotaRequests[key] != request) return;
       final current = poolWorkerStatusFor(id);
@@ -6965,6 +7370,7 @@ class AgyController extends ChangeNotifier {
     String relPath, {
     VcsState? snapshot,
     Future<bool> Function()? confirmDelete,
+    @visibleForTesting FutureOr<void> Function()? debugBeforeIndexCheck,
   }) async {
     final workspace = _activeRepoFsPath;
     if (workspace == null || _disposed ||
@@ -7005,6 +7411,7 @@ class AgyController extends ChangeNotifier {
         canCommit: canCommit,
         confirmDelete: confirmDelete,
         initialStamp: before,
+        beforeIndexCheck: debugBeforeIndexCheck,
       );
       if (!_disposed) {
         // An in-flight ReadFile for the discarded file must read again.
@@ -8177,7 +8584,20 @@ class AgyController extends ChangeNotifier {
     _followupTimer?.cancel();
     _modelsRetryTimer?.cancel();
     _cloudSyncTimer?.cancel();
+    _cancelQuotaRefreshTimer();
+    if (_ownsAppUpdater) {
+      _appUpdater.dispose();
+    } else {
+      _appUpdater.pauseAutoChecks();
+    }
     _noticeTimer?.cancel();
+    _quotaProbeWorkers.clear();
+    for (final waiter in _poolWorkerReadyWaiters.values) {
+      if (!waiter.isCompleted) {
+        waiter.complete(const ServerStatus(state: 'stopped'));
+      }
+    }
+    _poolWorkerReadyWaiters.clear();
     _draftChanges.dispose();
     _shellChanges.dispose();
     _trayMode.dispose();

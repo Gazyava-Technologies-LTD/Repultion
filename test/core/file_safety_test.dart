@@ -139,10 +139,14 @@ void main() {
     test(
       'a different tracked file arriving during the index check survives',
       () async {
-        final discard = ctrl.gitDiscardFile('doc1.txt');
-        file('doc1.txt').renameSync(file('original').path);
-        file('doc1.txt').writeAsStringSync('replacement');
-        expect((await discard).ok, isFalse);
+        final result = await ctrl.gitDiscardFile(
+          'doc1.txt',
+          debugBeforeIndexCheck: () {
+            file('doc1.txt').renameSync(file('original').path);
+            file('doc1.txt').writeAsStringSync('replacement');
+          },
+        );
+        expect(result.ok, isFalse);
         expect(file('doc1.txt').readAsStringSync(), 'replacement');
       },
     );
@@ -150,10 +154,14 @@ void main() {
     test('a tracked in-place rewrite during discard survives', () async {
       final candidate = file('doc1.txt');
       final time = candidate.lastModifiedSync();
-      final discard = ctrl.gitDiscardFile('doc1.txt');
-      candidate.writeAsStringSync('edited');
-      candidate.setLastModifiedSync(time);
-      expect((await discard).ok, isFalse);
+      final result = await ctrl.gitDiscardFile(
+        'doc1.txt',
+        debugBeforeIndexCheck: () {
+          candidate.writeAsStringSync('edited');
+          candidate.setLastModifiedSync(time);
+        },
+      );
+      expect(result.ok, isFalse);
       expect(candidate.readAsStringSync(), 'edited');
     });
 

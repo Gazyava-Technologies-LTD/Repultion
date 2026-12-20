@@ -110,7 +110,7 @@ class AccountQuotaRings extends StatelessWidget {
           if (limit.bucket.resetTime != null) limit.bucket.resetRelativeLabel,
         ].join(' · '),
       if (snapshot == null && !selected)
-        'Switch to this account to check its limits.',
+        'Click Refresh or switch to this account to check its limits.',
       if (updated != null)
         'Last checked ${localizations.formatShortDate(updated)} · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(updated))}',
     ].where((line) => line.isNotEmpty).join('\n');

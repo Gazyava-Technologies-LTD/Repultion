@@ -1,0 +1,36 @@
+name: Inno Setup 7.1.1
+description: Installs Inno Setup 7.1.1 into RUNNER_TEMP after verifying its SHA-256 hash
+outputs:
+  iscc:
+    description: Path to ISCC.exe
+    value: ${{ steps.install.outputs.iscc }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $exe = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+        $installDir = Join-Path $env:RUNNER_TEMP 'InnoSetup7'
+        Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $exe
+        $expectedHash = '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0'
+        $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        if ($hash -ne $expectedHash) {
+          throw "Inno Setup installer SHA-256 mismatch: expected $expectedHash, got $hash"
+        }
+        $proc = Start-Process -FilePath $exe -Wait -PassThru -ArgumentList @(
+          '/VERYSILENT',
+          '/SUPPRESSMSGBOXES',
+          '/NORESTART',
+          '/SP-',
+          "/DIR=`"$installDir`""
+        )
+        if ($proc.ExitCode -ne 0) {
+          throw "Inno Setup installer exited with code $($proc.ExitCode)"
+        }
+        $iscc = Join-Path $installDir 'ISCC.exe'
+        if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+          throw "ISCC.exe not found at $iscc"
+        }
+        "iscc=$iscc" >> $env:GITHUB_OUTPUT

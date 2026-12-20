@@ -837,6 +837,17 @@ pub fn build_ls_args(
     app_data_dir: &str,
     gemini_dir: Option<&str>,
 ) -> Vec<String> {
+    build_ls_args_with_sidecars(ide_version, https_port, app_data_dir, gemini_dir, true)
+}
+
+/// Builds standalone `language_server` CLI arguments with configurable sidecar startup.
+pub fn build_ls_args_with_sidecars(
+    ide_version: &str,
+    https_port: u16,
+    app_data_dir: &str,
+    gemini_dir: Option<&str>,
+    enable_sidecars: bool,
+) -> Vec<String> {
     let mut args = vec![
         "--standalone".to_string(),
         "--override_ide_name".to_string(),
@@ -853,8 +864,10 @@ pub fn build_ls_args(
         app_data_dir.to_string(),
         "--api_server_url".to_string(),
         LS_API_SERVER_URL.to_string(),
-        "--enable_sidecars".to_string(),
     ];
+    if enable_sidecars {
+        args.push("--enable_sidecars".to_string());
+    }
     if let Some(dir) = gemini_dir.filter(|s| !s.trim().is_empty()) {
         args.push("--gemini_dir".to_string());
         args.push(dir.to_string());
@@ -882,6 +895,16 @@ mod tests {
         let iso = build_ls_args("2.39.0", 0, "antigravity", Some("C:/profiles/p1"));
         let gidx = iso.iter().position(|a| a == "--gemini_dir").unwrap();
         assert_eq!(iso[gidx + 1], "C:/profiles/p1");
+    }
+
+    #[test]
+    fn build_ls_args_with_sidecars_omits_flag_when_disabled() {
+        let disabled = build_ls_args_with_sidecars("2.39.0", 0, "antigravity", None, false);
+        assert!(!disabled.contains(&"--enable_sidecars".to_string()));
+        assert!(disabled.contains(&"--standalone".to_string()));
+
+        let enabled = build_ls_args_with_sidecars("2.39.0", 0, "antigravity", None, true);
+        assert!(enabled.contains(&"--enable_sidecars".to_string()));
     }
 
     #[test]
