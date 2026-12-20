@@ -1040,19 +1040,22 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
   }
 
-  Future<void> cleanupWorktrees() async {
+  Future<void> cleanupWorktrees({bool force = false}) async {
     if (_disposed) return;
     final runs = {..._worktrees.keys, ..._worktreePreparations.keys};
     await Future.wait([
       for (final runId in runs)
         if (!(runId == _worktreeRunId &&
             (isRunning || _phase == HarnessPhase.awaitingPlanApproval)))
-          _cleanupWorktreeRun(runId),
+          _cleanupWorktreeRun(runId, force: force),
     ]);
   }
 
-  Future<void> _cleanupWorktreeRun(int runId) async {
-    if (_mergingWorktreeRuns.contains(runId) || !_cleaningWorktreeRuns.add(runId)) return;
+  Future<void> _cleanupWorktreeRun(int runId, {bool force = false}) async {
+    if (_mergingWorktreeRuns.contains(runId) ||
+        !_cleaningWorktreeRuns.add(runId)) {
+      return;
+    }
     try {
       final preparation = _worktreePreparations[runId];
       if (preparation != null) await preparation;
@@ -1062,8 +1065,58 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         final profileId = entry.key;
         final wt = entry.value;
         try {
+          if (!force) {
+            if (!wt.removed) {
+              final status = await _gitRunner([
+                '-C',
+                wt.path,
+                'status',
+                '--porcelain',
+              ]);
+              if (status.exitCode != 0) {
+                throw StateError(
+                  'Keeping ${wt.path}: git status failed: ${status.stderr.trim()}',
+                );
+              }
+              if (status.stdout.trim().isNotEmpty) {
+                throw StateError(
+                  'Keeping ${wt.path}: worktree has uncommitted changes',
+                );
+              }
+            }
+            final branchRef = 'refs/heads/${wt.branch}';
+            // A worktree may have checked out another branch or a detached HEAD.
+            for (final (dir, source, target) in [
+              (wt.repo, branchRef, 'HEAD'),
+              if (!wt.removed) (wt.path, 'HEAD', branchRef),
+            ]) {
+              final merged = await _gitRunner([
+                '-C',
+                dir,
+                'merge-base',
+                '--is-ancestor',
+                source,
+                target,
+              ]);
+              if (merged.exitCode != 0) {
+                final reason = merged.exitCode == 1
+                    ? '$source is not merged into $target in $dir'
+                    : 'git merge-base failed in $dir: ${merged.stderr.trim()}';
+                throw StateError(
+                  'Skipping cleanup of ${wt.branch} at ${wt.path}: $reason',
+                );
+              }
+            }
+          }
           if (!wt.removed) {
-            final result = await _gitRunner(['-C', wt.repo, 'worktree', 'remove', '--force', wt.path]);
+            final result = await _gitRunner([
+              '-C',
+              wt.repo,
+              'worktree',
+              'remove',
+              if (force) '--force',
+              wt.path,
+            ]);
             if (result.exitCode != 0) {
               throw StateError('git worktree remove failed for ${wt.path}: ${result.stderr.trim()}');
             }
@@ -1072,9 +1125,18 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
               _updateSliceByProfile(profileId, (s) => s.copyWith(clearWorktreePath: true));
             }
           }
-          final result = await _gitRunner(['-C', wt.repo, 'branch', '-D', wt.branch]);
+          final deleteFlag = force ? '-D' : '-d';
+          final result = await _gitRunner([
+            '-C',
+            wt.repo,
+            'branch',
+            deleteFlag,
+            wt.branch,
+          ]);
           if (result.exitCode != 0) {
-            throw StateError('git branch -D failed for ${wt.branch}: ${result.stderr.trim()}');
+            throw StateError(
+              'git branch $deleteFlag failed for ${wt.branch}: ${result.stderr.trim()}',
+            );
           }
           entries.remove(profileId);
           if (runId == _worktreeRunId) {
@@ -1869,8 +1931,11 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   void resetRun() {
     if (_disposed || isRunning) return;
-    if (hasActiveWorktrees) {
-      unawaited(cleanupWorktrees());
+    final runId = _worktreeRunId;
+    if (runId != null &&
+        (_worktrees.containsKey(runId) ||
+            _worktreePreparations.containsKey(runId))) {
+      unawaited(_cleanupWorktreeRun(runId));
     }
     _phase = HarnessPhase.idle;
     _worktreeRunId = null;
