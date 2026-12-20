@@ -31,6 +31,7 @@ class _QuotaBackend extends FakeNativeBackend {
   final nestedQuotaProfiles = <String>{};
   final quotaCalls = <({String id, bool pool, bool forceRefresh})>[];
   final _events = <CoreEvent>[];
+  final workerStatuses = <String, ServerStatus>{};
   int poolStartCalls = 0;
   String? failingQuotaProfile;
   String? holdNextQuotaFor;
@@ -86,6 +87,9 @@ class _QuotaBackend extends FakeNativeBackend {
     expect(method, 'RetrieveUserQuotaSummary');
     _quotaReply(requestId, profileId, body, pool: true);
   }
+
+  @override
+  Map<String, ServerStatus> poolStatuses() => workerStatuses;
 
   @override
   ServerStatus poolStartWorkerAsync({
@@ -362,6 +366,35 @@ void main() {
       await refresh;
     });
   }
+
+  testWidgets(
+    'the menu recovers a worker that finished starting during a switch',
+    (tester) async {
+      final next = _profile('next');
+      final backend = _QuotaBackend([primary, secondary, next]);
+      final ctrl = await initialize(tester, backend);
+      backend.emitWorkerStatus(secondary.id, 'starting');
+      await _poll(tester);
+
+      final releasePoll = backend.holdNextPoll = Completer<void>();
+      backend.emitWorkerStatus(secondary.id, 'running');
+      backend.workerStatuses[secondary.id] = const ServerStatus(
+        state: 'running',
+        pid: 9001,
+        port: 9000,
+      );
+      await _poll(tester);
+      expect(backend.holdNextPoll, isNull);
+      await ctrl.switchAccount(next.id);
+      releasePoll.complete();
+      await _poll(tester);
+      await _poll(tester, ctrl.refreshAccountQuotas());
+
+      expect(_quotaTitles(ctrl, secondary), [secondary.id]);
+      expect(ctrl.quotaGroups.single.displayName, next.id);
+      expect(backend.poolStartCalls, 0);
+    },
+  );
 
   testWidgets('menu retries empty responses and preserves valid quota', (
     tester,

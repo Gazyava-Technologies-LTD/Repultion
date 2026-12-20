@@ -2396,6 +2396,27 @@ class AgyController extends ChangeNotifier {
 
   /// Refresh the switcher without starting servers for sleeping profiles.
   Future<void> refreshAccountQuotas() async {
+    // A primary restart can discard a worker's queued "running" event.
+    // Reconcile only workers that we already know are starting.
+    if (_poolWorkers.values.any((worker) => worker.status.isStarting)) {
+      try {
+        final statuses = _backend.poolStatuses();
+        final activeId = activeAccount.id;
+        var changed = false;
+        for (final entry in statuses.entries) {
+          if (entry.key == activeId || entry.value.isStarting ||
+              _poolWorkers[entry.key]?.status.isStarting != true) {
+            continue;
+          }
+          _updatePoolWorker(entry.key, entry.value);
+          changed = true;
+        }
+        if (changed) harness.onWorkerStatusChanged();
+      } catch (e) {
+        _reportCaught('QUOTA_WORKER_STATUS', e);
+      }
+    }
+
     final now = _quotaNow();
     bool needsUpdate(AccountProfile account) {
       final cached = _accountQuotas[(id: account.id, email: account.email)];
