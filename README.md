@@ -4,9 +4,9 @@
 
 # Repultion
 
-**A native desktop client for Antigravity 2.0 with multi-account compute clustering.**
+**A desktop client for Antigravity 2.0 on Windows and Linux.**
 
-Chat with your agent, inspect its changes, and run tests in the same window.
+Chat with your agent, review changes and run tests in one window. Use Repultion Cluster to split a task across multiple accounts.
 
 [![Flutter](https://img.shields.io/badge/Flutter-3.50-02569B?logo=flutter&logoColor=white)](pubspec.lock)
 [![Dart](https://img.shields.io/badge/Dart-3.14-0175C2?logo=dart&logoColor=white)](pubspec.lock)
@@ -14,12 +14,9 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](packages/kequi)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
-[Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
+[Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [Nix](#nix-and-nixos) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
-  <img src="docs/images/review-light.png" width="100%" alt="Repultion showing a conversation about stale search results alongside the proposed Dart changes and regression test">
-</picture>
+<img src="docs/images/review-dark.png" width="100%" alt="Repultion in dark mode showing the Atlas search conversation beside the proposed fix and regression test in Review">
 
 <sub>Review a change one hunk at a time, with the conversation beside it.</sub>
 
@@ -38,13 +35,50 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repult
 | Windows x64 | `Repultion-windows-x64.zip` | `repultion.exe` |
 | Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./repultion` |
 
-On Ubuntu 24.04, install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
+- **Windows** — Install [Git for Windows](https://git-scm.com/downloads/win) for Git operations. If the app reports a missing MSVC runtime, install the [Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- **Ubuntu 24.04** — Install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
 
 Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
 
 ### Nix and NixOS
 
-From a checkout on x86_64 Linux with flakes enabled, run:
+On `x86_64-linux`, enable the Nix features `nix-command` and `flakes`. Run Repultion directly from GitHub without cloning the repository.
+
+```sh
+nix run github:Gazyava-Technologies-LTD/Repultion
+```
+
+This follows `main`. To run a specific release, append its tag, for example `nix run github:Gazyava-Technologies-LTD/Repultion/v0.1.9`. The [flake](flake.nix) builds the Flutter app and its Rust library from source, so the first run can take a while.
+
+**Install for your user** to make the `repultion` command available in your shell.
+
+```sh
+nix profile install github:Gazyava-Technologies-LTD/Repultion
+repultion
+```
+
+To update later, run `nix profile upgrade --refresh Repultion`. If you installed multiple copies, check the entry name with `nix profile list`.
+
+<details>
+<summary>Install via a NixOS system flake</summary>
+
+Add the Repultion input to your system's `flake.nix`.
+
+```nix
+inputs.repultion.url = "github:Gazyava-Technologies-LTD/Repultion";
+```
+
+Include `repultion` in the arguments to `outputs` (for example, `{ nixpkgs, repultion, ... }:`). Add this module to the `modules` list for your host.
+
+```nix
+{ environment.systemPackages = [ repultion.packages.x86_64-linux.default ]; }
+```
+
+From your system flake directory, replace `my-host` with your configuration name and run `sudo nixos-rebuild switch --flake .#my-host`. To update Repultion later, run `nix flake update repultion` and rebuild.
+
+</details>
+
+**From a local checkout** you can also build the package or enter its development shell.
 
 ```sh
 nix run .           # Build and launch Repultion
@@ -52,11 +86,11 @@ nix build .         # Create ./result/bin/repultion
 nix develop         # Enter the Flutter and Rust development shell
 ```
 
-The flake builds the Rust library and includes it in the Flutter bundle. On NixOS, the separately downloaded upstream server may need [nix-ld](https://wiki.nixos.org/wiki/Nix-ld) or a compatible server executable selected in Settings.
+On NixOS, the separately installed Antigravity `language_server` may need [nix-ld](https://wiki.nixos.org/wiki/Nix-ld). You can also select a compatible executable in **Settings → Application → Language Server**.
 
 ### Build on Windows
 
-Install [Git](https://git-scm.com/downloads), [Flutter](https://docs.flutter.dev/platform-integration/windows/setup), [Rust](https://rustup.rs/) and Visual Studio with the **Desktop development with C++** workload. The checked-in lockfile targets Flutter 3.50 and Dart 3.14.
+Install [Git](https://git-scm.com/downloads), [Flutter](https://docs.flutter.dev/platform-integration/windows/setup), [Rust](https://rustup.rs/) and Visual Studio with the **Desktop development with C++** workload. The [release workflow](.github/workflows/release.yml) uses Flutter 3.50.3.
 
 Run these commands in PowerShell with access to this repository.
 
@@ -65,8 +99,8 @@ git clone https://github.com/Gazyava-Technologies-LTD/Repultion.git
 cd Repultion
 rustup toolchain install stable-x86_64-pc-windows-msvc
 cargo +stable-x86_64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml
-flutter pub get
-flutter build windows --release
+flutter pub get --enforce-lockfile
+flutter build windows --release --no-pub
 .\build\windows\x64\runner\Release\repultion.exe
 ```
 
@@ -83,7 +117,7 @@ From the repository root, run the following commands. On macOS, replace `linux` 
 
 ```sh
 cargo build --release --locked --manifest-path rust/Cargo.toml
-flutter pub get
+flutter pub get --enforce-lockfile
 flutter run -d linux
 ```
 
@@ -93,43 +127,51 @@ The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` or `libagy_co
 
 ## First session
 
-1. Open **Settings → Application → Language Server**. If the status shows **Running**, you're ready to sign in.
-2. If the server was not detected, use **Binary path → Select binary** to choose your existing executable. To install one, choose **Check updates**, pick an available version and select **Install**. Press **Start** if the server is stopped.
+1. Open **Settings → Application → Language Server**. If the server is running, skip to step 3.
+2. Select **Start** if the server is already configured. Otherwise, choose a server first, then select **Start**.
+   - **Use an existing server.** Go to **Binary path → Select binary** and choose the executable.
+   - **Install a server.** On Windows, install 7-Zip first with `winget install 7zip.7zip`. Select **Check updates**, choose a version and click **Install v…**. If you see **Load packages**, select it first. To use a version you already installed, click **Switch to v…**.
 3. Open the account card in Settings and select **Sign in**. Under **General → Permissions**, choose which actions require your approval.
 4. Choose **Create New Project** beside **Projects**, select a folder and start a conversation.
+
+**Check updates** manages the Antigravity server. To update Repultion itself, download the [latest desktop release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) or [update your Nix installation](#nix-and-nixos).
 
 Try a first request that you can check against the code.
 
 > Find where the app handles search results. Explain what happens if two requests finish out of order, then write a regression test.
 
-Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to rerun the test in the integrated terminal.
+Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to open the terminal, select **New** if there is no session, then run the test command.
 
 ## Features
 
 | Task | How to do it |
 | --- | --- |
 | Give the agent context | Type `@` to attach files, folders or symbols. Use `@git` for repository context and `@terminal` for terminal context. |
-| Plan a change | Toggle `Planning` / `Fast` (persisted across restarts) or start with `/plan`. Follow the checklist, inspect tool calls and expand grouped work steps. |
-| Switch accounts | Add isolated Google profiles in the bottom-left account switcher with separate OAuth token storage, shared workspaces/chats, and automatic `Ultra` / `Pro` tier detection. |
-| Orchestrate multiple accounts (**Repultion Cluster**) | Open **Cluster & Swarm** (or **Account Cluster** from the account switcher) to link multiple signed-in profiles into one parallel compute block (`Auto-Split`, `Custom`, `Broadcast`), with `Read-Only` / isolated `Git Worktrees`, pre-flight auth/quota checks, inline `Allow`/`Deny` approvals, auto-failover, auto-sleep, and run history. |
-| Create projects | Open **Create Project** (`This Computer` / `Remote`) to attach one or more local folders or create a cloud project. |
+| Plan a change | Choose **Planning** or **Fast** in the composer, or start a message with `/plan`. Expand work steps to inspect tool calls and command output. |
+| Switch accounts | Open the account switcher in the bottom-left corner. Each Google profile has separate sign-in credentials and shows its plan when available. |
+| Run a task across accounts | Open **Account Cluster** from the account switcher. Use **Auto-Split** to divide the task, **Custom** to assign work yourself or **Broadcast** to send the same prompt to each account. |
+| Control file access in a cluster | Select **Read-Only**, isolate changes in Git **Worktrees** or use a **Shared** workspace. Review permission requests and results for each account. |
+| Create projects | Choose **This Computer** to attach local folders or **Remote** to create a cloud project. |
+| Set where new chats run | In **Settings → Environment**, choose **This Computer** or **Cloud** under **New conversations run on**. |
 | Ask a side question | Type `/btw` to open a second conversation with its own composer and model picker. |
 | Manage a long session | Search the conversation, use `/compact` to summarize earlier work, or export the chat as Markdown. |
 | Review edits | Compare text or images, comment on individual lines and accept or revert a file or a single hunk. |
-| Work with files | Search by name or content, jump to definitions, edit files in tabs and preview Markdown or notebooks. |
+| Work with files | Expand folders in **Files**, search by name or content, jump to definitions and edit code beside the chat. Preview Markdown and notebooks in the same panel. |
 | Work with Git | Stage changes, switch branches, manage stashes and worktrees, and inspect recent commits. |
-| Extend the workspace | Configure MCP servers, skills and workflows. Use Android Device Hub and Compose Preview with the Android SDK tools installed. |
+| Extend the workspace | Configure MCP servers, skills and workflows. |
+| Inspect Android apps | Add `adb` from Android SDK Platform-Tools to your `PATH` for Device Hub. For Compose Preview, install `android-cli` and make sure `android preview render` is available. |
 
-**Queued messages** stay in the client until the agent is ready. You can edit or cancel them before dispatch. The app keeps the queue and unsaved file edits in memory. Before closing the app, save your files and wait for pending messages to send.
+In **Settings → General → Input Box**, choose **Queue** or **Send Immediately** for follow-up messages. You can edit or cancel queued messages before dispatch. The queue and unsaved file edits stay in memory, so save your files and wait for pending messages to send before closing the app.
 
 ## Screenshots
 
-<table>
-<tr>
-<td width="50%"><img src="docs/images/files-light.png" alt="Light theme with the project tree and search.dart open beside the conversation"><br><sub><b>Files</b> · Browse the project and read the changed code beside the chat.</sub></td>
-<td width="50%"><img src="docs/images/settings-dark.png" alt="Dark theme showing the layout selector and permissions for the terminal, files and network"><br><sub><b>Settings</b> · Choose a layout and control access to files, commands and the network.</sub></td>
-</tr>
-</table>
+**Files** · Expand folders and inspect the changed code beside the conversation.
+
+![Dark mode with the Atlas project tree expanded and search.dart open in the editor](docs/images/files-dark.png)
+
+**Settings** · Choose a layout and control access to files, commands and the network.
+
+![General settings in dark mode showing the layout selector, terminal sandbox and access permissions](docs/images/settings-dark.png)
 
 <sub>Captured from the Flutter UI with a sample project and simulated agent responses.</sub>
 
@@ -140,12 +182,17 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to re
 | `Ctrl+K` | Open the command palette |
 | `Ctrl+N` | Start a conversation |
 | `Ctrl+Shift+N` | Open the current workspace in a new window |
-| `Ctrl+F` | Find text in the current conversation |
-| `Ctrl+B` | Toggle the sidebar |
+| `Ctrl+F` | Find text in the chat or the focused editor |
+| `Ctrl+S` | Save the file in the editor |
+| `Ctrl+B` | Toggle the sidebar when the window is wide enough |
 | <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> | Toggle the inspector |
-| `Ctrl+Shift+O` | Open the workspace overview |
+| `Ctrl+Shift+O` | Toggle the workspace overview |
 | `Ctrl+J` | Toggle the terminal |
 | `Ctrl+,` | Toggle settings |
+| `Esc` | Close settings |
+| `Enter` / `Shift+Enter` | Send a message / insert a new line with the default settings |
+
+If you select **Ctrl+Enter** under **Settings → General → Input Box → Send message**, use `Ctrl+Enter` to send and `Enter` for a new line.
 
 You can also open a workspace directly from the release directory.
 
