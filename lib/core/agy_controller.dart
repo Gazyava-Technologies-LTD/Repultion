@@ -162,7 +162,8 @@ class AgyController extends ChangeNotifier {
   @visibleForTesting
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
   bool _disposed = false;
-  bool _inTray = false;
+  final _trayMode = ValueNotifier(false);
+  bool get _inTray => _trayMode.value;
   final _dirtyWhileInTray = <_Slice>{};
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
   int _rpcSeq = 0;
@@ -261,6 +262,7 @@ class AgyController extends ChangeNotifier {
   final Map<String, int> _draftRevisions = {};
   final ChangeNotifier _draftChanges = ChangeNotifier();
   final ChangeNotifier _shellChanges = ChangeNotifier();
+  final ChangeNotifier cacheEvictionSignal = ChangeNotifier();
   final _sliceChanges = {
     for (final slice in _Slice.values) slice: ChangeNotifier(),
   };
@@ -643,6 +645,12 @@ class AgyController extends ChangeNotifier {
   }
 
   bool get isInTray => _inTray;
+  ValueListenable<bool> get trayMode => _trayMode;
+
+  @visibleForTesting
+  int get debugSessionCloudConversationCount =>
+      _sessionCloudConversations.length;
+
   String? get logFilePath => _backend.getLogFilePath();
 
   void logDiag(String level, String tag, String message) {
@@ -711,19 +719,29 @@ class AgyController extends ChangeNotifier {
     return Duration(milliseconds: needsFastPoll ? 33 : 200);
   }
 
+  void releaseInactiveCaches({bool includeLiveImages = false}) {
+    if (_disposed) return;
+    clearBase64DecodeCache();
+    try {
+      final imageCache = PaintingBinding.instance.imageCache;
+      imageCache.clear();
+      if (includeLiveImages) imageCache.clearLiveImages();
+    } catch (e) {
+      _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
+    }
+    cacheEvictionSignal.notifyListeners();
+  }
+
+  void handleMemoryPressure() => releaseInactiveCaches(includeLiveImages: true);
+
   void setInTray(bool inTray) {
-    if (_inTray == inTray) return;
-    _inTray = inTray;
+    if (_disposed || _inTray == inTray) return;
+    _trayMode.value = inTray;
     logDiag('INFO', 'TRAY', 'inTray=$inTray');
     _recordBreadcrumb(inTray ? 'in_tray' : 'restored_from_tray');
     if (_inTray) {
       _cloudSyncTimer?.cancel();
-      try {
-        PaintingBinding.instance.imageCache.clear();
-      } catch (e) {
-        _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
-      }
-      _notify({}, shellVisible: true);
+      releaseInactiveCaches(includeLiveImages: true);
     } else {
       if (activeIsCloud && _activeCascadeId != null) {
         _ensureCloudSyncTimer(_activeCascadeId!);
@@ -3317,6 +3335,7 @@ class AgyController extends ChangeNotifier {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
             final parsed = ConversationSummary.fromMapEntry(id, val);
+            if (parsed.isCloud) _sessionCloudConversations.remove(id);
             if (parsed.isHiddenFromSidebar) {
               byId.remove(id);
               return;
@@ -3377,13 +3396,16 @@ class AgyController extends ChangeNotifier {
           final existing = byId[item.cascadeId];
           if (existing == null) {
             byId[item.cascadeId] = item;
-          } else if (existing.workspaceName.isEmpty && item.workspaceName.isNotEmpty) {
+          } else if ((!existing.isCloud && item.isCloud) ||
+              (existing.workspaceName.isEmpty && item.workspaceName.isNotEmpty)) {
             byId[item.cascadeId] = ConversationSummary(
               cascadeId: existing.cascadeId,
               trajectoryId: existing.trajectoryId,
               title: existing.title != 'New Conversation' ? existing.title : item.title,
-              snippet: item.snippet,
-              workspaceName: item.workspaceName,
+              snippet: item.snippet.isNotEmpty ? item.snippet : existing.snippet,
+              workspaceName: existing.workspaceName.isNotEmpty
+                  ? existing.workspaceName
+                  : item.workspaceName,
               stepCount: existing.stepCount,
               status: existing.status,
               lastModifiedTime: existing.lastModifiedTime ?? item.lastModifiedTime,
@@ -3397,6 +3419,12 @@ class AgyController extends ChangeNotifier {
               starred: existing.starred,
               archived: existing.archived,
               isCloud: existing.isCloud || item.isCloud,
+              projectId: existing.projectId.isNotEmpty
+                  ? existing.projectId
+                  : item.projectId,
+              parentConversationId: existing.parentConversationId,
+              isSubagent: existing.isSubagent,
+              trajectoryType: existing.trajectoryType,
             );
           }
         }
@@ -3558,6 +3586,7 @@ class AgyController extends ChangeNotifier {
 
       // Keep cloud conversations created in this session visible with the cloud badge
       // even if the remote backend has not indexed them yet or ended in an error.
+      _sessionCloudConversations.removeWhere((id, _) => byId[id]?.isCloud == true);
       for (final entry in _sessionCloudConversations.entries) {
         final existing = byId[entry.key];
         if (existing == null) {
@@ -3817,10 +3846,12 @@ class AgyController extends ChangeNotifier {
     if (!_serverStatus.isRunning) return;
     final context = _serverContext;
     final revision = ++_splitSelectionRevision;
+    final switching = _splitCascadeId != cascadeId;
     _optimisticSplitStep = null;
     _splitCascadeId = cascadeId;
     _splitIsSideQuestion = isSideQuestion;
     _splitSteps.clear();
+    if (switching) releaseInactiveCaches();
     _notify({_Slice.conversation}, shellVisible: true);
 
     final startEpoch = _agentStateEpochFor(cascadeId);
@@ -3870,10 +3901,14 @@ class AgyController extends ChangeNotifier {
     _splitSelectionRevision++;
     _optimisticSplitStep = null;
     _stopWatch('agent_state_split');
+    final closing = _splitCascadeId != null;
     _splitCascadeId = null;
     _splitIsSideQuestion = false;
     _splitSteps.clear();
-    if (notify) _notify({_Slice.conversation}, shellVisible: true);
+    if (notify) {
+      if (closing) releaseInactiveCaches();
+      _notify({_Slice.conversation}, shellVisible: true);
+    }
   }
 
   Future<void> cancelSplitRun() async {
@@ -4099,6 +4134,7 @@ class AgyController extends ChangeNotifier {
     _recordBreadcrumb('select_conversation:$cascadeId');
     _cloudSyncTimer?.cancel();
     final revision = ++_activeSelectionRevision;
+    final switching = _activeCascadeId != cascadeId;
     _activeCascadeId = cascadeId;
     _loadingConversation = true;
     _activeSteps.clear();
@@ -4112,6 +4148,7 @@ class AgyController extends ChangeNotifier {
     _activeContextUsage = null;
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
+    if (switching) releaseInactiveCaches();
     _notify({_Slice.conversation}, shellVisible: true);
     _scheduleNextPoll();
 
@@ -4504,6 +4541,7 @@ class AgyController extends ChangeNotifier {
         _startingConversations.contains(currentKey);
     _activeSelectionRevision++;
     _newDraftRevision++;
+    final switching = _activeCascadeId != null;
     _activeCascadeId = null;
     _loadingConversation = false;
     _draftProject = project ?? (preserveDraft && hasUnsentDraft ? _draftProject : null);
@@ -4519,6 +4557,7 @@ class AgyController extends ChangeNotifier {
     _activeContextUsage = null;
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
+    if (switching) releaseInactiveCaches();
     if (!preserveDraft) clearDraft(null);
     _notify({_Slice.conversation}, shellVisible: true);
   }
@@ -5362,6 +5401,7 @@ class AgyController extends ChangeNotifier {
     _vcsWorkspaceUri = null;
     _vcsState = const VcsState();
     if (stream != null) _stopWatch(stream);
+    releaseInactiveCaches();
   }
 
   Future<void> openWorkspace(String fsPathOrUri) async {
@@ -6868,6 +6908,9 @@ class AgyController extends ChangeNotifier {
         updates.forEach((id, val) {
           if (val is Map<String, dynamic>) {
             final parsed = ConversationSummary.fromMapEntry(id, val);
+            if (isCloudStream || parsed.isCloud) {
+              _sessionCloudConversations.remove(id);
+            }
             if (id != _activeCascadeId && id != _splitCascadeId) {
               final notIdle = val['notFullyIdle'];
               final state = _runState(
@@ -7132,6 +7175,8 @@ class AgyController extends ChangeNotifier {
     _noticeTimer?.cancel();
     _draftChanges.dispose();
     _shellChanges.dispose();
+    _trayMode.dispose();
+    cacheEvictionSignal.dispose();
     for (final notifier in _sliceChanges.values) {
       notifier.dispose();
     }

@@ -389,35 +389,31 @@ class _AgyAppShellState extends State<AgyAppShell> {
       child: Focus(
         autofocus: true,
         onKeyEvent: _handleShellKeyEvent,
-        child: TickerMode(
-          enabled: !ctrl.isInTray,
-          child: Scaffold(
-            backgroundColor: scheme.surfaceContainerLow,
-            body: Column(
-              children: [
-                if (theme.platform == TargetPlatform.windows)
-                  _buildDesktopTitleBar(context, ctrl),
-                _ShellBanner(ctrl),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) =>
-                          ValueListenableBuilder<double?>(
-                            valueListenable: _inspectorWidthNotifier,
-                            builder: (context, draggedWidth, _) =>
-                                _buildWorkspace(
-                                  context,
-                                  ctrl,
-                                  constraints.maxWidth,
-                                  draggedWidth,
-                                ),
+        child: Scaffold(
+          backgroundColor: scheme.surfaceContainerLow,
+          body: Column(
+            children: [
+              if (theme.platform == TargetPlatform.windows)
+                _buildDesktopTitleBar(context, ctrl),
+              _ShellBanner(ctrl),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) =>
+                        ValueListenableBuilder<double?>(
+                          valueListenable: _inspectorWidthNotifier,
+                          builder: (context, draggedWidth, _) => _buildWorkspace(
+                            context,
+                            ctrl,
+                            constraints.maxWidth,
+                            draggedWidth,
                           ),
-                    ),
+                        ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

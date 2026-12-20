@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -65,6 +65,17 @@ class InspectorPanel extends StatefulWidget {
 
   @override
   State<InspectorPanel> createState() => _InspectorPanelState();
+
+  @visibleForTesting
+  static ({int entries, int bytes}) debugDiffCacheStats(
+    State<InspectorPanel> state,
+  ) {
+    final inspector = state as _InspectorPanelState;
+    return (
+      entries: inspector._diffCache.length,
+      bytes: inspector._diffCacheBytes,
+    );
+  }
 }
 
 typedef _ReviewDiffSnapshot = ({String original, String modified});
@@ -75,10 +86,25 @@ _ReviewDiffSnapshot _snapshotOf(FileDiffItem diff) => (
 );
 
 class _ReviewDiffCacheEntry {
-  _ReviewDiffCacheEntry(this.snapshot);
+  _ReviewDiffCacheEntry(this.snapshot, this.bytes);
 
   final _ReviewDiffSnapshot snapshot;
+  final int bytes;
   ComputedDiff? diff;
+}
+
+int _estimatedDiffBytes(String uri, _ReviewDiffSnapshot snapshot) {
+  // Each input line can contribute at most one row, with its own text.
+  var lines = 2;
+  for (final text in [snapshot.original, snapshot.modified]) {
+    for (var i = text.indexOf('\n'); i != -1; i = text.indexOf('\n', i + 1)) {
+      lines++;
+    }
+  }
+  return 128 +
+      2 * uri.length +
+      4 * (snapshot.original.length + snapshot.modified.length) +
+      96 * lines;
 }
 
 class _GitScope {
@@ -157,8 +183,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
   final Set<String> _collapsedDiffUris = {};
   final Map<String, _ReviewDiffSnapshot> _acceptedDiffsByUri = {};
   GlobalKey<VirtualizedReviewDiffListState> _reviewListKey = GlobalKey();
-  (AgyController, String?, String?)? _reviewScope;
-  final Map<String, _ReviewDiffCacheEntry> _diffCache = {};
+  (AgyController, int, String?, String?)? _reviewScope;
+  static const _diffCacheMaxEntries = 64;
+  static const _diffCacheMaxBytes = 8 * 1024 * 1024;
+  final _diffCache = <String, _ReviewDiffCacheEntry>{};
+  int _diffCacheBytes = 0;
+  List<FileDiffItem>? _diffInputs;
+  bool _asyncDiffsFitInCache = true;
   ChatDraftTarget? _fileCommentTarget;
   ChatDraftTarget? _reviewCommentTarget;
   bool _bgTasksExpanded = false;
@@ -186,6 +217,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.addListener(_syncScopes);
     widget.controller.conversationChanges.addListener(_syncReviewScope);
+    widget.controller.cacheEvictionSignal.addListener(_clearDiffCache);
     _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
     if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
@@ -204,9 +236,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
       oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
       oldWidget.controller.settingsChanges.removeListener(_syncScopes);
       oldWidget.controller.conversationChanges.removeListener(_syncReviewScope);
+      oldWidget.controller.cacheEvictionSignal.removeListener(_clearDiffCache);
       widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
       widget.controller.settingsChanges.addListener(_syncScopes);
       widget.controller.conversationChanges.addListener(_syncReviewScope);
+      widget.controller.cacheEvictionSignal.addListener(_clearDiffCache);
     }
     _syncScopes();
     if (widget.controller != oldWidget.controller) {
@@ -236,6 +270,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     widget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.removeListener(_syncScopes);
     widget.controller.conversationChanges.removeListener(_syncReviewScope);
+    widget.controller.cacheEvictionSignal.removeListener(_clearDiffCache);
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
     _searchCtrl.dispose();
@@ -304,6 +339,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final ctrl = widget.controller;
     final reviewScope = (
       ctrl,
+      ctrl.workspaceGeneration,
       ctrl.activeCascadeId,
       ctrl.settings.activeWorkspaceUri,
     );
@@ -311,9 +347,47 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _reviewScope = reviewScope;
       _collapsedDiffUris.removeAll(_acceptedDiffsByUri.keys);
       _acceptedDiffsByUri.clear();
-      _diffCache.clear();
+      _clearDiffCache();
       _reviewListKey = GlobalKey();
     }
+    final diffs = ctrl.activeDiffs;
+    if (identical(diffs, _diffInputs)) return;
+    _diffInputs = diffs;
+    final snapshots = {for (final diff in diffs) diff.uri: _snapshotOf(diff)};
+    for (final uri in _diffCache.keys.toList()) {
+      if (_diffCache[uri]!.snapshot != snapshots[uri]) _removeCachedDiff(uri);
+    }
+    _acceptedDiffsByUri.removeWhere((uri, snapshot) {
+      if (snapshot == snapshots[uri]) return false;
+      _collapsedDiffUris.remove(uri);
+      return true;
+    });
+
+    // Review requests the whole list on every build. Only schedule async work
+    // when its results can survive the next pass through that list.
+    _asyncDiffsFitInCache = snapshots.length <= _diffCacheMaxEntries;
+    if (_asyncDiffsFitInCache) {
+      var bytes = 0;
+      for (final entry in snapshots.entries) {
+        bytes +=
+            _diffCache[entry.key]?.bytes ??
+            _estimatedDiffBytes(entry.key, entry.value);
+        if (bytes > _diffCacheMaxBytes) {
+          _asyncDiffsFitInCache = false;
+          break;
+        }
+      }
+    }
+  }
+
+  void _clearDiffCache() {
+    _diffCache.clear();
+    _diffCacheBytes = 0;
+    _diffInputs = null;
+  }
+
+  void _removeCachedDiff(String uri) {
+    _diffCacheBytes -= _diffCache.remove(uri)?.bytes ?? 0;
   }
 
   void _syncOpenedFileIntoEditor({bool notify = true}) {
@@ -346,15 +420,28 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   ComputedDiff? _cachedDiffOrScheduleAsync(FileDiffItem d) {
+    if (widget.controller.isInTray) return null;
     final snapshot = _snapshotOf(d);
-    final hit = _diffCache[d.uri];
+    final hit = _diffCache.remove(d.uri);
     if (hit != null && hit.snapshot == snapshot) {
+      _diffCache[d.uri] = hit;
       return hit.diff;
     }
-    final entry = _ReviewDiffCacheEntry(snapshot);
-    _diffCache[d.uri] = entry;
+    if (hit != null) _diffCacheBytes -= hit.bytes;
+    final bytes = _estimatedDiffBytes(d.uri, snapshot);
+    final entry = _ReviewDiffCacheEntry(snapshot, bytes);
+    if (bytes <= _diffCacheMaxBytes) {
+      while (_diffCache.length >= _diffCacheMaxEntries ||
+          _diffCacheBytes + bytes > _diffCacheMaxBytes) {
+        _removeCachedDiff(_diffCache.keys.first);
+      }
+      _diffCache[d.uri] = entry;
+      _diffCacheBytes += bytes;
+    }
     // Tiny files compute in < 0.2ms synchronously with zero frame drop.
-    if (snapshot.original.length + snapshot.modified.length < 4096) {
+    if (!_asyncDiffsFitInCache ||
+        bytes > _diffCacheMaxBytes ||
+        snapshot.original.length + snapshot.modified.length < 4096) {
       final computed = computeUnifiedDiff(snapshot.original, snapshot.modified);
       entry.diff = computed;
       return computed;
@@ -363,6 +450,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
       (computed) {
         if (!mounted || !identical(_diffCache[d.uri], entry)) return;
         setState(() => entry.diff = computed);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!mounted || !identical(_diffCache[d.uri], entry)) return;
+        reportCaughtError('REVIEW_DIFF', error, stack);
+        setState(() {
+          _removeCachedDiff(d.uri);
+          _asyncDiffsFitInCache = false;
+        });
       },
     );
     return null;
@@ -1076,6 +1171,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
                       child: Image.file(
                         file,
                         fit: BoxFit.contain,
+                        cacheWidth: boundedImageCachePxForDpr(
+                          1920,
+                          MediaQuery.devicePixelRatioOf(context),
+                          maxPx: 2560,
+                        ),
                         errorBuilder: (_, _, _) => Text(
                           'Unable to decode image.',
                           style: textTheme.bodySmall?.copyWith(

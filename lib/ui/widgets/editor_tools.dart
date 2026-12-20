@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/diag_reporter.dart';
+import '../../core/models.dart' show boundedImageCachePxForDpr;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 
@@ -677,7 +678,14 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
               SizedBox(
                 height: 220,
                 child: bytes != null
-                    ? Image.memory(bytes, fit: BoxFit.contain)
+                    ? Image.memory(
+                        bytes,
+                        fit: BoxFit.contain,
+                        cacheWidth: boundedImageCachePxForDpr(
+                          640,
+                          MediaQuery.devicePixelRatioOf(context),
+                        ),
+                      )
                     : Center(
                         child: Text(
                           emptyText,
@@ -716,6 +724,10 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
             builder: (context, constraints) {
               final w = constraints.maxWidth;
               final splitX = w * _sliderPos;
+              final cacheWidth = boundedImageCachePxForDpr(
+                w,
+                MediaQuery.devicePixelRatioOf(context),
+              );
               return GestureDetector(
                 onHorizontalDragUpdate: (d) {
                   setState(() {
@@ -725,10 +737,18 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Image.memory(widget.afterBytes!, fit: BoxFit.contain),
+                    Image.memory(
+                      widget.afterBytes!,
+                      fit: BoxFit.contain,
+                      cacheWidth: cacheWidth,
+                    ),
                     ClipRect(
                       clipper: _LeftClipper(splitX),
-                      child: Image.memory(widget.beforeBytes!, fit: BoxFit.contain),
+                      child: Image.memory(
+                        widget.beforeBytes!,
+                        fit: BoxFit.contain,
+                        cacheWidth: cacheWidth,
+                      ),
                     ),
                     Positioned(
                       left: splitX - 1,

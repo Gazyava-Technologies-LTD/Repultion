@@ -219,6 +219,7 @@ class _ChatPageState extends State<ChatPage> {
     widget.controller.draftChanges.addListener(_syncDraft);
     _conversationSelectionRevision++;
     _showScrollToBottom.value = false;
+    _clearTimelineCache();
     _syncDraft();
   }
 
@@ -232,12 +233,12 @@ class _ChatPageState extends State<ChatPage> {
     _lastNewDraftRevision = revision;
     if (changedConversation) {
       _conversationSelectionRevision++;
+      _clearTimelineCache();
       _showScrollToBottom.value = false;
       _focusBeforeChatSearch = null;
       setState(() {
         _chatSearchOpen = false;
         _chatSearchQuery = '';
-        _expandedTurnChangeSteps.clear();
       });
       _chatSearchCtrl.clear();
     }
@@ -893,6 +894,7 @@ class _ChatPageState extends State<ChatPage> {
       }
       return true;
     }).toList();
+    if (steps.isEmpty) _clearTimelineCache();
 
     final isEmptyDraft =
         ctrl.activeCascadeId == null && steps.isEmpty && !ctrl.loadingConversation;
@@ -1369,6 +1371,13 @@ class _ChatPageState extends State<ChatPage> {
     return entries;
   }
 
+  void _clearTimelineCache() {
+    _cachedTimelineSteps = null;
+    _cachedTimelineEntries = const [];
+    _timelineIds = const {};
+    _expandedTurnChangeSteps.clear();
+  }
+
   Widget _buildTimeline(
     BuildContext context,
     AgyController ctrl,
@@ -1380,7 +1389,7 @@ class _ChatPageState extends State<ChatPage> {
       return _TimelineEmptyState(loading: ctrl.loadingConversation);
     }
 
-    if (!identical(_cachedTimelineSteps, steps)) {
+    if (!listEquals(_cachedTimelineSteps, steps)) {
       _cachedTimelineSteps = steps;
       _cachedTimelineEntries = _buildTimelineEntries(steps);
       _timelineIds = ChatTimelineEntry.idsFor(_cachedTimelineEntries);
@@ -2401,7 +2410,15 @@ class _ChatPageState extends State<ChatPage> {
                       minScale: 0.5,
                       maxScale: 6.0,
                       child: Center(
-                        child: Image.memory(bytes, fit: BoxFit.contain),
+                        child: Image.memory(
+                          bytes,
+                          fit: BoxFit.contain,
+                          cacheWidth: boundedImageCachePxForDpr(
+                            1920,
+                            MediaQuery.devicePixelRatioOf(dialogCtx),
+                            maxPx: 2560,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -3581,6 +3598,10 @@ class _ComposerAttachments extends StatelessWidget {
                               child: Image.memory(
                                 imgBytes,
                                 fit: BoxFit.cover,
+                                cacheHeight: boundedImageCachePxForDpr(
+                                  size - 4,
+                                  MediaQuery.devicePixelRatioOf(context),
+                                ),
                                 gaplessPlayback: true,
                               ),
                             ),

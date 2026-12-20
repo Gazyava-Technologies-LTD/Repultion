@@ -423,6 +423,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: AgyMarkdownView(
               data: step.text,
+              isStreaming: step.isRunning,
               codeFontSize: widget.codeFontSize,
               onOpenFile: widget.onOpenFile,
               onAddToChat: widget.onAddToChat,
@@ -560,6 +561,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
       barrierColor: Colors.black.withValues(alpha: 0.82),
       builder: (dialogCtx) {
         final scheme = Theme.of(dialogCtx).colorScheme;
+        final cacheWidth = boundedImageCachePxForDpr(
+          1920,
+          MediaQuery.devicePixelRatioOf(dialogCtx),
+          maxPx: 2560,
+        );
         return Dialog(
           backgroundColor: Colors.transparent,
           insetPadding: const EdgeInsets.all(24),
@@ -607,8 +613,16 @@ class _ChatStepCardState extends State<ChatStepCard> {
                         maxScale: 6.0,
                         child: Center(
                           child: bytes != null
-                              ? Image.memory(bytes, fit: BoxFit.contain)
-                              : Image.file(File(path!), fit: BoxFit.contain),
+                              ? Image.memory(
+                                  bytes,
+                                  fit: BoxFit.contain,
+                                  cacheWidth: cacheWidth,
+                                )
+                              : Image.file(
+                                  File(path!),
+                                  fit: BoxFit.contain,
+                                  cacheWidth: cacheWidth,
+                                ),
                         ),
                       ),
                     ),
@@ -631,6 +645,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
         ? decodeBase64Cached(att.base64Data)
         : null;
     final path = att.filePath;
+    final cacheHeight = boundedImageCachePxForDpr(
+      size,
+      MediaQuery.devicePixelRatioOf(context),
+    );
     Widget? img;
     if (bytes != null) {
       img = Image.memory(
@@ -638,6 +656,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         width: size,
         height: size,
         fit: BoxFit.cover,
+        cacheHeight: cacheHeight,
         gaplessPlayback: true,
       );
     } else if (path != null && File(path).existsSync()) {
@@ -646,6 +665,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         width: size,
         height: size,
         fit: BoxFit.cover,
+        cacheHeight: cacheHeight,
         gaplessPlayback: true,
       );
     }
@@ -788,6 +808,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             const SizedBox(height: 10),
             AgyMarkdownView(
               data: step.text,
+              isStreaming: step.isRunning,
               codeFontSize: widget.codeFontSize,
               onOpenFile: widget.onOpenFile,
             ),

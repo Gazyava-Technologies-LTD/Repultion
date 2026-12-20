@@ -10,11 +10,15 @@ import 'core/agy_controller.dart';
 import 'core/diag_reporter.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
+import 'ui/widgets/code_syntax.dart';
+import 'ui/widgets/markdown_view.dart';
 
 Future<void> main(List<String> args) async {
   AgyController? activeController;
   await runZonedGuarded<Future<void>>(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 32 * 1024 * 1024;
+    PaintingBinding.instance.imageCache.maximumSize = 128;
 
     FlutterError.onError = (FlutterErrorDetails details) {
       activeController?.logDiag(
@@ -83,7 +87,8 @@ class AgyClientApp extends StatefulWidget {
   State<AgyClientApp> createState() => _AgyClientAppState();
 }
 
-class _AgyClientAppState extends State<AgyClientApp> {
+class _AgyClientAppState extends State<AgyClientApp>
+    with WidgetsBindingObserver {
   late String _themeMode;
   late int _seedColorArgb;
   late bool _useDynamicColor;
@@ -96,12 +101,33 @@ class _AgyClientAppState extends State<AgyClientApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final s = widget.controller.settings;
     _themeMode = s.themeMode;
     _seedColorArgb = s.seedColorArgb;
     _useDynamicColor = s.useDynamicColor;
     widget.controller.addListener(_onControllerChanged);
+    widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
   }
+
+  @override
+  void didUpdateWidget(covariant AgyClientApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    oldWidget.controller.removeListener(_onControllerChanged);
+    oldWidget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
+    widget.controller.addListener(_onControllerChanged);
+    widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
+    _onControllerChanged();
+  }
+
+  void _clearRenderCaches() {
+    clearMarkdownBlockCache();
+    clearSyntaxLineCache();
+  }
+
+  @override
+  void didHaveMemoryPressure() => widget.controller.handleMemoryPressure();
 
   void _onControllerChanged() {
     final s = widget.controller.settings;
@@ -144,6 +170,8 @@ class _AgyClientAppState extends State<AgyClientApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
     widget.controller.removeListener(_onControllerChanged);
     widget.controller.dispose();
     super.dispose();
@@ -165,6 +193,12 @@ class _AgyClientAppState extends State<AgyClientApp> {
           themeMode: mode,
           theme: _getCachedTheme(Brightness.light, lightDynamic),
           darkTheme: _getCachedTheme(Brightness.dark, darkDynamic),
+          builder: (context, child) => ValueListenableBuilder<bool>(
+            valueListenable: widget.controller.trayMode,
+            builder: (context, inTray, child) =>
+                TickerMode(enabled: !inTray, child: child!),
+            child: child,
+          ),
           home: AgyAppShell(controller: widget.controller),
         );
       },

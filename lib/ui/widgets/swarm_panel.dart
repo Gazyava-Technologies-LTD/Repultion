@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
+import '../../core/models.dart' show boundedImageCachePxForDpr;
 
 class SwarmWorkerInfo {
   const SwarmWorkerInfo({
@@ -816,13 +817,21 @@ class _SwarmPanelState extends State<SwarmPanel> {
                     animationStyle: MediaQuery.disableAnimationsOf(context)
                         ? AnimationStyle.noAnimation
                         : null,
-                    builder: (_) => Dialog(
+                    builder: (dialogContext) => Dialog(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Flexible(
                             child: InteractiveViewer(
-                              child: Image.file(file, fit: BoxFit.contain),
+                              child: Image.file(
+                                file,
+                                fit: BoxFit.contain,
+                                cacheWidth: boundedImageCachePxForDpr(
+                                  1920,
+                                  MediaQuery.devicePixelRatioOf(dialogContext),
+                                  maxPx: 2560,
+                                ),
+                              ),
                             ),
                           ),
                           Padding(
@@ -838,7 +847,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
                   ),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 180),
-                    child: Image.file(file, fit: BoxFit.cover),
+                    child: Image.file(
+                      file,
+                      fit: BoxFit.cover,
+                      cacheHeight: boundedImageCachePxForDpr(
+                        180,
+                        MediaQuery.devicePixelRatioOf(context),
+                      ),
+                    ),
                   ),
                 )
               else

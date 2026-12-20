@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -7,29 +6,59 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart' show launchSafeExternalUri;
+import '../../core/models.dart' show boundedImageCachePxForDpr;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'file_icon.dart';
 import 'rich_renderers.dart';
 
-final LinkedHashMap<String, List<_MdBlock>> _mdBlockCache =
-    LinkedHashMap<String, List<_MdBlock>>();
-const int _kMdBlockCacheMaxEntries = 128;
+final _mdBlockCache = <String, ({List<_MdBlock> blocks, int bytes})>{};
+const _mdBlockCacheMaxEntries = 96;
+const _mdBlockCacheMaxBytes = 2 * 1024 * 1024;
+var _mdBlockCacheBytes = 0;
 
-List<_MdBlock> _parseBlocksCached(String data) {
+void clearMarkdownBlockCache() {
+  _mdBlockCache.clear();
+  _mdBlockCacheBytes = 0;
+}
+
+@visibleForTesting
+int get markdownBlockCacheEntryCount => _mdBlockCache.length;
+
+@visibleForTesting
+int get markdownBlockCacheBytes => _mdBlockCacheBytes;
+
+List<_MdBlock> _parseBlocksCached(String data, {required bool isStreaming}) {
   if (data.length > 32768) {
     return _parseBlocks(data);
   }
   final cached = _mdBlockCache.remove(data);
   if (cached != null) {
     _mdBlockCache[data] = cached;
-    return cached;
+    return cached.blocks;
   }
   final parsed = _parseBlocks(data);
-  if (_mdBlockCache.length >= _kMdBlockCacheMaxEntries) {
-    _mdBlockCache.remove(_mdBlockCache.keys.first);
+  if (isStreaming || parsed.isEmpty) return parsed;
+  var bytes = 64 + 2 * data.length;
+  for (final block in parsed) {
+    bytes +=
+        96 + 2 * (block.text.length + block.language.length + block.prefix.length);
+    for (final row in block.tableRows) {
+      bytes += 32;
+      for (final cell in row) {
+        bytes += 32 + 2 * cell.length;
+      }
+    }
   }
-  _mdBlockCache[data] = parsed;
+  if (bytes <= _mdBlockCacheMaxBytes) {
+    while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
+        _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
+      final oldest = _mdBlockCache.remove(_mdBlockCache.keys.first)!;
+      _mdBlockCacheBytes -= oldest.bytes;
+    }
+    _mdBlockCache[data] = (blocks: parsed, bytes: bytes);
+    _mdBlockCacheBytes += bytes;
+  }
   return parsed;
 }
 
@@ -43,19 +72,21 @@ class AgyMarkdownView extends StatelessWidget {
   const AgyMarkdownView({
     super.key,
     required this.data,
+    this.isStreaming = false,
     this.codeFontSize = 12.5,
     this.onOpenFile,
     this.onAddToChat,
   });
 
   final String data;
+  final bool isStreaming;
   final double codeFontSize;
   final ValueChanged<String>? onOpenFile;
   final ValueChanged<String>? onAddToChat;
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _parseBlocksCached(data);
+    final blocks = _parseBlocksCached(data, isStreaming: isStreaming);
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -850,21 +881,29 @@ class _MarkdownImageCard extends StatelessWidget {
     final file = localPath != null ? File(localPath) : null;
     final exists = file != null && file.existsSync();
 
-    Widget imageWidget;
-    if (isRemote) {
-      imageWidget = Image.network(
-        source,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
+    Widget buildImage(BuildContext context, {bool zoomable = false}) {
+      final cacheWidth = boundedImageCachePxForDpr(
+        zoomable ? 1920 : 960,
+        MediaQuery.devicePixelRatioOf(context),
+        maxPx: zoomable ? 2560 : 1920,
       );
-    } else if (exists) {
-      imageWidget = Image.file(
-        file,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => _brokenPlaceholder(context, localPath!),
-      );
-    } else {
-      imageWidget = _brokenPlaceholder(context, localPath ?? source);
+      if (isRemote) {
+        return Image.network(
+          source,
+          fit: BoxFit.contain,
+          cacheWidth: cacheWidth,
+          errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
+        );
+      }
+      if (exists) {
+        return Image.file(
+          file,
+          fit: BoxFit.contain,
+          cacheWidth: cacheWidth,
+          errorBuilder: (_, _, _) => _brokenPlaceholder(context, localPath!),
+        );
+      }
+      return _brokenPlaceholder(context, localPath ?? source);
     }
 
     return Material(
@@ -882,7 +921,7 @@ class _MarkdownImageCard extends StatelessWidget {
                       animationStyle: MediaQuery.disableAnimationsOf(context)
                           ? AnimationStyle.noAnimation
                           : null,
-                      builder: (_) => Dialog(
+                      builder: (dialogContext) => Dialog(
                         backgroundColor: scheme.surface,
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -891,7 +930,7 @@ class _MarkdownImageCard extends StatelessWidget {
                               child: InteractiveViewer(
                                 minScale: 0.5,
                                 maxScale: 4.0,
-                                child: imageWidget,
+                                child: buildImage(dialogContext, zoomable: true),
                               ),
                             ),
                             Padding(
@@ -927,7 +966,7 @@ class _MarkdownImageCard extends StatelessWidget {
                 : null,
             image: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 340),
-              child: imageWidget,
+              child: buildImage(context),
             ),
           ),
           if (alt.isNotEmpty || (onOpenFile != null && localPath != null))

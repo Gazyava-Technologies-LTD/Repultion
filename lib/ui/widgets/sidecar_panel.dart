@@ -539,6 +539,11 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                           child: Image.memory(
                             _previewPng!,
                             fit: BoxFit.contain,
+                            cacheWidth: boundedImageCachePxForDpr(
+                              1920,
+                              MediaQuery.devicePixelRatioOf(context),
+                              maxPx: 2560,
+                            ),
                           ),
                         ),
                       )
@@ -697,12 +702,20 @@ class AndroidScreenPreview extends StatelessWidget {
         if (size.isEmpty || !size.isFinite) {
           return const SizedBox.shrink();
         }
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final isLandscape = size.width >= size.height;
         final content = hasPngSignature(png)
             ? Image.memory(
                 png,
                 width: size.width,
                 height: size.height,
                 fit: BoxFit.contain,
+                cacheWidth: isLandscape
+                    ? boundedImageCachePxForDpr(size.width, dpr)
+                    : null,
+                cacheHeight: isLandscape
+                    ? null
+                    : boundedImageCachePxForDpr(size.height, dpr),
                 gaplessPlayback: true,
                 errorBuilder: (context, _, _) => _buildFallback(context, size),
               )
