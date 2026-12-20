@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
@@ -329,7 +330,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
           itemCount: lineCount,
           itemBuilder: (context, index) {
             final spans = index < buffer.lines.length
-                ? buffer.lines[index]
+                ? buffer.lines.elementAt(index).spans
                 : tail;
             if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
               return Text(
@@ -549,9 +550,9 @@ List<TextSpan> parseAnsiToTextSpans(
     buffer.eraseLine(0);
   }
   return [
-    for (final (index, line) in buffer.lines.indexed) ...[
-      ...line,
-      TextSpan(text: '\n', style: buffer.lineBreakStyles[index]),
+    for (final line in buffer.lines) ...[
+      ...line.spans,
+      TextSpan(text: '\n', style: line.breakStyle),
     ],
     ...buffer.tail,
   ];
@@ -562,13 +563,20 @@ class _AnsiLineBuffer {
     : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
       bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
 
+  static const _maxColumn = 4096;
+  static const _maxPaddingCells = 256;
+  static const _maxHistoryLines = 16384;
+  // Reserve space for the active line so writes need no history bookkeeping.
+  static const _maxHistoryCells = 256 * 1024 - _maxColumn;
+
   final TextStyle baseStyle;
   final Color background;
   final List<Color> standard;
   final List<Color> bright;
-  final lines = <List<TextSpan>>[];
-  final lineBreakStyles = <TextStyle>[];
+  final lines =
+      ListQueue<({List<TextSpan> spans, TextStyle breakStyle, int cells})>();
   final _line = <({int rune, TextStyle style})>[];
+  int _historyCells = 0;
   List<TextSpan>? _tail;
   TextStyle? _style;
   String _pendingEscape = '';
@@ -634,14 +642,20 @@ class _AnsiLineBuffer {
 
   void _writeText(String text) {
     final style = _currentStyle;
+    final blank = (rune: 0x20, style: style);
     for (final rune in text.runes) {
       switch (rune) {
         case 0x0d: // Carriage return
           progressUpdate = _line.isNotEmpty;
           column = 0;
         case 0x0a: // Line feed
-          lines.add(tail);
-          lineBreakStyles.add(style);
+          final cells = _line.length + 1; // Include the line break.
+          while (lines.length >= _maxHistoryLines ||
+              _historyCells + cells > _maxHistoryCells) {
+            _historyCells -= lines.removeFirst().cells;
+          }
+          lines.addLast((spans: tail, breakStyle: style, cells: cells));
+          _historyCells += cells;
           _line.clear();
           _tail = null;
           progressUpdate = false;
@@ -649,9 +663,11 @@ class _AnsiLineBuffer {
         case 0x08: // Backspace
           if (column > 0) column--;
         default:
-          if (rune < 0x20 && rune != 0x09) continue;
+          if ((rune < 0x20 && rune != 0x09) || column >= _maxColumn) continue;
+          // Limit the work that one cursor jump can cause on the next write.
+          column = math.min(column, _line.length + _maxPaddingCells);
           while (_line.length < column) {
-            _line.add((rune: 0x20, style: style));
+            _line.add(blank);
           }
           final cell = (rune: rune, style: style);
           if (column == _line.length) {
@@ -678,16 +694,16 @@ class _AnsiLineBuffer {
   }
 
   void _eraseCells(int start, int end) {
-    final style = _currentStyle;
+    final blank = (rune: 0x20, style: _currentStyle);
     for (var i = start; i < end && i < _line.length; i++) {
-      _line[i] = (rune: 0x20, style: style);
+      _line[i] = blank;
     }
     _tail = null;
   }
 
   void _clearHistory() {
     lines.clear();
-    lineBreakStyles.clear();
+    _historyCells = 0;
   }
 
   void append(String appended) {
@@ -718,16 +734,20 @@ class _AnsiLineBuffer {
   void _control(String? command, String paramsRaw) {
     final param = int.tryParse(paramsRaw) ?? 0;
     final distance = math.max(1, param);
-    const maxColumn = 100000;
     switch (command) {
       case 'C':
       case 'a':
-        column = math.min(maxColumn, column + math.min(distance, maxColumn));
+        if (column < _maxColumn) {
+          column = math.min(
+            _maxColumn - 1,
+            column + math.min(distance, _maxColumn),
+          );
+        }
       case 'D':
         column = math.max(0, column - distance);
       case 'G':
       case '`':
-        column = math.min(maxColumn, distance - 1);
+        column = math.min(_maxColumn - 1, distance - 1);
       case 'K':
         eraseLine(param);
       case 'X':
