@@ -78,9 +78,23 @@ class AccountQuotaRings extends StatelessWidget {
     final color = switch (fraction) {
       null => scheme.outline,
       < 0.12 => scheme.error,
-      < 0.30 => AppTheme.orange(context),
+      < 0.30 =>
+        theme.brightness == Brightness.dark
+            ? const Color(0xFFF9D382)
+            : const Color(0xFF8B5C08),
       _ => scheme.primary,
     };
+    final labelColor = selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
+    final valueColor = fraction != null && fraction < 0.12
+        ? scheme.error
+        : selected || fraction == null
+        ? labelColor
+        : scheme.onSurface;
+    final track = selected
+        ? scheme.onSecondaryContainer.withValues(alpha: 0.28)
+        : color.withValues(alpha: fraction == null ? 0.45 : 0.22);
     final localizations = MaterialLocalizations.of(context);
     final updated = snapshot?.fetchedAt.toLocal();
     final tooltip = [
@@ -90,7 +104,7 @@ class AccountQuotaRings extends StatelessWidget {
         '$title · $value left${limits.length > 1 ? ' (lowest)' : ''}',
       for (final limit in limits)
         [
-          if (limit.group.isNotEmpty) limit.group,
+          if (limit.group.trim().isNotEmpty) limit.group.trim(),
           if (limits.length > 1)
             '${_percent(limit.bucket.remainingFraction)} left',
           if (limit.bucket.resetTime != null) limit.bucket.resetRelativeLabel,
@@ -99,7 +113,7 @@ class AccountQuotaRings extends StatelessWidget {
         'Switch to this account to check its limits.',
       if (updated != null)
         'Last checked ${localizations.formatShortDate(updated)} · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(updated))}',
-    ].join('\n');
+    ].where((line) => line.isNotEmpty).join('\n');
 
     return Tooltip(
       message: tooltip,
@@ -125,24 +139,28 @@ class AccountQuotaRings extends StatelessWidget {
                     builder: (context, amount, _) => CircularProgressIndicator(
                       value: amount,
                       strokeWidth: fraction == null ? 1.5 : 3,
-                      strokeCap: StrokeCap.round,
+                      trackGap: 0,
+                      // Rounded caps draw a dot even for a zero-length arc.
+                      strokeCap: amount == 0 ? StrokeCap.butt : StrokeCap.round,
                       strokeAlign: CircularProgressIndicator.strokeAlignInside,
                       padding: EdgeInsets.zero,
                       color: color,
-                      backgroundColor: color.withValues(
-                        alpha: fraction == null ? 0.45 : 0.22,
-                      ),
+                      backgroundColor: track,
                     ),
                   ),
-                  Center(
-                    child: Text(
-                      label,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: fraction == 0
-                            ? scheme.error
-                            : scheme.onSurfaceVariant,
+                  Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 10,
+                          height: 1,
+                          fontWeight: FontWeight.w700,
+                          color: fraction == 0 ? scheme.error : labelColor,
+                        ),
                       ),
                     ),
                   ),
@@ -162,11 +180,7 @@ class AccountQuotaRings extends StatelessWidget {
                   style: theme.textTheme.labelSmall?.copyWith(
                     fontFeatures: const [FontFeature.tabularFigures()],
                     fontWeight: FontWeight.w600,
-                    color: fraction == null
-                        ? scheme.onSurfaceVariant
-                        : fraction < 0.12
-                        ? scheme.error
-                        : scheme.onSurface,
+                    color: valueColor,
                   ),
                 ),
               ),

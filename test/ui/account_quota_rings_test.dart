@@ -1,5 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
 import 'package:agy_client/ui/widgets/popover_motion.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -94,21 +97,28 @@ QuotaSummaryGroup _group(
 Future<void> _pumpPill(
   WidgetTester tester,
   _QuotaController controller, {
+  Brightness brightness = Brightness.light,
   double width = 800,
-  double textScale = 1,
+  TextScaler textScaler = TextScaler.noScaling,
+  bool boldText = false,
 }) async {
   addTearDown(controller.dispose);
   tester.view.physicalSize = Size(width, 640);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+  final theme = buildAgyTheme(
+    brightness: brightness,
+    seedColor: const Color(kAgyDefaultSeedArgb),
+  );
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(fontFamily: 'Ahem'),
+      theme: theme,
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(
+          boldText: boldText,
           disableAnimations: true,
-          textScaler: TextScaler.linear(textScale),
+          textScaler: textScaler,
         ),
         child: child!,
       ),
@@ -146,19 +156,42 @@ Finder _check(AccountProfile account) => find.descendant(
   matching: find.byIcon(Icons.check_rounded),
 );
 
+Finder _quotaTooltip(AccountProfile account, String period) => find.descendant(
+  of: _row(account),
+  matching: find.widgetWithText(Tooltip, period),
+);
+
+Finder _gauge(Finder tooltip) => find.descendant(
+  of: tooltip,
+  matching: find.byType(CircularProgressIndicator),
+);
+
 String _expectQuota(
   WidgetTester tester,
   AccountProfile account,
   String period,
   String percentage,
 ) {
-  final tooltip = find.descendant(
-    of: _row(account),
-    matching: find.widgetWithText(Tooltip, period),
-  );
+  final tooltip = _quotaTooltip(account, period);
   expect(_textIn(tooltip, percentage).hitTestable(), findsOneWidget);
   final widget = tester.widget<Tooltip>(tooltip);
   return widget.message ?? widget.richMessage!.toPlainText();
+}
+
+double _contrast(Color foreground, Color background) {
+  final first = Color.alphaBlend(foreground, background).computeLuminance();
+  final second = background.computeLuminance();
+  return (math.max(first, second) + 0.05) / (math.min(first, second) + 0.05);
+}
+
+class _NonlinearTextScaler extends TextScaler {
+  const _NonlinearTextScaler();
+
+  @override
+  double scale(double fontSize) => fontSize + 18 * (fontSize / 10).clamp(0, 1);
+
+  @override
+  double get textScaleFactor => scale(14) / 14;
 }
 
 void main() {
@@ -216,6 +249,16 @@ void main() {
     expect(controller.refreshCount, 2);
     expect(_check(_secondary), findsOneWidget);
     expect(_check(_primary), findsNothing);
+    final selected = _row(_secondary);
+    final scheme = Theme.of(tester.element(selected)).colorScheme;
+    expect(
+      tester.widget<Text>(_textIn(selected, '70%')).style?.color,
+      scheme.onSecondaryContainer,
+    );
+    expect(
+      tester.widget<Text>(_textIn(selected, '0%')).style?.color,
+      scheme.error,
+    );
   });
 
   testWidgets(
@@ -253,7 +296,12 @@ void main() {
         expiredFiveHour: true,
       ),
     ]);
-    await _pumpPill(tester, controller, width: 320, textScale: 2);
+    await _pumpPill(
+      tester,
+      controller,
+      width: 320,
+      textScaler: const TextScaler.linear(2),
+    );
     await _openMenu(tester);
 
     final row = _row(_primary);
@@ -268,4 +316,115 @@ void main() {
     expect(_check(_primary).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'quota text, tracks, and warning contrast in ${brightness.name}',
+      (tester) async {
+        final controller = _QuotaController();
+        const unnamedGroup = QuotaSummaryGroup(
+          displayName: '',
+          buckets: [
+            QuotaBucketInfo(
+              bucketId: '5h',
+              window: '5h',
+              displayName: '5-hour limit',
+              remainingFraction: 0.2,
+            ),
+          ],
+        );
+        controller.publishQuota(_primary, [unnamedGroup]);
+        controller.publishQuota(_secondary, [
+          _group('Gemini', fiveHour: 0.2, weekly: 0, now: DateTime.now()),
+        ]);
+        await _pumpPill(tester, controller, brightness: brightness);
+        await _openMenu(tester);
+
+        final selected = _row(_primary);
+        final scheme = Theme.of(tester.element(selected)).colorScheme;
+        for (final text in ['5h', '7d', '20%', '—']) {
+          expect(
+            tester.widget<Text>(_textIn(selected, text)).style?.color,
+            scheme.onSecondaryContainer,
+            reason: 'Selected row text: $text',
+          );
+        }
+
+        for (final account in [_primary, _secondary]) {
+          final warning = _gauge(_quotaTooltip(account, '5h'));
+          final weekly = _gauge(_quotaTooltip(account, '7d'));
+          final background = account == _primary
+              ? scheme.secondaryContainer
+              : scheme.surfaceContainerHigh;
+          final warningRing = tester.widget<CircularProgressIndicator>(warning);
+          expect(
+            _contrast(warningRing.color!, background),
+            greaterThanOrEqualTo(3),
+          );
+
+          for (final gauge in [warning, weekly]) {
+            final ring = tester.widget<CircularProgressIndicator>(gauge);
+            final theme = ProgressIndicatorTheme.of(tester.element(gauge));
+            expect(ring.trackGap ?? theme.trackGap, 0);
+            if (account == _primary) {
+              expect(
+                _contrast(ring.backgroundColor!, background),
+                greaterThanOrEqualTo(1.5),
+              );
+            }
+          }
+
+          final emptyRing = tester.widget<CircularProgressIndicator>(weekly);
+          expect(emptyRing.value, 0);
+          expect(
+            emptyRing.strokeCap ??
+                ProgressIndicatorTheme.of(tester.element(weekly)).strokeCap,
+            StrokeCap.butt,
+          );
+        }
+
+        final message = _expectQuota(tester, _primary, '5h', '20%');
+        expect(
+          message.split('\n').map((line) => line.trim()),
+          everyElement(isNot(isEmpty)),
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'bold period labels fit inside the rings with nonlinear scaling',
+    (tester) async {
+      final controller = _QuotaController();
+      controller.publishQuota(_primary, [
+        _group('Gemini', fiveHour: 0.7, weekly: 0, now: DateTime.now()),
+      ]);
+      await _pumpPill(
+        tester,
+        controller,
+        width: 320,
+        textScaler: const _NonlinearTextScaler(),
+        boldText: true,
+      );
+      await _openMenu(tester);
+
+      for (final period in ['5h', '7d']) {
+        final tooltip = _quotaTooltip(_primary, period);
+        final label = _textIn(tooltip, period);
+        final gauge = _gauge(tooltip);
+        expect(label.hitTestable(), findsOneWidget);
+        expect(tester.widget<Text>(label).maxLines, 1);
+        final labelBounds = tester.getRect(label);
+        final ring = tester.getRect(gauge);
+        final strokeWidth = tester
+            .widget<CircularProgressIndicator>(gauge)
+            .strokeWidth!;
+        final innerRadius = ring.shortestSide / 2 - strokeWidth;
+        for (final corner in [labelBounds.topLeft, labelBounds.bottomRight]) {
+          expect((corner - ring.center).distance, lessThan(innerRadius));
+        }
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
