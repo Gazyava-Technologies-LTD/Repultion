@@ -291,6 +291,22 @@ void main() {
     expect(backend.quotaCalls, isEmpty);
   });
 
+  testWidgets('a forced refresh wins over a late cached response', (
+    tester,
+  ) async {
+    final backend = _QuotaBackend([primary]);
+    final ctrl = await initialize(tester, backend);
+    backend.holdNextQuotaFor = primary.id;
+    final cached = ctrl.refreshQuota(forceRefresh: false);
+    backend.titles[primary.id] = 'Fresh';
+    await _poll(tester, ctrl.refreshQuota());
+    expect(_quotaTitles(ctrl, primary), ['Fresh']);
+    backend.deliverHeldQuota();
+    await _poll(tester, cached);
+    expect(_quotaTitles(ctrl, primary), ['Fresh']);
+    expect(ctrl.refreshingQuota, isFalse);
+  });
+
   testWidgets('a changed email invalidates cached and in-flight quota', (
     tester,
   ) async {

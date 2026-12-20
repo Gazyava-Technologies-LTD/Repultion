@@ -200,7 +200,7 @@ class AgyController extends ChangeNotifier {
   Map<String, dynamic> _quotaRaw = const {};
   List<QuotaSummaryGroup> _quotaGroups = const [];
   final Map<_QuotaKey, AccountQuotaSnapshot> _accountQuotas = {};
-  final Map<_QuotaKey, Object> _quotaRequests = {};
+  final Map<_QuotaKey, ({Object token, bool forced})> _quotaRequests = {};
   Map<String, dynamic> _permissionSettingsRaw = const {};
   GeminiUserSettings _geminiUserSettings = const GeminiUserSettings();
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
@@ -2327,12 +2327,14 @@ class AgyController extends ChangeNotifier {
     final active = id == activeAccount.id;
     final server = poolWorkerStatusFor(id);
     final key = (id: id, email: account.email);
-    if (!server.isRunning || _quotaRequests.containsKey(key)) return;
+    final pending = _quotaRequests[key];
+    // An explicit refresh can supersede an older read from the server cache.
+    if (!server.isRunning || (pending != null && (!forceRefresh || pending.forced))) return;
     if (active && (_serverProfileId != id || !_authStatus.hasValidAuth ||
         (_authStatus.userEmail.isNotEmpty && _authStatus.userEmail != account.email))) {
       return;
     }
-    final request = _quotaRequests[key] = Object();
+    final request = _quotaRequests[key] = (token: Object(), forced: forceRefresh);
     if (active) _notify({_Slice.server});
     try {
       final quota = await poolRpc(
