@@ -1,7 +1,7 @@
 name: agy_client
 description: "Repultion — native Rust + Flutter Material 3 Expressive (kequi) desktop client for Antigravity with multi-account compute clustering."
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+1
 
 environment:
   sdk: ^3.13.0

@@ -218,7 +218,7 @@ The connection to the server is local. Signing in and using hosted models still 
 
 ## Development
 
-The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives and their SHA-256 checksums. The first release is `v0.1`. Later tags use the first-parent commit count since that tag, starting at `v0.1.1`. Reruns leave published releases intact.
+The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives and their SHA-256 checksums. The current release series starts at `v0.2`. Subsequent tags such as `v0.2.1` and `v0.2.2` use the first-parent commit count since `v0.2`. Reruns leave published releases intact.
 
 After a change to `pubspec.lock`, regenerate the Nix dependency snapshot with [yq v4](https://github.com/mikefarah/yq):
 
