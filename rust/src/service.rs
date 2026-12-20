@@ -355,6 +355,40 @@ struct PendingStart {
     done: watch::Receiver<bool>,
 }
 
+struct StartupCompletion {
+    server: Arc<Mutex<ServerState>>,
+    events: Arc<Mutex<EventQueue>>,
+    generation: u64,
+    _done: watch::Sender<bool>,
+}
+
+impl StartupCompletion {
+    fn fail(&self, message: impl Into<String>) {
+        let mut current = lock_or_recover(&self.server);
+        if current.generation == self.generation && current.status.state == "starting" {
+            current.starting = None;
+            let status = ServerStatus {
+                state: "error".to_owned(),
+                binary_path: current.status.binary_path.clone(),
+                last_error: Some(message.into()),
+                ..ServerStatus::default()
+            };
+            current.set_status(&self.events, status);
+        }
+    }
+}
+
+impl Drop for StartupCompletion {
+    fn drop(&mut self) {
+        let message = if std::thread::panicking() {
+            "language server startup task panicked"
+        } else {
+            "language server startup task ended before reporting its status"
+        };
+        self.fail(message);
+    }
+}
+
 impl ServerState {
     fn owner(&self) -> EventOwner {
         match &self.pool_profile {
@@ -642,7 +676,7 @@ impl AgyService {
     }
 
     pub fn read_settings(&self) -> CoreResult<ClientSettings> {
-        let dir = lock_or_recover(&self.data_dir).clone();
+        let dir = lock_or_recover(&self.data_dir);
         let mut current = lock_or_recover(&self.settings);
         let loaded = load_settings(dir.as_deref())?;
         if current.prevent_sleep != loaded.prevent_sleep {
@@ -657,7 +691,7 @@ impl AgyService {
         before: Option<ClientSettings>,
         next: ClientSettings,
     ) -> CoreResult<ClientSettings> {
-        let dir = lock_or_recover(&self.data_dir).clone();
+        let dir = lock_or_recover(&self.data_dir);
         let mut current = lock_or_recover(&self.settings);
         let merged = save_settings(dir.as_deref(), before.as_ref().unwrap_or(&current), &next)?;
         apply_prevent_sleep(merged.prevent_sleep);
@@ -1105,9 +1139,15 @@ impl AgyService {
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(Some(profile_id), isolate);
 
+        let startup = StartupCompletion {
+            server: Arc::clone(&server),
+            events: Arc::clone(&events),
+            generation,
+            _done: start_done,
+        };
         let task = self.rt.spawn(async move {
             // Keep the pending start visible to Stop until process and pipe cleanup finishes.
-            let _start_done = start_done;
+            let startup = startup;
             if let Some(mut done) = terminating {
                 let _ = done.wait_for(|done| *done).await;
             }
@@ -1164,19 +1204,7 @@ impl AgyService {
             let mut running = match spawned {
                 Ok(running) => running,
                 Err(err) => {
-                    let mut current = lock_or_recover(&server);
-                    if current.generation == generation {
-                        current.starting = None;
-                        current.set_status(
-                            &events,
-                            ServerStatus {
-                                state: "error".to_string(),
-                                binary_path: Some(binary_path.to_string_lossy().to_string()),
-                                last_error: Some(err.to_string()),
-                                ..ServerStatus::default()
-                            },
-                        );
-                    }
+                    startup.fail(err.to_string());
                     return Err(err);
                 }
             };
@@ -1627,6 +1655,97 @@ impl AgyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn startup_panic_and_task_abort_publish_error_for_the_current_owner() {
+        for pool_profile in [None, Some("worker".to_owned())] {
+            let server = Arc::new(Mutex::new(ServerState {
+                generation: 1,
+                pool_profile: pool_profile.clone(),
+                status: ServerStatus {
+                    state: "starting".to_owned(),
+                    ..ServerStatus::default()
+                },
+                ..ServerState::default()
+            }));
+            let events = Arc::new(Mutex::new(EventQueue::default()));
+            let (done, _) = watch::channel(false);
+            let completion = StartupCompletion {
+                server: Arc::clone(&server),
+                events: Arc::clone(&events),
+                generation: 1,
+                _done: done,
+            };
+            let task = tokio::spawn(async move {
+                let _completion = completion;
+                if pool_profile.is_none() {
+                    panic!("startup panic");
+                }
+                std::future::pending::<()>().await;
+            });
+            if lock_or_recover(&server).pool_profile.is_some() {
+                task.abort();
+            }
+            assert!(task.await.is_err());
+            let current = lock_or_recover(&server);
+            assert_eq!(current.status.state, "error");
+            assert!(current.status.last_error.is_some());
+            assert!(current.starting.is_none());
+            let events = lock_or_recover(&events).drain_batch();
+            match (&current.pool_profile, events.as_slice()) {
+                (None, [CoreEvent::ServerStatus { status }]) => assert_eq!(status.state, "error"),
+                (Some(expected), [CoreEvent::PoolWorkerStatus { profile_id, status }]) => {
+                    assert_eq!(profile_id, expected);
+                    assert_eq!(status.state, "error");
+                }
+                _ => panic!("unexpected startup events: {events:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn primary_and_pool_publish_async_spawn_failure() {
+        let service = AgyService::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        *lock_or_recover(&service.data_dir) = Some(dir.path().to_path_buf());
+        *lock_or_recover(&service.settings) = ClientSettings::default();
+        let executable = dir.path().join(if cfg!(windows) {
+            "invalid.exe"
+        } else {
+            "invalid"
+        });
+        std::fs::write(&executable, b"invalid executable").unwrap();
+        let options = StartServerOptions {
+            binary_path: Some(executable.display().to_string()),
+            ..StartServerOptions::default()
+        };
+        service.start_server_async(options.clone());
+        service
+            .pool_start_worker_async(StartServerOptions {
+                profile_id: Some("worker".to_owned()),
+                ..options
+            })
+            .unwrap();
+
+        service.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let primary = service.get_status();
+                    let pool = service.pool_statuses();
+                    if let Some(worker) = pool.get("worker") {
+                        if primary.state == "error" && worker.state == "error" {
+                            assert!(primary.last_error.is_some());
+                            assert!(worker.last_error.is_some());
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+    }
 
     const TEST_OWNER: EventOwner = EventOwner::Primary { generation: 0 };
 
