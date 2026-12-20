@@ -126,23 +126,27 @@ class _InspectorOverviewTab extends StatelessWidget {
       color: Theme.of(context).colorScheme.outlineVariant
           .withValues(alpha: 0.45),
     );
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 14),
-      children: [
-        if (ctx != null && ctx.maxContextTokens > 0) ...[
-          _contextWindow(context, ctx),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (ctx != null && ctx.maxContextTokens > 0) ...[
+            _contextWindow(context, ctx),
+            divider,
+          ],
+          _navigation(context, totalAdded, totalRemoved),
           divider,
-        ],
-        _navigation(context, totalAdded, totalRemoved),
-        divider,
-        if (subagents.isNotEmpty) ...[
-          ..._subagents(context, subagents),
+          if (subagents.isNotEmpty) ...[
+            ..._subagents(context, subagents),
+            divider,
+          ],
+          _sideQuestions(context, sideQuestions),
           divider,
+          _tasksAndGoals(context, bgTasks, goals, artifacts),
         ],
-        _sideQuestions(context, sideQuestions),
-        divider,
-        _tasksAndGoals(context, bgTasks, goals, artifacts),
-      ],
+      ),
     );
   }
 
@@ -842,34 +846,40 @@ class _InspectorOverviewTab extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
         child: Row(
           children: [
-            Flexible(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.labelMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _countPill(context, count),
+                  if (showChevron) ...[
+                    const SizedBox(width: 4),
+                    AnimatedRotation(
+                      turns: expanded ? 0.25 : 0.0,
+                      duration: duration,
+                      curve: ExpressiveMotion.emphasizedDecelerate,
+                      child: Icon(
+                        Icons.keyboard_arrow_right_rounded,
+                        size: 15,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(width: 6),
-            _countPill(context, count),
-            if (showChevron) ...[
-              const SizedBox(width: 4),
-              AnimatedRotation(
-                turns: expanded ? 0.25 : 0.0,
-                duration: duration,
-                curve: ExpressiveMotion.emphasizedDecelerate,
-                child: Icon(
-                  Icons.keyboard_arrow_right_rounded,
-                  size: 15,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                ),
-              ),
-            ],
             if (trailing != null) ...[
-              const Spacer(),
+              const SizedBox(width: 4),
               trailing,
             ],
           ],

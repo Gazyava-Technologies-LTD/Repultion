@@ -115,6 +115,13 @@ void main() {
       final state = tester.state<State<InspectorPanel>>(
         find.byType(InspectorPanel),
       );
+      // Overview must render as a compact floating card sized to its content,
+      // NOT a monolithic full-height slab stretching to the bottom of the window.
+      final cardHeight = tester
+          .getSize(find.byKey(const ValueKey('overview-floating-card')))
+          .height;
+      expect(cardHeight, lessThan(600));
+
       // Overview must not retain heavy visible diff rows.
       expect(InspectorPanel.debugReviewDiffStats(state).entries, 0);
     },

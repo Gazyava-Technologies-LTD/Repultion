@@ -994,6 +994,33 @@ class _InspectorPanelState extends State<InspectorPanel> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
+    if (widget.activeTab == InspectorTab.overview) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Material(
+          key: const ValueKey('overview-floating-card'),
+          color: scheme.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+            side: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(context, ctrl),
+              Flexible(
+                fit: FlexFit.loose,
+                child: _InspectorOverviewTab(ctrl, this),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Material(
       color: scheme.surface,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
