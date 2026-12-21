@@ -64,7 +64,7 @@ class QuotaService {
   static const Duration _quotaProbeStartTimeout = Duration(seconds: 25);
   Timer? _quotaRefreshTimer;
 
-  DateTime? lastQuotaRefreshAt;
+  DateTime? _lastQuotaRefreshAt;
 
   int _activeQuotaRefreshCount = 0;
 
@@ -100,7 +100,7 @@ class QuotaService {
       return null;
     }
     _accountQuotas[key] = (snapshot: snapshot, retry: false);
-    lastQuotaRefreshAt = snapshot.fetchedAt;
+    _lastQuotaRefreshAt = snapshot.fetchedAt;
     return snapshot;
   }
 
@@ -129,6 +129,18 @@ class QuotaService {
     _quotaRefreshTimer = null;
   }
 
+  void resumeAutoRefresh() {
+    final lastQuota = _lastQuotaRefreshAt;
+    if (canScheduleQuotaAutoRefresh &&
+        !_quotaAutoRefreshBlocked &&
+        lastQuota != null &&
+        _quotaNow().difference(lastQuota) >= _quotaRefreshInterval) {
+      unawaited(_callRefreshAccountQuotas(force: true, probeSleeping: true));
+    } else {
+      scheduleQuotaRefreshTimer();
+    }
+  }
+
   void scheduleQuotaRefreshTimer({bool reset = false}) {
     if (!canScheduleQuotaAutoRefresh) {
       cancelQuotaRefreshTimer();
@@ -139,7 +151,7 @@ class QuotaService {
     _quotaRefreshTimer = Timer(_quotaRefreshInterval, _onQuotaRefreshTimer);
   }
 
-  bool get quotaAutoRefreshBlocked =>
+  bool get _quotaAutoRefreshBlocked =>
       _session.switchingProfile ||
       _readLoginInProgress() ||
       harness.isRunning ||
@@ -149,7 +161,7 @@ class QuotaService {
   void _onQuotaRefreshTimer() {
     _quotaRefreshTimer = null;
     if (!canScheduleQuotaAutoRefresh) return;
-    if (quotaAutoRefreshBlocked) {
+    if (_quotaAutoRefreshBlocked) {
       scheduleQuotaRefreshTimer(reset: true);
       return;
     }
@@ -273,7 +285,7 @@ class QuotaService {
 
     if (!hasWork) {
       if (force || probeSleeping) {
-        lastQuotaRefreshAt = _quotaNow();
+        _lastQuotaRefreshAt = _quotaNow();
         scheduleQuotaRefreshTimer(reset: true);
       } else {
         scheduleQuotaRefreshTimer();
@@ -294,7 +306,7 @@ class QuotaService {
       await Future.wait([runningWork, probeWork]);
     } finally {
       _activeQuotaRefreshCount--;
-      lastQuotaRefreshAt = _quotaNow();
+      _lastQuotaRefreshAt = _quotaNow();
       scheduleQuotaRefreshTimer(reset: true);
       if (!_session.disposed && _activeQuotaRefreshCount == 0) {
         _notify({ChangeSlice.server});

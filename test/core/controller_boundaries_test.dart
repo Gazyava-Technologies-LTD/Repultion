@@ -1,11 +1,17 @@
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
+import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Controller extends AgyController {
   _Controller() : super(backend: MockAgyCoreBackend());
 
   final calls = <String>[];
+
+  @override
+  void updateClientSettings(ClientSettings next) {
+    calls.add('settings/${next.plannerMode}');
+  }
 
   @override
   Future<void> respondToInteraction({
@@ -18,6 +24,30 @@ class _Controller extends AgyController {
 }
 
 void main() {
+  test(
+    'planner changes use the settings override and notify the main pane',
+    () {
+      final controller = _Controller();
+      addTearDown(controller.dispose);
+      controller.mainConversationChanges.addListener(
+        () => controller.calls.add('main'),
+      );
+      controller.conversationChanges.addListener(
+        () => controller.calls.add('chat'),
+      );
+      controller.splitConversationChanges.addListener(
+        () => controller.calls.add('split'),
+      );
+      controller.shellChanges.addListener(() => controller.calls.add('shell'));
+      controller.addListener(() => controller.calls.add('all'));
+
+      controller.setPlannerMode('invalid');
+      expect(controller.calls, isEmpty);
+      controller.setPlannerMode('fast');
+      expect(controller.calls, ['settings/fast', 'main', 'chat']);
+    },
+  );
+
   test('draft changes notify only their pane and shared chat observers', () {
     final controller = _Controller();
     addTearDown(controller.dispose);

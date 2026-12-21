@@ -78,7 +78,7 @@ class AccountController {
   final Future<void> Function() _callRefreshModels;
   final Future<void> Function(String) _launchExternalUrl;
   Timer? _modelsRetryTimer;
-  int modelsRetryAttempts = 0;
+  int _modelsRetryAttempts = 0;
   int profileSwitchRequest = 0;
 
   AuthStatus authStatus = const AuthStatus();
@@ -295,9 +295,7 @@ class AccountController {
       );
       if (embeddedModelConfig != null && models.isEmpty) {
         if (_applyModelConfigData(embeddedModelConfig)) {
-          _modelsRetryTimer?.cancel();
-          _modelsRetryTimer = null;
-          modelsRetryAttempts = 0;
+          cancelModelsRetry();
           _notify({ChangeSlice.settings});
         }
       }
@@ -685,9 +683,9 @@ class AccountController {
 
   void _scheduleModelsRetry(int context) {
     const delaysMs = [400, 1000, 2000, 4000];
-    if (modelsRetryAttempts >= delaysMs.length) return;
+    if (_modelsRetryAttempts >= delaysMs.length) return;
     if (_modelsRetryTimer?.isActive ?? false) return;
-    final delay = Duration(milliseconds: delaysMs[modelsRetryAttempts++]);
+    final delay = Duration(milliseconds: delaysMs[_modelsRetryAttempts++]);
     _modelsRetryTimer = Timer(delay, () {
       _modelsRetryTimer = null;
       if (_session.disposed ||
@@ -738,9 +736,7 @@ class AccountController {
 
     if (_session.disposed || context != _session.serverContext) return;
     if (loaded || models.isNotEmpty) {
-      _modelsRetryTimer?.cancel();
-      _modelsRetryTimer = null;
-      modelsRetryAttempts = 0;
+      cancelModelsRetry();
     } else if (_session.serverStatus.isRunning &&
         authStatus.failureSummary == null) {
       _scheduleModelsRetry(context);
@@ -748,6 +744,7 @@ class AccountController {
   }
 
   void cancelModelsRetry() {
+    _modelsRetryAttempts = 0;
     _modelsRetryTimer?.cancel();
     _modelsRetryTimer = null;
   }

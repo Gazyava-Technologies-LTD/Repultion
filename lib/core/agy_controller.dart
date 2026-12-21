@@ -3,14 +3,15 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
-import 'package:flutter/services.dart';
 
 import 'account_harness.dart';
 import 'agy_ffi.dart';
+import 'api/account.dart';
+import 'api/chat.dart';
+import 'api/plugin.dart';
+import 'api/settings.dart';
+import 'api/workspace.dart';
 import 'app_updater.dart';
-import 'diag_reporter.dart';
-import 'models.dart';
-
 import 'chat/drafts.dart';
 import 'chat/history.dart';
 import 'chat/queue.dart';
@@ -26,6 +27,9 @@ import 'controllers/server.dart';
 import 'controllers/settings.dart';
 import 'controllers/terminal.dart';
 import 'controllers/workspace.dart';
+import 'diag_reporter.dart';
+import 'models.dart';
+import 'notifications.dart';
 import 'services/desktop.dart';
 import 'services/events.dart';
 import 'services/git.dart';
@@ -33,8 +37,10 @@ import 'services/quota.dart';
 import 'services/review.dart';
 import 'services/rpc.dart';
 import 'services/stream.dart';
+import 'services/tray.dart';
 import 'session.dart';
 import 'updates/backend.dart';
+
 export 'controllers/workspace.dart' show FilePreviewKind;
 export 'chat/drafts.dart' show ChatDraftTarget;
 export 'chat/queue.dart' show QueuedChatMessage;
@@ -49,402 +55,11 @@ export 'services/desktop.dart'
         isSafeWslDistroName,
         buildWslTerminalCommand;
 
-class AgyController extends ChangeNotifier implements ClusterHost {
-  // Resolve cross-feature callbacks lazily so public overrides stay in the call path.
-  late final ServerController _server = ServerController(
-    session: _session,
-    readActiveAccount: () => activeAccount,
-    backend: _backend,
-    workers: _workers,
-    advanceServerContext: _advanceServerContext,
-    streams: _streams,
-    updates: _updates,
-    account: _account,
-    clearTransientRunState: _clearTransientRunState,
-    clearPendingRpcs: _rpc.clearPendingRpcs,
-    terminal: _terminal,
-    scheduleNextPoll: _events.scheduleNextPoll,
-    notify: _notify,
-    logDiag: logDiag,
-    recordBreadcrumb: _recordBreadcrumb,
-    workspace: _workspace,
-    readActiveBackendBinaryPath: () => activeBackendBinaryPath,
-    desktop: _desktop,
-    quota: _quota,
-    state: _state,
-    reportCaught: _reportCaught,
-    readActiveIsCloud: () => activeIsCloud,
-    watchPlugins: _watchPlugins,
-    openWorkspace: openWorkspace,
-    refreshOnConnect: _refreshOnConnect,
-    refreshAfterStartup: _refreshAfterStartup,
-  );
-
-  late final EventPoller _events = EventPoller(
-    session: _session,
-    backend: _backend,
-    readInTray: () => _inTray,
-    readActiveIsRunning: () => activeIsRunning,
-    harness: harness,
-    rpc: _rpc,
-    workers: _workers,
-    state: _state,
-    terminal: _terminal,
-    streams: _streams,
-    applyServerStatus: (status, slices) =>
-        _server.applyServerStatus(status, slices),
-    readAccounts: () => accounts,
-    handleStreamMessage: _handleStreamMessage,
-    handleLoginUrl: (url, slices) => _account.handleLoginUrl(url, slices),
-    appendLog: _appendLog,
-    recordBatch: (count) => _lastBreadcrumb = 'poll_events($count)',
-    notify: _notify,
-    reportCaught: _reportCaught,
-  );
-
-  late final StreamSubscriptions _streams = StreamSubscriptions(
-    session: _session,
-    readPrimaryProfileId: () => _rpc.primaryProfileId,
-    backend: _backend,
-    reportCaught: _reportCaught,
-    appendLog: _appendLog,
-    state: _state,
-    trajectory: _trajectory,
-  );
-
-  late final RpcDispatcher _rpc = RpcDispatcher(
-    session: _session,
-    readActiveAccount: () => activeAccount,
-    backend: _backend,
-    scheduleNextPoll: _scheduleNextPoll,
-    reportCaught: _reportCaught,
-  );
-
-  late final SplitChatController _split = SplitChatController(
-    notify: _notify,
-    state: _state,
-    session: _session,
-    releaseInactiveCaches: releaseInactiveCaches,
-    queue: _queue,
-    watchConversation: _watchConversation,
-    history: _history,
-    reportCaught: _reportCaught,
-    stopWatch: _stopWatch,
-    rpc: rpc,
-    readSplitSelectedModel: () => splitSelectedModel,
-    callOpenSplitConversation: openSplitConversation,
-  );
-
-  late final ChatController _chat = ChatController(
-    state: _state,
-    openWorkspace: openWorkspace,
-    notify: _notify,
-    drafts: _drafts,
-    callCreateProject: createProject,
-    session: _session,
-    workspace: _workspace,
-    rpc: rpc,
-    logDiag: logDiag,
-    refreshConversations: refreshConversations,
-    readVisibleProjects: () => visibleProjects,
-    reportCaught: _reportCaught,
-    setExecutionMode: setExecutionMode,
-    callStartNewDraft: startNewDraft,
-    readPlannerMode: () => plannerMode,
-    readEffectivePermissionPreset: () => effectivePermissionPreset,
-    recordBreadcrumb: _recordBreadcrumb,
-    trajectory: _trajectory,
-    releaseInactiveCaches: releaseInactiveCaches,
-    scheduleNextPoll: _scheduleNextPoll,
-    queue: _queue,
-    watchConversation: _watchConversation,
-    history: _history,
-    callRefreshActiveDiffs: refreshActiveDiffs,
-    readActiveIsCloud: () => activeIsCloud,
-    callSelectConversation: selectConversation,
-    stopWatch: _stopWatch,
-    clearDraft: clearDraft,
-    readSelectedModelOption: () => selectedModelOption,
-    openSplitConversation: openSplitConversation,
-    callRespondToInteraction: respondToInteraction,
-    closeSplitConversation: closeSplitConversation,
-    callForkConversation: forkConversation,
-    callExportConversationMarkdown: exportConversationMarkdown,
-  );
-
-  late final TrajectoryController _trajectory = TrajectoryController(
-    session: _session,
-    readInTray: () => _inTray,
-    state: _state,
-    readActiveIsCloud: () => activeIsCloud,
-    readActiveIsRunning: () => activeIsRunning,
-    rpc: rpc,
-    queue: _queue,
-    notify: _notify,
-    reportCaught: _reportCaught,
-    desktop: _desktop,
-    refreshConversations: refreshConversations,
-  );
-
-  late final ConversationHistory _history = ConversationHistory(
-    session: _session,
-    state: _state,
-    rpc: rpc,
-    queue: _queue,
-    reportCaught: _reportCaught,
-    readActiveConversationSummary: () => activeConversationSummary,
-    notify: _notify,
-  );
-
-  late final MessageQueue _queue = MessageQueue(
-    readActiveAccount: () => activeAccount,
-    session: _session,
-    state: _state,
-    drafts: _drafts,
-    readActiveRunStatus: () => activeRunStatus,
-    readActiveBackgroundTaskCount: () => activeBackgroundTaskCount,
-    readActiveHasRunningSubagents: () => activeHasRunningSubagents,
-    buildMessageRequest: _buildMessageRequest,
-    notify: _notify,
-    captureChatDraft: captureChatDraft,
-    readActiveGenerating: () => activeGenerating,
-    readActiveIsCloud: () => activeIsCloud,
-    readSelectedModelOption: () => selectedModelOption,
-    createNewConversation: createNewConversation,
-    readAccounts: () => accounts,
-    setDraftText: setDraftText,
-    setDraftAttachments: setDraftAttachments,
-    callRetryQueuedMessage: retryQueuedMessage,
-    rpc: rpc,
-    refreshConversations: refreshConversations,
-    reportCaught: _reportCaught,
-    ensureCloudSyncTimer: _ensureCloudSyncTimer,
-    scheduleNextPoll: _scheduleNextPoll,
-  );
-
-  late final ChatDrafts _drafts = ChatDrafts(
-    readActiveAccount: () => activeAccount,
-    state: _state,
-    session: _session,
-    notify: _notify,
-    readActiveCascadeId: () => activeCascadeId,
-    callSetDraftAttachments: setDraftAttachments,
-    callCaptureChatDraft: captureChatDraft,
-  );
-
-  late final ConversationState _state = ConversationState(
-    readActiveAccount: () => activeAccount,
-    readSelectedModelOption: () => selectedModelOption,
-    readSplitSteps: () => splitSteps,
-    readActiveSteps: () => activeSteps,
-    readSettings: () => settings,
-    readIsKnowledgeLayout: () => isKnowledgeLayout,
-    readActiveConversationSummary: () => activeConversationSummary,
-    readActiveRunStatus: () => activeRunStatus,
-    readIsCloudMode: () => isCloudMode,
-  );
-
-  late final ServerPreferences _preferences = ServerPreferences(
-    session: _session,
-    state: _state,
-    notify: _notify,
-    reportCaught: _reportCaught,
-    rpc: rpc,
-    updateClientSettings: updateClientSettings,
-    loadGeminiUserSettings: loadGeminiUserSettings,
-    refreshServerSettings: refreshServerSettings,
-    refreshCloudEnvironments: refreshCloudEnvironments,
-  );
-
-  late final PluginController _plugin = PluginController(
-    session: _session,
-    rpc: rpc,
-    notify: _notify,
-    reportCaught: _reportCaught,
-    callRefreshMcpServers: refreshMcpServers,
-    desktop: _desktop,
-    watch: _watch,
-    readActivePluginTheme: () => activePluginTheme,
-    callSetActivePluginTheme: setActivePluginTheme,
-    settings: _settings,
-    callRefreshPlugins: refreshPlugins,
-    callRefreshCustomizations: refreshCustomizations,
-    callRefreshTriggersAndSidecars: refreshTriggersAndSidecars,
-    refreshSlashCommands: refreshSlashCommands,
-    callRefreshPluginUpdates: refreshPluginUpdates,
-    callInstalledPluginForCatalogId: installedPluginForCatalogId,
-    callPluginAuthProvidersFor: pluginAuthProvidersFor,
-    callRefreshPluginAuthProviders: refreshPluginAuthProviders,
-    callPluginPermissionGrantsFor: pluginPermissionGrantsFor,
-    callRefreshPluginPermissionGrants: refreshPluginPermissionGrants,
-    updateClientSettings: updateClientSettings,
-  );
-
-  late final WorkerPool _workers = WorkerPool(
-    readPrimaryProfileId: () => _rpc.primaryProfileId,
-    session: _session,
-    clearPendingRpcs: _clearPendingRpcs,
-    scheduleQuotaRefreshTimer: _scheduleQuotaRefreshTimer,
-    cancelWorkerQuota: _cancelWorkerQuota,
-    readAccounts: () => accounts,
-    readCanScheduleQuotaAutoRefresh: () => _quota.canScheduleQuotaAutoRefresh,
-    cancelQuotaRefreshTimer: _cancelQuotaRefreshTimer,
-    readActiveAccount: () => activeAccount,
-    callPoolWorkerStatusFor: poolWorkerStatusFor,
-    startServer: startServer,
-    backend: _backend,
-    reportCaught: _reportCaught,
-    harness: harness,
-  );
-
-  late final QuotaService _quota = QuotaService(
-    session: _session,
-    quotaNow: _quotaNow,
-    workers: _workers,
-    readInTray: () => _inTray,
-    quotaRefreshInterval: _quotaRefreshInterval,
-    backend: _backend,
-    readLoginInProgress: () => _account.loginInProgress,
-    harness: harness,
-    callRefreshAccountQuotas: refreshAccountQuotas,
-    poolRpc: poolRpc,
-    readActiveAccount: () => activeAccount,
-    readAccounts: () => accounts,
-    notify: _notify,
-    reportCaught: _reportCaught,
-    poolWorkerStatusFor: poolWorkerStatusFor,
-    readAuthStatus: () => _account.authStatus,
-    readPrimaryProfileId: () => _rpc.primaryProfileId,
-    scheduleNextPoll: _scheduleNextPoll,
-    callQuotaForAccount: quotaForAccount,
-  );
-
-  late final AccountController _account = AccountController(
-    session: _session,
-    readAccounts: () => accounts,
-    readActiveAccount: () => activeAccount,
-    rpc: rpc,
-    quota: _quota,
-    notify: _notify,
-    callStartLogin: startLogin,
-    refreshQuota: refreshQuota,
-    reportCaught: _reportCaught,
-    saveClientSettings: _saveClientSettings,
-    advanceServerContext: _advanceServerContext,
-    clearPendingRpcs: _clearPendingRpcs,
-    readPrimaryProfileId: () => _rpc.primaryProfileId,
-    refreshConversations: refreshConversations,
-    logDiag: logDiag,
-    recordBreadcrumb: _recordBreadcrumb,
-    resetProfileState: _resetProfileState,
-    startServer: _startServer,
-    stopServer: stopServer,
-    drafts: _drafts,
-    readProAccounts: () => proAccounts,
-    callSwitchAccount: switchAccount,
-    callAddAccount: addAccount,
-    workers: _workers,
-    stopPoolWorker: stopPoolWorker,
-    state: _state,
-    queue: _queue,
-    callRefreshAuthAndProfile: refreshAuthAndProfile,
-    callRefreshModels: refreshModels,
-    launchExternalUrl: _launchExternalUrl,
-  );
-
-  late final BackendUpdates _updates = BackendUpdates(
-    session: _session,
-    notify: _notify,
-    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
-    readActiveBackendBinaryPath: () => activeBackendBinaryPath,
-    callRefreshAlphaGateState: refreshAlphaGateState,
-    backend: _backend,
-    setInAppNotice: _setInAppNotice,
-    updateClientSettings: updateClientSettings,
-    saveClientSettings: _saveClientSettings,
-    startServer: startServer,
-    callInstallAndSwitchBackendVersion: installAndSwitchBackendVersion,
-    launchExternalUrl: _launchExternalUrl,
-  );
-
-  late final SettingsController _settings = SettingsController(
-    geminiConfigOverride: _geminiConfigOverride,
-    session: _session,
-    reportCaught: _reportCaught,
-    notify: _notify,
-    backend: _backend,
-    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
-    updates: _updates,
-    readActiveAccount: () => activeAccount,
-    refreshAlphaGateState: refreshAlphaGateState,
-    quota: _quota,
-  );
-
-  late final DesktopService _desktop = DesktopService(
-    backend: _backend,
-    session: _session,
-    notify: _notify,
-    settings: _settings,
-    reportCaught: _reportCaught,
-    reportUserError: _reportUserError,
-  );
-
-  late final ReviewService _review = ReviewService(
-    git: _git,
-    readActiveConversationSummary: () => activeConversationSummary,
-    workspace: _workspace,
-    session: _session,
-    state: _state,
-    isFileDirty: isFileDirty,
-    notify: _notify,
-    refreshActiveDiffs: refreshActiveDiffs,
-  );
-
-  late final GitService _git = GitService(
-    callGitStageResult: gitStageResult,
-    callGitUnstageResult: gitUnstageResult,
-    session: _session,
-    workspace: _workspace,
-    notify: _notify,
-    isCurrentVcsSnapshot: isCurrentVcsSnapshot,
-    rpc: rpc,
-    reportCaught: _reportCaught,
-    refreshActiveDiffs: refreshActiveDiffs,
-    callGitShowHeadBytes: gitShowHeadBytes,
-  );
-
-  late final WorkspaceController _workspace = WorkspaceController(
-    callIsFileDirty: isFileDirty,
-    readCanNavigateFileBack: () => canNavigateFileBack,
-    callOpenFile: openFile,
-    readCanNavigateFileForward: () => canNavigateFileForward,
-    session: _session,
-    rpc: rpc,
-    refreshSlashCommands: refreshSlashCommands,
-    notify: _notify,
-    reportCaught: _reportCaught,
-    stopWatch: _stopWatch,
-    releaseInactiveCaches: releaseInactiveCaches,
-    updateClientSettings: updateClientSettings,
-    watchPlugins: _watchPlugins,
-    refreshPlugins: refreshPlugins,
-    callLoadDirectory: loadDirectory,
-    watch: _watch,
-    recordBreadcrumb: _recordBreadcrumb,
-  );
-
-  late final TerminalController _terminal = TerminalController(
-    session: _session,
-    rpc: rpc,
-    notify: _notify,
-    reportCaught: _reportCaught,
-    backend: _backend,
-    state: _state,
-    callCanSendTerminalInput: canSendTerminalInput,
-  );
-
-  late final ServerSession _session = ServerSession();
-
+/// Coordinates feature lifetimes and notifications. The API mixins delegate
+/// public calls to the same instances used by the rest of the application.
+class AgyController extends ControllerNotifications
+    with ChatApi, WorkspaceApi, PluginApi, AccountApi, SettingsApi
+    implements ClusterHost {
   static const Duration quotaAutoRefreshInterval = Duration(minutes: 5);
 
   AgyController({
@@ -462,22 +77,18 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         appUpdater ??
         AppUpdateController(
           dataDirResolver: () async =>
-              _settings.clientSettingsFile(_initializedDataDir).parent,
+              settingsController.clientSettingsFile(_initializedDataDir).parent,
           beforeRestart: _prepareForAppRestart,
           exitProcess: _exitForAppRestart,
         );
   }
 
   final AgyCoreBackend _backend;
-
   late final DiagLogSink _diagSink = logDiag;
-
   final DateTime Function() _quotaNow;
   final Duration _quotaRefreshInterval;
   final File? _geminiConfigOverride;
-
   late final AppUpdateController _appUpdater;
-
   final bool _ownsAppUpdater;
   String? _initializedDataDir;
 
@@ -485,6 +96,103 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   bool get _shouldRunAppAutoChecks =>
       _backend.isNativeLoaded && (_backend is AgyCoreFfi || !_ownsAppUpdater);
+
+  final _session = ServerSession();
+
+  late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(
+    this,
+  );
+
+  final List<String> _logs = [];
+
+  late final _tray = TrayLifecycle(_backend, _session, _reportCaught);
+
+  Future<void> initialize({String? dataDir}) async {
+    if (_session.disposed) return;
+    _initializedDataDir = dataDir;
+    _tray.attach(setInTray);
+    try {
+      _session.settings = _backend.init(dataDir: dataDir);
+      _tray.markReady();
+      if (_backend.supportsEventWakeup) {
+        _backend.setEventWakeup(_events.onBackendEventWakeup);
+      }
+      _session.discoveredBinaryPath = _backend.discoverBinary();
+      _session.serverStatus = _backend.getServerStatus();
+      if (_session.serverStatus.isRunning) {
+        _session.serverProfileId = activeAccount.id;
+      }
+      if (_session.serverStatus.isStarting) {
+        _session.startingProfileId = activeAccount.id;
+      }
+      _logs.clear();
+      _backend.getServerLogs().forEach(_appendLog);
+      backendUpdates.refreshLocalBackendsState();
+    } catch (e, stack) {
+      _session.lastError = e.toString();
+      reportCaughtError('CORE_INIT', e, stack, 'ERROR');
+    }
+    registerDiagLogSink(_diagSink);
+
+    unawaited(loadGeminiUserSettings());
+    unawaited(refreshWslDistros());
+
+    _events.scheduleNextPoll();
+    quotaService.scheduleQuotaRefreshTimer();
+    if (_backend.isNativeLoaded) {
+      _tray.startHeartbeat();
+      settingsController.startWatching(dataDir, loadGeminiUserSettings);
+    }
+    _notify({ChangeSlice.server, ChangeSlice.settings});
+
+    if (_backend.isNativeLoaded &&
+        _session.settings.autoStartServer &&
+        !_session.serverStatus.isRunning) {
+      final binary = activeBackendBinaryPath;
+      if (binary != null && File(binary).existsSync()) {
+        startServer();
+      }
+    } else if (_session.serverStatus.isRunning) {
+      unawaited(_server.bootstrapAfterConnect());
+    }
+
+    if (_backend.isNativeLoaded) {
+      unawaited(checkBackendUpdates(silent: true));
+    }
+    if (_shouldRunAppAutoChecks && !_session.disposed) {
+      _appUpdater.startAutoChecks(checkImmediately: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_session.disposed) return;
+    _session.disposed = true;
+    _tray.dispose();
+    if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
+    _streams.clearWatches();
+    _events.cancelPoll();
+    pluginController.cancelAuthPollTimers();
+    settingsController.stopWatching();
+    _server.cancelFollowup();
+    accountController.cancelModelsRetry();
+    _trajectory.cancelCloudSync();
+    quotaService.cancelQuotaRefreshTimer();
+    if (_ownsAppUpdater) {
+      _appUpdater.dispose();
+    } else {
+      _appUpdater.pauseAutoChecks();
+    }
+    desktopService.cancelNotice();
+    workerPool.dispose();
+    chatDrafts.dispose();
+    _rpc.clearPendingRpcs('Controller disposed');
+    _streams.clearPoolListeners();
+    harness.dispose();
+    unregisterDiagLogSink(_diagSink);
+    _backend.shutdown();
+    super.dispose();
+  }
 
   Future<void> _prepareForAppRestart() async {
     if (_session.disposed) return;
@@ -494,9 +202,9 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       'Shutting down backend before app update restart',
     );
     _events.cancelPoll();
-    _heartbeatTimer?.cancel();
+    _tray.stopHeartbeat();
     _trajectory.cancelCloudSync();
-    _quota.cancelQuotaRefreshTimer();
+    quotaService.cancelQuotaRefreshTimer();
     _appUpdater.pauseAutoChecks();
     try {
       _backend.shutdown();
@@ -513,90 +221,58 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     exit(0);
   }
 
-  Timer? _heartbeatTimer;
-  bool _heartbeatReady = false;
-  String _lastBreadcrumb = 'init';
+  bool get isInTray => _tray.inTray;
+  ValueListenable<bool> get trayMode => _tray.mode;
+  Future<void> hideToTray() => _tray.hideToTray();
+  Future<void> quitApp() => _tray.quitApp();
 
-  @visibleForTesting
-  Stream<FileSystemEvent> Function(Directory)? get debugSettingsWatcher =>
-      _settings.debugSettingsWatcher;
-  @visibleForTesting
-  set debugSettingsWatcher(
-    Stream<FileSystemEvent> Function(Directory)? value,
-  ) => _settings.debugSettingsWatcher = value;
+  void setInTray(bool inTray) {
+    if (_session.disposed || _tray.inTray == inTray) return;
+    _events.cancelPoll();
+    _tray.setVisibility(inTray);
+    logDiag('INFO', 'TRAY', 'inTray=$inTray');
+    _tray.startHeartbeat();
+    if (_tray.inTray) {
+      _trajectory.cancelCloudSync();
+      quotaService.cancelQuotaRefreshTimer();
+      _appUpdater.pauseAutoChecks();
+      releaseInactiveCaches(includeLiveImages: true);
+    } else {
+      if (activeIsCloud && conversationState.activeCascadeId != null) {
+        _trajectory.ensureCloudSyncTimer(conversationState.activeCascadeId!);
+      }
+      quotaService.resumeAutoRefresh();
+      if (_shouldRunAppAutoChecks) {
+        _appUpdater.startAutoChecks();
+        _appUpdater.onAppResumed();
+      }
+      final pending = _events.takePendingChanges();
+      _notify(pending, shellVisible: true);
+      if (pending.isNotEmpty && conversationState.activeCascadeId != null) {
+        unawaited(refreshActiveDiffs());
+      }
+    }
+    _events.scheduleNextPoll();
+  }
 
-  @visibleForTesting
-  Future<ClientSettings> Function(ClientSettings, ClientSettings)?
-  get debugPersistClientSettings => _settings.debugPersistClientSettings;
-  @visibleForTesting
-  set debugPersistClientSettings(
-    Future<ClientSettings> Function(ClientSettings, ClientSettings)? value,
-  ) => _settings.debugPersistClientSettings = value;
+  void releaseInactiveCaches({bool includeLiveImages = false}) {
+    if (_session.disposed) return;
+    clearBase64DecodeCache();
+    pluginController.marketplaceItemCache.clear();
+    try {
+      final imageCache = PaintingBinding.instance.imageCache;
+      imageCache.clear();
+      if (includeLiveImages) imageCache.clearLiveImages();
+    } catch (e) {
+      _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
+    }
+    cacheEvictionSignal.notifyListeners();
+  }
 
-  final _trayMode = ValueNotifier(false);
-
-  bool get _inTray => _trayMode.value;
-
-  static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
-  static AgyController? _trayOwner;
-
-  late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(
-    this,
-  );
-
-  final List<String> _logs = [];
-
-  final ChangeNotifier _shellChanges = ChangeNotifier();
-  final ChangeNotifier cacheEvictionSignal = ChangeNotifier();
-
-  final _sliceChanges = {
-    for (final slice in ChangeSlice.values) slice: ChangeNotifier(),
-  };
-
-  String? _notifiedError;
-
-  Listenable get serverChanges => _sliceChanges[ChangeSlice.server]!;
-
-  Listenable get settingsChanges => _sliceChanges[ChangeSlice.settings]!;
-
-  Listenable get conversationChanges =>
-      _sliceChanges[ChangeSlice.conversation]!;
-
-  Listenable get mainConversationChanges =>
-      _sliceChanges[ChangeSlice.mainConversation]!;
-
-  Listenable get splitConversationChanges =>
-      _sliceChanges[ChangeSlice.splitConversation]!;
-
-  Listenable get workspaceChanges => _sliceChanges[ChangeSlice.workspace]!;
-
-  Listenable get terminalChanges => _sliceChanges[ChangeSlice.terminal]!;
-
-  Listenable get extensionsChanges => _sliceChanges[ChangeSlice.extensions]!;
-
-  Listenable get sidebarChanges => _sliceChanges[ChangeSlice.sidebar]!;
-
-  Listenable get shellChanges => _shellChanges;
-
-  @visibleForTesting
-  Future<({bool ok, String output})> Function(List<String>, String)?
-  get debugGitRunner => _git.debugGitRunner;
-  @visibleForTesting
-  set debugGitRunner(
-    Future<({bool ok, String output})> Function(List<String>, String)? value,
-  ) => _git.debugGitRunner = value;
-
-  @visibleForTesting
-  Future<ProcessResult> Function(String)? get debugGitRootRunner =>
-      _git.debugGitRootRunner;
-  @visibleForTesting
-  set debugGitRootRunner(Future<ProcessResult> Function(String)? value) =>
-      _git.debugGitRootRunner = value;
+  void handleMemoryPressure() => releaseInactiveCaches(includeLiveImages: true);
 
   bool get isNativeLoaded => _backend.isNativeLoaded;
-
   String? get nativeLoadError => _backend.loadError;
-
   ServerStatus get serverStatus => _session.serverStatus;
 
   @override
@@ -604,25 +280,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   String? get discoveredBinaryPath => _session.discoveredBinaryPath;
   List<String> get logs => List.unmodifiable(_logs);
-
-  AuthStatus get authStatus => _account.authStatus;
-
-  bool get authChecked => _account.authChecked;
-
-  String? get loginUrl => _account.loginUrl;
-
-  bool get loginInProgress => _account.loginInProgress;
-
-  @override
-  List<AccountProfile> get accounts => _account.accounts;
-
-  @override
-  AccountProfile get activeAccount => _account.activeAccount;
-
-  List<AccountProfile> get sortedAccounts => _account.sortedAccounts;
-  List<AccountProfile> get proAccounts => _account.proAccounts;
-  List<ModelOption> get models => _account.models;
-  List<ModelModeOption> get modelModes => _account.modelModes;
 
   @override
   String get plannerMode => _session.settings.plannerMode;
@@ -639,644 +296,22 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   List<CloudEnvironmentInfo> get cloudEnvironments =>
       _session.cloudEnvironments;
 
-  String? get cloudUnavailableReason => _preferences.cloudUnavailableReason;
-
-  GeminiUserSettings get geminiUserSettings => _settings.geminiUserSettings;
-
-  RemoteControlInfo get remoteControlInfo => _preferences.remoteControlInfo;
-
-  List<String> get wslDistros => _desktop.wslDistros;
-
-  BackendUpdateStatus get backendUpdateStatus => _updates.backendUpdateStatus;
-
-  bool get showBackendUpdateBanner => _updates.showBackendUpdateBanner;
-
-  bool get checkingBackendUpdates => _updates.checkingBackendUpdates;
-
-  bool get applyingBackendUpdate => _updates.applyingBackendUpdate;
-
-  String? get installingBackendVersion => _updates.installingBackendVersion;
-
-  String get backendInstallStage => _updates.backendInstallStage;
-
-  double? get backendInstallProgress => _updates.backendInstallProgress;
-
-  String get alphaGateState => _updates.alphaGateState;
-
-  bool get alphaGateCanRestore => _updates.alphaGateCanRestore;
-
-  bool get effectiveAlphaOverride => _updates.effectiveAlphaOverride;
-
-  String? get activeBackendBinaryPath => _updates.activeBackendBinaryPath;
-
-  String? get inAppNotice => _desktop.inAppNotice;
-
-  ProjectItem? get draftProject => _state.draftProject;
-
-  String get globalPermissionPreset => _preferences.globalPermissionPreset;
-
-  @override
-  String get effectivePermissionPreset =>
-      _preferences.effectivePermissionPreset;
-
-  Map<String, dynamic> get quotaRaw => _quota.quotaRaw;
-  List<QuotaSummaryGroup> get quotaGroups => _quota.quotaGroups;
-
-  bool get refreshingQuota => _quota.refreshingQuota;
-
-  bool get refreshingAccountQuotas => _quota.refreshingAccountQuotas;
-
-  AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
-      _quota.quotaForAccount(account);
-
-  Map<String, dynamic> get userSettingsRaw =>
-      _settings.geminiUserSettings.toJsonPatch();
-
-  Map<String, dynamic> get permissionSettingsRaw =>
-      _preferences.permissionSettingsRaw;
-  List<ProjectItem> get projects => _state.projects;
-  List<ProjectItem> get visibleProjects => _state.visibleProjects;
-  List<ConversationSummary> get conversations => _state.conversations;
-
-  String? get activeCascadeId => _state.activeCascadeId;
-
-  String? get splitCascadeId => _state.splitCascadeId;
-
-  bool get splitIsSideQuestion => _state.splitIsSideQuestion;
-
-  bool get splitIsRunning => _queue.splitIsRunning;
-
-  ModelOption? get splitSelectedModel => _state.splitSelectedModel;
-
-  List<({String cascadeId, String title})> get sideQuestions =>
-      _state.sideQuestions;
-
-  List<ChatStep> get splitSteps => _state.splitSteps;
-  List<ChatStep> get splitVisibleSteps => _state.splitVisibleSteps;
-
-  void selectSplitModel(ModelOption model) => _split.selectSplitModel(model);
-
-  bool get loadingConversation => _state.loadingConversation;
-  List<QueuedChatMessage> get queuedMessages => _queue.queuedMessages;
-  List<QueuedChatMessage> get splitQueuedMessages => _queue.splitQueuedMessages;
-
-  bool get creatingConversation => _queue.creatingConversation;
-  List<ChatStep> get activeSteps => _state.activeSteps;
-  List<ChatStep> get activeVisibleSteps => _state.activeVisibleSteps;
-
-  @override
-  void notifyListeners() => _notify(ChangeSlice.values.toSet());
-
-  void _notify(Set<ChangeSlice> slices, {bool shellVisible = false}) {
-    if (_session.disposed) return;
-    if (slices.contains(ChangeSlice.mainConversation) ||
-        slices.contains(ChangeSlice.splitConversation)) {
-      slices.add(ChangeSlice.conversation);
-    }
-    if (slices.contains(ChangeSlice.sidebar)) {
-      _state.visibleProjectsCache = null;
-    }
-    // Errors can surface during an operation that also changes a pane.
-    final errorChanged = _notifiedError != _session.lastError;
-    _notifiedError = _session.lastError;
-    final notifyShell =
-        shellVisible ||
-        errorChanged ||
-        slices.contains(ChangeSlice.server) ||
-        slices.contains(ChangeSlice.settings) ||
-        slices.contains(ChangeSlice.sidebar);
-    for (final slice in slices) {
-      _sliceChanges[slice]!.notifyListeners();
-    }
-    if (notifyShell) _shellChanges.notifyListeners();
-    if (notifyShell ||
-        slices.any(
-          (slice) => switch (slice) {
-            ChangeSlice.conversation ||
-            ChangeSlice.mainConversation ||
-            ChangeSlice.splitConversation => false,
-            _ => true,
-          },
-        )) {
-      super.notifyListeners();
-    }
-  }
-
-  String get activeRunStatus => _state.activeRunStatus;
-
-  ConversationSummary? get activeConversationSummary =>
-      _state.activeConversationSummary;
-
-  int get activeBackgroundTaskCount => _state.activeBackgroundTaskCount;
-
-  bool get activeHasRunningSubagents => _state.activeHasRunningSubagents;
-
-  /// True while the foreground turn is running or waiting for the user.
-  bool get activeGenerating => _queue.activeGenerating;
-
-  /// True when the conversation is busy (generating, running background tasks, or subagents).
-  bool get activeIsRunning => _queue.activeIsRunning;
-
-  bool get activeIsCloud => _state.activeIsCloud;
-
-  bool get activeOpenElsewhere => _state.activeOpenElsewhere;
-
-  bool get showOpenElsewhereBanner => _state.showOpenElsewhereBanner;
-
-  ContextUsage? get activeContextUsage => _state.activeContextUsage;
-
-  /// Resolves `AgentStateUpdate.open_elsewhere` (proto3 omits `false` booleans
-  /// on full state updates that include `status`, while incremental step updates
-  /// without `status` should preserve the last known value).
-  static bool parseOpenElsewhereUpdate(
-    Map<String, dynamic> update, {
-    required bool current,
-  }) => ConversationState.parseOpenElsewhereUpdate(update, current: current);
-
-  StepTokenUsage? tokenUsageForStep(int stepIndex) =>
-      _state.tokenUsageForStep(stepIndex);
-
-  /// Aggregates token usage across all LLM calls in the current turn
-  /// (from the preceding `userInput` step up to [stepIndex] inclusive).
-  StepTokenUsage? turnTokenUsageForStep(int stepIndex) =>
-      _state.turnTokenUsageForStep(stepIndex);
-
-  bool get isInTray => _inTray;
-
-  ValueListenable<bool> get trayMode => _trayMode;
-
-  @visibleForTesting
-  int get debugSessionCloudConversationCount =>
-      _state.debugSessionCloudConversationCount;
-
-  @override
-  String? get logFilePath => _backend.getLogFilePath();
-
-  @override
-  void logDiag(String level, String tag, String message) {
-    _backend.logDiag(level, tag, message);
-  }
-
-  void _reportCaught(
-    String scope,
-    Object error, [
-    StackTrace? stack,
-    String level = 'WARN',
-  ]) {
-    logDiag(level, scope, stack != null ? '$error\n$stack' : '$error');
-  }
-
-  void _reportUserError(
-    String scope,
-    String userMessage,
-    Object error, [
-    StackTrace? stack,
-  ]) {
-    logDiag('ERROR', scope, stack != null ? '$error\n$stack' : '$error');
-    if (!_session.disposed) {
-      _session.lastError = '$userMessage: $error';
-      _notify({ChangeSlice.server}, shellVisible: true);
-    }
-  }
-
-  void _recordBreadcrumb(String name) {
-    _lastBreadcrumb = name;
-    if (_heartbeatReady && !_session.disposed && !_inTray) {
-      _backend.uiHeartbeat(name);
-    }
-  }
-
-  void _startHeartbeatTimer() {
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
-    if (!_heartbeatReady || _session.disposed) return;
-    _backend.uiHeartbeat(_lastBreadcrumb, paused: _inTray);
-    if (_inTray) return;
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_session.disposed) return;
-      _backend.uiHeartbeat(_lastBreadcrumb);
-    });
-  }
-
-  /// Computes the adaptive FFI event-poll interval (slowed down dramatically
-  /// when hidden in the Windows system tray to keep idle CPU near 0%).
-  static Duration computePollInterval({
-    required bool inTray,
-    required bool activeIsRunning,
-    required bool hasPendingRpcs,
-    required bool isStarting,
-    required bool loadingConversation,
-    required bool hasTerminals,
-    bool hasTerminalOutput = false,
-    bool supportsEventWakeup = false,
-  }) => EventPoller.computePollInterval(
-    inTray: inTray,
-    activeIsRunning: activeIsRunning,
-    hasPendingRpcs: hasPendingRpcs,
-    isStarting: isStarting,
-    loadingConversation: loadingConversation,
-    hasTerminals: hasTerminals,
-    hasTerminalOutput: hasTerminalOutput,
-    supportsEventWakeup: supportsEventWakeup,
-  );
-
-  void releaseInactiveCaches({bool includeLiveImages = false}) {
-    if (_session.disposed) return;
-    clearBase64DecodeCache();
-    _plugin.marketplaceItemCache.clear();
-    try {
-      final imageCache = PaintingBinding.instance.imageCache;
-      imageCache.clear();
-      if (includeLiveImages) imageCache.clearLiveImages();
-    } catch (e) {
-      _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
-    }
-    cacheEvictionSignal.notifyListeners();
-  }
-
-  void handleMemoryPressure() => releaseInactiveCaches(includeLiveImages: true);
-
-  void setInTray(bool inTray) {
-    if (_session.disposed || _inTray == inTray) return;
-    _events.cancelPoll();
-    _trayMode.value = inTray;
-    logDiag('INFO', 'TRAY', 'inTray=$inTray');
-    _lastBreadcrumb = inTray ? 'in_tray' : 'restored_from_tray';
-    _startHeartbeatTimer();
-    if (_inTray) {
-      _trajectory.cancelCloudSync();
-      _quota.cancelQuotaRefreshTimer();
-      _appUpdater.pauseAutoChecks();
-      releaseInactiveCaches(includeLiveImages: true);
-    } else {
-      if (activeIsCloud && _state.activeCascadeId != null) {
-        _trajectory.ensureCloudSyncTimer(_state.activeCascadeId!);
-      }
-      final lastQuota = _quota.lastQuotaRefreshAt;
-      if (_quota.canScheduleQuotaAutoRefresh &&
-          !_quota.quotaAutoRefreshBlocked &&
-          lastQuota != null &&
-          _quotaNow().difference(lastQuota) >= _quotaRefreshInterval) {
-        unawaited(refreshAccountQuotas(force: true, probeSleeping: true));
-      } else {
-        _quota.scheduleQuotaRefreshTimer();
-      }
-      if (_shouldRunAppAutoChecks) {
-        _appUpdater.startAutoChecks();
-        _appUpdater.onAppResumed();
-      }
-      final pending = _events.takePendingChanges();
-      _notify(pending, shellVisible: true);
-      if (pending.isNotEmpty && _state.activeCascadeId != null) {
-        unawaited(refreshActiveDiffs());
-      }
-    }
-    _events.scheduleNextPoll();
-  }
-
-  Future<void> hideToTray() async {
-    if (!Platform.isWindows) return;
-    try {
-      await _trayChannel.invokeMethod<void>('hideToTray');
-    } catch (e) {
-      _reportCaught('TRAY', e, null, 'DEBUG');
-    }
-  }
-
-  Future<void> quitApp() async {
-    if (!Platform.isWindows) return;
-    try {
-      await _trayChannel.invokeMethod<void>('quitApp');
-    } catch (e) {
-      _reportCaught('TRAY', e, null, 'DEBUG');
-    }
-  }
-
-  int get newDraftRevision => _drafts.newDraftRevision;
-
-  Listenable get draftChanges => _drafts.draftChanges;
-
-  String getDraftText(String? cascadeId, {bool split = false}) =>
-      _drafts.getDraftText(cascadeId, split: split);
-
-  void setDraftText(String? cascadeId, String text, {bool split = false}) =>
-      _drafts.setDraftText(cascadeId, text, split: split);
-
-  List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
-      _drafts.getDraftAttachments(cascadeId);
-
-  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) =>
-      _drafts.setDraftAttachments(cascadeId, items);
-
-  void clearDraft(String? cascadeId, {bool split = false}) =>
-      _drafts.clearDraft(cascadeId, split: split);
-
-  ChatDraftTarget captureChatDraft() => _drafts.captureChatDraft();
-
-  void addChatDraftAttachments(
-    ChatDraftTarget target,
-    List<PendingAttachment> items,
-  ) => _drafts.addChatDraftAttachments(target, items);
-
-  bool appendToChatDraft(String snippet, {ChatDraftTarget? target}) =>
-      _drafts.appendToChatDraft(snippet, target: target);
-
-  String get activeExecutionStatus => _state.activeExecutionStatus;
-
-  @override
-  List<FileDiffItem> get activeDiffs => _state.activeDiffs;
-  List<SlashCommandItem> get slashCommands => _plugin.slashCommands;
-  List<String> get trackedWorkspaces => _workspace.trackedWorkspaces;
-
-  String? get currentDirUri => _workspace.currentDirUri;
-
-  @override
-  List<WorkspaceEntry> get dirEntries => _workspace.dirEntries;
-
-  int get workspaceGeneration => _workspace.workspaceGeneration;
-
-  @override
-  String? get openedFileUri => _workspace.openedFileUri;
-
-  String get openedFileContent => _workspace.openedFileContent;
-  bool isFileDirty(String uri) => _workspace.isFileDirty(uri);
-
-  bool get openedFileDirty => _workspace.openedFileDirty;
-
-  bool get savingOpenedFile => _workspace.savingOpenedFile;
-
-  ({List<int>? disk, String target, bool remote})? get openedFileConflict =>
-      _workspace.openedFileConflict;
-
-  FilePreviewKind get openedFileKind => _workspace.openedFileKind;
-
-  int? get openedFileSizeBytes => _workspace.openedFileSizeBytes;
-
-  int? get openedFileHighlightStart => _workspace.openedFileHighlightStart;
-
-  int? get openedFileHighlightEnd => _workspace.openedFileHighlightEnd;
-
-  bool get canNavigateFileBack => _workspace.canNavigateFileBack;
-
-  bool get canNavigateFileForward => _workspace.canNavigateFileForward;
-
-  Future<void> navigateFileBack() => _workspace.navigateFileBack();
-
-  Future<void> navigateFileForward() => _workspace.navigateFileForward();
-
-  /// Parses `#L123` or `#L123-L145` line fragments from a file URI/path.
-  static ({String cleanUri, int? startLine, int? endLine})
-  parseFileLineFragment(String rawUri) =>
-      WorkspaceController.parseFileLineFragment(rawUri);
-
-  static FilePreviewKind classifyFilePreviewKind(String pathOrUri) =>
-      WorkspaceController.classifyFilePreviewKind(pathOrUri);
-
-  /// Heuristic binary detector matching git/VS Code: any NUL byte or
-  /// excessive non-whitespace control bytes in the prefix indicates binary.
-  static bool isLikelyBinaryBytes(List<int> sample) =>
-      WorkspaceController.isLikelyBinaryBytes(sample);
-
-  List<String> get searchResults => _workspace.searchResults;
-
-  @override
-  VcsState get vcsState => _workspace.vcsState;
-
-  List<TerminalSession> get terminals => _terminal.terminals;
-
-  String? get activeTerminalId => _terminal.activeTerminalId;
-
-  TerminalSession? get activeTerminal => _terminal.activeTerminal;
-
-  int get terminalGeneration => _terminal.terminalGeneration;
-
-  String terminalDraft(String terminalId) =>
-      _terminal.terminalDraft(terminalId);
-
-  void setTerminalDraft(String terminalId, String text) =>
-      _terminal.setTerminalDraft(terminalId, text);
-
-  List<McpServerItem> get mcpServers => _plugin.mcpServers;
-
-  List<McpServerItem> get mcpServersNeedingAuth =>
-      _plugin.mcpServersNeedingAuth;
-
-  List<CustomizationItem> get skills => _plugin.skills;
-  List<CustomizationItem> get rules => _plugin.rules;
-  List<CustomizationItem> get workflows => _plugin.workflows;
-
-  CustomizationTokenBase get customizationTokenBase =>
-      _plugin.customizationTokenBase;
-
-  List<PluginItem> get plugins => _plugin.plugins;
-  List<Map<String, dynamic>> get triggers => _plugin.triggers;
-  List<Map<String, dynamic>> get sidecars => _plugin.sidecars;
-  List<SidecarStatusItem> get sidecarItems => _plugin.sidecarItems;
-
-  List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
-      _plugin.marketplaceFeaturedCards;
-
-  List<MarketplaceItem> get marketplaceItems => _plugin.marketplaceItems;
-
-  List<MarketplaceShelfGroup> get marketplaceShelves =>
-      _plugin.marketplaceShelves;
-
-  List<MarketplaceBundleInfo> get marketplaceBundles =>
-      _plugin.marketplaceBundles;
-
-  bool get marketplaceLoading => _plugin.marketplaceLoading;
-
-  String? get marketplaceError => _plugin.marketplaceError;
-  List<MarketplacePluginUpdateInfo> get pluginUpdates => _plugin.pluginUpdates;
-
-  Set<String> get installingCatalogIds => _plugin.installingCatalogIds;
-
-  bool isInstallingCatalogId(String catalogId) =>
-      _plugin.isInstallingCatalogId(catalogId);
-
-  List<PluginAuthProviderInfo> pluginAuthProvidersFor(String pluginName) =>
-      _plugin.pluginAuthProvidersFor(pluginName);
-
-  List<PluginPermissionGrantInfo> pluginPermissionGrantsFor(
-    String pluginName,
-  ) => _plugin.pluginPermissionGrantsFor(pluginName);
-
   String? get lastError => _session.lastError;
-
-  bool get busy => _state.busy;
-
-  @override
-  ModelOption? get selectedModelOption => _account.selectedModelOption;
-
-  Map<String, dynamic> readClipboardMediaSync() =>
-      _desktop.readClipboardMediaSync();
-
-  void dismissBackendUpdateBanner() => _updates.dismissBackendUpdateBanner();
-
-  Directory? get managedBackendsOverrideDir =>
-      _updates.managedBackendsOverrideDir;
-
-  String get effectiveBackendsFolderPath =>
-      _updates.effectiveBackendsFolderPath;
-
-  void refreshAlphaGateState() => _updates.refreshAlphaGateState();
-
-  void setAlphaChannelOverride(bool next) =>
-      _updates.setAlphaChannelOverride(next);
-
-  Future<void> checkBackendUpdates({bool silent = false}) =>
-      _updates.checkBackendUpdates(silent: silent);
-
-  Future<void> switchBackendBinary(String binaryPath) =>
-      _updates.switchBackendBinary(binaryPath);
-
-  Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) =>
-      _updates.installAndSwitchBackendVersion(release);
-
-  Future<void> applyBackendUpdate() => _updates.applyBackendUpdate();
-
-  void _setInAppNotice(String message) => _desktop.setInAppNotice(message);
-
-  Future<void> openBackendChangelog() => _updates.openBackendChangelog();
 
   void clearError() {
     _session.lastError = null;
     _notify({});
   }
 
-  void clearInAppNotice() => _desktop.clearInAppNotice();
-
-  void triggerTestNotification() => _desktop.triggerTestNotification();
-
-  Future<void> loadGeminiUserSettings() => _settings.loadGeminiUserSettings();
-
-  Future<void> updateGeminiUserSettings(GeminiUserSettings next) =>
-      _settings.updateGeminiUserSettings(next);
-
-  Future<void> refreshWslDistros() => _desktop.refreshWslDistros();
-
-  Future<void> openWslTerminal(String distro) =>
-      _desktop.openWslTerminal(distro);
-
-  Future<void> openWslFiles(String distro) => _desktop.openWslFiles(distro);
-
-  Future<void> openSystemNotificationSettings() =>
-      _desktop.openSystemNotificationSettings();
-
-  Future<void> initialize({String? dataDir}) async {
-    if (_session.disposed) return;
-    _initializedDataDir = dataDir;
-    if (defaultTargetPlatform == TargetPlatform.windows) {
-      try {
-        _trayChannel.setMethodCallHandler((call) async {
-          if (call.method == 'onTrayStateChanged') {
-            setInTray(call.arguments == true);
-          }
-        });
-        _trayOwner = this;
-      } catch (e) {
-        _reportCaught('TRAY', e, null, 'DEBUG');
-      }
-    }
-    try {
-      _session.settings = _backend.init(dataDir: dataDir);
-      _heartbeatReady = _backend.isNativeLoaded;
-      if (_backend.supportsEventWakeup) {
-        _backend.setEventWakeup(_events.onBackendEventWakeup);
-      }
-      _session.discoveredBinaryPath = _backend.discoverBinary();
-      _session.serverStatus = _backend.getServerStatus();
-      if (_session.serverStatus.isRunning) {
-        _session.serverProfileId = activeAccount.id;
-      }
-      if (_session.serverStatus.isStarting) {
-        _session.startingProfileId = activeAccount.id;
-      }
-      _logs.clear();
-      _backend.getServerLogs().forEach(_appendLog);
-      _updates.refreshLocalBackendsState();
-    } catch (e, stack) {
-      _session.lastError = e.toString();
-      reportCaughtError('CORE_INIT', e, stack, 'ERROR');
-    }
-    registerDiagLogSink(_diagSink);
-
-    unawaited(loadGeminiUserSettings());
-    unawaited(refreshWslDistros());
-
-    _events.scheduleNextPoll();
-    _quota.scheduleQuotaRefreshTimer();
-    if (_backend.isNativeLoaded) {
-      _startHeartbeatTimer();
-      _settings.stopWatching();
-      _settings.watchSettingsFile(
-        _settings.clientSettingsFile(dataDir),
-        _settings.reloadClientSettings,
-      );
-      final geminiConfig = _settings.geminiConfigFile();
-      if (geminiConfig != null) {
-        _settings.watchSettingsFile(
-          geminiConfig,
-          () => unawaited(loadGeminiUserSettings()),
-        );
-      }
-    }
-    _notify({ChangeSlice.server, ChangeSlice.settings});
-
-    if (_backend.isNativeLoaded &&
-        _session.settings.autoStartServer &&
-        !_session.serverStatus.isRunning) {
-      final hasLocalBinary =
-          activeBackendBinaryPath != null &&
-          File(activeBackendBinaryPath!).existsSync();
-      if (hasLocalBinary) {
-        startServer();
-      }
-    } else if (_session.serverStatus.isRunning) {
-      unawaited(_server.bootstrapAfterConnect());
-    }
-
-    if (_backend.isNativeLoaded) {
-      unawaited(checkBackendUpdates(silent: true));
-    }
-    if (_shouldRunAppAutoChecks && !_session.disposed) {
-      _appUpdater.startAutoChecks(checkImmediately: true);
-    }
-  }
-
-  void _clearTransientRunState() {
-    _server.cancelFollowup();
-    _account.cancelModelsRetry();
-    _account.modelsRetryAttempts = 0;
-    _trajectory.cancelCloudSync();
-    _state.resetRunState();
-    final id =
-        _session.serverProfileId ??
-        _session.startingProfileId ??
-        activeAccount.id;
-    _quota.cancelWorkerQuota(id);
-    _workspace.gitWorkingTreeOp++;
-    _workspace.gitWorkingTreeBusy = false;
-    _state.markConversationsIdle();
-    _queue.resetPendingTurns();
-  }
-
   void startServer({String? binaryPath}) =>
       _server.startServer(binaryPath: binaryPath);
 
-  void _startServer({String? binaryPath, int? profileSwitchRequest}) =>
-      _server.startProfileServer(
-        binaryPath: binaryPath,
-        profileSwitchRequest: profileSwitchRequest,
-      );
-
   void stopServer() => _server.stopServer();
 
-  void updateClientSettings(ClientSettings next) =>
-      _settings.updateClientSettings(next);
-
-  Future<bool> _saveClientSettings(ClientSettings next, {bool notify = true}) =>
-      _settings.saveClientSettings(next, notify: notify);
+  /// Fetches fresh model quota limits directly via `RetrieveUserQuotaSummary`.
+  /// Passes `forceRefresh: true` so `language_server` bypasses its in-memory cache.
+  Future<void> refreshQuota({bool forceRefresh = true}) =>
+      _server.refreshQuota(forceRefresh: forceRefresh);
 
   Future<Map<String, dynamic>> rpc(
     String method, [
@@ -1284,28 +319,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     String service = kLanguageServerService,
     Duration timeout = const Duration(seconds: 60),
   ]) => _rpc.rpc(method, body, service, timeout);
-
-  @override
-  Map<String, ServerStatus> get poolWorkerStatuses =>
-      _workers.poolWorkerStatuses;
-
-  @override
-  ServerStatus poolWorkerStatusFor(String profileId) =>
-      _workers.poolWorkerStatusFor(profileId);
-
-  @override
-  bool isQuotaProbeWorker(String profileId) =>
-      _workers.isQuotaProbeWorker(profileId);
-
-  @override
-  ServerStatus startPoolWorker(String profileId) =>
-      _workers.startPoolWorker(profileId);
-
-  @override
-  void stopPoolWorker(String profileId) => _workers.stopPoolWorker(profileId);
-
-  @override
-  void stopAllPoolWorkers() => _workers.stopAllPoolWorkers();
 
   @override
   Future<Map<String, dynamic>> poolRpc(
@@ -1338,32 +351,9 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   @override
   void stopPoolStream(String streamId) => _streams.stopPoolStream(streamId);
 
-  void _scheduleNextPoll({bool onlyIfFaster = false}) =>
-      _events.scheduleNextPoll(onlyIfFaster: onlyIfFaster);
-
-  void _appendLog(String line) {
-    if (_logs.length >= 600) _logs.removeAt(0);
-    _logs.add(line);
-  }
-
-  void _watch(
-    String id,
-    String service,
-    String method,
-    Map<String, dynamic> body,
-  ) => _streams.watch(id, service, method, body);
-
-  void _watchConversation(String id, {bool split = false}) =>
-      _streams.watchConversation(id, split: split);
-
-  void _stopWatch(String id) => _streams.stopWatch(id);
-
-  Future<void> _launchExternalUrl(String rawUrl) =>
-      _desktop.launchExternalUrl(rawUrl);
-
-  Future<void> _refreshOnConnect() async {
+  Future<void> _refreshOnConnect() {
     unawaited(refreshPluginUpdates());
-    await Future.wait([
+    return Future.wait([
       refreshAuthAndProfile(),
       refreshModels(),
       refreshConversations(),
@@ -1379,7 +369,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   void _refreshAfterStartup() {
     unawaited(refreshAuthAndProfile());
-    if (_account.models.isEmpty) unawaited(refreshModels());
+    if (accountController.models.isEmpty) unawaited(refreshModels());
     unawaited(refreshConversations());
     unawaited(refreshMcpServers());
     unawaited(refreshCustomizations());
@@ -1387,248 +377,148 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     unawaited(checkBackendUpdates(silent: true));
   }
 
-  /// Fetches fresh model quota limits directly via `RetrieveUserQuotaSummary`.
-  /// Passes `forceRefresh: true` so `language_server` bypasses its in-memory cache.
-  Future<void> refreshQuota({bool forceRefresh = true}) =>
-      _server.refreshQuota(forceRefresh: forceRefresh);
-
-  void _cancelQuotaRefreshTimer() => _quota.cancelQuotaRefreshTimer();
-
-  void _scheduleQuotaRefreshTimer({bool reset = false}) =>
-      _quota.scheduleQuotaRefreshTimer(reset: reset);
-
-  /// Reuse the cluster's existing read even if the worker goes to sleep before
-  /// the account menu opens. Preflight still gets the original RPC response.
-  @override
-  Future<Map<String, dynamic>> readPreflightQuota(String id) =>
-      _quota.readPreflightQuota(id);
-
-  /// Refreshes account quotas.
-  ///
-  /// By default (`force: false, probeSleeping: false`), queries only already-running
-  /// servers outside the 1-minute cooldown without spawning sleeping profiles.
-  /// Passing `force: true` bypasses the cooldown; passing `probeSleeping: true`
-  /// additionally probes sleeping profiles via ephemeral lightweight pool workers.
-  Future<void> refreshAccountQuotas({
-    bool force = false,
-    bool probeSleeping = false,
-  }) => _quota.refreshAccountQuotas(force: force, probeSleeping: probeSleeping);
-
-  Future<void> refreshAuthAndProfile() => _account.refreshAuthAndProfile();
-
-  /// Locally switches to a saved account profile without reopening the browser
-  /// (each non-default profile stores its own isolated OAuth token file via
-  /// `--gemini_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
-  Future<void> switchAccount(String accountId) =>
-      _account.switchAccount(accountId);
-
   void _advanceServerContext() {
     _session.serverContext++;
-    _plugin.clearPluginSession();
+    pluginController.clearPluginSession();
   }
 
   void _resetProfileState(String previousActiveId) {
     _server.cancelFollowup();
-    _account.cancelModelsRetry();
-    _account.modelsRetryAttempts = 0;
+    accountController.cancelModelsRetry();
     _streams.stopProfileWatches();
-    _workspace.resetWorkspaceWatch();
+    workspaceController.resetWorkspaceWatch();
 
-    _account.resetProfile();
-    _quota.cancelWorkerQuota(previousActiveId);
-    _preferences.resetProfile();
-    _chat.resetConversationState();
+    accountController.resetProfile();
+    quotaService.cancelWorkerQuota(previousActiveId);
+    serverPreferences.resetProfile();
+    chatController.resetConversationState();
 
-    _workspace.trackedWorkspaces = const [];
-    _plugin.resetPlugins();
+    workspaceController.trackedWorkspaces = const [];
+    pluginController.resetPlugins();
   }
 
-  /// Creates a new isolated local account profile and opens Google OAuth once
-  /// so future switches to/from this account happen locally in 1 click.
-  Future<void> addAccount({String label = ''}) =>
-      _account.addAccount(label: label);
+  void _clearTransientRunState() {
+    _server.cancelFollowup();
+    accountController.cancelModelsRetry();
+    _trajectory.cancelCloudSync();
+    conversationState.resetRunState();
+    final id =
+        _session.serverProfileId ??
+        _session.startingProfileId ??
+        activeAccount.id;
+    quotaService.cancelWorkerQuota(id);
+    workspaceController.invalidateWorkingTreeOperation();
+    conversationState.markConversationsIdle();
+    messageQueue.resetPendingTurns();
+  }
 
-  Future<void> switchToProAccount() => _account.switchToProAccount();
-
-  Future<void> removeAccount(String accountId) =>
-      _account.removeAccount(accountId);
-
-  Future<void> startLogin({String? loginHintEmail}) =>
-      _account.startLogin(loginHintEmail: loginHintEmail);
-
-  Future<void> reopenLoginUrl() => _account.reopenLoginUrl();
-
-  Future<void> cancelLogin() => _account.cancelLogin();
-
-  Future<void> submitAuthCode(String code) => _account.submitAuthCode(code);
-
-  Future<void> logout() => _account.logout();
-
-  Future<void> refreshModels() => _account.refreshModels();
-
-  void setPlannerMode(String mode) => _preferences.setPlannerMode(mode);
-  void setExecutionMode(String mode) => _preferences.setExecutionMode(mode);
-
-  void setDraftProject(ProjectItem? proj) => _chat.setDraftProject(proj);
-
-  Future<void> createProjectFromFolder(
-    String folderPathOrUri, {
-    String? name,
-  }) => _chat.createProjectFromFolder(folderPathOrUri, name: name);
-
-  Future<({bool ok, ProjectItem? project, String? error})> createProject({
-    List<String> folderPathsOrUris = const [],
-    String? name,
-    bool isRemote = false,
-  }) => _chat.createProject(
-    folderPathsOrUris: folderPathsOrUris,
-    name: name,
-    isRemote: isRemote,
-  );
-
-  Future<void> deleteProject(String projectId) =>
-      _chat.deleteProject(projectId);
-  Future<void> setPermissionPreset(
-    String preset, {
-    bool saveAsGlobal = false,
-  }) => _preferences.setPermissionPreset(preset, saveAsGlobal: saveAsGlobal);
-
-  void startNewConversationInProject(ProjectItem proj) =>
-      _chat.startNewConversationInProject(proj);
-
-  void selectModel(ModelOption option) => _preferences.selectModel(option);
-
-  Future<void> refreshConversations() => _history.refreshConversations();
-
-  void _ensureCloudSyncTimer(String cascadeId) =>
-      _trajectory.ensureCloudSyncTimer(cascadeId);
-
-  Future<void> openSplitConversation(
-    String cascadeId, {
-    bool isSideQuestion = false,
-  }) => _split.openSplitConversation(cascadeId, isSideQuestion: isSideQuestion);
-
-  void closeSplitConversation({bool notify = true}) =>
-      _split.closeSplitConversation(notify: notify);
-
-  Future<void> cancelSplitRun() => _split.cancelSplitRun();
-
-  Map<String, dynamic> _buildMessageRequest({
-    required bool isCloud,
-    required ModelOption? model,
-  }) => _chat.buildMessageRequest(isCloud: isCloud, model: model);
-
-  Future<void> sendSplitMessage(String text, {bool forceImmediate = false}) =>
-      _split.sendSplitMessage(text, forceImmediate: forceImmediate);
-
-  /// Runs a `/btw` side question without changing the address of the send
-  /// if the user picks a different split conversation during hydration.
-  Future<bool> askSideQuestion(String question) =>
-      _split.askSideQuestion(question);
-
-  Future<void> selectConversation(String cascadeId) =>
-      _chat.selectConversation(cascadeId);
-
-  void dismissQueuedMessage(QueuedChatMessage message) =>
-      _queue.dismissQueuedMessage(message);
-
-  void retryQueuedMessage(QueuedChatMessage message) =>
-      _queue.retryQueuedMessage(message);
-
-  void dismissOpenElsewhereBanner() => _chat.dismissOpenElsewhereBanner();
-
-  Future<void> reloadActiveConversation() => _chat.reloadActiveConversation();
-
-  void startNewDraft({ProjectItem? project, bool preserveDraft = false}) =>
-      _chat.startNewDraft(project: project, preserveDraft: preserveDraft);
-
-  Future<String?> createNewConversation({String? workspaceUri}) =>
-      _chat.createNewConversation(workspaceUri: workspaceUri);
-
-  Future<void> sendMessage(
-    String text, {
-    List<PendingAttachment> attachments = const [],
-    bool forceImmediate = false,
-  }) => _queue.sendMessage(
-    text,
-    attachments: attachments,
-    forceImmediate: forceImmediate,
-  );
-
-  Future<bool> revertToStep(int stepIndex, {bool conversationOnly = false}) =>
-      _chat.revertToStep(stepIndex, conversationOnly: conversationOnly);
-
-  Future<void> sendFeedback(String messageId, {required bool positive}) =>
-      _chat.sendFeedback(messageId, positive: positive);
-
-  Future<void> updateConversationAnnotations(
-    String cascadeId, {
-    String? title,
-    bool? pinned,
-    bool? starred,
-    bool? archived,
-  }) => _chat.updateConversationAnnotations(
-    cascadeId,
-    title: title,
-    pinned: pinned,
-    starred: starred,
-    archived: archived,
-  );
-
-  Future<void> submitAskQuestion(
-    int stepIndex,
-    List<Map<String, dynamic>> responses, {
-    bool cancelled = false,
-    String? cascadeId,
-  }) => _chat.submitAskQuestion(
-    stepIndex,
-    responses,
-    cancelled: cancelled,
-    cascadeId: cascadeId,
-  );
-
-  Future<void> cancelActiveCascade() => _chat.cancelActiveCascade();
-
-  Future<void> deleteConversation(String cascadeId) =>
-      _chat.deleteConversation(cascadeId);
-
-  Future<void> forkActiveConversation() => _chat.forkActiveConversation();
-
-  Future<void> forkConversation(String cascadeId) =>
-      _chat.forkConversation(cascadeId);
-
-  Future<String?> exportActiveMarkdown() => _chat.exportActiveMarkdown();
-
-  Future<String?> exportConversationMarkdown(String cascadeId) =>
-      _chat.exportConversationMarkdown(cascadeId);
-
-  Future<void> respondToInteraction({
-    required int stepIndex,
-    required Map<String, dynamic> interactionPayload,
-    String? cascadeId,
-  }) => _chat.respondToInteraction(
-    stepIndex: stepIndex,
-    interactionPayload: interactionPayload,
-    cascadeId: cascadeId,
-  );
+  void _handleStreamMessage(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<ChangeSlice> slices,
+  ) {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    _trajectory.applySplitEvent(streamId, payload, slices);
+    _trajectory.applyMainEvent(streamId, payload, slices);
+    conversationHistory.applySummaries(streamId, payload, slices);
+    workspaceController.applyVcsEvent(streamId, payload, slices);
+    pluginController.applyPluginEvent(streamId, payload, slices);
+    terminalController.applyTerminalEvent(streamId, payload, slices);
+  }
 
   @override
-  Future<void> refreshActiveDiffs() => _chat.refreshActiveDiffs();
+  void notifyListeners() => _notify(ChangeSlice.values.toSet());
 
-  bool beginQueuedMessageEdit(QueuedChatMessage message) =>
-      _queue.beginQueuedMessageEdit(message);
+  void _notify(Set<ChangeSlice> slices, {bool shellVisible = false}) {
+    if (_session.disposed) return;
 
-  void finishQueuedMessageEdit(QueuedChatMessage message, String? newText) =>
-      _queue.finishQueuedMessageEdit(message, newText);
+    if (slices.contains(ChangeSlice.sidebar)) {
+      conversationState.visibleProjectsCache = null;
+    }
+    notifySlices(
+      slices,
+      shellVisible: shellVisible,
+      lastError: _session.lastError,
+    );
+  }
 
-  /// Launches a new independent AgyClient window, optionally opening [workspaceUri].
-  Future<void> openNewWindow({String? workspaceUri}) =>
-      _desktop.openNewWindow(workspaceUri: workspaceUri);
+  @override
+  String? get logFilePath => _backend.getLogFilePath();
 
-  bool get gitWorkingTreeBusy => _workspace.gitWorkingTreeBusy;
+  @override
+  void logDiag(String level, String tag, String message) {
+    _backend.logDiag(level, tag, message);
+  }
 
-  Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) =>
-      _review.revertFileDiff(diff, patched: patched);
+  void _reportCaught(
+    String scope,
+    Object error, [
+    StackTrace? stack,
+    String level = 'WARN',
+  ]) {
+    logDiag(level, scope, stack != null ? '$error\n$stack' : '$error');
+  }
+
+  void _reportUserError(
+    String scope,
+    String userMessage,
+    Object error, [
+    StackTrace? stack,
+  ]) {
+    logDiag('ERROR', scope, stack != null ? '$error\n$stack' : '$error');
+    if (!_session.disposed) {
+      _session.lastError = '$userMessage: $error';
+      _notify({ChangeSlice.server}, shellVisible: true);
+    }
+  }
+
+  void _appendLog(String line) {
+    if (_logs.length >= 600) _logs.removeAt(0);
+    _logs.add(line);
+  }
+
+  /// Resolves `AgentStateUpdate.open_elsewhere` (proto3 omits `false` booleans
+  /// on full state updates that include `status`, while incremental step updates
+  /// without `status` should preserve the last known value).
+  static bool parseOpenElsewhereUpdate(
+    Map<String, dynamic> update, {
+    required bool current,
+  }) => ConversationState.parseOpenElsewhereUpdate(update, current: current);
+
+  /// Computes the adaptive FFI event-poll interval (slowed down dramatically
+  /// when hidden in the Windows system tray to keep idle CPU near 0%).
+  static Duration computePollInterval({
+    required bool inTray,
+    required bool activeIsRunning,
+    required bool hasPendingRpcs,
+    required bool isStarting,
+    required bool loadingConversation,
+    required bool hasTerminals,
+    bool hasTerminalOutput = false,
+    bool supportsEventWakeup = false,
+  }) => EventPoller.computePollInterval(
+    inTray: inTray,
+    activeIsRunning: activeIsRunning,
+    hasPendingRpcs: hasPendingRpcs,
+    isStarting: isStarting,
+    loadingConversation: loadingConversation,
+    hasTerminals: hasTerminals,
+    hasTerminalOutput: hasTerminalOutput,
+    supportsEventWakeup: supportsEventWakeup,
+  );
+
+  /// Parses `#L123` or `#L123-L145` line fragments from a file URI/path.
+  static ({String cleanUri, int? startLine, int? endLine})
+  parseFileLineFragment(String rawUri) =>
+      WorkspaceController.parseFileLineFragment(rawUri);
+
+  static FilePreviewKind classifyFilePreviewKind(String pathOrUri) =>
+      WorkspaceController.classifyFilePreviewKind(pathOrUri);
+
+  /// Heuristic binary detector matching git/VS Code: any NUL byte or
+  /// excessive non-whitespace control bytes in the prefix indicates binary.
+  static bool isLikelyBinaryBytes(List<int> sample) =>
+      WorkspaceController.isLikelyBinaryBytes(sample);
 
   @visibleForTesting
   static void commitReviewChangeSync(
@@ -1638,386 +528,468 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     ({File? pin, File? staged}) change,
   ) => ReviewService.commitReviewChangeSync(uri, roots, expected, change);
 
-  Future<void> refreshWorkspaces() => _workspace.refreshWorkspaces();
-
-  Future<void> refreshSlashCommands() => _plugin.refreshSlashCommands();
-
-  Future<void> openWorkspace(String fsPathOrUri) =>
-      _workspace.openWorkspace(fsPathOrUri);
-
-  Future<void> loadDirectory(String dirUri) => _workspace.loadDirectory(dirUri);
-
-  Future<void> openFile(String fileUri, {bool recordHistory = true}) =>
-      _workspace.openFile(fileUri, recordHistory: recordHistory);
-
-  void updateOpenedFileContent(String next) =>
-      _workspace.updateOpenedFileContent(next);
-
-  Future<void> saveOpenedFile() => _workspace.saveOpenedFile();
-
-  void keepOpenedFileEditsAfterComparison(
-    String uri,
-    ({List<int>? disk, String target, bool remote}) comparison,
-  ) => _workspace.keepOpenedFileEditsAfterComparison(uri, comparison);
-
-  Future<void> searchFilesInWorkspace(String query) =>
-      _workspace.searchFilesInWorkspace(query);
-
-  bool isCurrentVcsSnapshot(VcsState snapshot) =>
-      _workspace.isCurrentVcsSnapshot(snapshot);
-
-  Future<bool> gitStage(String path, {VcsState? snapshot}) =>
-      _git.gitStage(path, snapshot: snapshot);
-
-  Future<bool> gitUnstage(String path, {VcsState? snapshot}) =>
-      _git.gitUnstage(path, snapshot: snapshot);
-
-  Future<({bool ok, String output})> gitStageResult(
-    String path, {
-    VcsState? snapshot,
-  }) => _git.gitStageResult(path, snapshot: snapshot);
-
-  Future<({bool ok, String output})> gitUnstageResult(
-    String path, {
-    VcsState? snapshot,
-  }) => _git.gitUnstageResult(path, snapshot: snapshot);
-
-  Future<bool> gitCommit(String message) => _git.gitCommit(message);
-
-  Future<String?> generateCommitMessage() => _git.generateCommitMessage();
-
-  Future<({bool ok, String output})> gitFetch() => _git.gitFetch();
-
-  Future<({bool ok, String output})> gitPull() => _git.gitPull();
-
-  Future<({bool ok, String output})> gitPush() => _git.gitPush();
-
-  Future<List<({String name, bool isCurrent})>> gitListBranches() =>
-      _git.gitListBranches();
-
-  Future<({bool ok, String output})> gitCheckoutBranch(String name) =>
-      _git.gitCheckoutBranch(name);
-
-  Future<({bool ok, String output})> gitCreateBranch(String name) =>
-      _git.gitCreateBranch(name);
-
-  Future<({bool ok, String output})> gitDeleteBranch(String name) =>
-      _git.gitDeleteBranch(name);
-
-  Future<({bool ok, String output})> gitDiscardFile(
-    String relPath, {
-    VcsState? snapshot,
-    Future<bool> Function()? confirmDelete,
-    @visibleForTesting FutureOr<void> Function()? debugBeforeIndexCheck,
-  }) => _git.gitDiscardFile(
-    relPath,
-    snapshot: snapshot,
-    confirmDelete: confirmDelete,
-    debugBeforeIndexCheck: debugBeforeIndexCheck,
+  // Bind public methods here so subclasses can override cross-feature calls.
+  late final ServerController _server = ServerController(
+    session: _session,
+    readActiveAccount: () => activeAccount,
+    backend: _backend,
+    workers: workerPool,
+    advanceServerContext: _advanceServerContext,
+    streams: _streams,
+    updates: backendUpdates,
+    account: accountController,
+    clearTransientRunState: _clearTransientRunState,
+    clearPendingRpcs: _rpc.clearPendingRpcs,
+    terminal: terminalController,
+    scheduleNextPoll: _events.scheduleNextPoll,
+    notify: _notify,
+    logDiag: logDiag,
+    recordBreadcrumb: _tray.recordBreadcrumb,
+    workspace: workspaceController,
+    readActiveBackendBinaryPath: () => activeBackendBinaryPath,
+    desktop: desktopService,
+    quota: quotaService,
+    state: conversationState,
+    reportCaught: _reportCaught,
+    readActiveIsCloud: () => activeIsCloud,
+    watchPlugins: pluginController.watchPlugins,
+    openWorkspace: openWorkspace,
+    refreshOnConnect: _refreshOnConnect,
+    refreshAfterStartup: _refreshAfterStartup,
   );
 
-  Future<String> gitShowHeadFile(String relPath) =>
-      _git.gitShowHeadFile(relPath);
-
-  Future<Uint8List?> gitShowHeadBytes(String relPath) =>
-      _git.gitShowHeadBytes(relPath);
-
-  Future<({List<int>? original, List<int>? modified})?> gitChangeDiff(
-    VcsState snapshot,
-    VcsChangeItem change,
-  ) => _git.gitChangeDiff(snapshot, change);
-
-  Future<List<({String hash, String subject, String author, String when})>>
-  gitLog({int limit = 20}) => _git.gitLog(limit: limit);
-
-  Future<({bool ok, String output})> gitStashPush([String message = '']) =>
-      _git.gitStashPush(message);
-
-  Future<({bool ok, String output})> gitStashPop() => _git.gitStashPop();
-
-  Future<List<String>> gitStashList() => _git.gitStashList();
-
-  Future<void> refreshTerminals() => _terminal.refreshTerminals();
-
-  Future<void> createTerminal() => _terminal.createTerminal();
-
-  void selectTerminal(String terminalId) =>
-      _terminal.selectTerminal(terminalId);
-
-  Future<void> sendTerminalInput(String terminalId, String input) =>
-      _terminal.sendTerminalInput(terminalId, input);
-
-  bool canSendTerminalInput(String terminalId) =>
-      _terminal.canSendTerminalInput(terminalId);
-
-  Future<void> closeTerminal(String terminalId) =>
-      _terminal.closeTerminal(terminalId);
-
-  Future<void> refreshMcpServers() => _plugin.refreshMcpServers();
-
-  Future<void> reloadMcpServers() => _plugin.reloadMcpServers();
-
-  Future<void> startMcpOAuthSignIn(McpServerItem server) =>
-      _plugin.startMcpOAuthSignIn(server);
-
-  Future<void> toggleMcpServer(String serverName, bool enable) =>
-      _plugin.toggleMcpServer(serverName, enable);
-
-  Future<void> refreshCustomizations() => _plugin.refreshCustomizations();
-
-  void _watchPlugins() => _plugin.watchPlugins();
-
-  Future<void> refreshPlugins() => _plugin.refreshPlugins();
-
-  Future<void> refreshTriggersAndSidecars() =>
-      _plugin.refreshTriggersAndSidecars();
-
-  Future<bool> togglePluginEnabled(PluginItem plugin, bool enabled) =>
-      _plugin.togglePluginEnabled(plugin, enabled);
-
-  Future<bool> savePluginMcpVariables(
-    PluginItem plugin,
-    String serverName,
-    Map<String, String> variables, {
-    String? liveServerName,
-  }) => _plugin.savePluginMcpVariables(
-    plugin,
-    serverName,
-    variables,
-    liveServerName: liveServerName,
+  late final EventPoller _events = EventPoller(
+    session: _session,
+    backend: _backend,
+    readInTray: () => _tray.inTray,
+    readActiveIsRunning: () => activeIsRunning,
+    harness: harness,
+    rpc: _rpc,
+    workers: workerPool,
+    state: conversationState,
+    terminal: terminalController,
+    streams: _streams,
+    applyServerStatus: (status, slices) =>
+        _server.applyServerStatus(status, slices),
+    readAccounts: () => accounts,
+    handleStreamMessage: _handleStreamMessage,
+    handleLoginUrl: (url, slices) =>
+        accountController.handleLoginUrl(url, slices),
+    appendLog: _appendLog,
+    recordBatch: _tray.recordBatch,
+    notify: _notify,
+    reportCaught: _reportCaught,
   );
 
-  Future<bool> uninstallPlugin(PluginItem plugin) =>
-      _plugin.uninstallPlugin(plugin);
-
-  Future<PluginItem?> fetchPluginDetails(String pluginId) =>
-      _plugin.fetchPluginDetails(pluginId);
-
-  Future<void> refreshPluginUpdates() => _plugin.refreshPluginUpdates();
-
-  Future<void> dismissPluginUpdates(List<String> ids) =>
-      _plugin.dismissPluginUpdates(ids);
-
-  Future<void> loadMarketplace({
-    String query = '',
-    String groupId = '',
-    String sort = 'MARKETPLACE_SORT_MOST_INSTALLED',
-    bool force = false,
-  }) => _plugin.loadMarketplace(
-    query: query,
-    groupId: groupId,
-    sort: sort,
-    force: force,
+  late final StreamSubscriptions _streams = StreamSubscriptions(
+    session: _session,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
+    backend: _backend,
+    reportCaught: _reportCaught,
+    appendLog: _appendLog,
+    state: conversationState,
+    trajectory: _trajectory,
   );
 
-  Future<({MarketplaceItem? item, PluginItem? previewPlugin})>
-  lookupMarketplaceCustomization(
-    String catalogId, {
-    bool includePreview = false,
-  }) => _plugin.lookupMarketplaceCustomization(
-    catalogId,
-    includePreview: includePreview,
+  late final RpcDispatcher _rpc = RpcDispatcher(
+    session: _session,
+    readActiveAccount: () => activeAccount,
+    backend: _backend,
+    scheduleNextPoll: _scheduleNextPoll,
+    reportCaught: _reportCaught,
   );
-
-  Future<bool> installMarketplaceCustomization(
-    String catalogId, {
-    String? bundleId,
-    bool isUpgrade = false,
-  }) => _plugin.installMarketplaceCustomization(
-    catalogId,
-    bundleId: bundleId,
-    isUpgrade: isUpgrade,
-  );
-
-  Future<List<PluginAuthProviderInfo>> refreshPluginAuthProviders(
-    String pluginName,
-  ) => _plugin.refreshPluginAuthProviders(pluginName);
-
-  Future<String?> startPluginAuthSignIn({
-    required String plugin,
-    required String provider,
-    String? accountId,
-    bool addAccount = false,
-  }) => _plugin.startPluginAuthSignIn(
-    plugin: plugin,
-    provider: provider,
-    accountId: accountId,
-    addAccount: addAccount,
-  );
-
-  Future<bool> signInPluginAuthWithSecret({
-    required String plugin,
-    required String provider,
-    required String secret,
-    String? accountId,
-    bool addAccount = false,
-  }) => _plugin.signInPluginAuthWithSecret(
-    plugin: plugin,
-    provider: provider,
-    secret: secret,
-    accountId: accountId,
-    addAccount: addAccount,
-  );
-
-  Future<bool> signOutPluginAuthProvider({
-    required String plugin,
-    required String provider,
-    required String accountId,
-  }) => _plugin.signOutPluginAuthProvider(
-    plugin: plugin,
-    provider: provider,
-    accountId: accountId,
-  );
-
-  Future<bool> setDefaultPluginAuthAccount({
-    required String plugin,
-    required String provider,
-    required String accountId,
-  }) => _plugin.setDefaultPluginAuthAccount(
-    plugin: plugin,
-    provider: provider,
-    accountId: accountId,
-  );
-
-  Future<bool> setPluginAuthAccountLabel({
-    required String plugin,
-    required String provider,
-    required String accountId,
-    required String label,
-  }) => _plugin.setPluginAuthAccountLabel(
-    plugin: plugin,
-    provider: provider,
-    accountId: accountId,
-    label: label,
-  );
-
-  Future<List<PluginPermissionGrantInfo>> refreshPluginPermissionGrants(
-    String pluginName,
-  ) => _plugin.refreshPluginPermissionGrants(pluginName);
-
-  Future<bool> revokePluginPermissionGrant(PluginPermissionGrantInfo grant) =>
-      _plugin.revokePluginPermissionGrant(grant);
-
-  Future<bool> manageSidecar(String sidecarId, String action) =>
-      _plugin.manageSidecar(sidecarId, action);
-
-  Future<String> fetchSidecarLogs(String sidecarId, {int tailLines = 200}) =>
-      _plugin.fetchSidecarLogs(sidecarId, tailLines: tailLines);
-
-  Future<({String html, String mimeType, String metaJson})?>
-  fetchMcpAppResource(String serverName, String uri) =>
-      _plugin.fetchMcpAppResource(serverName, uri);
-
-  Future<Map<String, dynamic>?> launchMcpApp(
-    String serverName,
-    String toolName, {
-    String argumentsJson = '{}',
-    String? cascadeId,
-  }) => _plugin.launchMcpApp(
-    serverName,
-    toolName,
-    argumentsJson: argumentsJson,
-    cascadeId: cascadeId,
-  );
-
-  Future<Map<String, dynamic>?> callMcpAppTool(
-    String serverName,
-    String toolName,
-    String argumentsJson, {
-    String? appResourceUri,
-    String? cascadeId,
-  }) => _plugin.callMcpAppTool(
-    serverName,
-    toolName,
-    argumentsJson,
-    appResourceUri: appResourceUri,
-    cascadeId: cascadeId,
-  );
-
-  PluginItem? findPluginByKey(String key) => _plugin.findPluginByKey(key);
-
-  PluginItem? installedPluginForCatalogId(String catalogId) =>
-      _plugin.installedPluginForCatalogId(catalogId);
-
-  MarketplacePluginUpdateInfo? pluginUpdateFor(PluginItem plugin) =>
-      _plugin.pluginUpdateFor(plugin);
-
-  PluginItem? findPluginForMcpServer(String serverName) =>
-      _plugin.findPluginForMcpServer(serverName);
-
-  PluginThemeInfo? get activePluginTheme => _plugin.activePluginTheme;
-
-  Future<void> setActivePluginTheme(String? themeId) =>
-      _plugin.setActivePluginTheme(themeId);
-
-  Future<void> openExternalPluginUrl(String url) =>
-      _plugin.openExternalPluginUrl(url);
-
-  Future<void> refreshCloudEnvironments() =>
-      _preferences.refreshCloudEnvironments();
-  Future<void> refreshServerSettings() => _preferences.refreshServerSettings();
-
-  void _handleStreamMessage(
-    String streamId,
-    Map<String, dynamic> payload,
-    Set<ChangeSlice> slices,
-  ) {
-    if (_session.disposed || !_session.serverStatus.isRunning) return;
-    _trajectory.applySplitEvent(streamId, payload, slices);
-
-    _trajectory.applyMainEvent(streamId, payload, slices);
-
-    _history.applySummaries(streamId, payload, slices);
-
-    _workspace.applyVcsEvent(streamId, payload, slices);
-
-    _plugin.applyPluginEvent(streamId, payload, slices);
-
-    _terminal.applyTerminalEvent(streamId, payload, slices);
-  }
-
-  void _clearPendingRpcs(String reason, {String? workerId}) =>
-      _rpc.clearPendingRpcs(reason, workerId: workerId);
 
   @override
-  void dispose() {
-    if (_session.disposed) return;
-    _session.disposed = true;
-    if (identical(_trayOwner, this)) {
-      _trayChannel.setMethodCallHandler(null);
-      _trayOwner = null;
-    }
-    if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
-    _streams.clearWatches();
-    _events.cancelPoll();
-    _heartbeatTimer?.cancel();
-    _plugin.cancelAuthPollTimers();
-    _settings.stopWatching();
-    _server.cancelFollowup();
-    _account.cancelModelsRetry();
-    _trajectory.cancelCloudSync();
-    _quota.cancelQuotaRefreshTimer();
-    if (_ownsAppUpdater) {
-      _appUpdater.dispose();
-    } else {
-      _appUpdater.pauseAutoChecks();
-    }
-    _desktop.cancelNotice();
-    _workers.dispose();
-    _drafts.dispose();
-    _shellChanges.dispose();
-    _trayMode.dispose();
-    cacheEvictionSignal.dispose();
-    for (final notifier in _sliceChanges.values) {
-      notifier.dispose();
-    }
-    _rpc.clearPendingRpcs('Controller disposed');
-    _streams.clearPoolListeners();
-    harness.dispose();
-    unregisterDiagLogSink(_diagSink);
-    _backend.shutdown();
-    super.dispose();
-  }
+  @protected
+  late final SplitChatController splitChat = SplitChatController(
+    notify: _notify,
+    state: conversationState,
+    session: _session,
+    releaseInactiveCaches: releaseInactiveCaches,
+    queue: messageQueue,
+    watchConversation: _streams.watchConversation,
+    history: conversationHistory,
+    reportCaught: _reportCaught,
+    stopWatch: _streams.stopWatch,
+    rpc: rpc,
+    readSplitSelectedModel: () => splitSelectedModel,
+    callOpenSplitConversation: openSplitConversation,
+  );
 
-  void _cancelWorkerQuota(String id) => _quota.cancelWorkerQuota(id);
+  @override
+  @protected
+  late final ChatController chatController = ChatController(
+    state: conversationState,
+    openWorkspace: openWorkspace,
+    notify: _notify,
+    drafts: chatDrafts,
+    callCreateProject: createProject,
+    session: _session,
+    workspace: workspaceController,
+    rpc: rpc,
+    logDiag: logDiag,
+    refreshConversations: refreshConversations,
+    readVisibleProjects: () => visibleProjects,
+    reportCaught: _reportCaught,
+    setExecutionMode: setExecutionMode,
+    callStartNewDraft: startNewDraft,
+    readPlannerMode: () => plannerMode,
+    readEffectivePermissionPreset: () => effectivePermissionPreset,
+    recordBreadcrumb: _tray.recordBreadcrumb,
+    trajectory: _trajectory,
+    releaseInactiveCaches: releaseInactiveCaches,
+    scheduleNextPoll: _scheduleNextPoll,
+    queue: messageQueue,
+    watchConversation: _streams.watchConversation,
+    history: conversationHistory,
+    callRefreshActiveDiffs: refreshActiveDiffs,
+    readActiveIsCloud: () => activeIsCloud,
+    callSelectConversation: selectConversation,
+    stopWatch: _streams.stopWatch,
+    clearDraft: clearDraft,
+    readSelectedModelOption: () => selectedModelOption,
+    openSplitConversation: openSplitConversation,
+    callRespondToInteraction: respondToInteraction,
+    closeSplitConversation: closeSplitConversation,
+    callForkConversation: forkConversation,
+    callExportConversationMarkdown: exportConversationMarkdown,
+  );
+
+  late final TrajectoryController _trajectory = TrajectoryController(
+    session: _session,
+    readInTray: () => _tray.inTray,
+    state: conversationState,
+    readActiveIsCloud: () => activeIsCloud,
+    readActiveIsRunning: () => activeIsRunning,
+    rpc: rpc,
+    queue: messageQueue,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    desktop: desktopService,
+    refreshConversations: refreshConversations,
+  );
+
+  @override
+  @protected
+  late final ConversationHistory conversationHistory = ConversationHistory(
+    session: _session,
+    state: conversationState,
+    rpc: rpc,
+    queue: messageQueue,
+    reportCaught: _reportCaught,
+    readActiveConversationSummary: () => activeConversationSummary,
+    notify: _notify,
+  );
+
+  @override
+  @protected
+  late final MessageQueue messageQueue = MessageQueue(
+    readActiveAccount: () => activeAccount,
+    session: _session,
+    state: conversationState,
+    drafts: chatDrafts,
+    readActiveRunStatus: () => activeRunStatus,
+    readActiveBackgroundTaskCount: () => activeBackgroundTaskCount,
+    readActiveHasRunningSubagents: () => activeHasRunningSubagents,
+    buildMessageRequest: _buildMessageRequest,
+    notify: _notify,
+    captureChatDraft: captureChatDraft,
+    readActiveGenerating: () => activeGenerating,
+    readActiveIsCloud: () => activeIsCloud,
+    readSelectedModelOption: () => selectedModelOption,
+    createNewConversation: createNewConversation,
+    readAccounts: () => accounts,
+    setDraftText: setDraftText,
+    setDraftAttachments: setDraftAttachments,
+    callRetryQueuedMessage: retryQueuedMessage,
+    rpc: rpc,
+    refreshConversations: refreshConversations,
+    reportCaught: _reportCaught,
+    ensureCloudSyncTimer: _ensureCloudSyncTimer,
+    scheduleNextPoll: _scheduleNextPoll,
+  );
+
+  @override
+  @protected
+  late final ChatDrafts chatDrafts = ChatDrafts(
+    readActiveAccount: () => activeAccount,
+    state: conversationState,
+    session: _session,
+    notify: _notify,
+    readActiveCascadeId: () => activeCascadeId,
+    callSetDraftAttachments: setDraftAttachments,
+    callCaptureChatDraft: captureChatDraft,
+  );
+
+  @override
+  @protected
+  late final ConversationState conversationState = ConversationState(
+    readActiveAccount: () => activeAccount,
+    readSelectedModelOption: () => selectedModelOption,
+    readSplitSteps: () => splitSteps,
+    readActiveSteps: () => activeSteps,
+    readSettings: () => settings,
+    readIsKnowledgeLayout: () => isKnowledgeLayout,
+    readActiveConversationSummary: () => activeConversationSummary,
+    readActiveRunStatus: () => activeRunStatus,
+    readIsCloudMode: () => isCloudMode,
+  );
+
+  @override
+  @protected
+  late final ServerPreferences serverPreferences = ServerPreferences(
+    session: _session,
+    state: conversationState,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    rpc: rpc,
+    updateClientSettings: updateClientSettings,
+    loadGeminiUserSettings: loadGeminiUserSettings,
+    refreshServerSettings: refreshServerSettings,
+    refreshCloudEnvironments: refreshCloudEnvironments,
+  );
+
+  @override
+  @protected
+  late final PluginController pluginController = PluginController(
+    session: _session,
+    rpc: rpc,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    callRefreshMcpServers: refreshMcpServers,
+    desktop: desktopService,
+    watch: _streams.watch,
+    readActivePluginTheme: () => activePluginTheme,
+    callSetActivePluginTheme: setActivePluginTheme,
+    settings: settingsController,
+    callRefreshPlugins: refreshPlugins,
+    callRefreshCustomizations: refreshCustomizations,
+    callRefreshTriggersAndSidecars: refreshTriggersAndSidecars,
+    refreshSlashCommands: refreshSlashCommands,
+    callRefreshPluginUpdates: refreshPluginUpdates,
+    callInstalledPluginForCatalogId: installedPluginForCatalogId,
+    callPluginAuthProvidersFor: pluginAuthProvidersFor,
+    callRefreshPluginAuthProviders: refreshPluginAuthProviders,
+    callPluginPermissionGrantsFor: pluginPermissionGrantsFor,
+    callRefreshPluginPermissionGrants: refreshPluginPermissionGrants,
+    updateClientSettings: updateClientSettings,
+  );
+
+  @override
+  @protected
+  late final WorkerPool workerPool = WorkerPool(
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
+    session: _session,
+    clearPendingRpcs: _rpc.clearPendingRpcs,
+    scheduleQuotaRefreshTimer: _scheduleQuotaRefreshTimer,
+    cancelWorkerQuota: _cancelWorkerQuota,
+    readAccounts: () => accounts,
+    readCanScheduleQuotaAutoRefresh: () =>
+        quotaService.canScheduleQuotaAutoRefresh,
+    cancelQuotaRefreshTimer: _cancelQuotaRefreshTimer,
+    readActiveAccount: () => activeAccount,
+    callPoolWorkerStatusFor: poolWorkerStatusFor,
+    startServer: startServer,
+    backend: _backend,
+    reportCaught: _reportCaught,
+    harness: harness,
+  );
+
+  @override
+  @protected
+  late final QuotaService quotaService = QuotaService(
+    session: _session,
+    quotaNow: _quotaNow,
+    workers: workerPool,
+    readInTray: () => _tray.inTray,
+    quotaRefreshInterval: _quotaRefreshInterval,
+    backend: _backend,
+    readLoginInProgress: () => accountController.loginInProgress,
+    harness: harness,
+    callRefreshAccountQuotas: refreshAccountQuotas,
+    poolRpc: poolRpc,
+    readActiveAccount: () => activeAccount,
+    readAccounts: () => accounts,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    poolWorkerStatusFor: poolWorkerStatusFor,
+    readAuthStatus: () => accountController.authStatus,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
+    scheduleNextPoll: _scheduleNextPoll,
+    callQuotaForAccount: quotaForAccount,
+  );
+
+  @override
+  @protected
+  late final AccountController accountController = AccountController(
+    session: _session,
+    readAccounts: () => accounts,
+    readActiveAccount: () => activeAccount,
+    rpc: rpc,
+    quota: quotaService,
+    notify: _notify,
+    callStartLogin: startLogin,
+    refreshQuota: refreshQuota,
+    reportCaught: _reportCaught,
+    saveClientSettings: _saveClientSettings,
+    advanceServerContext: _advanceServerContext,
+    clearPendingRpcs: _rpc.clearPendingRpcs,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
+    refreshConversations: refreshConversations,
+    logDiag: logDiag,
+    recordBreadcrumb: _tray.recordBreadcrumb,
+    resetProfileState: _resetProfileState,
+    startServer: _startServer,
+    stopServer: stopServer,
+    drafts: chatDrafts,
+    readProAccounts: () => proAccounts,
+    callSwitchAccount: switchAccount,
+    callAddAccount: addAccount,
+    workers: workerPool,
+    stopPoolWorker: stopPoolWorker,
+    state: conversationState,
+    queue: messageQueue,
+    callRefreshAuthAndProfile: refreshAuthAndProfile,
+    callRefreshModels: refreshModels,
+    launchExternalUrl: _launchExternalUrl,
+  );
+
+  @override
+  @protected
+  late final BackendUpdates backendUpdates = BackendUpdates(
+    session: _session,
+    notify: _notify,
+    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
+    readActiveBackendBinaryPath: () => activeBackendBinaryPath,
+    callRefreshAlphaGateState: refreshAlphaGateState,
+    backend: _backend,
+    setInAppNotice: _setInAppNotice,
+    updateClientSettings: updateClientSettings,
+    saveClientSettings: _saveClientSettings,
+    startServer: startServer,
+    callInstallAndSwitchBackendVersion: installAndSwitchBackendVersion,
+    launchExternalUrl: _launchExternalUrl,
+  );
+
+  @override
+  @protected
+  late final SettingsController settingsController = SettingsController(
+    geminiConfigOverride: _geminiConfigOverride,
+    session: _session,
+    reportCaught: _reportCaught,
+    notify: _notify,
+    backend: _backend,
+    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
+    updates: backendUpdates,
+    readActiveAccount: () => activeAccount,
+    refreshAlphaGateState: refreshAlphaGateState,
+    quota: quotaService,
+  );
+
+  @override
+  @protected
+  late final DesktopService desktopService = DesktopService(
+    backend: _backend,
+    session: _session,
+    notify: _notify,
+    settings: settingsController,
+    reportCaught: _reportCaught,
+    reportUserError: _reportUserError,
+  );
+
+  @override
+  @protected
+  late final ReviewService reviewService = ReviewService(
+    git: gitService,
+    readActiveConversationSummary: () => activeConversationSummary,
+    workspace: workspaceController,
+    session: _session,
+    state: conversationState,
+    isFileDirty: isFileDirty,
+    notify: _notify,
+    refreshActiveDiffs: refreshActiveDiffs,
+  );
+
+  @override
+  @protected
+  late final GitService gitService = GitService(
+    callGitStageResult: gitStageResult,
+    callGitUnstageResult: gitUnstageResult,
+    session: _session,
+    workspace: workspaceController,
+    notify: _notify,
+    isCurrentVcsSnapshot: isCurrentVcsSnapshot,
+    rpc: rpc,
+    reportCaught: _reportCaught,
+    refreshActiveDiffs: refreshActiveDiffs,
+    callGitShowHeadBytes: gitShowHeadBytes,
+  );
+
+  @override
+  @protected
+  late final WorkspaceController workspaceController = WorkspaceController(
+    callIsFileDirty: isFileDirty,
+    readCanNavigateFileBack: () => canNavigateFileBack,
+    callOpenFile: openFile,
+    readCanNavigateFileForward: () => canNavigateFileForward,
+    session: _session,
+    rpc: rpc,
+    refreshSlashCommands: refreshSlashCommands,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    stopWatch: _streams.stopWatch,
+    releaseInactiveCaches: releaseInactiveCaches,
+    updateClientSettings: updateClientSettings,
+    watchPlugins: pluginController.watchPlugins,
+    refreshPlugins: refreshPlugins,
+    callLoadDirectory: loadDirectory,
+    watch: _streams.watch,
+    recordBreadcrumb: _tray.recordBreadcrumb,
+  );
+
+  @override
+  @protected
+  late final TerminalController terminalController = TerminalController(
+    session: _session,
+    rpc: rpc,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    backend: _backend,
+    state: conversationState,
+    callCanSendTerminalInput: canSendTerminalInput,
+  );
+
+  // These callbacks defer access to features that depend on each other.
+  void _scheduleNextPoll({bool onlyIfFaster = false}) =>
+      _events.scheduleNextPoll(onlyIfFaster: onlyIfFaster);
+
+  void _startServer({String? binaryPath, int? profileSwitchRequest}) =>
+      _server.startProfileServer(
+        binaryPath: binaryPath,
+        profileSwitchRequest: profileSwitchRequest,
+      );
+
+  Future<bool> _saveClientSettings(ClientSettings next, {bool notify = true}) =>
+      settingsController.saveClientSettings(next, notify: notify);
+
+  void _setInAppNotice(String message) =>
+      desktopService.setInAppNotice(message);
+
+  Future<void> _launchExternalUrl(String rawUrl) =>
+      desktopService.launchExternalUrl(rawUrl);
+
+  void _cancelQuotaRefreshTimer() => quotaService.cancelQuotaRefreshTimer();
+
+  void _scheduleQuotaRefreshTimer({bool reset = false}) =>
+      quotaService.scheduleQuotaRefreshTimer(reset: reset);
+
+  void _cancelWorkerQuota(String id) => quotaService.cancelWorkerQuota(id);
+
+  void _ensureCloudSyncTimer(String cascadeId) =>
+      _trajectory.ensureCloudSyncTimer(cascadeId);
+
+  Map<String, dynamic> _buildMessageRequest({
+    required bool isCloud,
+    required ModelOption? model,
+  }) => chatController.buildMessageRequest(isCloud: isCloud, model: model);
 }

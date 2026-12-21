@@ -458,7 +458,7 @@ class SettingsController {
     return File(p.join(directory, 'client_settings.json'));
   }
 
-  void watchSettingsFile(File file, void Function() reload) {
+  void _watchSettingsFile(File file, void Function() reload) {
     final target = p.normalize(file.absolute.path);
     final parent = Directory(p.dirname(target));
     StreamSubscription<FileSystemEvent>? subscription;
@@ -507,7 +507,7 @@ class SettingsController {
     }
   }
 
-  void reloadClientSettings() {
+  void _reloadClientSettings() {
     if (_session.disposed || _writingClientSettings) return;
     try {
       _adoptClientSettings(
@@ -568,6 +568,21 @@ class SettingsController {
         ChangeSlice.settings,
         if (backendPathsChanged) ChangeSlice.server,
       });
+    }
+  }
+
+  void startWatching(
+    String? dataDir,
+    Future<void> Function() loadGeminiUserSettings,
+  ) {
+    stopWatching();
+    _watchSettingsFile(clientSettingsFile(dataDir), _reloadClientSettings);
+    final geminiConfig = geminiConfigFile();
+    if (geminiConfig != null) {
+      _watchSettingsFile(
+        geminiConfig,
+        () => unawaited(loadGeminiUserSettings()),
+      );
     }
   }
 

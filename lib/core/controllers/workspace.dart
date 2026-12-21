@@ -278,11 +278,15 @@ class WorkspaceController {
     }
   }
 
+  void invalidateWorkingTreeOperation() {
+    gitWorkingTreeOp++;
+    gitWorkingTreeBusy = false;
+  }
+
   void resetWorkspaceWatch() {
     workspaceGeneration++;
     gitRoots.clear();
-    gitWorkingTreeOp++;
-    gitWorkingTreeBusy = false;
+    invalidateWorkingTreeOperation();
     final stream = _vcsStreamId;
     _vcsStreamId = null;
     _vcsWorkspaceUri = null;
