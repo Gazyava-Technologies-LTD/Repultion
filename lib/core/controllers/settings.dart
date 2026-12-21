@@ -11,6 +11,7 @@ import '../models.dart';
 import '../update_checker.dart';
 
 import '../session.dart';
+import '../updates/backend.dart';
 
 class SettingsController {
   SettingsController({
@@ -20,11 +21,8 @@ class SettingsController {
     required this._notify,
     required this._backend,
     required this._readManagedBackendsOverrideDir,
-    required this._applyLocalBackends,
-    required this._applyAlphaGateState,
+    required this._updates,
     required this._readActiveAccount,
-    required this._invalidateBackendUpdateCheck,
-    required this._refreshLocalBackendsState,
     required this._refreshAlphaGateState,
     required this._syncQuotaProfiles,
   });
@@ -35,12 +33,8 @@ class SettingsController {
   final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
   final AgyCoreBackend _backend;
   final Directory? Function() _readManagedBackendsOverrideDir;
-  final void Function(String, List<InstalledBackendVersion>)
-  _applyLocalBackends;
-  final void Function(Map<String, dynamic>) _applyAlphaGateState;
+  final BackendUpdates _updates;
   final AccountProfile Function() _readActiveAccount;
-  final void Function() _invalidateBackendUpdateCheck;
-  final void Function() _refreshLocalBackendsState;
   final void Function() _refreshAlphaGateState;
   final void Function(AccountProfile) _syncQuotaProfiles;
 
@@ -434,8 +428,8 @@ class SettingsController {
     _session.discoveredBinaryPath = local.discovered;
     if (status.binaryPath == _session.serverStatus.binaryPath &&
         status.isError == _session.serverStatus.isError) {
-      _applyLocalBackends(local.version, local.installed);
-      _applyAlphaGateState(local.alpha);
+      _updates.applyLocalBackends(local.version, local.installed);
+      _updates.applyAlphaGateState(local.alpha);
     }
     if (notify) _notify({ChangeSlice.settings, ChangeSlice.server});
   }
@@ -566,12 +560,12 @@ class SettingsController {
     _session.settings = merged;
     _syncQuotaProfiles(previous);
     if (backendPathsChanged) {
-      _invalidateBackendUpdateCheck();
+      _updates.invalidateBackendUpdateCheck();
     }
     if (refreshBackends) {
       _session.discoveredBinaryPath = _backend.discoverBinary();
       if (backendPathsChanged) {
-        _refreshLocalBackendsState();
+        _updates.refreshLocalBackendsState();
       } else {
         _refreshAlphaGateState();
       }

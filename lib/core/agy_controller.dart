@@ -15,7 +15,6 @@ import 'agy_ffi.dart';
 import 'app_updater.dart';
 import 'diag_reporter.dart';
 import 'models.dart';
-import 'update_checker.dart';
 
 import 'session.dart';
 import 'controllers/terminal.dart';
@@ -24,6 +23,7 @@ import 'services/git.dart';
 import 'services/review.dart';
 import 'services/desktop.dart';
 import 'controllers/settings.dart';
+import 'updates/backend.dart';
 export 'controllers/workspace.dart' show FilePreviewKind;
 export 'services/desktop.dart'
     show
@@ -183,6 +183,21 @@ class ChatDraftTarget {
 }
 
 class AgyController extends ChangeNotifier {
+  late final BackendUpdates _updates = BackendUpdates(
+    session: _session,
+    notify: _notify,
+    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
+    readActiveBackendBinaryPath: () => activeBackendBinaryPath,
+    callRefreshAlphaGateState: refreshAlphaGateState,
+    backend: _backend,
+    setInAppNotice: _setInAppNotice,
+    updateClientSettings: updateClientSettings,
+    saveClientSettings: _saveClientSettings,
+    startServer: startServer,
+    callInstallAndSwitchBackendVersion: installAndSwitchBackendVersion,
+    launchExternalUrl: _launchExternalUrl,
+  );
+
   late final SettingsController _settings = SettingsController(
     geminiConfigOverride: _geminiConfigOverride,
     session: _session,
@@ -190,11 +205,8 @@ class AgyController extends ChangeNotifier {
     notify: _notify,
     backend: _backend,
     readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
-    applyLocalBackends: _applyLocalBackends,
-    applyAlphaGateState: _applyAlphaGateState,
+    updates: _updates,
     readActiveAccount: () => activeAccount,
-    invalidateBackendUpdateCheck: _invalidateBackendUpdateCheck,
-    refreshLocalBackendsState: _refreshLocalBackendsState,
     refreshAlphaGateState: refreshAlphaGateState,
     syncQuotaProfiles: _syncQuotaProfiles,
   );
@@ -338,8 +350,6 @@ class AgyController extends ChangeNotifier {
     }
     exit(0);
   }
-
-  int _backendSwitchRequest = 0;
 
   Timer? _pollTimer;
 
@@ -491,28 +501,6 @@ class AgyController extends ChangeNotifier {
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
 
   String? _cloudUnavailableReason;
-
-  BackendUpdateStatus _backendUpdateStatus = const BackendUpdateStatus();
-
-  bool _backendUpdateBannerDismissed = false;
-
-  bool _checkingBackendUpdates = false;
-
-  int _backendUpdateRequest = 0;
-
-  String? _switchingBackendPath;
-
-  bool _applyingBackendUpdate = false;
-
-  String? _installingBackendVersion;
-
-  String _backendInstallStage = '';
-
-  double? _backendInstallProgress;
-
-  String _alphaGateState = 'unknown';
-
-  bool _alphaGateCanRestore = false;
 
   int _lastWaitingStepIndex = -1;
 
@@ -857,34 +845,27 @@ class AgyController extends ChangeNotifier {
 
   List<String> get wslDistros => _desktop.wslDistros;
 
-  BackendUpdateStatus get backendUpdateStatus => _backendUpdateStatus;
+  BackendUpdateStatus get backendUpdateStatus => _updates.backendUpdateStatus;
 
-  bool get showBackendUpdateBanner =>
-      _backendUpdateStatus.updateAvailable && !_backendUpdateBannerDismissed;
+  bool get showBackendUpdateBanner => _updates.showBackendUpdateBanner;
 
-  bool get checkingBackendUpdates => _checkingBackendUpdates;
+  bool get checkingBackendUpdates => _updates.checkingBackendUpdates;
 
-  bool get applyingBackendUpdate => _applyingBackendUpdate;
+  bool get applyingBackendUpdate => _updates.applyingBackendUpdate;
 
-  String? get installingBackendVersion => _installingBackendVersion;
+  String? get installingBackendVersion => _updates.installingBackendVersion;
 
-  String get backendInstallStage => _backendInstallStage;
+  String get backendInstallStage => _updates.backendInstallStage;
 
-  double? get backendInstallProgress => _backendInstallProgress;
+  double? get backendInstallProgress => _updates.backendInstallProgress;
 
-  String get alphaGateState => _alphaGateState;
+  String get alphaGateState => _updates.alphaGateState;
 
-  bool get alphaGateCanRestore => _alphaGateCanRestore;
+  bool get alphaGateCanRestore => _updates.alphaGateCanRestore;
 
-  bool get effectiveAlphaOverride =>
-      (_alphaGateState == 'patched' && !_alphaGateCanRestore)
-      ? true
-      : _session.settings.alphaChannelOverride;
+  bool get effectiveAlphaOverride => _updates.effectiveAlphaOverride;
 
-  String? get activeBackendBinaryPath =>
-      _session.serverStatus.binaryPath ??
-      _session.settings.languageServerPath ??
-      _session.discoveredBinaryPath;
+  String? get activeBackendBinaryPath => _updates.activeBackendBinaryPath;
 
   String? get inAppNotice => _desktop.inAppNotice;
 
@@ -1601,239 +1582,33 @@ class AgyController extends ChangeNotifier {
   Map<String, dynamic> readClipboardMediaSync() =>
       _desktop.readClipboardMediaSync();
 
-  void dismissBackendUpdateBanner() {
-    _backendUpdateBannerDismissed = true;
-    _notify({ChangeSlice.server});
-  }
+  void dismissBackendUpdateBanner() => _updates.dismissBackendUpdateBanner();
 
-  Directory? get managedBackendsOverrideDir {
-    final raw = _session.settings.managedBackendsDir?.trim() ?? '';
-    return raw.isEmpty ? null : Directory(raw);
-  }
+  Directory? get managedBackendsOverrideDir =>
+      _updates.managedBackendsOverrideDir;
 
   String get effectiveBackendsFolderPath =>
-      managedBackendsOverrideDir?.path ?? managedBackendsRootDir().path;
+      _updates.effectiveBackendsFolderPath;
 
-  void _refreshLocalBackendsState() {
-    final activePath = activeBackendBinaryPath;
-    final installed = scanInstalledBackends(
-      activeBinaryPath: activePath,
-      discoveredBinaryPath: _session.discoveredBinaryPath,
-      managedRootOverride: managedBackendsOverrideDir,
-    );
-    final currentVersion = _session.serverStatus.isError
-        ? ''
-        : detectInstalledAntigravityVersion(activePath);
-    _applyLocalBackends(currentVersion, installed);
-    refreshAlphaGateState();
-  }
+  void refreshAlphaGateState() => _updates.refreshAlphaGateState();
 
-  void _applyLocalBackends(
-    String currentVersion,
-    List<InstalledBackendVersion> installed,
-  ) {
-    final latest = _backendUpdateStatus.latestVersion;
-    final updateAvailable =
-        currentVersion.isNotEmpty &&
-        latest.isNotEmpty &&
-        compareSemver(latest, currentVersion) > 0;
-    _backendUpdateStatus = _backendUpdateStatus.copyWith(
-      currentVersion: currentVersion,
-      updateAvailable: updateAvailable,
-      installedBackends: installed,
-    );
-  }
+  void setAlphaChannelOverride(bool next) =>
+      _updates.setAlphaChannelOverride(next);
 
-  void refreshAlphaGateState() {
-    if (!_backend.isNativeLoaded) return;
-    _applyAlphaGateState(_backend.getAlphaGateState());
-  }
+  Future<void> checkBackendUpdates({bool silent = false}) =>
+      _updates.checkBackendUpdates(silent: silent);
 
-  void _applyAlphaGateState(Map<String, dynamic> info) {
-    _alphaGateState = info['state']?.toString() ?? 'unknown';
-    _alphaGateCanRestore = info['canRestore'] == true;
-  }
+  Future<void> switchBackendBinary(String binaryPath) =>
+      _updates.switchBackendBinary(binaryPath);
 
-  void setAlphaChannelOverride(bool next) {
-    if (_alphaGateState == 'patched' && !_alphaGateCanRestore && !next) {
-      _desktop.setInAppNotice(
-        'Backend was patched externally without backup; switch to a clean version to revert to 0.',
-      );
-      return;
-    }
-    updateClientSettings(
-      _session.settings.copyWith(alphaChannelOverride: next),
-    );
-  }
+  Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) =>
+      _updates.installAndSwitchBackendVersion(release);
 
-  Future<void> checkBackendUpdates({bool silent = false}) async {
-    if (_checkingBackendUpdates || _session.serverStatus.isStarting) return;
-    final request = ++_backendUpdateRequest;
-    _checkingBackendUpdates = true;
-    _notify({ChangeSlice.server});
-    final binaryPath = _session.serverStatus.isError
-        ? null
-        : activeBackendBinaryPath;
-    try {
-      final status = await checkAntigravityBackendUpdates(
-        binaryPath: binaryPath,
-        discoveredBinaryPath: _session.discoveredBinaryPath,
-        managedRootOverride: managedBackendsOverrideDir,
-      );
-      if (_session.disposed || request != _backendUpdateRequest) return;
-      _backendUpdateStatus = status;
-      if (_backendUpdateStatus.updateAvailable) {
-        _backendUpdateBannerDismissed = false;
-      }
-    } catch (e) {
-      if (_session.disposed || request != _backendUpdateRequest) return;
-      if (!silent) {
-        final installed = scanInstalledBackends(
-          activeBinaryPath: binaryPath,
-          discoveredBinaryPath: _session.discoveredBinaryPath,
-          managedRootOverride: managedBackendsOverrideDir,
-        );
-        _backendUpdateStatus = _backendUpdateStatus.copyWith(
-          currentVersion: detectInstalledAntigravityVersion(binaryPath),
-          checked: false,
-          hasError: true,
-          message: 'Could not reach antigravity.google/api/releases.json ($e)',
-          installedBackends: installed,
-        );
-      }
-    } finally {
-      if (!_session.disposed && request == _backendUpdateRequest) {
-        _checkingBackendUpdates = false;
-        _notify({ChangeSlice.server});
-      }
-    }
-  }
+  Future<void> applyBackendUpdate() => _updates.applyBackendUpdate();
 
-  void _invalidateBackendUpdateCheck() {
-    _backendUpdateRequest++;
-    _checkingBackendUpdates = false;
-  }
+  void _setInAppNotice(String message) => _desktop.setInAppNotice(message);
 
-  Future<void> switchBackendBinary(String binaryPath) async {
-    await _switchBackendBinary(binaryPath, verify: _backend is AgyCoreFfi);
-  }
-
-  Future<bool> _switchBackendBinary(
-    String binaryPath, {
-    required bool verify,
-  }) async {
-    final trimmed = binaryPath.trim();
-    if (trimmed.isEmpty || _session.disposed) return false;
-    final request = ++_backendSwitchRequest;
-    try {
-      if (verify) await verifyInstalledLanguageServer(trimmed);
-    } catch (e) {
-      if (!_session.disposed && request == _backendSwitchRequest) {
-        _session.lastError = 'Failed to verify language_server: $e';
-        _notify({ChangeSlice.server});
-      }
-      return false;
-    }
-    if (_session.disposed || request != _backendSwitchRequest) return false;
-    final saved = await _settings.saveClientSettings(
-      _session.settings.copyWith(languageServerPath: trimmed),
-    );
-    if (!saved ||
-        _session.disposed ||
-        request != _backendSwitchRequest ||
-        _session.settings.languageServerPath != trimmed) {
-      return false;
-    }
-    final wasRunning =
-        _session.serverStatus.isRunning || _session.serverStatus.isStarting;
-    if (wasRunning && _backend.isNativeLoaded) {
-      _switchingBackendPath = trimmed;
-      startServer(binaryPath: trimmed);
-    } else {
-      _desktop.setInAppNotice('Updated language_server binary path.');
-    }
-    return true;
-  }
-
-  Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) async {
-    if (_applyingBackendUpdate) return;
-    final existing = _backendUpdateStatus.installedByVersion(release.version);
-    _applyingBackendUpdate = true;
-    _installingBackendVersion = release.version;
-    _backendInstallStage = 'Preparing v${release.version}…';
-    _backendInstallProgress = 0.0;
-    _notify({ChangeSlice.server});
-    try {
-      if (existing != null) {
-        await _switchBackendBinary(existing.binaryPath, verify: true);
-        return;
-      }
-      final installedPath = await installLanguageServerVersion(
-        release,
-        managedRootOverride: managedBackendsOverrideDir,
-        onProgress: (stage, progress) {
-          if (_session.disposed) return;
-          _backendInstallStage = stage;
-          _backendInstallProgress = progress;
-          _notify({ChangeSlice.server});
-        },
-      );
-      if (!await _switchBackendBinary(installedPath, verify: true)) return;
-      _desktop.setInAppNotice(
-        'Installed standalone language_server v${release.version} (without Electron app).',
-      );
-    } catch (e) {
-      if (!_session.disposed) {
-        _session.lastError =
-            'Failed to install language_server v${release.version}: $e';
-        _notify({});
-      }
-    } finally {
-      _applyingBackendUpdate = false;
-      _installingBackendVersion = null;
-      _backendInstallStage = '';
-      _backendInstallProgress = null;
-      if (!_session.disposed) {
-        _notify({ChangeSlice.server});
-      }
-    }
-  }
-
-  Future<void> applyBackendUpdate() async {
-    if (_applyingBackendUpdate) return;
-    final latest = _backendUpdateStatus.releaseByVersion(
-      _backendUpdateStatus.latestVersion,
-    );
-    if (latest != null && latest.canDirectInstall) {
-      await installAndSwitchBackendVersion(latest);
-      return;
-    }
-
-    _applyingBackendUpdate = true;
-    _notify({ChangeSlice.server});
-    try {
-      final targetUrl = _backendUpdateStatus.downloadUrl.isNotEmpty
-          ? _backendUpdateStatus.downloadUrl
-          : antigravityDownloadUrlForPlatform();
-      await _desktop.launchExternalUrl(targetUrl);
-      _backendUpdateBannerDismissed = true;
-      _desktop.setInAppNotice(
-        'Opened the official Antigravity download page. Install the update and restart the backend.',
-      );
-    } catch (e) {
-      _session.lastError = 'Failed to open Antigravity download page: $e';
-      _notify({});
-    } finally {
-      _applyingBackendUpdate = false;
-      _notify({ChangeSlice.server});
-    }
-  }
-
-  Future<void> openBackendChangelog() async {
-    final url = _backendUpdateStatus.changelogUrl;
-    if (url.isEmpty) return;
-    await _desktop.launchExternalUrl(url);
-  }
+  Future<void> openBackendChangelog() => _updates.openBackendChangelog();
 
   void clearError() {
     _session.lastError = null;
@@ -1890,7 +1665,7 @@ class AgyController extends ChangeNotifier {
       }
       _logs.clear();
       _backend.getServerLogs().forEach(_appendLog);
-      _refreshLocalBackendsState();
+      _updates.refreshLocalBackendsState();
     } catch (e, stack) {
       _session.lastError = e.toString();
       reportCaughtError('CORE_INIT', e, stack, 'ERROR');
@@ -2039,7 +1814,7 @@ class AgyController extends ChangeNotifier {
       _loginInProgress = false;
       _loginUrl = null;
       _authChecked = false;
-      _invalidateBackendUpdateCheck();
+      _updates.invalidateBackendUpdateCheck();
       _session.startingProfileId = active.id;
       _session.serverProfileId = null;
       if (profileSwitchRequest == _profileSwitchRequest) {
@@ -2059,7 +1834,7 @@ class AgyController extends ChangeNotifier {
       _applyServerStatus(_backend.getServerStatus(), slices);
       _scheduleNextPoll();
     } catch (e) {
-      _switchingBackendPath = null;
+      _updates.switchingBackendPath = null;
       _session.lastError = e.toString();
     }
     _notify(slices);
@@ -2076,7 +1851,7 @@ class AgyController extends ChangeNotifier {
       _loginInProgress = false;
       _loginUrl = null;
       _authChecked = false;
-      _invalidateBackendUpdateCheck();
+      _updates.invalidateBackendUpdateCheck();
       _session.startingProfileId = null;
       _session.serverProfileId = null;
       _clearTransientRunState();
@@ -2168,21 +1943,22 @@ class AgyController extends ChangeNotifier {
       _session.lastError = status.lastError;
     }
     if (!status.isStarting &&
-        (_switchingBackendPath != null ||
+        (_updates.switchingBackendPath != null ||
             previous.binaryPath != status.binaryPath ||
             previous.state != status.state)) {
-      _invalidateBackendUpdateCheck();
-      _refreshLocalBackendsState();
+      _updates.invalidateBackendUpdateCheck();
+      _updates.refreshLocalBackendsState();
     }
-    if (!status.isStarting && _switchingBackendPath != null) {
-      final requested = _switchingBackendPath!;
-      _switchingBackendPath = null;
+    if (!status.isStarting && _updates.switchingBackendPath != null) {
+      final requested = _updates.switchingBackendPath!;
+      _updates.switchingBackendPath = null;
       final path = activeBackendBinaryPath;
       if (status.isRunning &&
           path != null &&
           p.equals(p.absolute(requested), p.absolute(path))) {
-        _backendUpdateBannerDismissed = !_backendUpdateStatus.updateAvailable;
-        final version = _backendUpdateStatus.currentVersion;
+        _updates.backendUpdateBannerDismissed =
+            !_updates.currentBackendUpdateStatus.updateAvailable;
+        final version = _updates.currentBackendUpdateStatus.currentVersion;
         _desktop.setInAppNotice(
           version.isEmpty
               ? 'Switched language_server binary.'
@@ -2201,6 +1977,9 @@ class AgyController extends ChangeNotifier {
 
   void updateClientSettings(ClientSettings next) =>
       _settings.updateClientSettings(next);
+
+  Future<bool> _saveClientSettings(ClientSettings next, {bool notify = true}) =>
+      _settings.saveClientSettings(next, notify: notify);
 
   Future<Map<String, dynamic>> rpc(
     String method, [
@@ -2707,6 +2486,9 @@ class AgyController extends ChangeNotifier {
       _notify(slices);
     }
   }
+
+  Future<void> _launchExternalUrl(String rawUrl) =>
+      _desktop.launchExternalUrl(rawUrl);
 
   Future<void> _bootstrapAfterConnect() async {
     final context = _session.serverContext;
