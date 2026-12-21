@@ -1,0 +1,417 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+
+import '../models.dart';
+import '../services/desktop.dart';
+import '../session.dart';
+import 'responses.dart';
+
+class PluginMarketplace {
+  PluginMarketplace({
+    required this._session,
+    required this._rpc,
+    required this._notify,
+    required this._reportCaught,
+    required this._desktop,
+    required this._extensionRpc,
+    required this._callInstalledPluginForCatalogId,
+    required this._refreshPluginDependents,
+  });
+
+  final ServerSession _session;
+  final RpcCall _rpc;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
+  final DesktopService _desktop;
+  final ExtensionRpc _extensionRpc;
+  final PluginItem? Function(String) _callInstalledPluginForCatalogId;
+  final Future<void> Function({bool includeUpdates}) _refreshPluginDependents;
+
+  List<MarketplaceFeaturedCard> _marketplaceFeaturedCards = const [];
+  List<MarketplaceItem> _marketplaceItems = const [];
+  List<MarketplaceShelfGroup> _marketplaceShelves = const [];
+  List<MarketplaceBundleInfo> _marketplaceBundles = const [];
+  bool _marketplaceLoading = false;
+  String? _marketplaceError;
+  int _marketplaceRequestSeq = 0;
+
+  ({String query, String groupId, String sort})? _marketplaceRequest;
+
+  int _pluginUpdatesRequestSeq = 0;
+  List<MarketplacePluginUpdateInfo> _pluginUpdates = const [];
+  final Set<String> _installingCatalogIds = {};
+
+  final LinkedHashMap<
+    String,
+    ({MarketplaceItem? item, PluginItem? previewPlugin})
+  >
+  _marketplaceItemCache = LinkedHashMap();
+
+  List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
+      _marketplaceFeaturedCards;
+
+  List<MarketplaceItem> get marketplaceItems => _marketplaceItems;
+  List<MarketplaceShelfGroup> get marketplaceShelves => _marketplaceShelves;
+  List<MarketplaceBundleInfo> get marketplaceBundles => _marketplaceBundles;
+
+  bool get marketplaceLoading => _marketplaceLoading;
+
+  String? get marketplaceError => _marketplaceError;
+  List<MarketplacePluginUpdateInfo> get pluginUpdates => _pluginUpdates;
+
+  Set<String> get installingCatalogIds =>
+      Set.unmodifiable(_installingCatalogIds);
+
+  bool isInstallingCatalogId(String catalogId) =>
+      _installingCatalogIds.contains(catalogId.trim().toLowerCase());
+
+  Future<void> refreshPluginUpdates() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    final request = ++_pluginUpdatesRequestSeq;
+    try {
+      final resp = pluginRpcResponse(await _rpc('GetMarketplacePluginUpdates'));
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          request != _pluginUpdatesRequestSeq) {
+        return;
+      }
+      _pluginUpdates = rpcItems(
+        resp['updates'],
+        MarketplacePluginUpdateInfo.fromJson,
+      );
+      _notify({ChangeSlice.extensions});
+    } catch (e) {
+      _reportCaught('PLUGIN_UPDATES', e, null, 'DEBUG');
+    }
+  }
+
+  Future<void> dismissPluginUpdates(List<String> ids) async {
+    if (_session.disposed || ids.isEmpty || !_session.serverStatus.isRunning) {
+      return;
+    }
+    final context = _session.serverContext;
+    final dismissed = ids.toSet();
+    try {
+      final resp = await _rpc('DismissMarketplacePluginUpdates', {
+        'ids': dismissed.toList(),
+      });
+      if (_session.disposed || context != _session.serverContext) return;
+      checkExtensionResponse(
+        pluginRpcResponse(resp),
+        'Could not dismiss plugin updates.',
+      );
+      _pluginUpdatesRequestSeq++;
+      _pluginUpdates = List.unmodifiable(
+        _pluginUpdates.where(
+          (update) =>
+              !dismissed.contains(update.pluginId) &&
+              !dismissed.contains(update.customization?.id),
+        ),
+      );
+      _notify({ChangeSlice.extensions});
+    } catch (e) {
+      _reportCaught('PLUGIN_UPDATES', e, null, 'DEBUG');
+    }
+  }
+
+  void _cacheMarketplaceItem(
+    String key,
+    ({MarketplaceItem? item, PluginItem? previewPlugin}) entry,
+  ) {
+    if (key.isEmpty || (entry.item == null && entry.previewPlugin == null)) {
+      return;
+    }
+    final previous = _marketplaceItemCache.remove(key);
+    _marketplaceItemCache[key] = (
+      item: entry.item ?? previous?.item,
+      previewPlugin: entry.previewPlugin ?? previous?.previewPlugin,
+    );
+    if (_marketplaceItemCache.length > 128) {
+      _marketplaceItemCache.remove(_marketplaceItemCache.keys.first);
+    }
+    assert(_marketplaceItemCache.length <= 128);
+  }
+
+  void _adoptMarketplaceResults(
+    Map<String, dynamic> response, {
+    Map<String, dynamic> featured = const {},
+    String filterQuery = '',
+  }) {
+    final items = <String, MarketplaceItem>{};
+    for (final source in [
+      response['customizations'] ?? response['items'],
+      response['plugins'],
+      featured['customizations'] ?? featured['items'],
+    ]) {
+      for (final item in rpcItems(source, MarketplaceItem.fromJson)) {
+        final key = item.id.trim().toLowerCase();
+        if (key.isNotEmpty) items.putIfAbsent(key, () => item);
+      }
+    }
+    _marketplaceItems = List.unmodifiable(
+      items.values.where(
+        (item) =>
+            filterQuery.isEmpty ||
+            [
+              item.id,
+              item.displayName,
+              item.description,
+            ].any((text) => text.toLowerCase().contains(filterQuery)),
+      ),
+    );
+    _marketplaceShelves = rpcItems(
+      response['shelves'] ??
+          response['shelfGroups'] ??
+          response['groups'] ??
+          featured['shelves'] ??
+          featured['shelfGroups'],
+      MarketplaceShelfGroup.fromJson,
+    );
+    _marketplaceBundles = rpcItems(
+      response['bundles'] ?? featured['bundles'],
+      MarketplaceBundleInfo.fromJson,
+    );
+    _marketplaceFeaturedCards = rpcItems(
+      featured['featuredCards'] ??
+          featured['cards'] ??
+          response['featuredCards'],
+      MarketplaceFeaturedCard.fromJson,
+    );
+    for (final item in items.entries) {
+      _cacheMarketplaceItem(item.key, (item: item.value, previewPlugin: null));
+    }
+  }
+
+  Future<void> loadMarketplace({
+    String query = '',
+    String groupId = '',
+    String sort = 'MARKETPLACE_SORT_MOST_INSTALLED',
+    bool force = false,
+  }) async {
+    final request = (query: query, groupId: groupId, sort: sort);
+    if (_session.disposed ||
+        (!force && _marketplaceLoading && _marketplaceRequest == request)) {
+      return;
+    }
+    final context = _session.serverContext;
+    final requestSeq = ++_marketplaceRequestSeq;
+    bool isCurrent() =>
+        !_session.disposed &&
+        context == _session.serverContext &&
+        requestSeq == _marketplaceRequestSeq;
+    if (_marketplaceRequest != request) {
+      _marketplaceItems = const [];
+      if (_marketplaceRequest?.query != query ||
+          _marketplaceRequest?.groupId != groupId) {
+        _marketplaceShelves = const [];
+        _marketplaceFeaturedCards = const [];
+      }
+    }
+    _marketplaceRequest = request;
+    _marketplaceLoading = true;
+    _marketplaceError = null;
+    _notify({ChangeSlice.extensions});
+    HttpClient? client;
+    try {
+      if (!isCurrent()) return;
+      if (_session.serverStatus.isRunning) {
+        try {
+          final response = pluginRpcResponse(
+            await _rpc('SearchMarketplace', {
+              'query': query,
+              'groupId': groupId,
+              'sort': sort,
+            }),
+          );
+          if (!isCurrent()) return;
+          checkExtensionResponse(response, 'Marketplace search failed.');
+          var featured = const <String, dynamic>{};
+          if (query.trim().isEmpty && groupId.trim().isEmpty) {
+            try {
+              featured = pluginRpcResponse(
+                await _rpc('GetMarketplaceFeatured'),
+              );
+            } catch (e) {
+              _reportCaught('MARKETPLACE_FEATURED', e, null, 'DEBUG');
+            }
+            if (!isCurrent()) return;
+          }
+          _adoptMarketplaceResults(response, featured: featured);
+          return;
+        } catch (e) {
+          _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+          if (!isCurrent()) return;
+        }
+      }
+      const timeout = Duration(seconds: 12);
+      client = HttpClient();
+      client.connectionTimeout = timeout;
+      final req = await client
+          .getUrl(Uri.parse('https://antigravity.google/api/marketplace'))
+          .timeout(timeout);
+      if (!isCurrent()) return;
+      req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
+      final resp = await req.close().timeout(timeout);
+      if (!isCurrent()) return;
+      if (resp.statusCode != HttpStatus.ok) {
+        throw HttpException('HTTP ${resp.statusCode}');
+      }
+      final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+      if (!isCurrent()) return;
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      _adoptMarketplaceResults(
+        decoded,
+        filterQuery: query.trim().toLowerCase(),
+      );
+    } catch (e) {
+      _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+      if (isCurrent()) {
+        _marketplaceError = e.toString();
+      }
+    } finally {
+      try {
+        client?.close(force: true);
+      } catch (e) {
+        _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+      }
+      if (isCurrent()) {
+        _marketplaceLoading = false;
+        _notify({ChangeSlice.extensions});
+      }
+    }
+  }
+
+  Future<({MarketplaceItem? item, PluginItem? previewPlugin})>
+  lookupMarketplaceCustomization(
+    String catalogId, {
+    bool includePreview = false,
+  }) async {
+    catalogId = catalogId.trim();
+    const empty = (item: null, previewPlugin: null);
+    if (_session.disposed || catalogId.isEmpty) return empty;
+    final key = catalogId.toLowerCase();
+    final hit = _marketplaceItemCache.remove(key);
+    if (hit != null) {
+      _marketplaceItemCache[key] = hit;
+      if (!includePreview || hit.previewPlugin != null) return hit;
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _extensionRpc('GetMarketplaceCustomization', {
+        'id': catalogId,
+        'includePreview': includePreview,
+      });
+      if (_session.disposed || context != _session.serverContext) return empty;
+      final customization = resp?['customization'];
+      final plugin = resp?['plugin'];
+      final item = customization is Map && customization.isNotEmpty
+          ? MarketplaceItem.fromJson(customization.cast<String, dynamic>())
+          : null;
+      final preview = plugin is Map && plugin.isNotEmpty
+          ? PluginItem.fromJson(plugin.cast<String, dynamic>())
+          : null;
+      if (item != null || preview != null) {
+        _cacheMarketplaceItem(key, (item: item, previewPlugin: preview));
+        return _marketplaceItemCache[key]!;
+      }
+    } catch (e) {
+      _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return empty;
+    return (
+      item:
+          hit?.item ??
+          _marketplaceItems
+              .where((item) => item.id.trim().toLowerCase() == key)
+              .firstOrNull,
+      previewPlugin: _callInstalledPluginForCatalogId(catalogId),
+    );
+  }
+
+  Future<bool> installMarketplaceCustomization(
+    String catalogId, {
+    String? bundleId,
+    bool isUpgrade = false,
+  }) async {
+    catalogId = catalogId.trim();
+    final key = catalogId.toLowerCase();
+    if (_session.disposed ||
+        catalogId.isEmpty ||
+        _installingCatalogIds.contains(key)) {
+      return false;
+    }
+    if (!_session.serverStatus.isRunning) {
+      _desktop.setInAppNotice('Connect to language_server to install plugins.');
+      return false;
+    }
+    final context = _session.serverContext;
+    _installingCatalogIds.add(key);
+    _notify({ChangeSlice.extensions});
+    try {
+      if (_session.disposed || context != _session.serverContext) return false;
+      final bundle = bundleId?.trim() ?? '';
+      final resp = pluginRpcResponse(
+        await _rpc('InstallCustomization', {
+          'id': catalogId,
+          if (bundle.isNotEmpty) 'bundleId': bundle,
+          if (isUpgrade) 'isUpgrade': true,
+        }),
+      );
+      if (_session.disposed || context != _session.serverContext) return false;
+      checkExtensionResponse(resp, 'Could not install plugin.');
+      _marketplaceItemCache.remove(key);
+      await _refreshPluginDependents(includeUpdates: true);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _desktop.setInAppNotice(
+        isUpgrade ? 'Updated plugin.' : 'Installed plugin.',
+      );
+      return true;
+    } catch (e) {
+      _reportCaught('MARKETPLACE', e);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _desktop.setInAppNotice('Failed to install plugin: $e');
+      return false;
+    } finally {
+      if (!_session.disposed && context == _session.serverContext) {
+        _installingCatalogIds.remove(key);
+        _notify({ChangeSlice.extensions});
+      }
+    }
+  }
+
+  MarketplacePluginUpdateInfo? pluginUpdateFor(PluginItem plugin) =>
+      _pluginUpdates
+          .where(
+            (update) =>
+                [
+                  plugin.effectiveDirName,
+                  plugin.id,
+                  plugin.name,
+                ].any((id) => id.isNotEmpty && id == update.pluginId) ||
+                (plugin.catalogId.isNotEmpty &&
+                    update.customization?.id == plugin.catalogId),
+          )
+          .firstOrNull;
+
+  void evict(String catalogId) {
+    _marketplaceItemCache.remove(catalogId.trim().toLowerCase());
+  }
+
+  void clearCache() => _marketplaceItemCache.clear();
+
+  void clearSession() {
+    _marketplaceFeaturedCards = const [];
+    _marketplaceItems = const [];
+    _marketplaceShelves = const [];
+    _marketplaceBundles = const [];
+    _marketplaceLoading = false;
+    _marketplaceError = null;
+    _marketplaceRequest = null;
+    _pluginUpdates = const [];
+    _installingCatalogIds.clear();
+    clearCache();
+  }
+}

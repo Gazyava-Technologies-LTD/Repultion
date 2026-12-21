@@ -11,10 +11,10 @@ mixin PluginApi {
 
   List<SlashCommandItem> get slashCommands => pluginController.slashCommands;
 
-  List<McpServerItem> get mcpServers => pluginController.mcpServers;
+  List<McpServerItem> get mcpServers => pluginController.mcp.mcpServers;
 
   List<McpServerItem> get mcpServersNeedingAuth =>
-      pluginController.mcpServersNeedingAuth;
+      pluginController.mcp.mcpServersNeedingAuth;
 
   List<CustomizationItem> get skills => pluginController.skills;
 
@@ -34,48 +34,50 @@ mixin PluginApi {
   List<SidecarStatusItem> get sidecarItems => pluginController.sidecarItems;
 
   List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
-      pluginController.marketplaceFeaturedCards;
+      pluginController.marketplace.marketplaceFeaturedCards;
 
   List<MarketplaceItem> get marketplaceItems =>
-      pluginController.marketplaceItems;
+      pluginController.marketplace.marketplaceItems;
 
   List<MarketplaceShelfGroup> get marketplaceShelves =>
-      pluginController.marketplaceShelves;
+      pluginController.marketplace.marketplaceShelves;
 
   List<MarketplaceBundleInfo> get marketplaceBundles =>
-      pluginController.marketplaceBundles;
+      pluginController.marketplace.marketplaceBundles;
 
-  bool get marketplaceLoading => pluginController.marketplaceLoading;
+  bool get marketplaceLoading =>
+      pluginController.marketplace.marketplaceLoading;
 
-  String? get marketplaceError => pluginController.marketplaceError;
+  String? get marketplaceError => pluginController.marketplace.marketplaceError;
 
   List<MarketplacePluginUpdateInfo> get pluginUpdates =>
-      pluginController.pluginUpdates;
+      pluginController.marketplace.pluginUpdates;
 
-  Set<String> get installingCatalogIds => pluginController.installingCatalogIds;
+  Set<String> get installingCatalogIds =>
+      pluginController.marketplace.installingCatalogIds;
 
   bool isInstallingCatalogId(String catalogId) =>
-      pluginController.isInstallingCatalogId(catalogId);
+      pluginController.marketplace.isInstallingCatalogId(catalogId);
 
   List<PluginAuthProviderInfo> pluginAuthProvidersFor(String pluginName) =>
-      pluginController.pluginAuthProvidersFor(pluginName);
+      pluginController.access.pluginAuthProvidersFor(pluginName);
 
   List<PluginPermissionGrantInfo> pluginPermissionGrantsFor(
     String pluginName,
-  ) => pluginController.pluginPermissionGrantsFor(pluginName);
+  ) => pluginController.access.pluginPermissionGrantsFor(pluginName);
 
   Future<void> refreshSlashCommands() =>
       pluginController.refreshSlashCommands();
 
-  Future<void> refreshMcpServers() => pluginController.refreshMcpServers();
+  Future<void> refreshMcpServers() => pluginController.mcp.refreshMcpServers();
 
-  Future<void> reloadMcpServers() => pluginController.reloadMcpServers();
+  Future<void> reloadMcpServers() => pluginController.mcp.reloadMcpServers();
 
   Future<void> startMcpOAuthSignIn(McpServerItem server) =>
-      pluginController.startMcpOAuthSignIn(server);
+      pluginController.mcp.startMcpOAuthSignIn(server);
 
   Future<void> toggleMcpServer(String serverName, bool enable) =>
-      pluginController.toggleMcpServer(serverName, enable);
+      pluginController.mcp.toggleMcpServer(serverName, enable);
 
   Future<void> refreshCustomizations() =>
       pluginController.refreshCustomizations();
@@ -107,17 +109,17 @@ mixin PluginApi {
       pluginController.fetchPluginDetails(pluginId);
 
   Future<void> refreshPluginUpdates() =>
-      pluginController.refreshPluginUpdates();
+      pluginController.marketplace.refreshPluginUpdates();
 
   Future<void> dismissPluginUpdates(List<String> ids) =>
-      pluginController.dismissPluginUpdates(ids);
+      pluginController.marketplace.dismissPluginUpdates(ids);
 
   Future<void> loadMarketplace({
     String query = '',
     String groupId = '',
     String sort = 'MARKETPLACE_SORT_MOST_INSTALLED',
     bool force = false,
-  }) => pluginController.loadMarketplace(
+  }) => pluginController.marketplace.loadMarketplace(
     query: query,
     groupId: groupId,
     sort: sort,
@@ -128,7 +130,7 @@ mixin PluginApi {
   lookupMarketplaceCustomization(
     String catalogId, {
     bool includePreview = false,
-  }) => pluginController.lookupMarketplaceCustomization(
+  }) => pluginController.marketplace.lookupMarketplaceCustomization(
     catalogId,
     includePreview: includePreview,
   );
@@ -137,7 +139,7 @@ mixin PluginApi {
     String catalogId, {
     String? bundleId,
     bool isUpgrade = false,
-  }) => pluginController.installMarketplaceCustomization(
+  }) => pluginController.marketplace.installMarketplaceCustomization(
     catalogId,
     bundleId: bundleId,
     isUpgrade: isUpgrade,
@@ -145,14 +147,14 @@ mixin PluginApi {
 
   Future<List<PluginAuthProviderInfo>> refreshPluginAuthProviders(
     String pluginName,
-  ) => pluginController.refreshPluginAuthProviders(pluginName);
+  ) => pluginController.access.refreshPluginAuthProviders(pluginName);
 
   Future<String?> startPluginAuthSignIn({
     required String plugin,
     required String provider,
     String? accountId,
     bool addAccount = false,
-  }) => pluginController.startPluginAuthSignIn(
+  }) => pluginController.access.startPluginAuthSignIn(
     plugin: plugin,
     provider: provider,
     accountId: accountId,
@@ -165,7 +167,7 @@ mixin PluginApi {
     required String secret,
     String? accountId,
     bool addAccount = false,
-  }) => pluginController.signInPluginAuthWithSecret(
+  }) => pluginController.access.signInPluginAuthWithSecret(
     plugin: plugin,
     provider: provider,
     secret: secret,
@@ -177,7 +179,7 @@ mixin PluginApi {
     required String plugin,
     required String provider,
     required String accountId,
-  }) => pluginController.signOutPluginAuthProvider(
+  }) => pluginController.access.signOutPluginAuthProvider(
     plugin: plugin,
     provider: provider,
     accountId: accountId,
@@ -187,7 +189,7 @@ mixin PluginApi {
     required String plugin,
     required String provider,
     required String accountId,
-  }) => pluginController.setDefaultPluginAuthAccount(
+  }) => pluginController.access.setDefaultPluginAuthAccount(
     plugin: plugin,
     provider: provider,
     accountId: accountId,
@@ -198,7 +200,7 @@ mixin PluginApi {
     required String provider,
     required String accountId,
     required String label,
-  }) => pluginController.setPluginAuthAccountLabel(
+  }) => pluginController.access.setPluginAuthAccountLabel(
     plugin: plugin,
     provider: provider,
     accountId: accountId,
@@ -207,10 +209,10 @@ mixin PluginApi {
 
   Future<List<PluginPermissionGrantInfo>> refreshPluginPermissionGrants(
     String pluginName,
-  ) => pluginController.refreshPluginPermissionGrants(pluginName);
+  ) => pluginController.access.refreshPluginPermissionGrants(pluginName);
 
   Future<bool> revokePluginPermissionGrant(PluginPermissionGrantInfo grant) =>
-      pluginController.revokePluginPermissionGrant(grant);
+      pluginController.access.revokePluginPermissionGrant(grant);
 
   Future<bool> manageSidecar(String sidecarId, String action) =>
       pluginController.manageSidecar(sidecarId, action);
@@ -220,14 +222,14 @@ mixin PluginApi {
 
   Future<({String html, String mimeType, String metaJson})?>
   fetchMcpAppResource(String serverName, String uri) =>
-      pluginController.fetchMcpAppResource(serverName, uri);
+      pluginController.mcp.fetchMcpAppResource(serverName, uri);
 
   Future<Map<String, dynamic>?> launchMcpApp(
     String serverName,
     String toolName, {
     String argumentsJson = '{}',
     String? cascadeId,
-  }) => pluginController.launchMcpApp(
+  }) => pluginController.mcp.launchMcpApp(
     serverName,
     toolName,
     argumentsJson: argumentsJson,
@@ -240,7 +242,7 @@ mixin PluginApi {
     String argumentsJson, {
     String? appResourceUri,
     String? cascadeId,
-  }) => pluginController.callMcpAppTool(
+  }) => pluginController.mcp.callMcpAppTool(
     serverName,
     toolName,
     argumentsJson,
@@ -255,7 +257,7 @@ mixin PluginApi {
       pluginController.installedPluginForCatalogId(catalogId);
 
   MarketplacePluginUpdateInfo? pluginUpdateFor(PluginItem plugin) =>
-      pluginController.pluginUpdateFor(plugin);
+      pluginController.marketplace.pluginUpdateFor(plugin);
 
   PluginItem? findPluginForMcpServer(String serverName) =>
       pluginController.findPluginForMcpServer(serverName);

@@ -172,7 +172,7 @@ class AgyController extends ControllerNotifications
     if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
     _streams.clearWatches();
     _events.cancelPoll();
-    pluginController.cancelAuthPollTimers();
+    pluginController.access.cancelAuthPollTimers();
     settingsController.stopWatching();
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
@@ -258,7 +258,7 @@ class AgyController extends ControllerNotifications
   void releaseInactiveCaches({bool includeLiveImages = false}) {
     if (_session.disposed) return;
     clearBase64DecodeCache();
-    pluginController.marketplaceItemCache.clear();
+    pluginController.marketplace.clearCache();
     try {
       final imageCache = PaintingBinding.instance.imageCache;
       imageCache.clear();

@@ -1,0 +1,342 @@
+import 'dart:async';
+
+import '../models.dart';
+import '../services/desktop.dart';
+import '../session.dart';
+import 'responses.dart';
+
+class PluginAccess {
+  PluginAccess({
+    required this._session,
+    required this._rpc,
+    required this._notify,
+    required this._reportCaught,
+    required this._desktop,
+    required this._extensionRpc,
+    required this._callRefreshMcpServers,
+    required this._callPluginAuthProvidersFor,
+    required this._callRefreshPluginAuthProviders,
+    required this._callPluginPermissionGrantsFor,
+    required this._callRefreshPluginPermissionGrants,
+  });
+
+  final ServerSession _session;
+  final RpcCall _rpc;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
+  final DesktopService _desktop;
+  final ExtensionRpc _extensionRpc;
+  final Future<void> Function() _callRefreshMcpServers;
+  final List<PluginAuthProviderInfo> Function(String)
+  _callPluginAuthProvidersFor;
+  final Future<List<PluginAuthProviderInfo>> Function(String)
+  _callRefreshPluginAuthProviders;
+  final List<PluginPermissionGrantInfo> Function(String)
+  _callPluginPermissionGrantsFor;
+  final Future<List<PluginPermissionGrantInfo>> Function(String)
+  _callRefreshPluginPermissionGrants;
+
+  final Map<String, List<PluginAuthProviderInfo>> _pluginAuthProviders = {};
+
+  final Map<String, List<PluginPermissionGrantInfo>> _pluginPermissionGrants =
+      {};
+
+  final Map<String, int> _authProviderSeq = {};
+  final Map<String, int> _permissionGrantSeq = {};
+  final Map<String, Timer> _authPollTimers = {};
+
+  List<PluginAuthProviderInfo> pluginAuthProvidersFor(String pluginName) =>
+      _pluginAuthProviders[pluginName] ?? const [];
+
+  List<PluginPermissionGrantInfo> pluginPermissionGrantsFor(
+    String pluginName,
+  ) => _pluginPermissionGrants[pluginName] ?? const [];
+
+  Future<List<PluginAuthProviderInfo>> refreshPluginAuthProviders(
+    String pluginName,
+  ) async {
+    final context = _session.serverContext;
+    final seq = (_authProviderSeq[pluginName] ?? 0) + 1;
+    _authProviderSeq[pluginName] = seq;
+    try {
+      final resp = await _extensionRpc('ListPluginAuthProviders', {
+        'plugin': pluginName,
+        'syncRemoteSignIns': true,
+      });
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          seq != _authProviderSeq[pluginName] ||
+          resp == null) {
+        return _callPluginAuthProvidersFor(pluginName);
+      }
+      checkExtensionResponse(resp, 'Could not list plugin auth providers.');
+      final providers = rpcItems(
+        resp['providers'] ?? resp['authProviders'],
+        PluginAuthProviderInfo.fromJson,
+      );
+      _pluginAuthProviders[pluginName] = providers;
+      _notify({ChangeSlice.extensions});
+      return providers;
+    } catch (e) {
+      _reportCaught('PLUGIN_AUTH', e, null, 'DEBUG');
+      return _callPluginAuthProvidersFor(pluginName);
+    }
+  }
+
+  void cancelAuthPollTimers() {
+    for (final timer in _authPollTimers.values) {
+      timer.cancel();
+    }
+    _authPollTimers.clear();
+  }
+
+  void _syncAuthPendingPoll(
+    String pluginName,
+    int context,
+    List<PluginAuthProviderInfo> providers,
+  ) {
+    _authPollTimers.remove(pluginName)?.cancel();
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        !_session.serverStatus.isRunning ||
+        !providers.any((provider) => provider.signInPending)) {
+      return;
+    }
+
+    const maxAttempts = 10;
+    var refreshing = false;
+    void poll(Timer timer) {
+      void stop() {
+        timer.cancel();
+        if (identical(_authPollTimers[pluginName], timer)) {
+          _authPollTimers.remove(pluginName);
+        }
+      }
+
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          !_session.serverStatus.isRunning ||
+          timer.tick > maxAttempts) {
+        stop();
+        return;
+      }
+      if (timer.tick == maxAttempts) stop();
+      if (refreshing) return;
+      refreshing = true;
+      unawaited(() async {
+        try {
+          final current = await _callRefreshPluginAuthProviders(pluginName);
+          if (!current.any((provider) => provider.signInPending)) stop();
+        } catch (e) {
+          _reportCaught('PLUGIN_AUTH', e, null, 'DEBUG');
+        } finally {
+          refreshing = false;
+        }
+      }());
+    }
+
+    _authPollTimers[pluginName] = Timer.periodic(
+      const Duration(seconds: 3),
+      poll,
+    );
+  }
+
+  Future<String?> startPluginAuthSignIn({
+    required String plugin,
+    required String provider,
+    String? accountId,
+    bool addAccount = false,
+  }) async {
+    final context = _session.serverContext;
+    try {
+      final resp = await _extensionRpc('StartPluginAuthSignIn', {
+        'plugin': plugin,
+        'provider': provider,
+        'accountId': ?accountId,
+        if (addAccount) 'addAccount': true,
+      });
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          resp == null) {
+        return null;
+      }
+      checkExtensionResponse(resp, 'Could not start plugin sign-in.');
+      final url = resp['authUrl']?.toString().trim() ?? '';
+      if (url.isNotEmpty) {
+        await _desktop.launchExternalUrl(url);
+        if (_session.disposed || context != _session.serverContext) return null;
+      }
+      final providers = await _callRefreshPluginAuthProviders(plugin);
+      if (_session.disposed || context != _session.serverContext) return null;
+      _syncAuthPendingPoll(plugin, context, providers);
+      return url.isEmpty ? null : url;
+    } catch (e) {
+      _reportCaught('PLUGIN_AUTH', e);
+      return null;
+    }
+  }
+
+  Future<bool> signInPluginAuthWithSecret({
+    required String plugin,
+    required String provider,
+    required String secret,
+    String? accountId,
+    bool addAccount = false,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return false;
+    final context = _session.serverContext;
+    try {
+      final resp = pluginRpcResponse(
+        await _rpc('SignInPluginAuthProvider', {
+          'plugin': plugin,
+          'provider': provider,
+          'secret': secret,
+          'accountId': ?accountId,
+          if (addAccount) 'addAccount': true,
+        }),
+      );
+      if (_session.disposed || context != _session.serverContext) return false;
+      checkExtensionResponse(resp, 'Could not sign in to plugin.');
+      await Future.wait([
+        _callRefreshPluginAuthProviders(plugin),
+        _callRefreshMcpServers(),
+      ]);
+      return !_session.disposed &&
+          context == _session.serverContext &&
+          resp['connected'] == true;
+    } catch (e) {
+      _reportCaught(
+        'PLUGIN_AUTH',
+        'SignInPluginAuthProvider failed (${e.runtimeType})',
+      );
+      return false;
+    }
+  }
+
+  Future<bool> signOutPluginAuthProvider({
+    required String plugin,
+    required String provider,
+    required String accountId,
+  }) => _updatePluginAuthAccount(
+    'SignOutPluginAuthProvider',
+    plugin,
+    provider,
+    accountId,
+  );
+
+  Future<bool> setDefaultPluginAuthAccount({
+    required String plugin,
+    required String provider,
+    required String accountId,
+  }) => _updatePluginAuthAccount(
+    'SetDefaultPluginAuthAccount',
+    plugin,
+    provider,
+    accountId,
+  );
+
+  Future<bool> setPluginAuthAccountLabel({
+    required String plugin,
+    required String provider,
+    required String accountId,
+    required String label,
+  }) => _updatePluginAuthAccount(
+    'SetPluginAuthAccountLabel',
+    plugin,
+    provider,
+    accountId,
+    label: label,
+  );
+
+  Future<bool> _updatePluginAuthAccount(
+    String method,
+    String plugin,
+    String provider,
+    String accountId, {
+    String? label,
+  }) async {
+    final context = _session.serverContext;
+    final resp = await _extensionRpc(method, {
+      'plugin': plugin,
+      'provider': provider,
+      'accountId': accountId,
+      'label': ?label,
+    });
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        resp == null) {
+      return false;
+    }
+    if (resp['success'] == false) {
+      _reportCaught(method, resp['message'] ?? 'Plugin account update failed.');
+      return false;
+    }
+    await _callRefreshPluginAuthProviders(plugin);
+    return !_session.disposed && context == _session.serverContext;
+  }
+
+  Future<List<PluginPermissionGrantInfo>> refreshPluginPermissionGrants(
+    String pluginName,
+  ) async {
+    final context = _session.serverContext;
+    final seq = (_permissionGrantSeq[pluginName] ?? 0) + 1;
+    _permissionGrantSeq[pluginName] = seq;
+    try {
+      final resp = await _extensionRpc('ListPluginPermissionGrants', {
+        'plugin': pluginName,
+      });
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          seq != _permissionGrantSeq[pluginName] ||
+          resp == null) {
+        return _callPluginPermissionGrantsFor(pluginName);
+      }
+      checkExtensionResponse(resp, 'Could not list plugin permission grants.');
+      final grants = rpcItems(
+        resp['grants'],
+        PluginPermissionGrantInfo.fromJson,
+      );
+      _pluginPermissionGrants[pluginName] = grants;
+      _notify({ChangeSlice.extensions});
+      return grants;
+    } catch (e) {
+      _reportCaught('PLUGIN_PERMISSIONS', e, null, 'DEBUG');
+      return _callPluginPermissionGrantsFor(pluginName);
+    }
+  }
+
+  Future<bool> revokePluginPermissionGrant(
+    PluginPermissionGrantInfo grant,
+  ) async {
+    final context = _session.serverContext;
+    final resp = await _extensionRpc('RevokePluginPermissionGrant', {
+      'grant': grant.grant,
+      'scope': grant.scope,
+      if (grant.projectId.isNotEmpty) 'projectId': grant.projectId,
+    });
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        resp == null) {
+      return false;
+    }
+    if (resp['success'] == false) {
+      _reportCaught(
+        'PLUGIN_PERMISSIONS',
+        resp['message'] ?? 'Could not revoke grant.',
+      );
+      return false;
+    }
+    await _callRefreshPluginPermissionGrants(
+      grant.plugin.isNotEmpty ? grant.plugin : grant.pluginId,
+    );
+    return !_session.disposed && context == _session.serverContext;
+  }
+
+  void clearSession() {
+    _pluginAuthProviders.clear();
+    _pluginPermissionGrants.clear();
+    _authProviderSeq.clear();
+    _permissionGrantSeq.clear();
+    cancelAuthPollTimers();
+  }
+}
