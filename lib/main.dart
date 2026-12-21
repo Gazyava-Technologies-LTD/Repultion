@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'core/agy_controller.dart';
 import 'core/diag_reporter.dart';
+import 'core/models.dart' show PluginThemeInfo;
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/code_syntax.dart';
@@ -87,13 +88,17 @@ class _AgyClientAppState extends State<AgyClientApp>
   late int _seedColorArgb;
   late bool _useDynamicColor;
   String? _activePluginThemeId;
-  int? _pluginThemePrimaryArgb;
-  String? _pluginThemeMode;
+  PluginThemeInfo? _activePluginTheme;
+  String _pluginThemeSig = '';
 
   String? _cachedLightKey;
   ThemeData? _cachedLightTheme;
   String? _cachedDarkKey;
   ThemeData? _cachedDarkTheme;
+
+  static String _themeSignature(PluginThemeInfo? pt) => pt == null
+      ? ''
+      : '${pt.id}|${pt.mode}|${pt.primaryHex}|${pt.backgroundHex}|${pt.foregroundHex}|${pt.sidebarHex}|${pt.cardHex}|${pt.primaryForegroundHex}|${pt.errorHex}';
 
   @override
   void initState() {
@@ -105,8 +110,8 @@ class _AgyClientAppState extends State<AgyClientApp>
     _useDynamicColor = s.useDynamicColor;
     _activePluginThemeId = s.activePluginThemeId;
     final pt = widget.controller.activePluginTheme;
-    _pluginThemePrimaryArgb = pt?.primaryArgb;
-    _pluginThemeMode = pt?.mode;
+    _activePluginTheme = pt;
+    _pluginThemeSig = _themeSignature(pt);
     widget.controller.addListener(_onControllerChanged);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
   }
@@ -133,30 +138,28 @@ class _AgyClientAppState extends State<AgyClientApp>
   void _onControllerChanged() {
     final s = widget.controller.settings;
     final pt = widget.controller.activePluginTheme;
-    final nextPrimary = pt?.primaryArgb;
-    final nextMode = pt?.mode;
+    final nextSig = _themeSignature(pt);
     if (s.themeMode != _themeMode ||
         s.seedColorArgb != _seedColorArgb ||
         s.useDynamicColor != _useDynamicColor ||
         s.activePluginThemeId != _activePluginThemeId ||
-        nextPrimary != _pluginThemePrimaryArgb ||
-        nextMode != _pluginThemeMode) {
+        nextSig != _pluginThemeSig) {
       setState(() {
         _themeMode = s.themeMode;
         _seedColorArgb = s.seedColorArgb;
         _useDynamicColor = s.useDynamicColor;
         _activePluginThemeId = s.activePluginThemeId;
-        _pluginThemePrimaryArgb = nextPrimary;
-        _pluginThemeMode = nextMode;
+        _activePluginTheme = pt;
+        _pluginThemeSig = nextSig;
       });
     }
   }
 
   ThemeData _getCachedTheme(Brightness brightness, ColorScheme? dynamicScheme) {
-    final usePluginSeed = _pluginThemePrimaryArgb != null;
+    final usePluginSeed = _activePluginTheme?.primaryArgb != null;
     final effDynamic = (_useDynamicColor && !usePluginSeed) ? dynamicScheme : null;
-    final effSeed = _pluginThemePrimaryArgb ?? _seedColorArgb;
-    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}';
+    final effSeed = _activePluginTheme?.primaryArgb ?? _seedColorArgb;
+    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}|$_pluginThemeSig';
     if (brightness == Brightness.light) {
       if (_cachedLightKey != key || _cachedLightTheme == null) {
         _cachedLightKey = key;
@@ -164,6 +167,7 @@ class _AgyClientAppState extends State<AgyClientApp>
           brightness: Brightness.light,
           dynamicScheme: effDynamic,
           seedColor: Color(effSeed),
+          pluginTheme: _activePluginTheme,
         );
       }
       return _cachedLightTheme!;
@@ -174,6 +178,7 @@ class _AgyClientAppState extends State<AgyClientApp>
           brightness: Brightness.dark,
           dynamicScheme: effDynamic,
           seedColor: Color(effSeed),
+          pluginTheme: _activePluginTheme,
         );
       }
       return _cachedDarkTheme!;
@@ -191,9 +196,9 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   @override
   Widget build(BuildContext context) {
-    final effectiveMode = (_pluginThemeMode?.toLowerCase() == 'light' ||
-            _pluginThemeMode?.toLowerCase() == 'dark')
-        ? _pluginThemeMode!.toLowerCase()
+    final pluginMode = _activePluginTheme?.mode.trim().toLowerCase();
+    final effectiveMode = (pluginMode == 'light' || pluginMode == 'dark')
+        ? pluginMode!
         : _themeMode;
     final mode = switch (effectiveMode) {
       'light' => ThemeMode.light,

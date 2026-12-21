@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -358,20 +359,17 @@ class _InlinePluginMarketplaceCardState
 
     final canManage = installed != null && widget.onOpenPlugin != null;
 
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: installed != null && installed.enabled
-              ? scheme.primary.withValues(alpha: 0.28)
-              : scheme.outlineVariant.withValues(alpha: 0.5),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Material(
-        color: Colors.transparent,
+        color: installed != null && installed.enabled
+            ? Color.alphaBlend(
+                scheme.primaryContainer.withValues(alpha: 0.22),
+                scheme.surfaceContainerLow,
+              )
+            : scheme.surfaceContainerLow,
+        borderRadius: ExpressiveShape.radius(10),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: canManage ? () => widget.onOpenPlugin!(installed.effectiveDirName) : null,
           child: Padding(
@@ -545,13 +543,10 @@ class _InlinePluginMarketplaceCardState
                     ctrl.installMarketplaceCustomization(widget.catalogId),
                   ),
           icon: isInstalling
-              ? SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: scheme.onPrimary,
-                  ),
+              ? _ReducedMotionSpinner(
+                  size: 14,
+                  color: scheme.onPrimary,
+                  semanticLabel: 'Adding plugin',
                 )
               : const Icon(Icons.add_rounded, size: 16),
           label: Text(isInstalling ? 'Adding…' : 'Add'),
@@ -907,23 +902,29 @@ class InlineConversationPill extends StatelessWidget {
 }
 
 class _ReducedMotionSpinner extends StatelessWidget {
-  const _ReducedMotionSpinner({required this.size});
+  const _ReducedMotionSpinner({
+    required this.size,
+    this.color,
+    this.semanticLabel = 'In progress',
+  });
 
   final double size;
+  final Color? color;
+  final String semanticLabel;
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
+    final effectiveColor = color ?? Theme.of(context).colorScheme.primary;
     return SizedBox.square(
       dimension: size,
       child: MediaQuery.disableAnimationsOf(context)
           ? Icon(
               Icons.hourglass_top_rounded,
               size: size,
-              color: color,
-              semanticLabel: 'In progress',
+              color: effectiveColor,
+              semanticLabel: semanticLabel,
             )
-          : CircularProgressIndicator(strokeWidth: 1.8, color: color),
+          : CircularProgressIndicator(strokeWidth: 1.8, color: effectiveColor),
     );
   }
 }
@@ -1139,19 +1140,15 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
         ? appView.auxPaneTitle
         : (widget.toolName.isNotEmpty ? widget.toolName : 'MCP App');
 
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Material(
         color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.45),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+        borderRadius: ExpressiveShape.radius(10),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
           Container(
             color: scheme.surfaceContainer,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1244,21 +1241,10 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                 ),
                 const SizedBox(height: 8),
                 if (_rerunError != null) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.errorContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      _rerunError!,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onErrorContainer,
-                      ),
-                    ),
+                  ExpressiveNotice(
+                    color: scheme.error,
+                    icon: Icons.error_outline_rounded,
+                    text: _rerunError!,
                   ),
                   const SizedBox(height: 8),
                 ],
@@ -1297,7 +1283,8 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
           ),
         ],
       ),
-    );
+    ),
+  );
   }
 }
 

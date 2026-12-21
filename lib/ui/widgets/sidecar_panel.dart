@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -568,14 +569,13 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
               for (final sidecar in ordered)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Material(
+                  child: ExpressiveCard(
+                    corner: 10,
                     color: sidecar.sidecarId == focusedId
                         ? scheme.primaryContainer.withValues(alpha: 0.35)
                         : scheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(10),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Wrap(
@@ -681,8 +681,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                       ),
                     ),
                   ),
-                ),
-          ],
+                ],
         );
       },
     );

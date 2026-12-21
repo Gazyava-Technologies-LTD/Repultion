@@ -743,7 +743,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         );
 
     return ExpressiveCard(
-      corner: 12,
+      corner: 10,
       color: scheme.surfaceContainerLow,
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -998,7 +998,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     }
 
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final provider in providers)
           ExpressiveGroupTile(
@@ -1183,7 +1183,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final srv in servers)
           ExpressiveGroupTile(
@@ -1279,7 +1279,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final skill in plugin.skills)
           ExpressiveGroupTile(
@@ -1340,7 +1340,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final srv in plugin.mcpServers)
           Builder(
@@ -1420,7 +1420,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final agent in plugin.agents)
           ExpressiveGroupTile(
@@ -1453,7 +1453,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final rule in plugin.rules)
           ExpressiveGroupTile(
@@ -1598,7 +1598,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
           ];
 
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final sidecar in entries)
           ExpressiveGroupTile(
@@ -1713,7 +1713,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final activeId = ctrl.activePluginTheme?.id;
 
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final t in plugin.themes)
           ExpressiveGroupTile(
@@ -1799,7 +1799,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       );
     }
     return ExpressiveGroup(
-      outerCorner: 10,
+      outerCorner: 8,
       children: [
         for (final grant in grants)
           ExpressiveGroupTile(
@@ -1867,21 +1867,19 @@ class _SectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Semantics(
-      header: true,
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              title,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(4, 0, 4, 0),
+      child: Semantics(
+        header: true,
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(title, style: theme.textTheme.titleSmall),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

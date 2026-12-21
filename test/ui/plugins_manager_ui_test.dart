@@ -4,6 +4,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/plugin_detail_view.dart';
+import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/sidecar_panel.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -182,6 +183,12 @@ class _ManagerTestController extends AgyController {
     _settingsOverride = themeId == null
         ? _settingsOverride.copyWith(clearActivePluginThemeId: true)
         : _settingsOverride.copyWith(activePluginThemeId: themeId);
+    notifyListeners();
+  }
+
+  @override
+  void updateClientSettings(ClientSettings next) {
+    _settingsOverride = next;
     notifyListeners();
   }
 
@@ -641,6 +648,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(ctrl.getDraftText(ctrl.activeCascadeId), contains('Existing draft:'));
     expect(ctrl.getDraftText(ctrl.activeCascadeId), contains('Audit this repo'));
+    expect(tester.takeException(), isNull);
+  });
+
+  test('buildAgyTheme applies full PluginThemeInfo surfaces only on matching mode', () {
+    const darkPluginTheme = PluginThemeInfo(
+      id: 'night',
+      label: 'Night',
+      mode: 'dark',
+      primaryHex: '#6366f1',
+      backgroundHex: '#101218',
+      sidebarHex: '#181b24',
+      cardHex: '#202430',
+      foregroundHex: '#e6e8f0',
+      errorHex: '#ff5c5c',
+    );
+
+    final dark = buildAgyTheme(
+      brightness: Brightness.dark,
+      seedColor: const Color(0xFF6366F1),
+      pluginTheme: darkPluginTheme,
+    );
+    expect(dark.colorScheme.surface, const Color(0xFF101218));
+    expect(dark.colorScheme.surfaceContainerLow, const Color(0xFF181B24));
+    expect(dark.colorScheme.surfaceContainer, const Color(0xFF202430));
+    expect(dark.colorScheme.onSurface, const Color(0xFFE6E8F0));
+    expect(dark.colorScheme.error, const Color(0xFFFF5C5C));
+
+    final light = buildAgyTheme(
+      brightness: Brightness.light,
+      seedColor: const Color(0xFF6366F1),
+      pluginTheme: darkPluginTheme,
+    );
+    expect(light.colorScheme.surface, const Color(0xFFFFFFFF));
+  });
+
+  testWidgets('Settings Appearance shows active plugin theme notice and clears it on palette pick', (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = _ManagerTestController(plugins: [_sampleUserPlugin()]);
+    addTearDown(ctrl.dispose);
+    await ctrl.setActivePluginTheme('acme-ocean');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAgyTheme(
+          brightness: Brightness.light,
+          seedColor: const Color(kAgyDefaultSeedArgb),
+        ),
+        home: Scaffold(
+          body: SettingsPage(
+            controller: ctrl,
+            onBackToChat: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plugin theme active: Acme Ocean'), findsOneWidget);
+    expect(find.text('Reset'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Moss'));
+    await tester.pumpAndSettle();
+    expect(ctrl.settings.activePluginThemeId, isNull);
+    expect(find.text('Plugin theme active: Acme Ocean'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

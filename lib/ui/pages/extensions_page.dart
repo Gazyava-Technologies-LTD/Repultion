@@ -770,29 +770,32 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                         child: Text('Name'),
                       ),
                     ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.sort_rounded, size: 16),
-                          const SizedBox(width: 5),
-                          Text(
-                            switch (_marketplaceSort) {
-                              'MARKETPLACE_SORT_NEWEST' => 'Newest',
-                              'MARKETPLACE_SORT_NAME' => 'Name',
-                              _ => 'Most installed',
-                            },
-                            style: textTheme.labelMedium,
+                    child: Material(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: ExpressiveShape.radius(8),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 34),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 7,
                           ),
-                        ],
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.sort_rounded, size: 16),
+                              const SizedBox(width: 5),
+                              Text(
+                                switch (_marketplaceSort) {
+                                  'MARKETPLACE_SORT_NEWEST' => 'Newest',
+                                  'MARKETPLACE_SORT_NAME' => 'Name',
+                                  _ => 'Most installed',
+                                },
+                                style: textTheme.labelMedium,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -861,32 +864,16 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                       children: [
                         if (error != null) ...[
-                          Container(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.errorContainer,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  'Failed to load Marketplace: $error',
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: scheme.onErrorContainer,
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: () => _loadMarketplace(force: true),
-                                  child: const Text('Retry'),
-                                ),
-                              ],
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: ExpressiveNotice(
+                              color: scheme.error,
+                              icon: Icons.error_outline_rounded,
+                              text: 'Failed to load Marketplace: $error',
+                              action: TextButton(
+                                onPressed: () => _loadMarketplace(force: true),
+                                child: const Text('Retry'),
+                              ),
                             ),
                           ),
                         ],
@@ -1732,13 +1719,19 @@ class _MarketplaceItemCard extends StatelessWidget {
                                   ),
                                 ),
                         icon: installing
-                            ? SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: scheme.onPrimary,
-                                ),
+                            ? SizedBox.square(
+                                dimension: 14,
+                                child: MediaQuery.disableAnimationsOf(context)
+                                    ? Icon(
+                                        Icons.hourglass_top_rounded,
+                                        size: 14,
+                                        color: scheme.onPrimary,
+                                        semanticLabel: 'Adding plugin',
+                                      )
+                                    : CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: scheme.onPrimary,
+                                      ),
                               )
                             : const Icon(Icons.add_rounded, size: 15),
                         label: Text(installing ? 'Adding…' : 'Add'),

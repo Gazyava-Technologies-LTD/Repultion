@@ -3068,8 +3068,11 @@ class PluginThemeInfo {
 
   int? get primaryArgb => parseHexColorArgb(primaryHex);
   int? get backgroundArgb => parseHexColorArgb(backgroundHex);
+  int? get foregroundArgb => parseHexColorArgb(foregroundHex);
   int? get sidebarArgb => parseHexColorArgb(sidebarHex);
   int? get cardArgb => parseHexColorArgb(cardHex);
+  int? get primaryForegroundArgb => parseHexColorArgb(primaryForegroundHex);
+  int? get errorArgb => parseHexColorArgb(errorHex);
 
   factory PluginThemeInfo.fromJson(Map<String, dynamic> json) {
     final seeds = json.object('seeds') ?? const <String, dynamic>{};
