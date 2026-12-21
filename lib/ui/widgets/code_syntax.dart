@@ -1548,30 +1548,36 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(4),
-                        onTap: widget.onAddLineComment == null
-                            ? null
-                            : () => setState(() {
-                                  if (_commentingLine == lineNo) {
-                                    _commentingLine = null;
-                                  } else {
-                                    _commentingLine = lineNo;
-                                    _commentCtrl.clear();
-                                    widget.onStartLineComment?.call();
-                                  }
-                                }),
-                        child: SizedBox(
-                          width: gutterWidth,
-                          child: Text(
-                            '$lineNo',
-                            textAlign: TextAlign.right,
-                            style: isCommenting || isHighlighted
-                                ? gutterStyle.copyWith(
-                                    color: scheme.primary,
-                                    fontWeight: FontWeight.w700,
-                                  )
-                                : gutterStyle,
+                      Tooltip(
+                        message: widget.onAddLineComment != null
+                            ? 'Comment on line $lineNo'
+                            : '',
+                        waitDuration: const Duration(milliseconds: 500),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(4),
+                          onTap: widget.onAddLineComment == null
+                              ? null
+                              : () => setState(() {
+                                    if (_commentingLine == lineNo) {
+                                      _commentingLine = null;
+                                    } else {
+                                      _commentingLine = lineNo;
+                                      _commentCtrl.clear();
+                                      widget.onStartLineComment?.call();
+                                    }
+                                  }),
+                          child: SizedBox(
+                            width: gutterWidth,
+                            child: Text(
+                              '$lineNo',
+                              textAlign: TextAlign.right,
+                              style: isCommenting || isHighlighted
+                                  ? gutterStyle.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w700,
+                                    )
+                                  : gutterStyle,
+                            ),
                           ),
                         ),
                       ),
