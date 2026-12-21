@@ -1,0 +1,497 @@
+use super::*;
+
+pub(super) struct StartupCompletion {
+    pub(super) server: Arc<Mutex<ServerState>>,
+    pub(super) events: Arc<Mutex<EventQueue>>,
+    pub(super) generation: u64,
+    pub(super) _done: watch::Sender<bool>,
+}
+
+impl StartupCompletion {
+    pub(super) fn fail(&self, message: impl Into<String>) {
+        let wakeup = {
+            let mut current = lock_or_recover(&self.server);
+            if current.generation != self.generation || current.status.state != "starting" {
+                return;
+            }
+            current.starting = None;
+            let status = ServerStatus {
+                state: "error".to_owned(),
+                binary_path: current.status.binary_path.clone(),
+                last_error: Some(message.into()),
+                ..ServerStatus::default()
+            };
+            current.set_status(&self.events, status)
+        };
+        EventQueue::notify_wakeup(&self.events, wakeup);
+    }
+}
+
+impl Drop for StartupCompletion {
+    fn drop(&mut self) {
+        let message = if std::thread::panicking() {
+            "language server startup task panicked"
+        } else {
+            "language server startup task ended before reporting its status"
+        };
+        self.fail(message);
+    }
+}
+
+impl ServerState {
+    pub(super) fn owner(&self) -> EventOwner {
+        match &self.pool_profile {
+            Some(profile_id) => EventOwner::Pool {
+                profile_id: profile_id.clone(),
+                generation: self.generation,
+            },
+            None => EventOwner::Primary {
+                generation: self.generation,
+            },
+        }
+    }
+
+    pub(super) fn advance_generation(
+        &mut self,
+        events: &Mutex<EventQueue>,
+        rpcs: &Mutex<RpcRegistry>,
+        generation: u64,
+    ) {
+        let owner = self.owner();
+        lock_or_recover(rpcs).cancel_owner(&owner);
+        self.generation = generation;
+        self.abort_streams();
+        lock_or_recover(events).discard_owner_events(&owner);
+    }
+
+    pub(super) fn has_process(&self) -> bool {
+        self.running.is_some()
+            || self.starting.is_some()
+            || self
+                .terminating
+                .as_ref()
+                .is_some_and(|done| !*done.borrow() && done.has_changed().is_ok())
+    }
+
+    pub(super) fn set_status(
+        &mut self,
+        events: &Mutex<EventQueue>,
+        next: ServerStatus,
+    ) -> Option<WakeupCallback> {
+        crate::diag_log::log_line(
+            if next.state == "error" {
+                "ERROR"
+            } else {
+                "INFO"
+            },
+            if self.pool_profile.is_some() {
+                "POOL"
+            } else {
+                "SERVER"
+            },
+            &format!(
+                "profile={:?} state={} port={} pid={:?} err={:?}",
+                self.pool_profile, next.state, next.port, next.pid, next.last_error
+            ),
+        );
+        self.status = next.clone();
+        lock_or_recover(events).push_owned(self.owner(), self.status_event(next))
+    }
+
+    pub(super) fn status_event(&self, status: ServerStatus) -> CoreEvent {
+        match &self.pool_profile {
+            Some(profile_id) => CoreEvent::PoolWorkerStatus {
+                profile_id: profile_id.clone(),
+                status,
+            },
+            None => CoreEvent::ServerStatus { status },
+        }
+    }
+
+    pub(super) fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
+        drop(self.stop_monitor.take());
+        if let Some(starting) = self.starting.take() {
+            let _ = starting.cancel.send(true);
+            self.terminating = Some(starting.done);
+        }
+        if let Some(mut running) = self.running.take() {
+            let lease = self.process_lease.take();
+            let (done, receiver) = watch::channel(false);
+            runtime.spawn(async move {
+                running.terminate().await;
+                drop(running);
+                drop(lease);
+                let _ = done.send(true);
+            });
+            self.terminating = Some(receiver);
+        }
+        self.terminating.clone()
+    }
+}
+
+impl AgyService {
+    pub(super) fn resolve_profile_isolation(
+        &self,
+        profile_id: Option<&str>,
+        isolated: bool,
+    ) -> (Option<PathBuf>, bool) {
+        if !isolated {
+            return (None, false);
+        }
+        let pid = profile_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "default");
+        let Some(profile_id) = pid else {
+            return (None, false);
+        };
+        let base_override = lock_or_recover(&self.data_dir).clone();
+        let dir = profile_gemini_dir(base_override.as_deref(), profile_id).join("home");
+        (Some(dir), true)
+    }
+
+    pub fn start_server(&self, opts: StartServerOptions) -> CoreResult<ServerStatus> {
+        let start = self.queue_server_start(opts);
+        self.rt
+            .block_on(start)
+            .map_err(|err| CoreError::Transport(err.to_string()))?
+    }
+
+    pub fn stop_server(&self) -> CoreResult<ServerStatus> {
+        let (status, terminating) = {
+            let _lifecycle = lock_or_recover(&self.lifecycle);
+            self.stop_state(&self.server)
+        };
+        if let Some(mut done) = terminating {
+            let _ = self.rt.block_on(done.wait_for(|done| *done));
+        }
+        Ok(status)
+    }
+
+    pub fn stop_server_async(&self) -> ServerStatus {
+        let _lifecycle = lock_or_recover(&self.lifecycle);
+        self.stop_state(&self.server).0
+    }
+
+    pub(super) fn new_generation(&self) -> u64 {
+        self.next_generation.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn stop_state(
+        &self,
+        server: &Mutex<ServerState>,
+    ) -> (ServerStatus, Option<watch::Receiver<bool>>) {
+        let status = ServerStatus::default();
+        let mut server = lock_or_recover(server);
+        if server.pool_profile.is_some()
+            && server.status.state == "stopped"
+            && server.starting.is_none()
+            && server.running.is_none()
+        {
+            return (status, server.terminating.clone());
+        }
+        server.advance_generation(&self.events, &self.rpcs, self.new_generation());
+        let wakeup = server.set_status(&self.events, status.clone());
+        let terminating = server.terminate_previous(self.rt.handle());
+        drop(server);
+        EventQueue::notify_wakeup(&self.events, wakeup);
+        (status, terminating)
+    }
+
+    pub fn start_server_async(&self, opts: StartServerOptions) {
+        drop(self.queue_server_start(opts));
+    }
+
+    pub(super) fn queue_server_start(
+        &self,
+        opts: StartServerOptions,
+    ) -> JoinHandle<CoreResult<ServerStatus>> {
+        let profile_id = opts
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_owned();
+        let mut lifecycle = lock_or_recover(&self.lifecycle);
+        if let Err(error) = lock_or_recover(&self.rpcs).ensure_open() {
+            return self.rt.spawn(async { Err(error) });
+        }
+        if let Some(worker) = lock_or_recover(&self.pool).get(&profile_id) {
+            self.stop_state(worker);
+        }
+        *lock_or_recover(&self.active_profile_id) = profile_id.clone();
+        let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
+        self.queue_start(Arc::clone(&self.server), profile_lock, &profile_id, opts)
+            .1
+    }
+
+    pub(super) fn profile_lock(
+        lifecycle: &mut HashMap<String, Weak<AsyncMutex<()>>>,
+        profile_id: &str,
+    ) -> Arc<AsyncMutex<()>> {
+        lifecycle.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = lifecycle.get(profile_id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        lifecycle.insert(profile_id.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(super) fn queue_start(
+        &self,
+        server: Arc<Mutex<ServerState>>,
+        profile_lock: Arc<AsyncMutex<()>>,
+        profile_id: &str,
+        opts: StartServerOptions,
+    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        let settings = self.get_settings();
+        let binary = if let Some(path) = opts
+            .binary_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            let binary = PathBuf::from(path);
+            binary
+                .is_file()
+                .then_some(binary)
+                .ok_or_else(|| CoreError::BinaryNotFound(path.to_string()))
+        } else {
+            discover_language_server_binary_in(
+                settings.language_server_path.as_deref(),
+                settings.managed_backends_dir.as_deref(),
+            )
+            .ok_or_else(|| {
+                CoreError::BinaryNotFound(settings.language_server_path.unwrap_or_else(|| {
+                    "Antigravity language_server binary not found in default locations".to_string()
+                }))
+            })
+        };
+        let initial_status = match &binary {
+            Ok(path) => ServerStatus {
+                state: "starting".to_string(),
+                binary_path: Some(path.to_string_lossy().to_string()),
+                ..ServerStatus::default()
+            },
+            Err(err) => ServerStatus {
+                state: "error".to_string(),
+                last_error: Some(err.to_string()),
+                ..ServerStatus::default()
+            },
+        };
+
+        let (cancel, mut cancelled) = watch::channel(false);
+        let (start_done, done) = watch::channel(false);
+        let generation = self.new_generation();
+        let (terminating, is_primary, wakeup) = {
+            let mut current = lock_or_recover(&server);
+            current.advance_generation(&self.events, &self.rpcs, generation);
+            let wakeup = current.set_status(&self.events, initial_status.clone());
+            let terminating = current.terminate_previous(self.rt.handle());
+            if binary.is_ok() {
+                current.starting = Some(PendingStart { cancel, done });
+            }
+            (terminating, current.pool_profile.is_none(), wakeup)
+        };
+        EventQueue::notify_wakeup(&self.events, wakeup);
+        let logs = Arc::clone(&self.logs);
+        let events = Arc::clone(&self.events);
+        let rpcs = Arc::clone(&self.rpcs);
+        let next_generation = Arc::clone(&self.next_generation);
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        let isolate = opts.isolated || (!is_primary && profile_id != "default");
+        let (gemini_dir, force_file_storage) =
+            self.resolve_profile_isolation(Some(profile_id), isolate);
+
+        let startup = StartupCompletion {
+            server: Arc::clone(&server),
+            events: Arc::clone(&events),
+            generation,
+            _done: start_done,
+        };
+        let task = self.rt.spawn(async move {
+            // Keep the pending start visible to Stop until process and pipe cleanup finishes.
+            let startup = startup;
+            if let Some(mut done) = terminating {
+                let _ = done.wait_for(|done| *done).await;
+            }
+            let binary_path = binary?;
+            let lease = tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|cancelled| *cancelled) => return Err(CoreError::StartSuperseded),
+                lease = profile_lock.lock_owned() => lease,
+            };
+            {
+                let current = lock_or_recover(&server);
+                if current.generation != generation {
+                    return Err(CoreError::StartSuperseded);
+                }
+                if is_primary {
+                    lock_or_recover(&logs).clear();
+                }
+            }
+
+            let callback_events = Arc::clone(&events);
+            let callback_server = Arc::downgrade(&server);
+            let on_event = Arc::new(move |event| {
+                let Some(server) = callback_server.upgrade() else { return };
+                let current = lock_or_recover(&server);
+                if current.generation != generation {
+                    return;
+                }
+                let event = match event {
+                    ServerEvent::StatusChanged(status) => current.status_event(status),
+                    ServerEvent::OpenExternalUrl(url) if is_primary => CoreEvent::OpenExternalUrl { url },
+                    ServerEvent::LogLine(line) if is_primary => {
+                        append_log(&logs, &line);
+                        CoreEvent::LogLine { line }
+                    }
+                    _ => return,
+                };
+                let wakeup = lock_or_recover(&callback_events).push_owned(current.owner(), event);
+                drop(current);
+                EventQueue::notify_wakeup(&callback_events, wakeup);
+            });
+            let spawned = spawn_language_server_cancellable(
+                binary_path.clone(),
+                opts.app_data_dir,
+                gemini_dir,
+                force_file_storage,
+                opts.disable_sidecars,
+                settings.kill_on_exit_job,
+                settings.alpha_channel_override,
+                data_dir,
+                on_event,
+                async {
+                    let _ = cancelled.wait_for(|cancelled| *cancelled).await;
+                },
+            )
+            .await;
+
+            let mut running = match spawned {
+                Ok(running) => running,
+                Err(err) => {
+                    startup.fail(err.to_string());
+                    return Err(err);
+                }
+            };
+            {
+                let mut current = lock_or_recover(&server);
+                // Pool entries with a pending start or process cannot be pruned.
+                if current.generation == generation {
+                    let status = ServerStatus {
+                        state: "running".to_string(),
+                        port: running.port,
+                        pid: running.pid,
+                        binary_path: Some(running.binary_path.to_string_lossy().to_string()),
+                        base_url: Some(running.client.base_url().to_string()),
+                        last_error: None,
+                    };
+                    current.starting = None;
+                    current.running = Some(running);
+                    current.process_lease = Some(lease);
+                    let wakeup = current.set_status(&events, status.clone());
+                    drop(current);
+                    EventQueue::notify_wakeup(&events, wakeup);
+                    tokio::spawn(Self::monitor_server(
+                        Arc::clone(&server),
+                        Arc::clone(&events),
+                        rpcs,
+                        next_generation,
+                        generation,
+                    ));
+                    return Ok(status);
+                }
+            }
+            running.terminate().await;
+            drop(running);
+            drop(lease);
+            Err(CoreError::StartSuperseded)
+        });
+        (initial_status, task)
+    }
+
+    pub(super) async fn monitor_server(
+        server: Arc<Mutex<ServerState>>,
+        events: Arc<Mutex<EventQueue>>,
+        rpcs: Arc<Mutex<RpcRegistry>>,
+        next_generation: Arc<AtomicU64>,
+        generation: u64,
+    ) {
+        let (stop, stopped) = oneshot::channel();
+        {
+            let mut current = lock_or_recover(&server);
+            if current.generation != generation || current.running.is_none() {
+                return;
+            }
+            current.stop_monitor = Some(stop);
+        }
+        let exit = poll_fn(|cx| {
+            let mut current = lock_or_recover(&server);
+            if current.generation != generation {
+                return Poll::Ready(None);
+            }
+            let Some(running) = current.running.as_mut() else {
+                return Poll::Ready(None);
+            };
+            // Tokio stores the wait registration on Child. The state lock only spans one poll.
+            let wait = std::pin::pin!(running.child.wait());
+            wait.poll(cx).map(Some)
+        });
+        let error = tokio::select! {
+            biased;
+            _ = stopped => return,
+            exit = exit => match exit {
+                None => return,
+                Some(Ok(exit)) => CoreError::ProcessExited(exit.to_string()),
+                Some(Err(err)) => CoreError::Io(err),
+            },
+        };
+        let wakeup = {
+            let mut current = lock_or_recover(&server);
+            if current.generation != generation {
+                return;
+            }
+            let status = ServerStatus {
+                state: "error".to_string(),
+                binary_path: current.status.binary_path.clone(),
+                last_error: Some(error.to_string()),
+                ..ServerStatus::default()
+            };
+            current.advance_generation(
+                &events,
+                &rpcs,
+                next_generation.fetch_add(1, Ordering::Relaxed),
+            );
+            current.terminate_previous(&Handle::current());
+            current.set_status(&events, status)
+        };
+        EventQueue::notify_wakeup(&events, wakeup);
+    }
+
+    pub fn shutdown(&self) {
+        self.set_event_wakeup(None);
+        crate::diag_log::log_line("INFO", "CORE", "shutdown requested");
+        crate::diag_log::stop_watchdog();
+        apply_prevent_sleep(false);
+        let waiters = {
+            let _lifecycle = lock_or_recover(&self.lifecycle);
+            {
+                let mut rpcs = lock_or_recover(&self.rpcs);
+                rpcs.shutting_down = true;
+                for rpc in rpcs.pending.values() {
+                    rpc.abort.abort();
+                }
+            }
+            let mut waiters = self.stop_pool();
+            waiters.extend(self.stop_state(&self.server).1);
+            waiters
+        };
+        self.rt.block_on(async {
+            for mut done in waiters {
+                let _ = done.wait_for(|done| *done).await;
+            }
+        });
+    }
+}
