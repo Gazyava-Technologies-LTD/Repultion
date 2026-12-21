@@ -1,0 +1,367 @@
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../widgets/agy_search_field.dart';
+
+import 'controls.dart';
+
+class SettingsNavigation extends StatefulWidget {
+  const SettingsNavigation({
+    super.key,
+    required this.controller,
+    required this.activePage,
+    required this.selectedProjectId,
+    required this.onSelect,
+  });
+
+  final AgyController controller;
+  final SettingsPageId activePage;
+  final String? selectedProjectId;
+  final void Function(SettingsPageId, [String?]) onSelect;
+
+  @override
+  State<SettingsNavigation> createState() => _SettingsNavigationState();
+}
+
+class _SettingsNavigationState extends State<SettingsNavigation> {
+  static const _navEntries = <(SettingsPageId, IconData, String, String)>[
+    (
+      SettingsPageId.general, Icons.tune_rounded,
+      'General',
+      'permissions interface layout knowledge work software engineering input box voice '
+          'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
+          'non-workspace file access queue queued messages send message ctrl+enter',
+    ),
+    (
+      SettingsPageId.application, Icons.apps_rounded,
+      'Application',
+      'prevent sleep auto-start language_server remote control version server logs updates '
+          'check for updates app update ota notifications wsl ssh connect host backends folder binary path',
+    ),
+    (
+      SettingsPageId.appearance, Icons.palette_outlined,
+      'Appearance',
+      'theme mode dark light use system dynamic color code font size chat display '
+          'thinking blocks tool execution steps context window indicator conversation width',
+    ),
+    (
+      SettingsPageId.shortcuts, Icons.keyboard_rounded,
+      'Shortcuts',
+      'keyboard hotkeys ctrl enter keys shortcuts palette sidebar toggle inspector \\ backslash',
+    ),
+    (
+      SettingsPageId.notifications, Icons.notifications_none_rounded,
+      'Notifications',
+      'alerts sound agent completed task permission question prompts',
+    ),
+    (SettingsPageId.models, Icons.auto_awesome_outlined, 'Models', 'quota usage gemini claude default'),
+    (
+      SettingsPageId.environment, Icons.computer_rounded,
+      'Environment',
+      'local cloud workspace cli default execution target language server logs diagnostics',
+    ),
+    (
+      SettingsPageId.browser, Icons.language_rounded,
+      'Browser',
+      'web subagent headless use ai credits billing',
+    ),
+  ];
+
+  final _searchCtrl = TextEditingController();
+  String _searchQuery = '';
+  bool _showAllProjects = false;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    return SettingsValueBuilder(
+      changes: ctrl.sidebarChanges,
+      select: () => [for (final p in ctrl.visibleProjects) (p.id, p.name)],
+      equals: listEquals,
+      builder: (context) => _buildNavigation(context, ctrl),
+    );
+  }
+
+  Widget _buildNavigation(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final q = _searchQuery.toLowerCase();
+    final projects = ctrl.visibleProjects;
+    final shownProjects = _showAllProjects || q.isNotEmpty
+        ? projects
+        : projects.take(3).toList();
+
+    final terms = q
+        .split(RegExp(r'[\s_+\-]+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    bool matches(String label) => terms.every(label.toLowerCase().contains);
+    final filteredNav = _navEntries
+        .where((e) => matches('${e.$3} ${e.$4}'))
+        .toList();
+    final filteredProjects = shownProjects
+        .where((proj) => matches(proj.name))
+        .toList();
+    final showNotInProject = matches(
+      'conversations customizations skills rules workflows',
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AgySearchField(
+          controller: _searchCtrl,
+          hintText: 'Search settings',
+          onChanged: (v) => setState(() => _searchQuery = v.trim()),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: ListView(
+            children: [
+              if (filteredNav.isEmpty && filteredProjects.isEmpty && !showNotInProject)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    'No settings found',
+                    style: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              if (filteredNav.isNotEmpty) ...[
+                _navSectionTitle(context, 'Settings'),
+                for (final entry in filteredNav)
+                  _leftNavItem(
+                    context,
+                    icon: entry.$2,
+                    label: entry.$3,
+                    selected: widget.activePage == entry.$1,
+                    onTap: () => widget.onSelect(entry.$1),
+                  ),
+              ],
+              if (filteredProjects.isNotEmpty) ...[
+                if (filteredNav.isNotEmpty) const SizedBox(height: 12),
+                _navSectionTitle(context, 'Projects'),
+                for (final proj in filteredProjects)
+                  _leftNavItem(
+                    context,
+                    icon: Icons.folder_outlined,
+                    label: proj.name,
+                    selected:
+                        widget.activePage == SettingsPageId.project &&
+                        widget.selectedProjectId == proj.id,
+                    onTap: () =>
+                        widget.onSelect(SettingsPageId.project, proj.id),
+                  ),
+                if (projects.length > 3 && q.isEmpty)
+                  _leftNavItem(
+                    context,
+                    icon: _showAllProjects
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    label: _showAllProjects ? 'Show Less' : 'Show All',
+                    muted: true,
+                    selected: false,
+                    onTap: () =>
+                        setState(() => _showAllProjects = !_showAllProjects),
+                  ),
+              ],
+              if (showNotInProject) ...[
+                if (filteredNav.isNotEmpty || filteredProjects.isNotEmpty)
+                  const SizedBox(height: 12),
+                _navSectionTitle(context, 'Not in Project'),
+                _leftNavItem(
+                  context,
+                  icon: Icons.forum_outlined,
+                  label: 'Conversations',
+                  selected: widget.activePage == SettingsPageId.conversations,
+                  onTap: () => widget.onSelect(SettingsPageId.conversations),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        // Bottom Account card (opens Accounts & Pro switcher page inside Settings)
+        ListenableBuilder(
+          listenable: Listenable.merge([
+            ctrl.serverChanges,
+            ctrl.settingsChanges,
+          ]),
+          builder: (context, _) => _buildAccountLink(context),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAccountLink(BuildContext context) {
+    final ctrl = widget.controller;
+    final scheme = Theme.of(context).colorScheme;
+    final auth = ctrl.authStatus;
+    final activeAcct = ctrl.activeAccount;
+    final displayName = auth.userName.isNotEmpty
+        ? auth.userName
+        : (auth.userEmail.isNotEmpty
+              ? auth.userEmail
+              : activeAcct.displayTitle);
+    final displayEmail = auth.userEmail.isNotEmpty
+        ? auth.userEmail
+        : activeAcct.email;
+    final badge = auth.planBadge.isNotEmpty
+        ? auth.planBadge
+        : activeAcct.planBadge;
+
+    return Material(
+      color: widget.activePage == SettingsPageId.account
+          ? scheme.secondaryContainer
+          : scheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => widget.onSelect(SettingsPageId.account),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 14,
+                backgroundColor: scheme.primaryContainer,
+                child: Text(
+                  displayName.isNotEmpty
+                      ? displayName.characters.first.toUpperCase()
+                      : 'A',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onPrimaryContainer,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                        ),
+                        if (badge.isNotEmpty) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            constraints: const BoxConstraints(maxWidth: 72),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              badge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.onPrimaryContainer,
+                                  ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (displayEmail.isNotEmpty && displayEmail != displayName)
+                      Text(
+                        displayEmail,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _navSectionTitle(BuildContext context, String title) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+      child: Text(
+        title,
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  Widget _leftNavItem(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required bool selected,
+    bool muted = false,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final foreground = selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant;
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: selected ? scheme.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(7),
+        clipBehavior: Clip.antiAlias,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            child: Row(
+              children: [
+                Icon(icon, size: 16, color: foreground),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected || muted ? foreground : scheme.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
