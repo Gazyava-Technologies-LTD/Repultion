@@ -45,6 +45,8 @@ pub struct ClientSettings {
     #[serde(default = "default_true")]
     pub use_dynamic_color: bool,
     #[serde(default)]
+    pub active_plugin_theme_id: Option<String>,
+    #[serde(default)]
     pub active_workspace_uri: Option<String>,
     #[serde(default)]
     pub recent_workspaces: Vec<String>,
@@ -142,6 +144,7 @@ impl Default for ClientSettings {
             theme_mode: default_theme_mode(),
             seed_color_argb: default_seed_color(),
             use_dynamic_color: true,
+            active_plugin_theme_id: None,
             active_workspace_uri: None,
             recent_workspaces: Vec::new(),
             selected_model: None,
@@ -921,6 +924,39 @@ mod tests {
         assert_eq!(loaded.theme_mode, "dark");
         assert_eq!(loaded.seed_color_argb, 0xFF6750A4);
         assert_eq!(loaded.recent_workspaces, vec!["file:///d:/code"]);
+    }
+
+    #[test]
+    fn round_trips_and_merges_active_plugin_theme_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_dir = Some(dir.path());
+        fs::write(settings_file_path(settings_dir), r#"{"themeMode":"dark"}"#).unwrap();
+        let before = load_settings(settings_dir).unwrap();
+        assert_eq!(before.active_plugin_theme_id, None);
+
+        let mut unrelated = before.clone();
+        unrelated.code_font_size = 16.0;
+        save_settings(settings_dir, &before, &unrelated).unwrap();
+
+        let mut themed = before.clone();
+        themed.active_plugin_theme_id = Some("plugin/theme".to_string());
+        save_settings(settings_dir, &before, &themed).unwrap();
+        let loaded = load_settings(settings_dir).unwrap();
+        assert_eq!(
+            loaded.active_plugin_theme_id.as_deref(),
+            Some("plugin/theme")
+        );
+        assert_eq!(loaded.theme_mode, "dark");
+        assert_eq!(loaded.code_font_size, 16.0);
+        assert_eq!(
+            settings_as_document(&loaded).unwrap()["activePluginThemeId"],
+            "plugin/theme"
+        );
+
+        save_settings(settings_dir, &themed, &before).unwrap();
+        let cleared = load_settings(settings_dir).unwrap();
+        assert_eq!(cleared.active_plugin_theme_id, None);
+        assert_eq!(cleared.code_font_size, 16.0);
     }
 
     #[test]

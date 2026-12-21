@@ -23,6 +23,7 @@ import '../widgets/composer_popovers.dart';
 import '../widgets/conversation_delete_dialog.dart';
 import '../widgets/create_project_dialog.dart';
 import '../widgets/file_icon.dart';
+import '../widgets/plugin_chat_widgets.dart';
 import '../widgets/model_picker_popover.dart';
 import '../widgets/permission_picker_popover.dart';
 import '../widgets/work_steps_group.dart';
@@ -40,6 +41,10 @@ class ChatPage extends StatefulWidget {
     required this.onOpenInspectorTab,
     this.onOpenReviewFile,
     this.onOpenPlugins,
+    this.onOpenCustomization,
+    this.onOpenSidecar,
+    this.onOpenConversation,
+    this.onOpenMcpAppInSidePane,
   });
 
   final AgyController controller;
@@ -50,6 +55,10 @@ class ChatPage extends StatefulWidget {
   final ValueChanged<InspectorTab> onOpenInspectorTab;
   final ValueChanged<String>? onOpenReviewFile;
   final VoidCallback? onOpenPlugins;
+  final ValueChanged<String>? onOpenCustomization;
+  final void Function(String sidecarId, String viewPath)? onOpenSidecar;
+  final ValueChanged<String>? onOpenConversation;
+  final OpenMcpAppCallback? onOpenMcpAppInSidePane;
 
   @override
   State<ChatPage> createState() => _ChatPageHostState();
@@ -218,6 +227,18 @@ class _ChatPageState extends State<_ChatPageContent> {
       name: '/agy-customizations',
       title: 'agy-customizations',
       description: 'Create, fix, or explain rules, skills, plugins, hooks, and MCP configs.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/plugin',
+      title: 'plugin',
+      description: 'Manage, enable, disable, install, or author Antigravity plugins.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/theme',
+      title: 'theme',
+      description: 'Create, customize, or apply a UI theme plugin.',
       category: 'builtin',
     ),
     SlashCommandItem(
@@ -929,7 +950,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         );
       }
     }
-    // 4. Installed skills and legacy workflows
+    // 4. Installed skills, plugin skills, and legacy workflows
     for (final s in ctrl.skills) {
       addIfAbsent(
         SlashCommandItem(
@@ -939,6 +960,22 @@ class _ChatPageState extends State<_ChatPageContent> {
           category: 'skill',
         ),
       );
+    }
+    for (final plugin in ctrl.plugins) {
+      if (!plugin.enabled || plugin.forceDisabled) continue;
+      for (final skill in plugin.skills) {
+        if (skill.disableSlashCommand || skill.name.trim().isEmpty) continue;
+        addIfAbsent(
+          SlashCommandItem(
+            name: '/${skill.name}',
+            title: skill.effectiveDisplayName,
+            description: skill.description.isNotEmpty
+                ? '${skill.description} (${plugin.effectiveDisplayName})'
+                : 'From plugin ${plugin.effectiveDisplayName}',
+            category: 'skill',
+          ),
+        );
+      }
     }
     for (final w in ctrl.workflows) {
       addIfAbsent(
@@ -1459,6 +1496,7 @@ class _ChatPageState extends State<_ChatPageContent> {
           step.kind == ChatStepKind.userInput ||
           step.kind == ChatStepKind.notifyUser ||
           step.kind == ChatStepKind.error ||
+          step.mcpAppView != null ||
           hasVisibleAssistantReply;
 
       if (!staysOutside) {
@@ -1595,6 +1633,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
                             showActionBar: showActionBar,
+                            controller: ctrl,
                             tokenUsage: showActionBar
                                 ? ctrl.turnTokenUsageForStep(entry.step!.index)
                                 : null,
@@ -1611,6 +1650,11 @@ class _ChatPageState extends State<_ChatPageContent> {
                                 _page.onOpenInspectorTab(InspectorTab.files);
                               }
                             },
+                            onOpenCustomization: _page.onOpenCustomization,
+                            onOpenSidecar: _page.onOpenSidecar,
+                            onOpenConversation: _page.onOpenConversation,
+                            onOpenMcpAppInSidePane: _page.onOpenMcpAppInSidePane,
+                            cascadeId: ctrl.activeCascadeId,
                             onAddToChat: (quote) {
                               final quoted = quote
                                   .split('\n')
@@ -3479,6 +3523,8 @@ IconData slashCommandIcon(SlashCommandItem cmd) {
   if (name == 'generative_ui') return Icons.widgets_outlined;
   if (name == 'agy-customizations') return Icons.tune_rounded;
   if (name == 'antigravity-guide') return Icons.menu_book_outlined;
+  if (name == 'plugin') return Icons.extension_rounded;
+  if (name == 'theme') return Icons.palette_outlined;
   if (cmd.category == 'mcp') return Icons.chat_bubble_outline_rounded;
   if (cmd.category == 'workflow') return Icons.account_tree_outlined;
   if (cmd.category == 'skill') return Icons.auto_awesome_outlined;

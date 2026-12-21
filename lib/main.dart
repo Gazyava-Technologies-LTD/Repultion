@@ -86,6 +86,9 @@ class _AgyClientAppState extends State<AgyClientApp>
   late String _themeMode;
   late int _seedColorArgb;
   late bool _useDynamicColor;
+  String? _activePluginThemeId;
+  int? _pluginThemePrimaryArgb;
+  String? _pluginThemeMode;
 
   String? _cachedLightKey;
   ThemeData? _cachedLightTheme;
@@ -100,6 +103,10 @@ class _AgyClientAppState extends State<AgyClientApp>
     _themeMode = s.themeMode;
     _seedColorArgb = s.seedColorArgb;
     _useDynamicColor = s.useDynamicColor;
+    _activePluginThemeId = s.activePluginThemeId;
+    final pt = widget.controller.activePluginTheme;
+    _pluginThemePrimaryArgb = pt?.primaryArgb;
+    _pluginThemeMode = pt?.mode;
     widget.controller.addListener(_onControllerChanged);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
   }
@@ -125,27 +132,38 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   void _onControllerChanged() {
     final s = widget.controller.settings;
+    final pt = widget.controller.activePluginTheme;
+    final nextPrimary = pt?.primaryArgb;
+    final nextMode = pt?.mode;
     if (s.themeMode != _themeMode ||
         s.seedColorArgb != _seedColorArgb ||
-        s.useDynamicColor != _useDynamicColor) {
+        s.useDynamicColor != _useDynamicColor ||
+        s.activePluginThemeId != _activePluginThemeId ||
+        nextPrimary != _pluginThemePrimaryArgb ||
+        nextMode != _pluginThemeMode) {
       setState(() {
         _themeMode = s.themeMode;
         _seedColorArgb = s.seedColorArgb;
         _useDynamicColor = s.useDynamicColor;
+        _activePluginThemeId = s.activePluginThemeId;
+        _pluginThemePrimaryArgb = nextPrimary;
+        _pluginThemeMode = nextMode;
       });
     }
   }
 
   ThemeData _getCachedTheme(Brightness brightness, ColorScheme? dynamicScheme) {
-    final effDynamic = _useDynamicColor ? dynamicScheme : null;
-    final key = '$_seedColorArgb|$_useDynamicColor|${effDynamic?.primary.toARGB32()}';
+    final usePluginSeed = _pluginThemePrimaryArgb != null;
+    final effDynamic = (_useDynamicColor && !usePluginSeed) ? dynamicScheme : null;
+    final effSeed = _pluginThemePrimaryArgb ?? _seedColorArgb;
+    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}';
     if (brightness == Brightness.light) {
       if (_cachedLightKey != key || _cachedLightTheme == null) {
         _cachedLightKey = key;
         _cachedLightTheme = buildAgyTheme(
           brightness: Brightness.light,
           dynamicScheme: effDynamic,
-          seedColor: Color(_seedColorArgb),
+          seedColor: Color(effSeed),
         );
       }
       return _cachedLightTheme!;
@@ -155,7 +173,7 @@ class _AgyClientAppState extends State<AgyClientApp>
         _cachedDarkTheme = buildAgyTheme(
           brightness: Brightness.dark,
           dynamicScheme: effDynamic,
-          seedColor: Color(_seedColorArgb),
+          seedColor: Color(effSeed),
         );
       }
       return _cachedDarkTheme!;
@@ -173,7 +191,11 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   @override
   Widget build(BuildContext context) {
-    final mode = switch (_themeMode) {
+    final effectiveMode = (_pluginThemeMode?.toLowerCase() == 'light' ||
+            _pluginThemeMode?.toLowerCase() == 'dark')
+        ? _pluginThemeMode!.toLowerCase()
+        : _themeMode;
+    final mode = switch (effectiveMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,

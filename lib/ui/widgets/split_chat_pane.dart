@@ -7,6 +7,7 @@ import 'chat_composer_shortcuts.dart';
 import 'chat_step_card.dart';
 import 'chat_timeline_view.dart';
 import 'model_picker_popover.dart';
+import 'plugin_chat_widgets.dart';
 import 'work_steps_group.dart';
 
 /// Compact secondary chat pane for Split View and /btw side questions.
@@ -15,10 +16,18 @@ class SplitChatPane extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenFile,
+    this.onOpenCustomization,
+    this.onOpenSidecar,
+    this.onOpenConversation,
+    this.onOpenMcpAppInSidePane,
   });
 
   final AgyController controller;
   final ValueChanged<String> onOpenFile;
+  final ValueChanged<String>? onOpenCustomization;
+  final void Function(String sidecarId, String viewPath)? onOpenSidecar;
+  final ValueChanged<String>? onOpenConversation;
+  final OpenMcpAppCallback? onOpenMcpAppInSidePane;
 
   @override
   State<SplitChatPane> createState() => _SplitChatPaneState();
@@ -61,6 +70,10 @@ class _SplitChatPaneState extends State<SplitChatPane> {
                     child: _SplitHistory(
                       controller,
                       (uri) => widget.onOpenFile(uri),
+                      onOpenCustomization: widget.onOpenCustomization,
+                      onOpenSidecar: widget.onOpenSidecar,
+                      onOpenConversation: widget.onOpenConversation,
+                      onOpenMcpAppInSidePane: widget.onOpenMcpAppInSidePane,
                     ),
                   ),
                   _SplitInsertBanner(controller),
@@ -174,10 +187,21 @@ class _SplitHeader extends StatelessWidget {
 }
 
 class _SplitHistory extends StatefulWidget {
-  const _SplitHistory(this.ctrl, this.onOpenFile);
+  const _SplitHistory(
+    this.ctrl,
+    this.onOpenFile, {
+    this.onOpenCustomization,
+    this.onOpenSidecar,
+    this.onOpenConversation,
+    this.onOpenMcpAppInSidePane,
+  });
 
   final AgyController ctrl;
   final ValueChanged<String> onOpenFile;
+  final ValueChanged<String>? onOpenCustomization;
+  final void Function(String sidecarId, String viewPath)? onOpenSidecar;
+  final ValueChanged<String>? onOpenConversation;
+  final OpenMcpAppCallback? onOpenMcpAppInSidePane;
 
   @override
   State<_SplitHistory> createState() => _SplitHistoryState();
@@ -234,7 +258,8 @@ class _SplitHistoryState extends State<_SplitHistory> {
           s.kind == ChatStepKind.updateSteps ||
           isReply ||
           s.kind == ChatStepKind.error ||
-          s.kind == ChatStepKind.notifyUser) {
+          s.kind == ChatStepKind.notifyUser ||
+          s.mcpAppView != null) {
         flushWork();
         if (s.kind == ChatStepKind.userInput) activeFocus = null;
         entries.add(ChatTimelineEntry.single(s));
@@ -330,7 +355,13 @@ class _SplitHistoryState extends State<_SplitHistory> {
                   showThinking: ctrl.settings.showThinking,
                   codeFontSize: ctrl.settings.codeFontSize,
                   showActionBar: isReply(entry),
+                  controller: ctrl,
+                  cascadeId: ctrl.splitCascadeId,
                   onOpenFile: widget.onOpenFile,
+                  onOpenCustomization: widget.onOpenCustomization,
+                  onOpenSidecar: widget.onOpenSidecar,
+                  onOpenConversation: widget.onOpenConversation,
+                  onOpenMcpAppInSidePane: widget.onOpenMcpAppInSidePane,
                   onAddToChat: (quote) {
                     final quoted = quote
                         .split('\n')

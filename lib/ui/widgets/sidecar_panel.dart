@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -7,6 +8,9 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
+import 'dialog_lifecycle.dart';
+import 'plugin_chat_widgets.dart';
 
 /// Native (zero-WebView) Sidecar Panel for Antigravity 2.0 plugins:
 /// 1. Android Device Hub: ADB devices, AVDs, live screen mirror with touch tap,
@@ -17,16 +21,24 @@ class NativeSidecarsPanel extends StatefulWidget {
   const NativeSidecarsPanel({
     super.key,
     required this.controller,
+    this.focusedSidecarId,
+    this.focusedViewPath,
+    this.focusedMcpApp,
+    this.onOpenPlugin,
   });
 
   final AgyController controller;
+  final String? focusedSidecarId;
+  final String? focusedViewPath;
+  final FocusedMcpApp? focusedMcpApp;
+  final ValueChanged<String>? onOpenPlugin;
 
   @override
   State<NativeSidecarsPanel> createState() => _NativeSidecarsPanelState();
 }
 
 class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
-  int _mode = 0; // 0 = Android Device Hub, 1 = Compose Preview
+  int _mode = 0; // 0 = Device Hub, 1 = Compose Preview, 2 = Plugin Panels
   bool _loadingDevices = false;
   List<({String serial, String state, String model})> _adbDevices = const [];
   List<String> _avds = const [];
@@ -47,6 +59,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   @override
   void initState() {
     super.initState();
+    if (widget.focusedSidecarId != null || widget.focusedMcpApp != null) {
+      _mode = 2;
+    }
     widget.controller.workspaceChanges.addListener(_syncWorkspace);
     widget.controller.settingsChanges.addListener(_syncWorkspace);
     _syncWorkspace();
@@ -55,6 +70,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   @override
   void didUpdateWidget(covariant NativeSidecarsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((widget.focusedSidecarId != null &&
+            widget.focusedSidecarId != oldWidget.focusedSidecarId) ||
+        (widget.focusedMcpApp != null &&
+            widget.focusedMcpApp != oldWidget.focusedMcpApp)) {
+      _mode = 2;
+    }
     if (oldWidget.controller == widget.controller) return;
     oldWidget.controller.workspaceChanges.removeListener(_syncWorkspace);
     oldWidget.controller.settingsChanges.removeListener(_syncWorkspace);
@@ -378,6 +399,11 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final showPluginPanels = widget.controller.sidecarItems.isNotEmpty ||
+        widget.focusedSidecarId != null ||
+        widget.focusedMcpApp != null ||
+        _mode == 2;
+    final effectiveMode = !showPluginPanels && _mode == 2 ? 0 : _mode;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
@@ -387,22 +413,31 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           LayoutBuilder(
             builder: (context, constraints) => SegmentedButton<int>(
               direction: constraints.maxWidth <
-                      72 + MediaQuery.textScalerOf(context).scale(184)
+                      72 +
+                          MediaQuery.textScalerOf(context).scale(
+                            showPluginPanels ? 260 : 184,
+                          )
                   ? Axis.vertical
                   : Axis.horizontal,
-              segments: const [
-                ButtonSegment(
+              segments: [
+                const ButtonSegment(
                   value: 0,
                   icon: Icon(Icons.phone_android_rounded, size: 16),
                   label: Text('Device Hub'),
                 ),
-                ButtonSegment(
+                const ButtonSegment(
                   value: 1,
                   icon: Icon(Icons.preview_rounded, size: 16),
                   label: Text('Compose Preview'),
                 ),
+                if (showPluginPanels)
+                  const ButtonSegment(
+                    value: 2,
+                    icon: Icon(Icons.space_dashboard_outlined, size: 16),
+                    label: Text('Plugin Panels'),
+                  ),
               ],
-              selected: {_mode},
+              selected: {effectiveMode},
               showSelectedIcon: false,
               style: SegmentedButton.styleFrom(
                 visualDensity: VisualDensity.standard,
@@ -419,12 +454,237 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           ),
           const SizedBox(height: 6),
           Expanded(
-            child: _mode == 0
-                ? _buildDeviceHub(scheme, textTheme)
-                : _buildComposePreview(scheme, textTheme),
+            child: switch (effectiveMode) {
+              0 => _buildDeviceHub(scheme, textTheme),
+              1 => _buildComposePreview(scheme, textTheme),
+              _ => _buildPluginPanels(scheme, textTheme),
+            },
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _showSidecarLogs(SidecarStatusItem sidecar) async {
+    final logs = await widget.controller.fetchSidecarLogs(sidecar.sidecarId);
+    if (!mounted) return;
+    await showManagedDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${sidecar.effectiveDisplayName} logs'),
+        content: SizedBox(
+          width: 600,
+          height: 360,
+          child: logs.trim().isEmpty
+              ? const Center(child: Text('No logs available.'))
+              : SingleChildScrollView(
+                  child: SelectableText(
+                    logs,
+                    style: const TextStyle(
+                      fontFamily: kCodeFontFamily,
+                      fontSize: 12,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPluginPanels(ColorScheme scheme, TextTheme textTheme) {
+    final ctrl = widget.controller;
+    return ListenableBuilder(
+      listenable: ctrl.extensionsChanges,
+      builder: (context, _) {
+        final mcpApp = widget.focusedMcpApp;
+        final sidecars = ctrl.sidecarItems;
+        final focusedId = widget.focusedSidecarId;
+        final ordered = [
+          ...sidecars.where((s) => s.sidecarId == focusedId),
+          ...sidecars.where((s) => s.sidecarId != focusedId),
+        ];
+
+        return ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            if (mcpApp != null) ...[
+              Text(
+                'Active MCP App',
+                style: textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              McpAppInlineCard(
+                appView: mcpApp.view,
+                serverName: mcpApp.serverName,
+                toolName: mcpApp.toolName,
+                toolArgsJson: mcpApp.toolArgsJson,
+                cascadeId: mcpApp.cascadeId,
+                pluginName: ctrl
+                    .findPluginForMcpServer(mcpApp.serverName)
+                    ?.effectiveDisplayName,
+                controller: ctrl,
+              ),
+              const SizedBox(height: 12),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'UI Plugin Sidecars (${ordered.length})',
+                    style: textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Refresh sidecars',
+                  iconSize: 16,
+                  onPressed: () => unawaited(ctrl.refreshTriggersAndSidecars()),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            if (ordered.isEmpty && mcpApp == null)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  'No plugin sidecar panels are currently registered.',
+                  textAlign: TextAlign.center,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              for (final sidecar in ordered)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Material(
+                    color: sidecar.sidecarId == focusedId
+                        ? scheme.primaryContainer.withValues(alpha: 0.35)
+                        : scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: sidecar.isRunning
+                                      ? scheme.primary
+                                      : (sidecar.isErrored
+                                          ? scheme.error
+                                          : scheme.outline),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              Text(
+                                sidecar.effectiveDisplayName,
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surfaceContainerHigh,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  sidecar.shortStatus,
+                                  style: textTheme.labelSmall,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (sidecar.description.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              sidecar.description,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                          if (sidecar.lastError.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              sidecar.lastError,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.error,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              if (sidecar.resolvedViewUrl(
+                                    sidecar.sidecarId == focusedId
+                                        ? (widget.focusedViewPath ?? '/')
+                                        : '/',
+                                  ) !=
+                                  null)
+                                FilledButton.tonalIcon(
+                                  onPressed: () => unawaited(
+                                    ctrl.openExternalPluginUrl(
+                                      sidecar.resolvedViewUrl(
+                                        sidecar.sidecarId == focusedId
+                                            ? (widget.focusedViewPath ?? '/')
+                                            : '/',
+                                      )!,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.open_in_new_rounded,
+                                    size: 14,
+                                  ),
+                                  label: const Text('Open Web UI'),
+                                ),
+                              OutlinedButton(
+                                onPressed: () => unawaited(
+                                  ctrl.manageSidecar(
+                                    sidecar.sidecarId,
+                                    'SIDECAR_ACTION_RESTART',
+                                  ),
+                                ),
+                                child: const Text('Restart'),
+                              ),
+                              TextButton(
+                                onPressed: () => _showSidecarLogs(sidecar),
+                                child: const Text('Logs'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+          ],
+        );
+      },
     );
   }
 

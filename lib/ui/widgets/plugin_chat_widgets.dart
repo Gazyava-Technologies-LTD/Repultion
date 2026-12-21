@@ -1,0 +1,1450 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
+import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
+import 'dialog_lifecycle.dart';
+
+typedef FocusedMcpApp = ({
+  McpAppViewInfo view,
+  String serverName,
+  String toolName,
+  String toolArgsJson,
+  String? cascadeId,
+  String sessionKey,
+});
+
+typedef OpenMcpAppCallback = void Function(
+  McpAppViewInfo view,
+  String serverName,
+  String toolName, {
+  String toolArgsJson,
+  String? cascadeId,
+});
+
+const int _kLogoCacheMaxEntries = 64;
+final LinkedHashMap<String, Uint8List> _logoBytesCache = LinkedHashMap();
+final _logoLoadFutures = <String, Future<Uint8List?>>{};
+
+void clearPluginLogoCache() {
+  _logoBytesCache.clear();
+  _logoLoadFutures.clear();
+}
+
+String _logoCacheKey(String filePath, String? trustedRootPath) =>
+    '$filePath|${trustedRootPath?.trim() ?? ''}';
+
+Future<Uint8List?> _loadLocalLogoBytes(
+  String filePath, {
+  String? trustedRootPath,
+}) {
+  final cacheKey = _logoCacheKey(filePath, trustedRootPath);
+  final cached = _logoBytesCache.remove(cacheKey);
+  if (cached != null) {
+    _logoBytesCache[cacheKey] = cached;
+    return Future.value(cached);
+  }
+  final inFlight = _logoLoadFutures[cacheKey];
+  if (inFlight != null) return inFlight;
+
+  final future = () async {
+    try {
+      final type = await FileSystemEntity.type(filePath, followLinks: false);
+      if (type != FileSystemEntityType.file) return null;
+      final file = File(filePath);
+      final realFile = await file.resolveSymbolicLinks();
+      final rootTrimmed = trustedRootPath?.trim() ?? '';
+      if (rootTrimmed.isNotEmpty) {
+        final rootDir = Directory(rootTrimmed);
+        if (await FileSystemEntity.type(rootTrimmed, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          return null;
+        }
+        final realRoot = await rootDir.resolveSymbolicLinks();
+        if (!p.context.isWithin(realRoot, realFile)) return null;
+      }
+      final resolvedFile = File(realFile);
+      final stat = await resolvedFile.stat();
+      if (stat.size <= 0 || stat.size > 2 * 1024 * 1024) return null;
+      final bytes = await resolvedFile.readAsBytes();
+      if (bytes.isEmpty) return null;
+      while (_logoBytesCache.length >= _kLogoCacheMaxEntries) {
+        _logoBytesCache.remove(_logoBytesCache.keys.first);
+      }
+      _logoBytesCache[cacheKey] = bytes;
+      return bytes;
+    } catch (e, st) {
+      reportCaughtError('PLUGIN_LOGO', e, st, 'DEBUG');
+      return null;
+    } finally {
+      _logoLoadFutures.remove(cacheKey);
+    }
+  }();
+
+  _logoLoadFutures[cacheKey] = future;
+  return future;
+}
+
+bool _isRasterExtension(String pathOrUrl) {
+  final clean = pathOrUrl.split('?').first.split('#').first.toLowerCase();
+  return clean.endsWith('.png') ||
+      clean.endsWith('.jpg') ||
+      clean.endsWith('.jpeg') ||
+      clean.endsWith('.webp');
+}
+
+/// Async-safe plugin logo avatar supporting local raster files, HTTPS URLs,
+/// and Material 3 Expressive monogram/icon fallback (for SVGs or missing assets).
+class PluginLogoAvatar extends StatelessWidget {
+  const PluginLogoAvatar({
+    super.key,
+    required this.name,
+    this.localPath,
+    this.trustedRootPath,
+    this.logoUrl,
+    this.size = 36,
+    this.cornerRadius,
+  });
+
+  final String name;
+  final String? localPath;
+  final String? trustedRootPath;
+  final String? logoUrl;
+  final double size;
+  final double? cornerRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(
+      cornerRadius ?? (size * 0.28).clamp(6.0, 14.0),
+    );
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cachePx = boundedImageCachePxForDpr(size, dpr, maxPx: 256);
+
+    Widget fallback() {
+      final trimmed = name.trim();
+      final hueIdx = trimmed.isEmpty
+          ? 0
+          : trimmed.codeUnits.fold<int>(0, (acc, c) => acc + c) % 4;
+      final (bg, fg) = switch (hueIdx) {
+        0 => (scheme.primaryContainer, scheme.onPrimaryContainer),
+        1 => (scheme.secondaryContainer, scheme.onSecondaryContainer),
+        2 => (scheme.tertiaryContainer, scheme.onTertiaryContainer),
+        _ => (scheme.surfaceContainerHighest, scheme.onSurface),
+      };
+      return DecoratedBox(
+        decoration: BoxDecoration(color: bg, borderRadius: radius),
+        child: Center(
+          child: trimmed.isEmpty
+              ? Icon(Icons.extension_rounded, size: size * 0.56, color: fg)
+              : Text(
+                  trimmed.characters.first.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: (size * 0.44).clamp(10.0, 22.0),
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                    height: 1,
+                  ),
+                ),
+        ),
+      );
+    }
+
+    final cleanLocal = localPath?.trim() ?? '';
+    final cleanUrl = logoUrl?.trim() ?? '';
+
+    Widget child;
+    if (cleanLocal.isNotEmpty && _isRasterExtension(cleanLocal)) {
+      final cached = _logoBytesCache[_logoCacheKey(cleanLocal, trustedRootPath)];
+      if (cached != null) {
+        child = Image.memory(
+          cached,
+          width: size,
+          height: size,
+          fit: BoxFit.contain,
+          cacheWidth: cachePx,
+          cacheHeight: cachePx,
+          errorBuilder: (_, _, _) => fallback(),
+        );
+      } else {
+        child = FutureBuilder<Uint8List?>(
+          future: _loadLocalLogoBytes(
+            cleanLocal,
+            trustedRootPath: trustedRootPath,
+          ),
+          builder: (context, snapshot) {
+            final bytes = snapshot.data;
+            if (bytes == null) return fallback();
+            return Image.memory(
+              bytes,
+              width: size,
+              height: size,
+              fit: BoxFit.contain,
+              cacheWidth: cachePx,
+              cacheHeight: cachePx,
+              errorBuilder: (_, _, _) => fallback(),
+            );
+          },
+        );
+      }
+    } else if ((cleanUrl.startsWith('https://') ||
+            cleanUrl.startsWith('http://')) &&
+        _isRasterExtension(cleanUrl)) {
+      child = Image.network(
+        cleanUrl,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        cacheWidth: cachePx,
+        cacheHeight: cachePx,
+        errorBuilder: (_, _, _) => fallback(),
+      );
+    } else {
+      child = fallback();
+    }
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: ClipRRect(
+        borderRadius: radius,
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Rich inline marketplace card rendered in chat for `<plugin-card catalog-id="..."/>`.
+class InlinePluginMarketplaceCard extends StatefulWidget {
+  const InlinePluginMarketplaceCard({
+    super.key,
+    required this.catalogId,
+    this.controller,
+    this.onOpenPlugin,
+  });
+
+  final String catalogId;
+  final AgyController? controller;
+  final ValueChanged<String>? onOpenPlugin;
+
+  @override
+  State<InlinePluginMarketplaceCard> createState() =>
+      _InlinePluginMarketplaceCardState();
+}
+
+class _InlinePluginMarketplaceCardState
+    extends State<InlinePluginMarketplaceCard> {
+  MarketplaceItem? _item;
+  PluginItem? _preview;
+  bool _loading = false;
+  bool _lookupFailed = false;
+  int _lookupSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _lookup();
+  }
+
+  @override
+  void didUpdateWidget(covariant InlinePluginMarketplaceCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.catalogId != widget.catalogId ||
+        oldWidget.controller != widget.controller) {
+      _item = null;
+      _preview = null;
+      _lookupFailed = false;
+      _lookup();
+    }
+  }
+
+  Future<void> _lookup() async {
+    final ctrl = widget.controller;
+    final id = widget.catalogId.trim();
+    if (ctrl == null || id.isEmpty) return;
+    final seq = ++_lookupSeq;
+    setState(() {
+      _loading = true;
+      _lookupFailed = false;
+    });
+    try {
+      final result = await ctrl.lookupMarketplaceCustomization(id);
+      if (!mounted || seq != _lookupSeq) return;
+      setState(() {
+        _item = result.item;
+        _preview = result.previewPlugin;
+        _loading = false;
+        _lookupFailed = result.item == null && result.previewPlugin == null;
+      });
+    } catch (e, st) {
+      reportCaughtError('PLUGIN_CARD_LOOKUP', e, st, 'DEBUG');
+      if (!mounted || seq != _lookupSeq) return;
+      setState(() {
+        _loading = false;
+        _lookupFailed = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    if (ctrl == null) {
+      return _buildCard(context, ctrl: null, installed: null, update: null);
+    }
+    return ListenableBuilder(
+      listenable: ctrl.extensionsChanges,
+      builder: (context, _) {
+        final installed = ctrl.installedPluginForCatalogId(widget.catalogId);
+        final update = installed != null ? ctrl.pluginUpdateFor(installed) : null;
+        return _buildCard(
+          context,
+          ctrl: ctrl,
+          installed: installed,
+          update: update,
+        );
+      },
+    );
+  }
+
+  Widget _buildCard(
+    BuildContext context, {
+    required AgyController? ctrl,
+    required PluginItem? installed,
+    required MarketplacePluginUpdateInfo? update,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final item = _item;
+    final preview = installed ?? _preview;
+    final isInstalling =
+        ctrl?.installingCatalogIds.contains(
+          widget.catalogId.trim().toLowerCase(),
+        ) ??
+        false;
+
+    final displayName = installed?.effectiveDisplayName ??
+        (item?.displayName.isNotEmpty == true
+            ? item!.displayName
+            : (_preview?.effectiveDisplayName ??
+                widget.catalogId.split('/').last));
+    final description = installed?.description.isNotEmpty == true
+        ? installed!.description
+        : (item?.description ?? _preview?.description ?? '');
+    final authorName = installed?.author.name.isNotEmpty == true
+        ? installed!.author.name
+        : (item?.author.name ?? _preview?.author.name ?? '');
+    final version = installed?.effectiveVersion.isNotEmpty == true
+        ? installed!.effectiveVersion
+        : (item?.version ?? _preview?.effectiveVersion ?? '');
+    final kindLabel = switch (item?.kind) {
+      'bundle' => 'Bundle',
+      'skill' => 'Skill',
+      _ => installed?.isBundle == true ? 'Bundle' : 'Plugin',
+    };
+    final installsLabel = item != null ? formatInstallCount(item.installCount) : '';
+    final componentSummary = preview?.componentSummary ?? '';
+    final logoUrl = item?.effectiveLogoUrl;
+    final logoPath = installed?.resolvedLogoFilePath ?? _preview?.resolvedLogoFilePath;
+
+    final canManage = installed != null && widget.onOpenPlugin != null;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: installed != null && installed.enabled
+              ? scheme.primary.withValues(alpha: 0.28)
+              : scheme.outlineVariant.withValues(alpha: 0.5),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: canManage ? () => widget.onOpenPlugin!(installed.effectiveDirName) : null,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    PluginLogoAvatar(
+                      name: displayName,
+                      localPath: logoPath,
+                      trustedRootPath: installed?.path ?? _preview?.path,
+                      logoUrl: logoUrl,
+                      size: 40,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                displayName,
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              _MetaPill(
+                                label: kindLabel,
+                                background: scheme.secondaryContainer,
+                                foreground: scheme.onSecondaryContainer,
+                              ),
+                              if (version.isNotEmpty)
+                                _MetaPill(
+                                  label: 'v$version',
+                                  background: scheme.surfaceContainerHigh,
+                                  foreground: scheme.onSurfaceVariant,
+                                ),
+                              if (installed != null && installed.enabled)
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: scheme.primary,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (authorName.isNotEmpty || installsLabel.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 2,
+                              children: [
+                                if (authorName.isNotEmpty)
+                                  Text(
+                                    'by $authorName',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                if (installsLabel.isNotEmpty)
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.download_outlined,
+                                        size: 12,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Text(
+                                        installsLabel,
+                                        style: textTheme.labelSmall?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (description.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    description,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      height: 1.45,
+                    ),
+                  ),
+                ] else if (_loading) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Loading plugin details…',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ] else if (_lookupFailed && installed == null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.catalogId,
+                    style: textTheme.labelSmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (componentSummary.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    componentSummary,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: _buildActions(
+                    context,
+                    ctrl: ctrl,
+                    installed: installed,
+                    update: update,
+                    isInstalling: isInstalling,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildActions(
+    BuildContext context, {
+    required AgyController? ctrl,
+    required PluginItem? installed,
+    required MarketplacePluginUpdateInfo? update,
+    required bool isInstalling,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    if (installed == null) {
+      return [
+        FilledButton.icon(
+          onPressed: ctrl == null || isInstalling
+              ? null
+              : () => unawaited(
+                    ctrl.installMarketplaceCustomization(widget.catalogId),
+                  ),
+          icon: isInstalling
+              ? SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.onPrimary,
+                  ),
+                )
+              : const Icon(Icons.add_rounded, size: 16),
+          label: Text(isInstalling ? 'Adding…' : 'Add'),
+        ),
+        if (itemHasDocs)
+          OutlinedButton.icon(
+            onPressed: ctrl == null
+                ? null
+                : () => unawaited(
+                      ctrl.openExternalPluginUrl(_item!.effectiveDocsUrl),
+                    ),
+            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+            label: const Text('Docs'),
+          ),
+      ];
+    }
+
+    final actions = <Widget>[];
+    if (!installed.enabled) {
+      actions.add(
+        FilledButton.tonalIcon(
+          onPressed: ctrl == null || installed.forceDisabled
+              ? null
+              : () => unawaited(ctrl.togglePluginEnabled(installed, true)),
+          icon: const Icon(Icons.power_settings_new_rounded, size: 16),
+          label: const Text('Enable'),
+        ),
+      );
+    } else {
+      actions.add(
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.check_circle_rounded,
+                size: 14,
+                color: scheme.onPrimaryContainer,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'Installed',
+                style: textTheme.labelMedium?.copyWith(
+                  color: scheme.onPrimaryContainer,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (installed.needsAuth) {
+      actions.add(
+        FilledButton.tonalIcon(
+          onPressed: widget.onOpenPlugin == null
+              ? null
+              : () => widget.onOpenPlugin!(installed.effectiveDirName),
+          icon: const Icon(Icons.login_rounded, size: 16),
+          label: const Text('Sign in'),
+        ),
+      );
+    }
+
+    if (update != null && ctrl != null) {
+      actions.add(
+        FilledButton.tonalIcon(
+          onPressed: isInstalling
+              ? null
+              : () => unawaited(
+                    ctrl.installMarketplaceCustomization(
+                      update.customization?.id ?? widget.catalogId,
+                      isUpgrade: true,
+                    ),
+                  ),
+          icon: const Icon(Icons.system_update_alt_rounded, size: 16),
+          label: Text(
+            update.latestVersion.isNotEmpty
+                ? 'Update to v${update.latestVersion}'
+                : 'Update',
+          ),
+        ),
+      );
+    }
+
+    if (widget.onOpenPlugin != null) {
+      actions.add(
+        OutlinedButton.icon(
+          onPressed: () => widget.onOpenPlugin!(installed.effectiveDirName),
+          icon: const Icon(Icons.tune_rounded, size: 15),
+          label: const Text('Manage'),
+        ),
+      );
+    }
+
+    return actions;
+  }
+
+  bool get itemHasDocs => (_item?.effectiveDocsUrl ?? '').isNotEmpty;
+}
+
+class _MetaPill extends StatelessWidget {
+  const _MetaPill({
+    required this.label,
+    required this.background,
+    required this.foreground,
+  });
+
+  final String label;
+  final Color background;
+  final Color foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: foreground,
+              fontWeight: FontWeight.w600,
+              height: 1.1,
+            ),
+      ),
+    );
+  }
+}
+
+/// Compact inline pill rendered for `[Name](customization://<dir>)` links in chat.
+class InlineCustomizationPill extends StatelessWidget {
+  const InlineCustomizationPill({
+    super.key,
+    required this.label,
+    required this.dirName,
+    this.controller,
+    this.onTap,
+  });
+
+  final String label;
+  final String dirName;
+  final AgyController? controller;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final plugin = controller?.findPluginByKey(dirName);
+    final isEnabled = plugin?.enabled ?? true;
+    final bg = plugin != null && !isEnabled
+        ? scheme.surfaceContainerHigh
+        : scheme.secondaryContainer.withValues(alpha: 0.85);
+    final fg = plugin != null && !isEnabled
+        ? scheme.onSurfaceVariant
+        : scheme.onSecondaryContainer;
+
+    return Tooltip(
+      message: 'Open $label in Plugins Manager',
+      waitDuration: const Duration(milliseconds: 400),
+      child: Semantics(
+        button: true,
+        label: 'Open plugin $label',
+        child: Material(
+          color: bg,
+          borderRadius: BorderRadius.circular(7),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(7),
+            mouseCursor: SystemMouseCursors.click,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.extension_rounded, size: 13, color: fg),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: fg,
+                            fontWeight: FontWeight.w600,
+                            height: 1.2,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(Icons.chevron_right_rounded, size: 13, color: fg),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact inline pill rendered for `[Label](sidecar://<sidecar-id>/<view-path>)` links.
+class InlineSidecarPill extends StatelessWidget {
+  const InlineSidecarPill({
+    super.key,
+    required this.label,
+    required this.sidecarId,
+    required this.viewPath,
+    this.controller,
+    this.onTap,
+  });
+
+  final String label;
+  final String sidecarId;
+  final String viewPath;
+  final AgyController? controller;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final sidecar = controller?.sidecarItems
+        .where((s) => s.sidecarId == sidecarId)
+        .firstOrNull;
+    final running = sidecar?.isRunning ?? false;
+    final bg = scheme.tertiaryContainer.withValues(alpha: 0.85);
+    final fg = scheme.onTertiaryContainer;
+
+    return Tooltip(
+      message: running ? 'Open live panel: $label' : 'Open panel: $label',
+      waitDuration: const Duration(milliseconds: 400),
+      child: Semantics(
+        button: true,
+        label: 'Open sidecar panel $label',
+        child: Material(
+          color: bg,
+          borderRadius: BorderRadius.circular(7),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(7),
+            mouseCursor: SystemMouseCursors.click,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (running) ...[
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: scheme.primary,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ] else ...[
+                    Icon(Icons.space_dashboard_outlined, size: 13, color: fg),
+                    const SizedBox(width: 4),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: fg,
+                            fontWeight: FontWeight.w600,
+                            height: 1.2,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Icon(Icons.open_in_new_rounded, size: 11.5, color: fg),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact inline pill rendered for `[Label](conversation://<id>)` links.
+class InlineConversationPill extends StatelessWidget {
+  const InlineConversationPill({
+    super.key,
+    required this.label,
+    required this.conversationId,
+    this.onTap,
+  });
+
+  final String label;
+  final String conversationId;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: 'Open conversation',
+      waitDuration: const Duration(milliseconds: 400),
+      child: Semantics(
+        button: true,
+        label: 'Open conversation $label',
+        child: Material(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(7),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(7),
+            mouseCursor: SystemMouseCursors.click,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.chat_bubble_outline_rounded,
+                    size: 12.5,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurface,
+                            fontWeight: FontWeight.w600,
+                            height: 1.2,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReducedMotionSpinner extends StatelessWidget {
+  const _ReducedMotionSpinner({required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+    return SizedBox.square(
+      dimension: size,
+      child: MediaQuery.disableAnimationsOf(context)
+          ? Icon(
+              Icons.hourglass_top_rounded,
+              size: size,
+              color: color,
+              semanticLabel: 'In progress',
+            )
+          : CircularProgressIndicator(strokeWidth: 1.8, color: color),
+    );
+  }
+}
+
+/// Native inline viewer card for MCP Apps (`ChatStep.mcpAppView != null`).
+class McpAppInlineCard extends StatefulWidget {
+  const McpAppInlineCard({
+    super.key,
+    required this.appView,
+    required this.serverName,
+    required this.toolName,
+    this.toolArgsJson = '{}',
+    this.cascadeId,
+    this.pluginName,
+    this.controller,
+    this.onOpenInSidePane,
+  });
+
+  final McpAppViewInfo appView;
+  final String serverName;
+  final String toolName;
+  final String toolArgsJson;
+  final String? cascadeId;
+  final String? pluginName;
+  final AgyController? controller;
+  final VoidCallback? onOpenInSidePane;
+
+  @override
+  State<McpAppInlineCard> createState() => _McpAppInlineCardState();
+}
+
+class _McpAppInlineCardState extends State<McpAppInlineCard> {
+  bool _showRawJson = false;
+  bool _rerunning = false;
+  bool _loadingHtml = false;
+  bool _hasOverrideResult = false;
+  int _rerunSeq = 0;
+  Map<String, dynamic>? _overrideStructured;
+  String? _overrideText;
+  String? _rerunError;
+
+  String get _callIdentity =>
+      '${widget.serverName}|${widget.toolName}|${widget.appView.resourceUri}|${widget.toolArgsJson}|${widget.cascadeId ?? ''}';
+
+  @override
+  void didUpdateWidget(covariant McpAppInlineCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldIdentity =
+        '${oldWidget.serverName}|${oldWidget.toolName}|${oldWidget.appView.resourceUri}|${oldWidget.toolArgsJson}|${oldWidget.cascadeId ?? ''}';
+    if (oldIdentity != _callIdentity) {
+      _rerunSeq++;
+      _rerunning = false;
+      _hasOverrideResult = false;
+      _overrideStructured = null;
+      _overrideText = null;
+      _rerunError = null;
+    }
+  }
+
+  Future<void> _inspectHtml() async {
+    final ctrl = widget.controller;
+    if (ctrl == null || _loadingHtml) return;
+    setState(() => _loadingHtml = true);
+    try {
+      final res = await ctrl.fetchMcpAppResource(
+        widget.serverName,
+        widget.appView.resourceUri,
+      );
+      if (!mounted) return;
+      final html = res?.html ?? '';
+      await showManagedDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.code_rounded, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.appView.resourceUri,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 640,
+            height: 420,
+            child: html.isEmpty
+                ? const Center(child: Text('No HTML returned for this MCP App resource.'))
+                : SingleChildScrollView(
+                    child: SelectableText(
+                      html,
+                      style: const TextStyle(
+                        fontFamily: kCodeFontFamily,
+                        fontSize: 12,
+                        height: 1.45,
+                      ),
+                    ),
+                  ),
+          ),
+          actions: [
+            if (html.isNotEmpty)
+              TextButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: html));
+                },
+                icon: const Icon(Icons.copy_rounded, size: 15),
+                label: const Text('Copy'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    } catch (e, st) {
+      reportCaughtError('MCP_APP_HTML', e, st, 'DEBUG');
+    } finally {
+      if (mounted) setState(() => _loadingHtml = false);
+    }
+  }
+
+  Future<void> _rerun() async {
+    final ctrl = widget.controller;
+    if (ctrl == null || _rerunning) return;
+    final seq = ++_rerunSeq;
+    final identity = _callIdentity;
+    bool isCurrent() => mounted && seq == _rerunSeq && identity == _callIdentity;
+    setState(() {
+      _rerunning = true;
+      _rerunError = null;
+    });
+    try {
+      final resp = await ctrl.launchMcpApp(
+        widget.serverName,
+        widget.toolName,
+        argumentsJson: widget.toolArgsJson.isNotEmpty ? widget.toolArgsJson : '{}',
+        cascadeId: widget.cascadeId,
+      );
+      if (!isCurrent()) return;
+      if (resp == null) {
+        setState(() {
+          _rerunError = 'Re-run returned no response.';
+        });
+        return;
+      }
+      final rawJson = resp['callToolResultJson']?.toString() ?? '';
+      if (rawJson.trim().isEmpty) {
+        setState(() {
+          _rerunError = 'Re-run returned an empty MCP result.';
+        });
+        return;
+      }
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(rawJson);
+      } on FormatException {
+        setState(() {
+          _rerunError = 'Re-run returned invalid JSON.';
+        });
+        return;
+      }
+      if (decoded is! Map<String, dynamic>) {
+        setState(() {
+          _rerunError = 'Re-run returned an unexpected MCP result format.';
+        });
+        return;
+      }
+      final sc = decoded['structuredContent'];
+      final content = decoded['content'];
+      final buf = StringBuffer();
+      if (content is List) {
+        for (final c in content) {
+          if (c is Map && c['text'] is String) {
+            if (buf.isNotEmpty) buf.writeln();
+            buf.write(c['text']);
+          }
+        }
+      }
+      setState(() {
+        _hasOverrideResult = true;
+        _overrideStructured = sc is Map<String, dynamic> ? sc : null;
+        _overrideText = buf.toString();
+        _rerunError = null;
+      });
+    } catch (e, st) {
+      reportCaughtError('MCP_APP_RERUN', e, st, 'DEBUG');
+      if (isCurrent()) {
+        setState(() {
+          _rerunError = 'Re-run failed: $e';
+        });
+      }
+    } finally {
+      if (isCurrent()) setState(() => _rerunning = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final appView = widget.appView;
+    final structured = _hasOverrideResult
+        ? _overrideStructured
+        : appView.structuredContent;
+    final textContent = _hasOverrideResult
+        ? (_overrideText ?? '')
+        : appView.textContent;
+    final title = appView.auxPaneTitle.isNotEmpty
+        ? appView.auxPaneTitle
+        : (widget.toolName.isNotEmpty ? widget.toolName : 'MCP App');
+
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            color: scheme.surfaceContainer,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.widgets_outlined, size: 15, color: scheme.primary),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if ((widget.pluginName ?? '').isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      _MetaPill(
+                        label: widget.pluginName!,
+                        background: scheme.secondaryContainer,
+                        foreground: scheme.onSecondaryContainer,
+                      ),
+                    ],
+                  ],
+                ),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (appView.hasAuxPaneEntrypoint &&
+                        widget.onOpenInSidePane != null)
+                      TextButton.icon(
+                        onPressed: widget.onOpenInSidePane,
+                        icon: const Icon(Icons.view_sidebar_outlined, size: 14),
+                        label: const Text('Open in Side Pane'),
+                      ),
+                    if (widget.controller != null)
+                      TextButton.icon(
+                        onPressed: _loadingHtml ? null : _inspectHtml,
+                        icon: const Icon(Icons.code_rounded, size: 14),
+                        label: const Text('Inspect HTML'),
+                      ),
+                    if (widget.controller != null && widget.toolName.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: _rerunning ? null : _rerun,
+                        icon: _rerunning
+                            ? const _ReducedMotionSpinner(size: 12)
+                            : const Icon(Icons.refresh_rounded, size: 14),
+                        label: const Text('Re-run'),
+                      ),
+                    if (structured != null)
+                      IconButton(
+                        tooltip: _showRawJson ? 'Structured view' : 'Raw JSON',
+                        onPressed: () => setState(() => _showRawJson = !_showRawJson),
+                        icon: Icon(
+                          _showRawJson
+                              ? Icons.table_rows_outlined
+                              : Icons.data_object_rounded,
+                          size: 15,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  appView.resourceUri,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    fontFamily: kCodeFontFamily,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (_rerunError != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.errorContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      _rerunError!,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (structured != null && !_showRawJson)
+                  _StructuredContentView(data: structured)
+                else if (structured != null && _showRawJson)
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLowest,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: SelectableText(
+                      const JsonEncoder.withIndent('  ').convert(structured),
+                      style: const TextStyle(
+                        fontFamily: kCodeFontFamily,
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
+                    ),
+                  )
+                else if (textContent.isNotEmpty)
+                  SelectableText(
+                    textContent,
+                    style: textTheme.bodySmall?.copyWith(height: 1.45),
+                  )
+                else
+                  Text(
+                    'Interactive MCP App ready (${widget.serverName}).',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StructuredContentView extends StatelessWidget {
+  const _StructuredContentView({required this.data});
+
+  final Map<String, dynamic> data;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final entries = data.entries.take(24).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < entries.length; i++) ...[
+          if (i > 0)
+            Divider(
+              height: 10,
+              color: scheme.outlineVariant.withValues(alpha: 0.25),
+            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 132,
+                child: Text(
+                  entries[i].key,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SelectableText(
+                  _formatValue(entries[i].value),
+                  style: textTheme.bodySmall?.copyWith(
+                    fontFamily: entries[i].value is Map || entries[i].value is List
+                        ? kCodeFontFamily
+                        : null,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (data.length > entries.length) ...[
+          const SizedBox(height: 6),
+          Text(
+            '+ ${data.length - entries.length} more fields',
+            style: textTheme.labelSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  String _formatValue(Object? value) {
+    if (value == null) return '—';
+    if (value is String) return value;
+    if (value is num || value is bool) return value.toString();
+    return const JsonEncoder.withIndent('  ').convert(value);
+  }
+}
+
+/// Parses `sidecar://<sidecar-id>/<view-path>` into `(sidecarId, viewPath)`.
+/// When [knownSidecarIds] is provided, picks the longest matching registered ID
+/// so single-segment sidecars with nested routes and query/fragment stay intact.
+({String sidecarId, String viewPath})? parseSidecarUri(
+  String rawUri, {
+  Iterable<String> knownSidecarIds = const [],
+}) {
+  final trimmed = rawUri.trim();
+  if (!trimmed.startsWith('sidecar://')) return null;
+  final rest = trimmed.substring('sidecar://'.length);
+  if (rest.isEmpty) return null;
+
+  final qIdx = rest.indexOf('?');
+  final hIdx = rest.indexOf('#');
+  final splitIdx = switch ((qIdx >= 0, hIdx >= 0)) {
+    (true, true) => qIdx < hIdx ? qIdx : hIdx,
+    (true, false) => qIdx,
+    (false, true) => hIdx,
+    (false, false) => rest.length,
+  };
+  final restPath = rest.substring(0, splitIdx).replaceAll(RegExp(r'^/+'), '');
+  final tailSuffix = rest.substring(splitIdx);
+  if (restPath.isEmpty) return null;
+
+  String? longestMatch;
+  for (final rawId in knownSidecarIds) {
+    final id = rawId.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    if (id.isEmpty) continue;
+    if (restPath == id || restPath.startsWith('$id/')) {
+      if (longestMatch == null || id.length > longestMatch.length) {
+        longestMatch = id;
+      }
+    }
+  }
+  if (longestMatch != null) {
+    final remaining = restPath.substring(longestMatch.length);
+    final viewPath = remaining.isEmpty
+        ? '/$tailSuffix'
+        : '${remaining.startsWith('/') ? remaining : '/$remaining'}$tailSuffix';
+    return (sidecarId: longestMatch, viewPath: viewPath);
+  }
+
+  final segments = restPath.split('/').where((s) => s.isNotEmpty).toList();
+  if (segments.isEmpty) return null;
+  if (segments.length == 1) {
+    return (sidecarId: segments.first, viewPath: '/$tailSuffix');
+  }
+  if (segments[1].contains('.') || segments[1].contains('?') || segments[1].contains('#')) {
+    return (
+      sidecarId: segments.first,
+      viewPath: '/${segments.sublist(1).join('/')}$tailSuffix',
+    );
+  }
+  final id = '${segments[0]}/${segments[1]}';
+  final tail = segments.length > 2
+      ? '/${segments.sublist(2).join('/')}$tailSuffix'
+      : '/$tailSuffix';
+  return (sidecarId: id, viewPath: tail);
+}
+
+/// Parses `customization://<dir>` returning the install directory name.
+String? parseCustomizationDir(String rawUri) {
+  final trimmed = rawUri.trim();
+  if (!trimmed.startsWith('customization://')) return null;
+  final rest = trimmed.substring('customization://'.length).split('?').first.split('#').first;
+  final clean = safeDecodeUri(rest).replaceAll(RegExp(r'/+$'), '').trim();
+  return clean.isEmpty ? null : clean;
+}
+
+/// Parses `conversation://<id>` returning the conversation ID.
+String? parseConversationId(String rawUri) {
+  final trimmed = rawUri.trim();
+  if (!trimmed.startsWith('conversation://')) return null;
+  final rest = trimmed.substring('conversation://'.length).split('?').first.split('#').first;
+  final clean = safeDecodeUri(rest).replaceAll(RegExp(r'/+$'), '').trim();
+  return clean.isEmpty ? null : clean;
+}
