@@ -349,7 +349,23 @@ class AgyController extends ChangeNotifier {
   );
 
   late final WorkspaceController _workspace = WorkspaceController(
+    callIsFileDirty: isFileDirty,
+    readCanNavigateFileBack: () => canNavigateFileBack,
+    callOpenFile: openFile,
+    readCanNavigateFileForward: () => canNavigateFileForward,
     session: _session,
+    rpc: rpc,
+    refreshSlashCommands: refreshSlashCommands,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    stopWatch: _stopWatch,
+    releaseInactiveCaches: releaseInactiveCaches,
+    updateClientSettings: updateClientSettings,
+    watchPlugins: _watchPlugins,
+    refreshPlugins: refreshPlugins,
+    callLoadDirectory: loadDirectory,
+    watch: _watch,
+    recordBreadcrumb: _recordBreadcrumb,
   );
 
   late final TerminalController _terminal = TerminalController(
@@ -1587,23 +1603,12 @@ class AgyController extends ChangeNotifier {
 
   bool isFileDirty(String uri) => _workspace.isFileDirty(uri);
 
-  bool get openedFileDirty =>
-      _workspace.openedFileUri != null &&
-      isFileDirty(_workspace.openedFileUri!);
+  bool get openedFileDirty => _workspace.openedFileDirty;
 
-  bool get savingOpenedFile =>
-      _workspace.openedFileUri != null &&
-      (_workspace.savingFiles.contains(
-            WorkspaceController.fileKey(_workspace.openedFileUri!),
-          ) ||
-          _workspace.savingTargets.contains(_workspace.openedFileTarget));
+  bool get savingOpenedFile => _workspace.savingOpenedFile;
 
-  ({List<int>? disk, String target, bool remote})? get openedFileConflict {
-    final uri = _workspace.openedFileUri;
-    return uri == null
-        ? null
-        : _workspace.fileConflicts[WorkspaceController.fileKey(uri)];
-  }
+  ({List<int>? disk, String target, bool remote})? get openedFileConflict =>
+      _workspace.openedFileConflict;
 
   FilePreviewKind get openedFileKind => _workspace.openedFileKind;
 
@@ -1613,50 +1618,18 @@ class AgyController extends ChangeNotifier {
 
   int? get openedFileHighlightEnd => _workspace.openedFileHighlightEnd;
 
-  bool get canNavigateFileBack => _workspace.fileNavIndex > 0;
+  bool get canNavigateFileBack => _workspace.canNavigateFileBack;
 
-  bool get canNavigateFileForward =>
-      _workspace.fileNavIndex >= 0 &&
-      _workspace.fileNavIndex + 1 < _workspace.fileNavHistory.length;
+  bool get canNavigateFileForward => _workspace.canNavigateFileForward;
 
-  Future<void> navigateFileBack() async {
-    if (!canNavigateFileBack) return;
-    _workspace.fileNavIndex--;
-    await openFile(
-      _workspace.fileNavHistory[_workspace.fileNavIndex],
-      recordHistory: false,
-    );
-  }
+  Future<void> navigateFileBack() => _workspace.navigateFileBack();
 
-  Future<void> navigateFileForward() async {
-    if (!canNavigateFileForward) return;
-    _workspace.fileNavIndex++;
-    await openFile(
-      _workspace.fileNavHistory[_workspace.fileNavIndex],
-      recordHistory: false,
-    );
-  }
+  Future<void> navigateFileForward() => _workspace.navigateFileForward();
 
   /// Parses `#L123` or `#L123-L145` line fragments from a file URI/path.
   static ({String cleanUri, int? startLine, int? endLine})
-  parseFileLineFragment(String rawUri) {
-    final hashIdx = rawUri.indexOf('#');
-    if (hashIdx < 0) {
-      return (cleanUri: rawUri, startLine: null, endLine: null);
-    }
-    final clean = rawUri.substring(0, hashIdx);
-    final frag = rawUri.substring(hashIdx + 1);
-    final m = RegExp(
-      r'^L?(\d+)(?:-L?(\d+))?$',
-      caseSensitive: false,
-    ).firstMatch(frag);
-    if (m == null) {
-      return (cleanUri: clean, startLine: null, endLine: null);
-    }
-    final start = int.tryParse(m.group(1)!);
-    final end = m.group(2) != null ? int.tryParse(m.group(2)!) : start;
-    return (cleanUri: clean, startLine: start, endLine: end);
-  }
+  parseFileLineFragment(String rawUri) =>
+      WorkspaceController.parseFileLineFragment(rawUri);
 
   static FilePreviewKind classifyFilePreviewKind(String pathOrUri) =>
       WorkspaceController.classifyFilePreviewKind(pathOrUri);
@@ -2476,7 +2449,7 @@ class AgyController extends ChangeNotifier {
         activeAccount.id;
     _quotaRequests.removeWhere((key, _) => key.id == id);
     _workspace.gitWorkingTreeOp++;
-    _workspace.gitWorkingTreeBusy = false;
+    _workspace.currentGitWorkingTreeBusy = false;
     for (final entry in _streamedSummaries.entries.toList()) {
       _streamedSummaries[entry.key] = _idleConversationSummary(entry.value);
     }
@@ -2605,7 +2578,7 @@ class AgyController extends ChangeNotifier {
       _authChecked = false;
       _clearWatches();
       _terminal.resetTerminals();
-      _resetWorkspaceWatch();
+      _workspace.resetWorkspaceWatch();
       _clearTransientRunState();
       slices.addAll({
         ChangeSlice.mainConversation,
@@ -3517,7 +3490,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> _bootstrapAfterConnect() async {
     final context = _session.serverContext;
-    final workspaceGeneration = _workspace.workspaceGeneration;
+    final workspaceGeneration = _workspace.currentWorkspaceGeneration;
     _busy = true;
     _notify({ChangeSlice.server});
     try {
@@ -3601,14 +3574,14 @@ class AgyController extends ChangeNotifier {
       // Open active workspace if available.
       final ws =
           _session.settings.activeWorkspaceUri ??
-          (_workspace.trackedWorkspaces.isNotEmpty
-              ? _workspace.trackedWorkspaces.first
+          (_workspace.currentTrackedWorkspaces.isNotEmpty
+              ? _workspace.currentTrackedWorkspaces.first
               : null);
-      if (workspaceGeneration == _workspace.workspaceGeneration &&
+      if (workspaceGeneration == _workspace.currentWorkspaceGeneration &&
           ws != null &&
           ws.isNotEmpty &&
-          (_workspace.currentDirUri == null ||
-              WorkspaceController.fileKey(_workspace.currentDirUri!) !=
+          (_workspace.currentCurrentDirUri == null ||
+              WorkspaceController.fileKey(_workspace.currentCurrentDirUri!) !=
                   WorkspaceController.fileKey(pathToFileUri(ws)))) {
         unawaited(openWorkspace(ws));
       }
@@ -4333,7 +4306,7 @@ class AgyController extends ChangeNotifier {
     _stopWatch('mcp_states');
     _stopWatch('plugins');
     _stopWatch('sidecars');
-    _resetWorkspaceWatch();
+    _workspace.resetWorkspaceWatch();
 
     _authStatus = const AuthStatus();
     _authChecked = false;
@@ -4350,7 +4323,7 @@ class AgyController extends ChangeNotifier {
     _cloudUnavailableReason = null;
     _resetConversationState();
     _slashCommands = const [];
-    _workspace.trackedWorkspaces = const [];
+    _workspace.currentTrackedWorkspaces = const [];
     _resetPlugins();
   }
 
@@ -4728,13 +4701,13 @@ class AgyController extends ChangeNotifier {
     final context = _session.serverContext;
     final request = ++_projectSelectionRequest;
     final selection = _activeSelectionRevision;
-    var workspace = _workspace.workspaceGeneration;
+    var workspace = _workspace.currentWorkspaceGeneration;
     bool current() =>
         !_session.disposed &&
         context == _session.serverContext &&
         request == _projectSelectionRequest &&
         selection == _activeSelectionRevision &&
-        workspace == _workspace.workspaceGeneration;
+        workspace == _workspace.currentWorkspaceGeneration;
 
     final uris = <String>[];
     for (final raw in folderPathsOrUris) {
@@ -7146,32 +7119,7 @@ class AgyController extends ChangeNotifier {
     ({File? pin, File? staged}) change,
   ) => ReviewService.commitReviewChangeSync(uri, roots, expected, change);
 
-  Future<void> refreshWorkspaces() async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      final resp = await rpc('GetWorkspaceInfos');
-      if (_session.disposed || context != _session.serverContext) return;
-      final infos = resp['workspaceInfos'] as List<dynamic>? ?? const [];
-      final uris = <String>[];
-      for (final info in infos) {
-        if (info is Map<String, dynamic>) {
-          final uri = info['workspaceUri']?.toString() ?? '';
-          if (uri.isNotEmpty) uris.add(uri);
-        }
-      }
-      for (final r in _session.settings.recentWorkspaces) {
-        if (!uris.contains(r)) uris.add(r);
-      }
-      _workspace.trackedWorkspaces = uris;
-
-      await refreshSlashCommands();
-      if (_session.disposed || context != _session.serverContext) return;
-      _notify({ChangeSlice.workspace});
-    } catch (e) {
-      _reportCaught('WORKSPACES', e);
-    }
-  }
+  Future<void> refreshWorkspaces() => _workspace.refreshWorkspaces();
 
   Future<void> refreshSlashCommands() async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
@@ -7190,429 +7138,26 @@ class AgyController extends ChangeNotifier {
     _notify({ChangeSlice.mainConversation});
   }
 
-  void _resetWorkspaceWatch() {
-    _workspace.workspaceGeneration++;
-    _workspace.gitRoots.clear();
-    _workspace.gitWorkingTreeOp++;
-    _workspace.gitWorkingTreeBusy = false;
-    final stream = _workspace.vcsStreamId;
-    _workspace.vcsStreamId = null;
-    _workspace.vcsWorkspaceUri = null;
-    _workspace.vcsState = const VcsState();
-    if (stream != null) _stopWatch(stream);
-    releaseInactiveCaches();
-  }
+  Future<void> openWorkspace(String fsPathOrUri) =>
+      _workspace.openWorkspace(fsPathOrUri);
 
-  Future<void> openWorkspace(String fsPathOrUri) async {
-    if (_session.disposed) return;
-    final uri = pathToFileUri(fsPathOrUri);
-    final workspaceChanged = _session.settings.activeWorkspaceUri != uri;
-    _resetWorkspaceWatch();
-    final context = _session.serverContext;
-    final generation = _workspace.workspaceGeneration;
-    _workspace.directoryRequest++;
-    if (workspaceChanged) _workspace.openRequest++;
-    _workspace.currentDirUri = uri;
-    _workspace.dirEntries = const [];
-    _workspace.fileSearchRequestId++;
-    _workspace.searchResults = const [];
-    final recent = [
-      uri,
-      ..._session.settings.recentWorkspaces.where((w) => w != uri),
-    ].take(12).toList();
-    updateClientSettings(
-      _session.settings.copyWith(
-        activeWorkspaceUri: uri,
-        recentWorkspaces: recent,
-      ),
-    );
-    if (!_workspace.trackedWorkspaces.contains(uri)) {
-      _workspace.trackedWorkspaces = [uri, ..._workspace.trackedWorkspaces];
-    }
+  Future<void> loadDirectory(String dirUri) => _workspace.loadDirectory(dirUri);
 
-    if (!_session.disposed &&
-        context == _session.serverContext &&
-        generation == _workspace.workspaceGeneration &&
-        _session.serverStatus.isRunning) {
-      unawaited(
-        rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((Object e) {
-          _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
-          return <String, dynamic>{};
-        }),
-      );
-      if (workspaceChanged) {
-        _watchPlugins();
-        unawaited(refreshPlugins());
-      }
-      await loadDirectory(uri);
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          generation != _workspace.workspaceGeneration ||
-          _session.settings.activeWorkspaceUri != uri ||
-          !_session.serverStatus.isRunning) {
-        return;
-      }
-      final stream = 'vcs_state_$generation';
-      _workspace.vcsStreamId = stream;
-      _workspace.vcsWorkspaceUri = uri;
-      _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
-        'workspaceUri': uri,
-      });
-    }
-    _notify({ChangeSlice.workspace});
-  }
+  Future<void> openFile(String fileUri, {bool recordHistory = true}) =>
+      _workspace.openFile(fileUri, recordHistory: recordHistory);
 
-  Future<void> loadDirectory(String dirUri) async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final request = ++_workspace.directoryRequest;
-    final generation = _workspace.workspaceGeneration;
-    if (_workspace.currentDirUri != dirUri) _workspace.dirEntries = const [];
-    _workspace.currentDirUri = dirUri;
-    _notify({ChangeSlice.workspace});
-    bool isCurrent() =>
-        !_session.disposed &&
-        context == _session.serverContext &&
-        request == _workspace.directoryRequest &&
-        generation == _workspace.workspaceGeneration;
-    try {
-      final resp = await rpc('ReadDir', {'uri': dirUri, 'userInitiated': true});
-      if (!isCurrent()) return;
-      final entries =
-          (resp['entries'] as List<dynamic>? ?? const [])
-              .whereType<Map<String, dynamic>>()
-              .map(WorkspaceEntry.fromJson)
-              .toList()
-            ..sort((a, b) {
-              if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
-              return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-            });
-      _workspace.dirEntries = entries;
-      _notify({ChangeSlice.workspace});
-    } catch (e) {
-      if (!isCurrent()) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  void updateOpenedFileContent(String next) =>
+      _workspace.updateOpenedFileContent(next);
 
-  Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
-    _recordBreadcrumb('open_file:${p.basename(fileUri)}');
-    final request = ++_workspace.openRequest;
-    final workingTreeRevision = _workspace.currentWorkingTreeRevision;
-    final parsed = parseFileLineFragment(fileUri);
-    final normalizedUri = parsed.cleanUri.startsWith('file://')
-        ? parsed.cleanUri
-        : pathToFileUri(parsed.cleanUri);
-    _workspace.openedFileHighlightStart = parsed.startLine;
-    _workspace.openedFileHighlightEnd = parsed.endLine;
-    if (recordHistory) {
-      if (_workspace.fileNavIndex >= 0 &&
-          _workspace.fileNavIndex + 1 < _workspace.fileNavHistory.length) {
-        _workspace.fileNavHistory.removeRange(
-          _workspace.fileNavIndex + 1,
-          _workspace.fileNavHistory.length,
-        );
-      }
-      if (_workspace.fileNavHistory.isEmpty ||
-          _workspace.fileNavHistory.last != fileUri) {
-        _workspace.fileNavHistory.add(fileUri);
-        if (_workspace.fileNavHistory.length > 40) {
-          _workspace.fileNavHistory.removeAt(0);
-        }
-      }
-      _workspace.fileNavIndex = _workspace.fileNavHistory.length - 1;
-    }
-    final key = WorkspaceController.fileKey(normalizedUri);
-    _workspace.lastOpenKey = key;
-    final fsPath = fileUriToPath(normalizedUri);
-    var kind = WorkspaceController.classifyFilePreviewKind(fsPath);
-    final serverContext = _session.serverContext;
-    var usedServer = false;
-    try {
-      final localFile = File(fsPath);
-      final target = await WorkspaceController.fileTargetKey(fsPath);
-      final stat = await localFile.stat();
-      final sizeBytes = stat.type == FileSystemEntityType.file
-          ? stat.size
-          : null;
-      final tooLarge =
-          sizeBytes != null &&
-          sizeBytes >
-              (kind == FilePreviewKind.image
-                  ? WorkspaceController.maxImagePreviewBytes
-                  : WorkspaceController.maxTextPreviewBytes);
-      if (tooLarge) kind = FilePreviewKind.binary;
-      if (_session.disposed || request != _workspace.openRequest) return;
-
-      List<int>? disk;
-      List<int>? base;
-      if (kind != FilePreviewKind.image && kind != FilePreviewKind.binary) {
-        disk = await WorkspaceController.readWorkingFile(localFile);
-        base = disk;
-        if (disk == null &&
-            stat.type == FileSystemEntityType.notFound &&
-            !_workspace.fileEdits.containsKey(key) &&
-            _session.serverStatus.isRunning) {
-          usedServer = true;
-          base = await _readServerFile(normalizedUri);
-        }
-        if (base != null &&
-            kind == FilePreviewKind.text &&
-            WorkspaceController.isLikelyBinaryBytes(base.take(4096).toList())) {
-          kind = FilePreviewKind.binary;
-          base = null;
-        }
-      }
-      final diskTarget = await WorkspaceController.fileTargetKey(fsPath);
-      if (_session.disposed ||
-          request != _workspace.openRequest ||
-          (usedServer && serverContext != _session.serverContext)) {
-        return;
-      }
-      if (workingTreeRevision != _workspace.currentWorkingTreeRevision) {
-        return await openFile(fileUri, recordHistory: false);
-      }
-      if (diskTarget != target) {
-        throw StateError('File target changed while opening');
-      }
-      final latestEdit = _workspace.fileEdits[key];
-      final remote = usedServer && base != null;
-      final text = base == null ? '' : utf8.decode(base, allowMalformed: true);
-      _workspace.openedFileUri = normalizedUri;
-      _workspace.openedFileContent = latestEdit?.text ?? text;
-      _workspace.openedFileBase = latestEdit == null ? base : latestEdit.base;
-      _workspace.openedFileTarget = latestEdit == null
-          ? target
-          : latestEdit.target;
-      _workspace.openedFileRemote = latestEdit?.remote ?? remote;
-      if (latestEdit != null) {
-        final editKind = WorkspaceController.classifyFilePreviewKind(fsPath);
-        if (!tooLarge || editKind != FilePreviewKind.image) kind = editKind;
-        // A server-only file is checked with ReadFile before the next write.
-        if (!latestEdit.remote || stat.type != FileSystemEntityType.notFound) {
-          if (!tooLarge &&
-              !latestEdit.remote &&
-              diskTarget == latestEdit.target &&
-              listEquals(disk, latestEdit.base)) {
-            _workspace.fileConflicts.remove(key);
-          } else {
-            _workspace.fileConflicts[key] = (
-              disk: disk,
-              target: diskTarget,
-              remote: false,
-            );
-          }
-        }
-      }
-      _workspace.openedFileKind = kind;
-      _workspace.openedFileSizeBytes = sizeBytes ?? base?.length;
-      _notify({ChangeSlice.workspace});
-    } catch (e) {
-      if (_session.disposed ||
-          request != _workspace.openRequest ||
-          (usedServer && serverContext != _session.serverContext)) {
-        return;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  void updateOpenedFileContent(String next) {
-    final uri = _workspace.openedFileUri;
-    if (uri == null) return;
-    _workspace.openedFileContent = next;
-    final key = WorkspaceController.fileKey(uri);
-    _workspace.fileEdits[key] = (
-      revision: ++_workspace.fileRevision,
-      text: next,
-      base: _workspace.openedFileBase,
-      target: _workspace.openedFileTarget,
-      remote: _workspace.openedFileRemote,
-    );
-    _notify({ChangeSlice.workspace});
-  }
-
-  Future<void> saveOpenedFile() async {
-    final uri = _workspace.openedFileUri;
-    if (uri == null ||
-        !_session.serverStatus.isRunning ||
-        _workspace.gitWorkingTreeBusy) {
-      return;
-    }
-    final key = WorkspaceController.fileKey(uri);
-    final edit = _workspace.fileEdits[key];
-    final writeTarget = edit?.target;
-    if (edit == null ||
-        writeTarget == null ||
-        _workspace.savingTargets.contains(key) ||
-        _workspace.savingTargets.contains(writeTarget) ||
-        !_workspace.savingFiles.add(key)) {
-      return;
-    }
-    _workspace.savingTargets.add(writeTarget);
-    final serverContext = _session.serverContext;
-    _notify({ChangeSlice.workspace});
-    try {
-      final path = fileUriToPath(uri);
-      final file = File(path);
-      var target = await WorkspaceController.fileTargetKey(path);
-      var disk = await WorkspaceController.readWorkingFile(file);
-      var remote = false;
-      if (edit.remote && disk == null) {
-        final serverBytes = await _readServerFile(uri);
-        if (_session.disposed || serverContext != _session.serverContext) {
-          return;
-        }
-        target = await WorkspaceController.fileTargetKey(path);
-        disk = await WorkspaceController.readWorkingFile(file);
-        remote = disk == null;
-        disk ??= serverBytes;
-      }
-      final currentTarget = await WorkspaceController.fileTargetKey(path);
-      if (_session.disposed || serverContext != _session.serverContext) {
-        return;
-      }
-      if (currentTarget != target ||
-          remote != edit.remote ||
-          target != edit.target ||
-          !listEquals(disk, edit.base)) {
-        _workspace.fileConflicts[key] = (
-          disk: disk,
-          target: target,
-          remote: remote,
-        );
-        _session.lastError =
-            'File changed on disk. Compare with your edits before saving.';
-        return;
-      }
-      await rpc('WriteFile', {'uri': uri, 'content': edit.text});
-      if (_session.disposed || serverContext != _session.serverContext) return;
-      if (_workspace.lastOpenKey == key) {
-        _workspace.currentWorkingTreeRevision++;
-      }
-      final base = utf8.encode(edit.text);
-      if (_workspace.openedFileUri != null &&
-          WorkspaceController.fileKey(_workspace.openedFileUri!) == key) {
-        _workspace.openedFileBase = base;
-        _workspace.openedFileTarget = target;
-        _workspace.openedFileRemote = remote;
-      }
-      final latest = _workspace.fileEdits[key];
-      if (latest?.revision == edit.revision) {
-        _workspace.fileEdits.remove(key);
-      } else if (latest != null) {
-        _workspace.fileEdits[key] = (
-          revision: latest.revision,
-          text: latest.text,
-          base: base,
-          target: target,
-          remote: remote,
-        );
-      }
-      _workspace.fileConflicts.remove(key);
-    } catch (e) {
-      if (!_session.disposed && serverContext == _session.serverContext) {
-        _session.lastError = e.toString();
-      }
-    } finally {
-      _workspace.savingFiles.remove(key);
-      _workspace.savingTargets.remove(writeTarget);
-      if (!_session.disposed) _notify({ChangeSlice.workspace});
-    }
-  }
-
-  Future<List<int>?> _readServerFile(String uri) async {
-    final response = await rpc('ReadFile', {'uri': uri, 'userInitiated': true});
-    final content = response['content']?.toString();
-    if (content == null) return null;
-    if (content.length >
-        (WorkspaceController.maxTextPreviewBytes + 2) ~/ 3 * 4) {
-      throw const FormatException('File exceeds the preview byte limit');
-    }
-    final List<int> bytes;
-    try {
-      bytes = base64.decode(content);
-    } on FormatException {
-      final text = utf8.encode(content);
-      if (text.length <= WorkspaceController.maxTextPreviewBytes) return text;
-      throw const FormatException('File exceeds the preview byte limit');
-    }
-    if (bytes.length > WorkspaceController.maxTextPreviewBytes) {
-      throw const FormatException('File exceeds the preview byte limit');
-    }
-    return bytes;
-  }
+  Future<void> saveOpenedFile() => _workspace.saveOpenedFile();
 
   void keepOpenedFileEditsAfterComparison(
     String uri,
     ({List<int>? disk, String target, bool remote}) comparison,
-  ) {
-    if (_workspace.openedFileUri != uri) return;
-    final key = WorkspaceController.fileKey(uri);
-    final edit = _workspace.fileEdits[key];
-    if (edit == null ||
-        _workspace.fileConflicts[key] != comparison ||
-        _workspace.savingFiles.contains(key)) {
-      return;
-    }
-    _workspace.openedFileBase = comparison.disk;
-    _workspace.openedFileTarget = comparison.target;
-    _workspace.openedFileRemote = comparison.remote;
-    _workspace.fileEdits[key] = (
-      revision: ++_workspace.fileRevision,
-      text: edit.text,
-      base: comparison.disk,
-      target: comparison.target,
-      remote: comparison.remote,
-    );
-    _workspace.fileConflicts.remove(key);
-    _notify({ChangeSlice.workspace});
-  }
+  ) => _workspace.keepOpenedFileEditsAfterComparison(uri, comparison);
 
-  Future<void> searchFilesInWorkspace(String query) async {
-    final context = _session.serverContext;
-    final requestId = ++_workspace.fileSearchRequestId;
-    final ws = _session.settings.activeWorkspaceUri;
-    final trimmedQuery = query.trim();
-    if (ws == null ||
-        trimmedQuery.isEmpty ||
-        !_session.serverStatus.isRunning) {
-      _workspace.searchResults = const [];
-      _notify({ChangeSlice.workspace});
-      return;
-    }
-    List<String> results = const [];
-    try {
-      final resp = await rpc('SearchFiles', {
-        'workspaceUri': ws,
-        'query': trimmedQuery,
-      });
-      final raw =
-          (resp['files'] ?? resp['uris'] ?? resp['results'])
-              as List<dynamic>? ??
-          const [];
-      results = raw
-          .map(
-            (e) => e is Map
-                ? (e['uri'] ?? e['path'] ?? '').toString()
-                : e.toString(),
-          )
-          .where((s) => s.isNotEmpty)
-          .toList();
-    } catch (e) {
-      _reportCaught('FILE_SEARCH', e, null, 'DEBUG');
-    }
-    if (_session.disposed ||
-        context != _session.serverContext ||
-        requestId != _workspace.fileSearchRequestId ||
-        ws != _session.settings.activeWorkspaceUri) {
-      return;
-    }
-    _workspace.searchResults = results;
-    _notify({ChangeSlice.workspace});
-  }
+  Future<void> searchFilesInWorkspace(String query) =>
+      _workspace.searchFilesInWorkspace(query);
 
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
       _workspace.isCurrentVcsSnapshot(snapshot);
@@ -9146,7 +8691,7 @@ class AgyController extends ChangeNotifier {
 
     _applySummaries(streamId, payload, slices);
 
-    _applyVcsEvent(streamId, payload, slices);
+    _workspace.applyVcsEvent(streamId, payload, slices);
 
     _applyPluginEvent(streamId, payload, slices);
 
@@ -9689,19 +9234,6 @@ class AgyController extends ChangeNotifier {
           ),
         );
       }
-      return;
-    }
-  }
-
-  void _applyVcsEvent(
-    String streamId,
-    Map<String, dynamic> payload,
-    Set<ChangeSlice> slices,
-  ) {
-    if (streamId == _workspace.vcsStreamId &&
-        _workspace.vcsWorkspaceUri == _session.settings.activeWorkspaceUri) {
-      _workspace.vcsState = VcsState.fromJson(payload);
-      slices.add(ChangeSlice.workspace);
       return;
     }
   }

@@ -307,15 +307,15 @@ class ReviewService {
   }) async {
     final uri = diff.uri;
     final target = WorkspaceController.fileKey(uri);
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     final serverContext = _session.serverContext;
     ({File? pin, File? staged})? prepared;
     var reserved = false;
     void checkReview() {
       if (_session.disposed ||
-          generation != _workspace.workspaceGeneration ||
+          generation != _workspace.currentWorkspaceGeneration ||
           serverContext != _session.serverContext ||
-          _workspace.gitWorkingTreeBusy ||
+          _workspace.currentGitWorkingTreeBusy ||
           !_readActiveDiffs().contains(diff) ||
           WorkspaceController.classifyFilePreviewKind(uri) ==
               FilePreviewKind.image ||
@@ -330,9 +330,9 @@ class ReviewService {
     }
 
     try {
-      if (_session.disposed || _workspace.gitWorkingTreeBusy) {
+      if (_session.disposed || _workspace.currentGitWorkingTreeBusy) {
         throw StateError(
-          _workspace.gitWorkingTreeBusy
+          _workspace.currentGitWorkingTreeBusy
               ? 'Wait for the current Git operation to finish before reverting.'
               : 'Controller is disposed.',
         );
@@ -351,29 +351,30 @@ class ReviewService {
       checkReview();
       await _commitReviewChange(uri, roots, expected, change);
       if (_session.disposed ||
-          generation != _workspace.workspaceGeneration ||
+          generation != _workspace.currentWorkspaceGeneration ||
           serverContext != _session.serverContext) {
         return true;
       }
       if (_workspace.lastOpenKey == target) {
         _workspace.currentWorkingTreeRevision++;
       }
-      if (_workspace.openedFileUri != null &&
-          WorkspaceController.fileKey(_workspace.openedFileUri!) == target &&
+      if (_workspace.currentOpenedFileUri != null &&
+          WorkspaceController.fileKey(_workspace.currentOpenedFileUri!) ==
+              target &&
           !_workspace.fileEdits.containsKey(target)) {
         if (replacement == null) {
-          _workspace.openedFileUri = null;
-          _workspace.openedFileContent = '';
+          _workspace.currentOpenedFileUri = null;
+          _workspace.currentOpenedFileContent = '';
           _workspace.openedFileBase = null;
           _workspace.openedFileTarget = null;
           _workspace.openedFileRemote = false;
-          _workspace.openedFileSizeBytes = null;
+          _workspace.currentOpenedFileSizeBytes = null;
         } else if (text != null) {
-          _workspace.openedFileContent = text;
+          _workspace.currentOpenedFileContent = text;
           _workspace.openedFileBase = replacement;
           _workspace.openedFileTarget = target;
           _workspace.openedFileRemote = false;
-          _workspace.openedFileSizeBytes = replacement.length;
+          _workspace.currentOpenedFileSizeBytes = replacement.length;
         }
       }
       _notify({ChangeSlice.workspace});

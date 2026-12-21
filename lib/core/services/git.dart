@@ -81,11 +81,11 @@ class GitService {
   ) async {
     final ws = _session.settings.activeWorkspaceUri;
     final context = _session.serverContext;
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     bool current() =>
         !_session.disposed &&
         context == _session.serverContext &&
-        generation == _workspace.workspaceGeneration;
+        generation == _workspace.currentWorkspaceGeneration;
     ({bool ok, String output}) fail(String output) {
       if (current()) {
         _session.lastError = output;
@@ -144,14 +144,14 @@ class GitService {
       return false;
     }
     final context = _session.serverContext;
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     _session.lastError = null;
     _notify({});
     try {
       await _rpc('GitCommit', {'workspaceUri': ws, 'message': trimmed});
       return !_session.disposed &&
           context == _session.serverContext &&
-          generation == _workspace.workspaceGeneration;
+          generation == _workspace.currentWorkspaceGeneration;
     } catch (e) {
       if (!_session.disposed && context == _session.serverContext) {
         _session.lastError = e.toString();
@@ -197,7 +197,7 @@ class GitService {
     if (resolvedWorkspace == null) return null;
     final cached = _workspace.gitRoots[resolvedWorkspace];
     if (cached != null) return cached;
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     try {
       final result =
           await (debugGitRootRunner?.call(resolvedWorkspace) ??
@@ -216,7 +216,7 @@ class GitService {
       final currentWorkspace = await Directory(workspace)
           .resolveSymbolicLinks();
       if (!_session.disposed &&
-          generation == _workspace.workspaceGeneration &&
+          generation == _workspace.currentWorkspaceGeneration &&
           p.equals(currentWorkspace, resolvedWorkspace)) {
         return _workspace.gitRoots[resolvedWorkspace] = resolvedRoot;
       }
@@ -233,11 +233,11 @@ class GitService {
     if (!_isCurrentVcsSnapshot(snapshot)) return null;
     final workspace = activeRepoFsPath;
     if (workspace == null) return null;
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     try {
       final resolvedWorkspace =
           resolved ?? await Directory(workspace).resolveSymbolicLinks();
-      if (generation != _workspace.workspaceGeneration ||
+      if (generation != _workspace.currentWorkspaceGeneration ||
           !_isCurrentVcsSnapshot(snapshot)) {
         return null;
       }
@@ -253,7 +253,7 @@ class GitService {
       }
       final currentWorkspace = await Directory(workspace)
           .resolveSymbolicLinks();
-      return generation == _workspace.workspaceGeneration &&
+      return generation == _workspace.currentWorkspaceGeneration &&
               _isCurrentVcsSnapshot(snapshot) &&
               p.equals(_workspace.gitRoots[currentWorkspace] ?? '', root)
           ? root
@@ -317,22 +317,23 @@ class GitService {
     if (_session.disposed || workspace == null) {
       return (ok: false, output: 'No active Git repository');
     }
-    if (_workspace.gitWorkingTreeBusy || _workspace.savingTargets.isNotEmpty) {
+    if (_workspace.currentGitWorkingTreeBusy ||
+        _workspace.savingTargets.isNotEmpty) {
       return (
         ok: false,
         output: 'Wait for the current file or Git operation to finish',
       );
     }
     final context = _session.serverContext;
-    final workspaceGeneration = _workspace.workspaceGeneration;
+    final workspaceGeneration = _workspace.currentWorkspaceGeneration;
     final op = ++_workspace.gitWorkingTreeOp;
     bool isCurrent() =>
         !_session.disposed &&
         context == _session.serverContext &&
-        workspaceGeneration == _workspace.workspaceGeneration &&
+        workspaceGeneration == _workspace.currentWorkspaceGeneration &&
         workspace == activeRepoFsPath &&
         op == _workspace.gitWorkingTreeOp;
-    _workspace.gitWorkingTreeBusy = true;
+    _workspace.currentGitWorkingTreeBusy = true;
     _notify({ChangeSlice.workspace});
     try {
       final repo = await _resolveGitRoot(workspace);
@@ -359,25 +360,25 @@ class GitService {
       return result;
     } finally {
       if (op == _workspace.gitWorkingTreeOp) {
-        _workspace.gitWorkingTreeBusy = false;
+        _workspace.currentGitWorkingTreeBusy = false;
       }
       if (!_session.disposed) _notify({ChangeSlice.workspace});
     }
   }
 
   Future<void> _refreshFileAfterGit(String repo, {String? onlyKey}) async {
-    final uri = _workspace.openedFileUri;
+    final uri = _workspace.currentOpenedFileUri;
     if (uri == null) return;
     final key = WorkspaceController.fileKey(uri);
     final path = fileUriToPath(uri);
     final request = _workspace.openRequest;
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     final revision = _workspace.currentWorkingTreeRevision;
     bool isCurrent() =>
         !_session.disposed &&
-        _workspace.openedFileUri == uri &&
+        _workspace.currentOpenedFileUri == uri &&
         request == _workspace.openRequest &&
-        generation == _workspace.workspaceGeneration &&
+        generation == _workspace.currentWorkspaceGeneration &&
         revision == _workspace.currentWorkingTreeRevision;
     try {
       final target = await WorkspaceController.fileTargetKey(path);
@@ -426,13 +427,13 @@ class GitService {
           WorkspaceController.isLikelyBinaryBytes(bytes.take(4096).toList())) {
         kind = FilePreviewKind.binary;
       }
-      _workspace.openedFileUri = exists ? uri : null;
+      _workspace.currentOpenedFileUri = exists ? uri : null;
       _workspace.openedFileBase = kind == FilePreviewKind.binary ? null : bytes;
       _workspace.openedFileTarget = target;
       _workspace.openedFileRemote = false;
-      _workspace.openedFileKind = kind;
-      _workspace.openedFileSizeBytes = exists ? stat.size : null;
-      _workspace.openedFileContent =
+      _workspace.currentOpenedFileKind = kind;
+      _workspace.currentOpenedFileSizeBytes = exists ? stat.size : null;
+      _workspace.currentOpenedFileContent =
           bytes == null ||
               kind == FilePreviewKind.image ||
               kind == FilePreviewKind.binary
@@ -457,7 +458,7 @@ class GitService {
         (snapshot != null && !_isCurrentVcsSnapshot(snapshot))) {
       return (ok: false, output: 'The Git repository changed');
     }
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     final requestedAt = DateTime.now();
     try {
       final (
@@ -472,7 +473,7 @@ class GitService {
         requestedAt,
       );
       if (_session.disposed ||
-          generation != _workspace.workspaceGeneration ||
+          generation != _workspace.currentWorkspaceGeneration ||
           activeRepoFsPath != workspace ||
           (snapshot != null && !_isCurrentVcsSnapshot(snapshot))) {
         return (ok: false, output: 'The Git repository changed');
@@ -488,9 +489,9 @@ class GitService {
         final currentWorkspace = await Directory(workspace)
             .resolveSymbolicLinks();
         return !_session.disposed &&
-            generation == _workspace.workspaceGeneration &&
+            generation == _workspace.currentWorkspaceGeneration &&
             activeRepoFsPath == workspace &&
-            !_workspace.gitWorkingTreeBusy &&
+            !_workspace.currentGitWorkingTreeBusy &&
             p.equals(currentWorkspace, resolvedWorkspace) &&
             p.equals(_workspace.gitRoots[resolvedWorkspace] ?? '', repo) &&
             (snapshot == null || _isCurrentVcsSnapshot(snapshot)) &&
@@ -673,10 +674,10 @@ class GitService {
     VcsState snapshot,
     VcsChangeItem change,
   ) async {
-    final generation = _workspace.workspaceGeneration;
+    final generation = _workspace.currentWorkspaceGeneration;
     final repo = await _gitRootForSnapshot(snapshot);
     if (repo == null ||
-        generation != _workspace.workspaceGeneration ||
+        generation != _workspace.currentWorkspaceGeneration ||
         !_isCurrentVcsSnapshot(snapshot)) {
       return null;
     }
@@ -693,7 +694,7 @@ class GitService {
     final index = await _gitBlob(repo, '', rel);
     final original = change.staged ? await _gitBlob(repo, 'HEAD', rel) : index;
     if (_session.disposed ||
-        _workspace.workspaceGeneration != generation ||
+        _workspace.currentWorkspaceGeneration != generation ||
         await _hasSymlinkedAncestorWithin(repo, path)) {
       return null;
     }
@@ -717,7 +718,7 @@ class GitService {
         (!change.staged &&
             await FileSystemEntity.type(path, followLinks: false) != type) ||
         _session.disposed ||
-        generation != _workspace.workspaceGeneration ||
+        generation != _workspace.currentWorkspaceGeneration ||
         !_isCurrentVcsSnapshot(snapshot)) {
       return null;
     }
