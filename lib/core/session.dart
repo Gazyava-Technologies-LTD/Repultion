@@ -1,5 +1,22 @@
 import 'models.dart';
 
+typedef RpcCall = Future<Map<String, dynamic>> Function(
+  String method, [
+  Map<String, dynamic> body,
+  String service,
+  Duration timeout,
+]);
+typedef NotifyChanges = void Function(
+  Set<ChangeSlice> slices, {
+  bool shellVisible,
+});
+typedef ReportCaught = void Function(
+  String tag,
+  Object error, [
+  StackTrace? stack,
+  String level,
+]);
+
 enum ChangeSlice {
   server,
   settings,

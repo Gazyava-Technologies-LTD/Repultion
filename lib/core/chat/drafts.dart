@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 
 import '../models.dart';
-
 import '../session.dart';
 import 'state.dart';
 
@@ -33,29 +32,23 @@ class ChatDrafts extends ChangeNotifier {
   final AccountProfile Function() _readActiveAccount;
   final ConversationState _state;
   final ServerSession _session;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final String? Function() _readActiveCascadeId;
   final void Function(String?, List<PendingAttachment>)
   _callSetDraftAttachments;
   final ChatDraftTarget Function() _callCaptureChatDraft;
-
   final Map<(String, String), String> draftTexts = {};
-
   final Map<(String, String), List<PendingAttachment>> draftAttachments = {};
-
   final Map<(String, String), int> draftRevisions = {};
-
-  int currentNewDraftRevision = 0;
+  int newDraftRevision = 0;
 
   (String, String) draftKey(String? cascadeId, {bool split = false}) {
     final profileId = _readActiveAccount().id;
     if (cascadeId == null) {
-      return (profileId, 'new/${_state.currentDraftProject?.id ?? ''}');
+      return (profileId, 'new/${_state.draftProject?.id ?? ''}');
     }
     return (profileId, split ? 'split/$cascadeId' : 'chat/$cascadeId');
   }
-
-  int get newDraftRevision => currentNewDraftRevision;
 
   Listenable get draftChanges => this;
 
@@ -168,5 +161,11 @@ class ChatDrafts extends ChangeNotifier {
 
   void notifyDraftChanged() {
     notifyListeners();
+  }
+
+  void removeProfile(String accountId) {
+    draftTexts.removeWhere((key, _) => key.$1 == accountId);
+    draftAttachments.removeWhere((key, _) => key.$1 == accountId);
+    draftRevisions.removeWhere((key, _) => key.$1 == accountId);
   }
 }

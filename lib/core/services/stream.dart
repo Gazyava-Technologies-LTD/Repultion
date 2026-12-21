@@ -1,10 +1,9 @@
 import 'dart:async';
 
 import '../agy_ffi.dart';
-
-import '../session.dart';
 import '../chat/state.dart';
 import '../chat/trajectory.dart';
+import '../session.dart';
 
 class StreamSubscriptions {
   StreamSubscriptions({
@@ -20,19 +19,14 @@ class StreamSubscriptions {
   final ServerSession _session;
   final String Function() _readPrimaryProfileId;
   final AgyCoreBackend _backend;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final void Function(String) _appendLog;
   final ConversationState _state;
   final TrajectoryController _trajectory;
-
   final watches = <String, void Function()>{};
-
   final streamGenerations = <String, int>{};
-
   int _nextStreamGeneration = 0;
-
   final _reconnectTimers = <String, Timer>{};
-
   final retryDelays = <String, int>{};
 
   final Map<
@@ -150,11 +144,11 @@ class StreamSubscriptions {
       }
       try {
         subscribe();
-        final cid = _state.currentActiveCascadeId;
+        final cid = _state.activeCascadeId;
         if (id == 'agent_state' && cid != null) {
           unawaited(_trajectory.syncActiveTrajectory(cid));
         }
-        final splitId = _state.currentSplitCascadeId;
+        final splitId = _state.splitCascadeId;
         if (id == 'agent_state_split' && splitId != null) {
           unawaited(_trajectory.syncSplitTrajectory(splitId));
         }

@@ -8,9 +8,8 @@ import 'package:flutter/foundation.dart';
 
 import '../agy_ffi.dart';
 import '../models.dart';
-
-import '../session.dart';
 import '../services/desktop.dart';
+import '../session.dart';
 import 'settings.dart';
 
 class PluginController {
@@ -39,15 +38,9 @@ class PluginController {
   });
 
   final ServerSession _session;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final RpcCall _rpc;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
   final Future<void> Function() _callRefreshMcpServers;
   final DesktopService _desktop;
   final void Function(String, String, String, Map<String, dynamic>) _watch;
@@ -69,50 +62,32 @@ class PluginController {
   final Future<List<PluginPermissionGrantInfo>> Function(String)
   _callRefreshPluginPermissionGrants;
   final void Function(ClientSettings) _updateClientSettings;
-
   List<McpServerItem> _mcpServers = const [];
-
   List<CustomizationItem> _skills = const [];
-
   List<CustomizationItem> _rules = const [];
-
   List<CustomizationItem> _workflows = const [];
 
   CustomizationTokenBase _customizationTokenBase =
       const CustomizationTokenBase();
 
   List<PluginItem> _plugins = const [];
-
   List<Map<String, dynamic>> _triggers = const [];
-
   List<Map<String, dynamic>> _sidecars = const [];
-
   List<SidecarStatusItem> _sidecarItems = const [];
-
   List<MarketplaceFeaturedCard> _marketplaceFeaturedCards = const [];
-
   List<MarketplaceItem> _marketplaceItems = const [];
-
   List<MarketplaceShelfGroup> _marketplaceShelves = const [];
-
   List<MarketplaceBundleInfo> _marketplaceBundles = const [];
-
   bool _marketplaceLoading = false;
-
   String? _marketplaceError;
-
   int _marketplaceRequestSeq = 0;
 
   ({String query, String groupId, String sort})? _marketplaceRequest;
 
   int _pluginRefreshSeq = 0;
-
   int _sidecarRefreshSeq = 0;
-
   int _pluginUpdatesRequestSeq = 0;
-
   List<MarketplacePluginUpdateInfo> _pluginUpdates = const [];
-
   final Set<String> _installingCatalogIds = {};
 
   final LinkedHashMap<
@@ -127,45 +102,34 @@ class PluginController {
       {};
 
   final Map<String, int> _authProviderSeq = {};
-
   final Map<String, int> _permissionGrantSeq = {};
-
   final Map<String, Timer> _authPollTimers = {};
-
   List<McpServerItem> get mcpServers => _mcpServers;
 
   List<McpServerItem> get mcpServersNeedingAuth =>
       _mcpServers.where((m) => m.needsAuth).toList();
 
   List<CustomizationItem> get skills => _skills;
-
   List<CustomizationItem> get rules => _rules;
-
   List<CustomizationItem> get workflows => _workflows;
 
   CustomizationTokenBase get customizationTokenBase => _customizationTokenBase;
 
   List<PluginItem> get plugins => _plugins;
-
   List<Map<String, dynamic>> get triggers => _triggers;
-
   List<Map<String, dynamic>> get sidecars => _sidecars;
-
   List<SidecarStatusItem> get sidecarItems => _sidecarItems;
 
   List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
       _marketplaceFeaturedCards;
 
   List<MarketplaceItem> get marketplaceItems => _marketplaceItems;
-
   List<MarketplaceShelfGroup> get marketplaceShelves => _marketplaceShelves;
-
   List<MarketplaceBundleInfo> get marketplaceBundles => _marketplaceBundles;
 
   bool get marketplaceLoading => _marketplaceLoading;
 
   String? get marketplaceError => _marketplaceError;
-
   List<MarketplacePluginUpdateInfo> get pluginUpdates => _pluginUpdates;
 
   Set<String> get installingCatalogIds =>
@@ -1264,7 +1228,9 @@ class PluginController {
       'accountId': accountId,
       'label': ?label,
     });
-    if (_session.disposed || context != _session.serverContext || resp == null) {
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        resp == null) {
       return false;
     }
     if (resp['success'] == false) {
@@ -1314,7 +1280,9 @@ class PluginController {
       'scope': grant.scope,
       if (grant.projectId.isNotEmpty) 'projectId': grant.projectId,
     });
-    if (_session.disposed || context != _session.serverContext || resp == null) {
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        resp == null) {
       return false;
     }
     if (resp['success'] == false) {
@@ -1417,7 +1385,9 @@ class PluginController {
       'serverName': serverName,
       'uri': uri,
     });
-    if (_session.disposed || context != _session.serverContext || resp == null) {
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        resp == null) {
       return null;
     }
     return (

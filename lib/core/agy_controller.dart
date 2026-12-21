@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
-import 'package:path/path.dart' as p;
 
 import 'account_harness.dart';
 import 'agy_ffi.dart';
@@ -12,28 +11,29 @@ import 'app_updater.dart';
 import 'diag_reporter.dart';
 import 'models.dart';
 
-import 'session.dart';
+import 'chat/drafts.dart';
+import 'chat/history.dart';
+import 'chat/queue.dart';
+import 'chat/split.dart';
+import 'chat/state.dart';
+import 'chat/trajectory.dart';
+import 'cluster/workers.dart';
+import 'controllers/account.dart';
+import 'controllers/chat.dart';
+import 'controllers/plugin.dart';
+import 'controllers/server.dart';
+import 'controllers/settings.dart';
 import 'controllers/terminal.dart';
 import 'controllers/workspace.dart';
-import 'services/git.dart';
-import 'services/review.dart';
 import 'services/desktop.dart';
-import 'controllers/settings.dart';
-import 'updates/backend.dart';
-import 'controllers/account.dart';
+import 'services/events.dart';
+import 'services/git.dart';
 import 'services/quota.dart';
-import 'cluster/workers.dart';
-import 'controllers/plugin.dart';
-import 'chat/state.dart';
-import 'chat/drafts.dart';
-import 'chat/queue.dart';
-import 'chat/history.dart';
-import 'chat/trajectory.dart';
-import 'controllers/chat.dart';
-import 'chat/split.dart';
+import 'services/review.dart';
 import 'services/rpc.dart';
 import 'services/stream.dart';
-import 'services/events.dart';
+import 'session.dart';
+import 'updates/backend.dart';
 export 'controllers/workspace.dart' show FilePreviewKind;
 export 'chat/drafts.dart' show ChatDraftTarget;
 export 'chat/queue.dart' show QueuedChatMessage;
@@ -49,6 +49,30 @@ export 'services/desktop.dart'
         buildWslTerminalCommand;
 
 class AgyController extends ChangeNotifier implements ClusterHost {
+  // Resolve cross-feature callbacks lazily so public overrides stay in the call path.
+  late final ServerController _server = ServerController(
+    session: _session,
+    readActiveAccount: () => activeAccount,
+    backend: _backend,
+    workers: _workers,
+    advanceServerContext: _advanceServerContext,
+    streams: _streams,
+    updates: _updates,
+    account: _account,
+    clearTransientRunState: _clearTransientRunState,
+    clearPendingRpcs: _rpc.clearPendingRpcs,
+    terminal: _terminal,
+    scheduleNextPoll: _events.scheduleNextPoll,
+    notify: _notify,
+    logDiag: logDiag,
+    recordBreadcrumb: _recordBreadcrumb,
+    workspace: _workspace,
+    readActiveBackendBinaryPath: () => activeBackendBinaryPath,
+    desktop: _desktop,
+    quota: _quota,
+    bootstrapAfterConnect: _bootstrapAfterConnect,
+  );
+
   late final EventPoller _events = EventPoller(
     session: _session,
     backend: _backend,
@@ -254,7 +278,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     readInTray: () => _inTray,
     quotaRefreshInterval: _quotaRefreshInterval,
     backend: _backend,
-    readLoginInProgress: () => _account.currentLoginInProgress,
+    readLoginInProgress: () => _account.loginInProgress,
     harness: harness,
     callRefreshAccountQuotas: refreshAccountQuotas,
     poolRpc: poolRpc,
@@ -263,7 +287,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     notify: _notify,
     reportCaught: _reportCaught,
     poolWorkerStatusFor: poolWorkerStatusFor,
-    readAuthStatus: () => _account.currentAuthStatus,
+    readAuthStatus: () => _account.authStatus,
     readPrimaryProfileId: () => _rpc.primaryProfileId,
     scheduleNextPoll: _scheduleNextPoll,
     callQuotaForAccount: quotaForAccount,
@@ -423,15 +447,12 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   late final DiagLogSink _diagSink = logDiag;
 
   final DateTime Function() _quotaNow;
-
   final Duration _quotaRefreshInterval;
-
   final File? _geminiConfigOverride;
 
   late final AppUpdateController _appUpdater;
 
   final bool _ownsAppUpdater;
-
   String? _initializedDataDir;
 
   AppUpdateController get appUpdater => _appUpdater;
@@ -446,9 +467,9 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       'APP_UPDATER',
       'Shutting down backend before app update restart',
     );
-    _events.pollTimer?.cancel();
+    _events.cancelPoll();
     _heartbeatTimer?.cancel();
-    _trajectory.cloudSyncTimer?.cancel();
+    _trajectory.cancelCloudSync();
     _quota.cancelQuotaRefreshTimer();
     _appUpdater.pauseAutoChecks();
     try {
@@ -467,11 +488,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   }
 
   Timer? _heartbeatTimer;
-
   bool _heartbeatReady = false;
-
   String _lastBreadcrumb = 'init';
-
   Timer? _followupTimer;
 
   @visibleForTesting
@@ -493,11 +511,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   final _trayMode = ValueNotifier(false);
 
   bool get _inTray => _trayMode.value;
-
   final _dirtyWhileInTray = <ChangeSlice>{};
-
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
-
   static AgyController? _trayOwner;
 
   late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(
@@ -505,17 +520,13 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   );
 
   final List<String> _logs = [];
-
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
-
   Map<String, dynamic> _permissionSettingsRaw = const {};
 
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
 
   String? _cloudUnavailableReason;
-
   final ChangeNotifier _shellChanges = ChangeNotifier();
-
   final ChangeNotifier cacheEvictionSignal = ChangeNotifier();
 
   final _sliceChanges = {
@@ -574,7 +585,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   ClientSettings get settings => _session.settings;
 
   String? get discoveredBinaryPath => _session.discoveredBinaryPath;
-
   List<String> get logs => List.unmodifiable(_logs);
 
   AuthStatus get authStatus => _account.authStatus;
@@ -592,11 +602,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   AccountProfile get activeAccount => _account.activeAccount;
 
   List<AccountProfile> get sortedAccounts => _account.sortedAccounts;
-
   List<AccountProfile> get proAccounts => _account.proAccounts;
-
   List<ModelOption> get models => _account.models;
-
   List<ModelModeOption> get modelModes => _account.modelModes;
 
   @override
@@ -655,7 +662,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _state.localPermissionPreset ?? _globalPermissionPreset;
 
   Map<String, dynamic> get quotaRaw => _quota.quotaRaw;
-
   List<QuotaSummaryGroup> get quotaGroups => _quota.quotaGroups;
 
   bool get refreshingQuota => _quota.refreshingQuota;
@@ -666,14 +672,11 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _quota.quotaForAccount(account);
 
   Map<String, dynamic> get userSettingsRaw =>
-      _settings.currentGeminiUserSettings.toJsonPatch();
+      _settings.geminiUserSettings.toJsonPatch();
 
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
-
   List<ProjectItem> get projects => _state.projects;
-
   List<ProjectItem> get visibleProjects => _state.visibleProjects;
-
   List<ConversationSummary> get conversations => _state.conversations;
 
   String? get activeCascadeId => _state.activeCascadeId;
@@ -690,21 +693,16 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _state.sideQuestions;
 
   List<ChatStep> get splitSteps => _state.splitSteps;
-
   List<ChatStep> get splitVisibleSteps => _state.splitVisibleSteps;
 
   void selectSplitModel(ModelOption model) => _split.selectSplitModel(model);
 
   bool get loadingConversation => _state.loadingConversation;
-
   List<QueuedChatMessage> get queuedMessages => _queue.queuedMessages;
-
   List<QueuedChatMessage> get splitQueuedMessages => _queue.splitQueuedMessages;
 
   bool get creatingConversation => _queue.creatingConversation;
-
   List<ChatStep> get activeSteps => _state.activeSteps;
-
   List<ChatStep> get activeVisibleSteps => _state.activeVisibleSteps;
 
   @override
@@ -881,19 +879,19 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   void setInTray(bool inTray) {
     if (_session.disposed || _inTray == inTray) return;
-    _events.pollTimer?.cancel();
+    _events.cancelPoll();
     _trayMode.value = inTray;
     logDiag('INFO', 'TRAY', 'inTray=$inTray');
     _lastBreadcrumb = inTray ? 'in_tray' : 'restored_from_tray';
     _startHeartbeatTimer();
     if (_inTray) {
-      _trajectory.cloudSyncTimer?.cancel();
+      _trajectory.cancelCloudSync();
       _quota.cancelQuotaRefreshTimer();
       _appUpdater.pauseAutoChecks();
       releaseInactiveCaches(includeLiveImages: true);
     } else {
-      if (activeIsCloud && _state.currentActiveCascadeId != null) {
-        _trajectory.ensureCloudSyncTimer(_state.currentActiveCascadeId!);
+      if (activeIsCloud && _state.activeCascadeId != null) {
+        _trajectory.ensureCloudSyncTimer(_state.activeCascadeId!);
       }
       final lastQuota = _quota.lastQuotaRefreshAt;
       if (_quota.canScheduleQuotaAutoRefresh &&
@@ -911,7 +909,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       final pending = Set<ChangeSlice>.of(_dirtyWhileInTray);
       _dirtyWhileInTray.clear();
       _notify(pending, shellVisible: true);
-      if (pending.isNotEmpty && _state.currentActiveCascadeId != null) {
+      if (pending.isNotEmpty && _state.activeCascadeId != null) {
         unawaited(refreshActiveDiffs());
       }
     }
@@ -969,9 +967,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   @override
   List<FileDiffItem> get activeDiffs => _state.activeDiffs;
-
   List<SlashCommandItem> get slashCommands => _slashCommands;
-
   List<String> get trackedWorkspaces => _workspace.trackedWorkspaces;
 
   String? get currentDirUri => _workspace.currentDirUri;
@@ -985,7 +981,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   String? get openedFileUri => _workspace.openedFileUri;
 
   String get openedFileContent => _workspace.openedFileContent;
-
   bool isFileDirty(String uri) => _workspace.isFileDirty(uri);
 
   bool get openedFileDirty => _workspace.openedFileDirty;
@@ -1049,20 +1044,15 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _plugin.mcpServersNeedingAuth;
 
   List<CustomizationItem> get skills => _plugin.skills;
-
   List<CustomizationItem> get rules => _plugin.rules;
-
   List<CustomizationItem> get workflows => _plugin.workflows;
 
   CustomizationTokenBase get customizationTokenBase =>
       _plugin.customizationTokenBase;
 
   List<PluginItem> get plugins => _plugin.plugins;
-
   List<Map<String, dynamic>> get triggers => _plugin.triggers;
-
   List<Map<String, dynamic>> get sidecars => _plugin.sidecars;
-
   List<SidecarStatusItem> get sidecarItems => _plugin.sidecarItems;
 
   List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
@@ -1079,7 +1069,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   bool get marketplaceLoading => _plugin.marketplaceLoading;
 
   String? get marketplaceError => _plugin.marketplaceError;
-
   List<MarketplacePluginUpdateInfo> get pluginUpdates => _plugin.pluginUpdates;
 
   Set<String> get installingCatalogIds => _plugin.installingCatalogIds;
@@ -1201,10 +1190,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _quota.scheduleQuotaRefreshTimer();
     if (_backend.isNativeLoaded) {
       _startHeartbeatTimer();
-      for (final stop in _settings.stopSettingsWatches) {
-        stop();
-      }
-      _settings.stopSettingsWatches.clear();
+      _settings.stopWatching();
       _settings.watchSettingsFile(
         _settings.clientSettingsFile(dataDir),
         _settings.reloadClientSettings,
@@ -1240,265 +1226,34 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     }
   }
 
-  static ConversationSummary _idleConversationSummary(ConversationSummary s) {
-    if (!s.notFullyIdle &&
-        !s.isRunning &&
-        !s.isWaitingForUser &&
-        s.backgroundTaskCount == 0 &&
-        !s.hasRunningSubagents) {
-      return s;
-    }
-    return ConversationSummary(
-      cascadeId: s.cascadeId,
-      trajectoryId: s.trajectoryId,
-      title: s.title,
-      snippet: s.snippet,
-      workspaceName: s.workspaceName,
-      stepCount: s.stepCount,
-      status: (s.isRunning || s.isWaitingForUser)
-          ? 'CASCADE_RUN_STATUS_IDLE'
-          : s.status,
-      lastModifiedTime: s.lastModifiedTime,
-      createdTime: s.createdTime,
-      workspaceUris: s.workspaceUris,
-      notFullyIdle: false,
-      waitingStepCount: 0,
-      backgroundTaskCount: 0,
-      hasRunningSubagents: false,
-      pinned: s.pinned,
-      starred: s.starred,
-      archived: s.archived,
-      isCloud: s.isCloud,
-      projectId: s.projectId,
-    );
-  }
-
   void _clearTransientRunState() {
     _followupTimer?.cancel();
     _followupTimer = null;
-    _account.modelsRetryTimer?.cancel();
-    _account.modelsRetryTimer = null;
+    _account.cancelModelsRetry();
     _account.modelsRetryAttempts = 0;
-    _trajectory.cloudSyncTimer?.cancel();
-    _trajectory.cloudSyncTimer = null;
-    _state.conversationRunStates.clear();
-    _state.currentActiveExecutionStatus = '';
-    _state.currentActiveOpenElsewhere = false;
-    _state.openElsewhereDismissed = false;
-    _state.currentLoadingConversation = false;
-    _state.currentBusy = false;
+    _trajectory.cancelCloudSync();
+    _state.resetRunState();
     final id =
         _session.serverProfileId ??
         _session.startingProfileId ??
         activeAccount.id;
-    _quota.quotaRequests.removeWhere((key, _) => key.id == id);
+    _quota.cancelWorkerQuota(id);
     _workspace.gitWorkingTreeOp++;
-    _workspace.currentGitWorkingTreeBusy = false;
-    for (final entry in _state.streamedSummaries.entries.toList()) {
-      _state.streamedSummaries[entry.key] = _idleConversationSummary(
-        entry.value,
-      );
-    }
-    if (_state.currentConversations.isNotEmpty) {
-      _state.currentConversations = [
-        for (final conv in _state.currentConversations)
-          _idleConversationSummary(conv),
-      ];
-    }
-    for (final entry in _queue.messageQueues.entries.toList()) {
-      final queue = entry.value;
-      queue.pendingTurns.clear();
-      queue.ready = false;
-      if (queue.inFlight == 0 && queue.messages.isEmpty) {
-        _queue.messageQueues.remove(entry.key);
-      }
-    }
+    _workspace.gitWorkingTreeBusy = false;
+    _state.markConversationsIdle();
+    _queue.resetPendingTurns();
   }
 
-  void startServer({String? binaryPath}) {
-    if (_session.disposed || _session.switchingProfile) return;
-    _startServer(binaryPath: binaryPath);
-  }
+  void startServer({String? binaryPath}) =>
+      _server.startServer(binaryPath: binaryPath);
 
-  void _startServer({String? binaryPath, int? profileSwitchRequest}) {
-    _session.lastError = null;
-    final slices = {ChangeSlice.server};
-    final active = activeAccount;
-    try {
-      _backend.startServerAsync(
-        binaryPath: binaryPath ?? _session.settings.languageServerPath,
-        appDataDir: 'antigravity',
-        profileId: active.id,
-        isolated: active.isolated,
+  void _startServer({String? binaryPath, int? profileSwitchRequest}) =>
+      _server.startProfileServer(
+        binaryPath: binaryPath,
+        profileSwitchRequest: profileSwitchRequest,
       );
-      // The native service retires the worker when it becomes the primary.
-      _workers.removePoolWorker(active.id);
-      _advanceServerContext();
-      _streams.clearWatches();
-      _account.loginAttempt++;
-      _account.currentLoginInProgress = false;
-      _account.currentLoginUrl = null;
-      _account.currentAuthChecked = false;
-      _updates.invalidateBackendUpdateCheck();
-      _session.startingProfileId = active.id;
-      _session.serverProfileId = null;
-      if (profileSwitchRequest == _account.profileSwitchRequest) {
-        _session.switchingProfile = false;
-      }
-      _clearTransientRunState();
-      _rpc.clearPendingRpcs('Server restarted');
-      _terminal.resetTerminals();
-      slices.addAll({
-        ChangeSlice.mainConversation,
-        ChangeSlice.splitConversation,
-        ChangeSlice.sidebar,
-        ChangeSlice.workspace,
-        ChangeSlice.terminal,
-        ChangeSlice.extensions,
-      });
-      _applyServerStatus(_backend.getServerStatus(), slices);
-      _events.scheduleNextPoll();
-    } catch (e) {
-      _updates.switchingBackendPath = null;
-      _session.lastError = e.toString();
-    }
-    _notify(slices);
-  }
 
-  void stopServer() {
-    if (_session.disposed) return;
-    final slices = {ChangeSlice.server};
-    try {
-      final status = _backend.stopServerAsync();
-      _advanceServerContext();
-      _streams.clearWatches();
-      _account.loginAttempt++;
-      _account.currentLoginInProgress = false;
-      _account.currentLoginUrl = null;
-      _account.currentAuthChecked = false;
-      _updates.invalidateBackendUpdateCheck();
-      _session.startingProfileId = null;
-      _session.serverProfileId = null;
-      _clearTransientRunState();
-      _terminal.resetTerminals();
-      _rpc.clearPendingRpcs('Server stopped');
-      slices.addAll({
-        ChangeSlice.mainConversation,
-        ChangeSlice.splitConversation,
-        ChangeSlice.sidebar,
-        ChangeSlice.workspace,
-        ChangeSlice.terminal,
-        ChangeSlice.extensions,
-      });
-      _applyServerStatus(status, slices);
-      _events.scheduleNextPoll();
-    } catch (e) {
-      _session.lastError = e.toString();
-    }
-    _notify(slices);
-  }
-
-  void _applyServerStatus(ServerStatus status, Set<ChangeSlice> slices) {
-    if (status.state != _session.serverStatus.state ||
-        status.port != _session.serverStatus.port ||
-        status.lastError != _session.serverStatus.lastError) {
-      logDiag(
-        status.state == 'error' ? 'ERROR' : 'INFO',
-        'UI_SERVER',
-        'state=${status.state} port=${status.port} pid=${status.pid} err=${status.lastError ?? ""}',
-      );
-      _recordBreadcrumb('server:${status.state}');
-    }
-    slices.add(ChangeSlice.server);
-    final previous = _session.serverStatus;
-    final serverChanged =
-        previous.isRunning &&
-        (!status.isRunning ||
-            previous.pid != status.pid ||
-            previous.port != status.port);
-    final startupFailed = !status.isRunning && previous.isStarting;
-    if (serverChanged || startupFailed) {
-      _advanceServerContext();
-      _account.loginAttempt++;
-      _account.currentLoginInProgress = false;
-      _account.currentLoginUrl = null;
-      _account.currentAuthChecked = false;
-      _streams.clearWatches();
-      _terminal.resetTerminals();
-      _workspace.resetWorkspaceWatch();
-      _clearTransientRunState();
-      slices.addAll({
-        ChangeSlice.mainConversation,
-        ChangeSlice.splitConversation,
-        ChangeSlice.sidebar,
-        ChangeSlice.workspace,
-        ChangeSlice.terminal,
-        ChangeSlice.extensions,
-      });
-      _rpc.clearPendingRpcs(
-        status.lastError?.isNotEmpty == true
-            ? status.lastError!
-            : (status.isRunning ? 'Server restarted' : 'Server stopped'),
-      );
-    } else if (!status.isRunning) {
-      _clearTransientRunState();
-      slices.addAll({
-        ChangeSlice.mainConversation,
-        ChangeSlice.splitConversation,
-        ChangeSlice.sidebar,
-        ChangeSlice.workspace,
-      });
-    }
-    final newlyRunning =
-        status.isRunning &&
-        (!previous.isRunning ||
-            serverChanged ||
-            _session.serverProfileId == null ||
-            previous.binaryPath != status.binaryPath);
-    _session.serverStatus = status;
-    if (status.isRunning) {
-      _session.serverProfileId =
-          _session.startingProfileId ?? _session.serverProfileId;
-      _session.startingProfileId = null;
-    } else {
-      _session.serverProfileId = null;
-      if (!status.isStarting) _session.startingProfileId = null;
-    }
-    if (status.lastError?.isNotEmpty == true) {
-      _session.lastError = status.lastError;
-    }
-    if (!status.isStarting &&
-        (_updates.switchingBackendPath != null ||
-            previous.binaryPath != status.binaryPath ||
-            previous.state != status.state)) {
-      _updates.invalidateBackendUpdateCheck();
-      _updates.refreshLocalBackendsState();
-    }
-    if (!status.isStarting && _updates.switchingBackendPath != null) {
-      final requested = _updates.switchingBackendPath!;
-      _updates.switchingBackendPath = null;
-      final path = activeBackendBinaryPath;
-      if (status.isRunning &&
-          path != null &&
-          p.equals(p.absolute(requested), p.absolute(path))) {
-        _updates.backendUpdateBannerDismissed =
-            !_updates.currentBackendUpdateStatus.updateAvailable;
-        final version = _updates.currentBackendUpdateStatus.currentVersion;
-        _desktop.setInAppNotice(
-          version.isEmpty
-              ? 'Switched language_server binary.'
-              : 'Switched language_server to v$version.',
-        );
-      }
-    }
-    if (serverChanged ||
-        previous.isRunning != status.isRunning ||
-        previous.isStarting != status.isStarting) {
-      _events.scheduleNextPoll();
-      _quota.scheduleQuotaRefreshTimer();
-    }
-    if (newlyRunning) unawaited(_bootstrapAfterConnect());
-  }
+  void stopServer() => _server.stopServer();
 
   void updateClientSettings(ClientSettings next) =>
       _settings.updateClientSettings(next);
@@ -1599,7 +1354,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         case 'serverStatus':
           final rawStatus =
               ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
+          _server.applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
           harness.onWorkerStatusChanged();
 
         case 'poolWorkerStatus':
@@ -1655,10 +1410,10 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
         case 'openExternalUrl':
           final url = ev.raw['url']?.toString() ?? '';
-          if (_account.currentLoginInProgress &&
+          if (_account.loginInProgress &&
               url.isNotEmpty &&
-              _account.currentLoginUrl == null) {
-            _account.currentLoginUrl = url;
+              _account.loginUrl == null) {
+            _account.loginUrl = url;
             slices.add(ChangeSlice.server);
           }
 
@@ -1680,8 +1435,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   Future<void> _bootstrapAfterConnect() async {
     final context = _session.serverContext;
-    final workspaceGeneration = _workspace.currentWorkspaceGeneration;
-    _state.currentBusy = true;
+    final workspaceGeneration = _workspace.workspaceGeneration;
+    _state.busy = true;
     _notify({ChangeSlice.server});
     try {
       unawaited(refreshPluginUpdates());
@@ -1705,13 +1460,13 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
       // A server restart invalidates native subscriptions without closing
       // either pane. The user may already have selected another chat during bootstrap.
-      final active = _state.currentActiveCascadeId;
+      final active = _state.activeCascadeId;
       if (active != null && !_streams.watches.containsKey('agent_state')) {
         _streams.watchConversation(active);
         unawaited(_trajectory.syncActiveTrajectory(active));
         if (activeIsCloud) _trajectory.ensureCloudSyncTimer(active);
       }
-      final split = _state.currentSplitCascadeId;
+      final split = _state.splitCascadeId;
       if (split != null && !_streams.watches.containsKey('agent_state_split')) {
         _streams.watchConversation(split, split: true);
         unawaited(_trajectory.syncSplitTrajectory(split));
@@ -1752,7 +1507,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
             context == _session.serverContext &&
             _session.serverStatus.isRunning) {
           unawaited(refreshAuthAndProfile());
-          if (_account.currentModels.isEmpty) unawaited(refreshModels());
+          if (_account.models.isEmpty) unawaited(refreshModels());
           unawaited(refreshConversations());
           unawaited(refreshMcpServers());
           unawaited(refreshCustomizations());
@@ -1764,14 +1519,14 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       // Open active workspace if available.
       final ws =
           _session.settings.activeWorkspaceUri ??
-          (_workspace.currentTrackedWorkspaces.isNotEmpty
-              ? _workspace.currentTrackedWorkspaces.first
+          (_workspace.trackedWorkspaces.isNotEmpty
+              ? _workspace.trackedWorkspaces.first
               : null);
-      if (workspaceGeneration == _workspace.currentWorkspaceGeneration &&
+      if (workspaceGeneration == _workspace.workspaceGeneration &&
           ws != null &&
           ws.isNotEmpty &&
-          (_workspace.currentCurrentDirUri == null ||
-              WorkspaceController.fileKey(_workspace.currentCurrentDirUri!) !=
+          (_workspace.currentDirUri == null ||
+              WorkspaceController.fileKey(_workspace.currentDirUri!) !=
                   WorkspaceController.fileKey(pathToFileUri(ws)))) {
         unawaited(openWorkspace(ws));
       }
@@ -1782,7 +1537,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       }
     } finally {
       if (!_session.disposed && context == _session.serverContext) {
-        _state.currentBusy = false;
+        _state.busy = false;
         _notify({ChangeSlice.server});
       }
     }
@@ -1791,7 +1546,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   /// Fetches fresh model quota limits directly via `RetrieveUserQuotaSummary`.
   /// Passes `forceRefresh: true` so `language_server` bypasses its in-memory cache.
   Future<void> refreshQuota({bool forceRefresh = true}) =>
-      _quota.fetchAccountQuota(activeAccount, forceRefresh: forceRefresh);
+      _server.refreshQuota(forceRefresh: forceRefresh);
 
   void _cancelQuotaRefreshTimer() => _quota.cancelQuotaRefreshTimer();
 
@@ -1831,12 +1586,10 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   void _resetProfileState(String previousActiveId) {
     _followupTimer?.cancel();
     _followupTimer = null;
-    _account.modelsRetryTimer?.cancel();
-    _account.modelsRetryTimer = null;
+    _account.cancelModelsRetry();
     _account.modelsRetryAttempts = 0;
     _streams.stopWatch('agent_state');
-    _trajectory.cloudSyncTimer?.cancel();
-    _trajectory.cloudSyncTimer = null;
+    _trajectory.cancelCloudSync();
     _streams.stopWatch('summaries_local');
     _streams.stopWatch('summaries_cloud');
     _streams.stopWatch('mcp_states');
@@ -1844,13 +1597,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _streams.stopWatch('sidecars');
     _workspace.resetWorkspaceWatch();
 
-    _account.currentAuthStatus = const AuthStatus();
-    _account.currentAuthChecked = false;
-    _account.currentLoginUrl = null;
-    _account.currentLoginInProgress = false;
-    _account.currentModels = const [];
-    _account.currentModelModes = const [];
-    _quota.quotaRequests.removeWhere((key, _) => key.id == previousActiveId);
+    _account.resetProfile();
+    _quota.cancelWorkerQuota(previousActiveId);
     _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _state.localPermissionPreset = null;
     _permissionSettingsRaw = const {};
@@ -1859,7 +1607,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _cloudUnavailableReason = null;
     _chat.resetConversationState();
     _slashCommands = const [];
-    _workspace.currentTrackedWorkspaces = const [];
+    _workspace.trackedWorkspaces = const [];
     _plugin.resetPlugins();
   }
 
@@ -2518,30 +2266,21 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     }
     if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
     _streams.clearWatches();
-    _events.pollTimer?.cancel();
+    _events.cancelPoll();
     _heartbeatTimer?.cancel();
     _plugin.cancelAuthPollTimers();
-    for (final stop in _settings.stopSettingsWatches) {
-      stop();
-    }
-    _settings.stopSettingsWatches.clear();
+    _settings.stopWatching();
     _followupTimer?.cancel();
-    _account.modelsRetryTimer?.cancel();
-    _trajectory.cloudSyncTimer?.cancel();
+    _account.cancelModelsRetry();
+    _trajectory.cancelCloudSync();
     _quota.cancelQuotaRefreshTimer();
     if (_ownsAppUpdater) {
       _appUpdater.dispose();
     } else {
       _appUpdater.pauseAutoChecks();
     }
-    _desktop.noticeTimer?.cancel();
-    _workers.quotaProbeWorkers.clear();
-    for (final waiter in _workers.poolWorkerReadyWaiters.values) {
-      if (!waiter.isCompleted) {
-        waiter.complete(const ServerStatus(state: 'stopped'));
-      }
-    }
-    _workers.poolWorkerReadyWaiters.clear();
+    _desktop.cancelNotice();
+    _workers.dispose();
     _drafts.dispose();
     _shellChanges.dispose();
     _trayMode.dispose();

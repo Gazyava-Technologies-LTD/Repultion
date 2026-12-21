@@ -8,11 +8,10 @@ import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
 import '../models.dart';
-import '../update_checker.dart';
-
-import '../session.dart';
-import '../updates/backend.dart';
 import '../services/quota.dart';
+import '../session.dart';
+import '../update_checker.dart';
+import '../updates/backend.dart';
 
 class SettingsController {
   SettingsController({
@@ -30,15 +29,14 @@ class SettingsController {
 
   final File? _geminiConfigOverride;
   final ServerSession _session;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final ReportCaught _reportCaught;
+  final NotifyChanges _notify;
   final AgyCoreBackend _backend;
   final Directory? Function() _readManagedBackendsOverrideDir;
   final BackendUpdates _updates;
   final AccountProfile Function() _readActiveAccount;
   final void Function() _refreshAlphaGateState;
   final QuotaService _quota;
-
   static Future<void> geminiSettingsWrite = Future.value();
 
   ({Map<String, dynamic> after, Set<String> edited, Completer<void> done})?
@@ -48,17 +46,14 @@ class SettingsController {
   _queuedClientSettings;
 
   bool _writingClientSettings = false;
-
-  final stopSettingsWatches = <void Function()>[];
+  final _stopSettingsWatches = <void Function()>[];
 
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
 
   Future<ClientSettings> Function(ClientSettings, ClientSettings)?
   debugPersistClientSettings;
 
-  GeminiUserSettings currentGeminiUserSettings = const GeminiUserSettings();
-
-  GeminiUserSettings get geminiUserSettings => currentGeminiUserSettings;
+  GeminiUserSettings geminiUserSettings = const GeminiUserSettings();
 
   File? geminiConfigFile() {
     if (_geminiConfigOverride != null) return _geminiConfigOverride;
@@ -117,19 +112,16 @@ class SettingsController {
       Isolate.run(() => _readGeminiConfig(file));
 
   void _adoptGeminiUserSettings(GeminiUserSettings settings) {
-    if (jsonEquals(
-      settings.toJsonPatch(),
-      currentGeminiUserSettings.toJsonPatch(),
-    )) {
+    if (jsonEquals(settings.toJsonPatch(), geminiUserSettings.toJsonPatch())) {
       return;
     }
-    currentGeminiUserSettings = settings;
+    geminiUserSettings = settings;
     _notify({ChangeSlice.settings});
   }
 
   Future<void> updateGeminiUserSettings(GeminiUserSettings next) {
     if (_session.disposed) return Future.value();
-    final previous = currentGeminiUserSettings.toJsonPatch();
+    final previous = geminiUserSettings.toJsonPatch();
     final after = next.toJsonPatch();
     final edited = {
       ...previous.keys,
@@ -481,7 +473,7 @@ class SettingsController {
       polling = Timer.periodic(const Duration(seconds: 5), (_) => reload());
     }
 
-    stopSettingsWatches.add(() {
+    _stopSettingsWatches.add(() {
       stopped = true;
       unawaited(subscription?.cancel());
       debounce?.cancel();
@@ -577,5 +569,12 @@ class SettingsController {
         if (backendPathsChanged) ChangeSlice.server,
       });
     }
+  }
+
+  void stopWatching() {
+    for (final stop in _stopSettingsWatches) {
+      stop();
+    }
+    _stopSettingsWatches.clear();
   }
 }

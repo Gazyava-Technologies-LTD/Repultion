@@ -2,12 +2,11 @@ import 'dart:async';
 
 import '../account_harness.dart';
 import '../agy_ffi.dart';
-import '../models.dart';
-
-import '../session.dart';
-import '../controllers/terminal.dart';
-import '../cluster/workers.dart';
 import '../chat/state.dart';
+import '../cluster/workers.dart';
+import '../controllers/terminal.dart';
+import '../models.dart';
+import '../session.dart';
 import 'rpc.dart';
 import 'stream.dart';
 
@@ -38,12 +37,9 @@ class EventPoller {
   final TerminalController _terminal;
   final StreamSubscriptions _streams;
   final void Function(List<CoreEvent>, Map<String, int>) _applyPolledEvents;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
-
-  Timer? pollTimer;
-
+  final ReportCaught _reportCaught;
+  Timer? _pollTimer;
   bool _pollInFlight = false;
-
   bool _pollQueued = false;
 
   /// Computes the adaptive FFI event-poll interval (slowed down dramatically
@@ -78,7 +74,7 @@ class EventPoller {
   void scheduleNextPoll({bool onlyIfFaster = false}) {
     if (_session.disposed || _pollInFlight || _pollQueued) return;
     final supportsEventWakeup = _backend.supportsEventWakeup;
-    if (supportsEventWakeup && pollTimer?.isActive == true) return;
+    if (supportsEventWakeup && _pollTimer?.isActive == true) return;
     final interval = computePollInterval(
       inTray: _readInTray(),
       activeIsRunning: _readActiveIsRunning() || harness.isRunning,
@@ -86,20 +82,20 @@ class EventPoller {
       isStarting:
           _session.serverStatus.isStarting ||
           _workers.poolWorkers.values.any((worker) => worker.status.isStarting),
-      loadingConversation: _state.currentLoadingConversation,
-      hasTerminals: _terminal.currentTerminals.isNotEmpty,
+      loadingConversation: _state.loadingConversation,
+      hasTerminals: _terminal.sessionsById.isNotEmpty,
       hasTerminalOutput: _session.receivedTerminalOutput,
       supportsEventWakeup: supportsEventWakeup,
     );
     if (onlyIfFaster &&
-        pollTimer?.isActive == true &&
+        _pollTimer?.isActive == true &&
         _pollTimerInterval != null &&
         interval >= _pollTimerInterval!) {
       return;
     }
-    pollTimer?.cancel();
+    _pollTimer?.cancel();
     _pollTimerInterval = interval;
-    pollTimer = Timer(interval, () => unawaited(_pollEvents()));
+    _pollTimer = Timer(interval, () => unawaited(_pollEvents()));
   }
 
   void onBackendEventWakeup() {
@@ -112,7 +108,7 @@ class EventPoller {
 
   Future<void> _pollEvents() async {
     if (_session.disposed || _pollInFlight) return;
-    pollTimer?.cancel();
+    _pollTimer?.cancel();
     _pollInFlight = true;
     try {
       do {
@@ -148,5 +144,10 @@ class EventPoller {
       _pollInFlight = false;
       scheduleNextPoll();
     }
+  }
+
+  void cancelPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
   }
 }

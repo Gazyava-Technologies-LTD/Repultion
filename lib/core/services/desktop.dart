@@ -7,9 +7,8 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../agy_ffi.dart';
-
-import '../session.dart';
 import '../controllers/settings.dart';
+import '../session.dart';
 
 final RegExp _kControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
 final RegExp _kSafeWslDistroRe = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
@@ -175,17 +174,13 @@ class DesktopService {
 
   final AgyCoreBackend _backend;
   final ServerSession _session;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final SettingsController _settings;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final void Function(String, String, Object, [StackTrace?]) _reportUserError;
-
   List<String> _wslDistros = const [];
-
   String? _inAppNotice;
-
-  Timer? noticeTimer;
-
+  Timer? _noticeTimer;
   List<String> get wslDistros => _wslDistros;
 
   String? get inAppNotice => _inAppNotice;
@@ -195,8 +190,8 @@ class DesktopService {
 
   void setInAppNotice(String message) {
     _inAppNotice = message;
-    noticeTimer?.cancel();
-    noticeTimer = Timer(const Duration(seconds: 6), () {
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 6), () {
       if (!_session.disposed) {
         _inAppNotice = null;
         _notify({}, shellVisible: true);
@@ -206,7 +201,7 @@ class DesktopService {
   }
 
   void clearInAppNotice() {
-    noticeTimer?.cancel();
+    _noticeTimer?.cancel();
     _inAppNotice = null;
     _notify({}, shellVisible: true);
   }
@@ -221,12 +216,12 @@ class DesktopService {
     if (!enabled) return;
 
     if (_session.settings.notifySound ||
-        _settings.currentGeminiUserSettings.enableSoundsForSpecialEvents) {
+        _settings.geminiUserSettings.enableSoundsForSpecialEvents) {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
     _inAppNotice = message;
-    noticeTimer?.cancel();
-    noticeTimer = Timer(const Duration(seconds: 6), () {
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 6), () {
       if (!_session.disposed) {
         _inAppNotice = null;
         _notify({}, shellVisible: true);
@@ -237,12 +232,12 @@ class DesktopService {
 
   void triggerTestNotification() {
     if (_session.settings.notifySound ||
-        _settings.currentGeminiUserSettings.enableSoundsForSpecialEvents) {
+        _settings.geminiUserSettings.enableSoundsForSpecialEvents) {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
     _inAppNotice = 'Notifications are active';
-    noticeTimer?.cancel();
-    noticeTimer = Timer(const Duration(seconds: 4), () {
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 4), () {
       if (!_session.disposed) {
         _inAppNotice = null;
         _notify({}, shellVisible: true);
@@ -371,5 +366,10 @@ class DesktopService {
       _session.lastError = 'Failed to open new window: $e';
       _notify({});
     }
+  }
+
+  void cancelNotice() {
+    _noticeTimer?.cancel();
+    _noticeTimer = null;
   }
 }

@@ -2,10 +2,9 @@ import 'dart:async';
 import 'dart:collection';
 
 import '../agy_ffi.dart';
-import '../models.dart';
-
-import '../session.dart';
 import '../chat/state.dart';
+import '../models.dart';
+import '../session.dart';
 
 class TerminalController {
   TerminalController({
@@ -19,46 +18,31 @@ class TerminalController {
   });
 
   final ServerSession _session;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final RpcCall _rpc;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
   final AgyCoreBackend _backend;
   final ConversationState _state;
   final bool Function(String) _callCanSendTerminalInput;
-
-  final Map<String, TerminalSession> currentTerminals = {};
-
+  final Map<String, TerminalSession> sessionsById = {};
   final Map<String, String> _terminalDrafts = {};
-
   final Set<String> _terminalStreams = {};
-
   final Set<String> _closingTerminals = {};
-
   String? _activeTerminalId;
-
   int _terminalGeneration = 0;
-
   int _terminalListRequest = 0;
-
-  List<TerminalSession> get terminals => currentTerminals.values.toList();
+  List<TerminalSession> get terminals => sessionsById.values.toList();
 
   String? get activeTerminalId => _activeTerminalId;
 
   TerminalSession? get activeTerminal =>
-      _activeTerminalId == null ? null : currentTerminals[_activeTerminalId];
+      _activeTerminalId == null ? null : sessionsById[_activeTerminalId];
 
   int get terminalGeneration => _terminalGeneration;
-
   String terminalDraft(String terminalId) => _terminalDrafts[terminalId] ?? '';
 
   void setTerminalDraft(String terminalId, String text) {
-    if (!currentTerminals.containsKey(terminalId)) return;
+    if (!sessionsById.containsKey(terminalId)) return;
     if (text.isEmpty) {
       _terminalDrafts.remove(terminalId);
     } else {
@@ -80,7 +64,7 @@ class TerminalController {
         final remote = TerminalSession.fromJson(raw);
         final id = remote.terminalId;
         if (id.isEmpty) continue;
-        final local = currentTerminals[id];
+        final local = sessionsById[id];
         sessions[id] = TerminalSession(
           terminalId: id,
           pid: remote.pid ?? local?.pid,
@@ -95,17 +79,17 @@ class TerminalController {
           exitCode: (raw['exitCode'] as num?)?.toInt() ?? local?.exitCode,
         );
       }
-      for (final id in currentTerminals.keys.toList()) {
+      for (final id in sessionsById.keys.toList()) {
         if (!sessions.containsKey(id)) {
           _removeTerminal(id);
         }
       }
       for (final session in sessions.values) {
-        final isNew = !currentTerminals.containsKey(session.terminalId);
-        currentTerminals[session.terminalId] = session;
+        final isNew = !sessionsById.containsKey(session.terminalId);
+        sessionsById[session.terminalId] = session;
         if (isNew || restartStreams) _ensureTerminalStream(session);
       }
-      _activeTerminalId ??= currentTerminals.keys.firstOrNull;
+      _activeTerminalId ??= sessionsById.keys.firstOrNull;
       _notify({ChangeSlice.terminal});
     } catch (e) {
       _reportCaught('TERMINALS', e);
@@ -136,7 +120,7 @@ class TerminalController {
     if (_terminalStreams.remove(terminalId)) {
       _backend.stopStream('term_$terminalId');
     }
-    currentTerminals.remove(terminalId);
+    sessionsById.remove(terminalId);
     _terminalDrafts.remove(terminalId);
     if (_activeTerminalId == terminalId) _activeTerminalId = null;
   }
@@ -144,7 +128,7 @@ class TerminalController {
   void resetTerminals() {
     _terminalGeneration++;
     _terminalListRequest++;
-    for (final id in currentTerminals.keys.toList()) {
+    for (final id in sessionsById.keys.toList()) {
       _removeTerminal(id);
     }
     _closingTerminals.clear();
@@ -157,8 +141,8 @@ class TerminalController {
       final resp = await _rpc('CreateTerminal', {
         if (_session.settings.activeWorkspaceUri != null)
           'workspaceUri': _session.settings.activeWorkspaceUri,
-        if (_state.currentActiveCascadeId != null)
-          'conversationId': _state.currentActiveCascadeId,
+        if (_state.activeCascadeId != null)
+          'conversationId': _state.activeCascadeId,
       });
       if (_session.disposed || generation != _terminalGeneration) return;
       final info = resp['terminal'] as Map<String, dynamic>?;
@@ -166,7 +150,7 @@ class TerminalController {
         final session = TerminalSession.fromJson(info);
         if (session.terminalId.isNotEmpty) {
           _terminalListRequest++;
-          final current = currentTerminals.putIfAbsent(
+          final current = sessionsById.putIfAbsent(
             session.terminalId,
             () => session,
           );
@@ -183,7 +167,7 @@ class TerminalController {
   }
 
   void selectTerminal(String terminalId) {
-    final session = currentTerminals[terminalId];
+    final session = sessionsById[terminalId];
     if (session == null || !_session.serverStatus.isRunning) return;
     _activeTerminalId = terminalId;
     _ensureTerminalStream(session);
@@ -206,7 +190,7 @@ class TerminalController {
   }
 
   bool canSendTerminalInput(String terminalId) {
-    final session = currentTerminals[terminalId];
+    final session = sessionsById[terminalId];
     return !_session.disposed &&
         _session.serverStatus.isRunning &&
         session != null &&
@@ -216,7 +200,7 @@ class TerminalController {
 
   Future<void> closeTerminal(String terminalId) async {
     if (!_session.serverStatus.isRunning ||
-        !currentTerminals.containsKey(terminalId) ||
+        !sessionsById.containsKey(terminalId) ||
         !_closingTerminals.add(terminalId)) {
       return;
     }
@@ -226,7 +210,7 @@ class TerminalController {
       if (_session.disposed || generation != _terminalGeneration) return;
       _terminalListRequest++;
       _removeTerminal(terminalId);
-      _activeTerminalId ??= currentTerminals.keys.firstOrNull;
+      _activeTerminalId ??= sessionsById.keys.firstOrNull;
     } catch (e) {
       if (_session.disposed || generation != _terminalGeneration) return;
       _session.lastError = e.toString();
@@ -245,7 +229,7 @@ class TerminalController {
   ) {
     if (streamId.startsWith('term_')) {
       final tid = streamId.substring(5);
-      final existing = currentTerminals[tid];
+      final existing = sessionsById[tid];
       if (existing == null || !_terminalStreams.contains(tid)) return;
       var next = existing;
       if (payload['output'] is String) {
@@ -269,7 +253,7 @@ class TerminalController {
         next = next.copyWith(exitCode: (payload['exitCode'] as num).toInt());
       }
       if (!identical(existing, next)) {
-        currentTerminals[tid] = next;
+        sessionsById[tid] = next;
         slices.add(ChangeSlice.terminal);
       }
     }

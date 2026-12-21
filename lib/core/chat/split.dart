@@ -1,11 +1,10 @@
 import 'dart:async';
 
 import '../models.dart';
-
 import '../session.dart';
-import 'state.dart';
-import 'queue.dart';
 import 'history.dart';
+import 'queue.dart';
+import 'state.dart';
 
 class SplitChatController {
   SplitChatController({
@@ -23,28 +22,22 @@ class SplitChatController {
     required this._callOpenSplitConversation,
   });
 
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final ConversationState _state;
   final ServerSession _session;
   final void Function({bool includeLiveImages}) _releaseInactiveCaches;
   final MessageQueue _queue;
   final void Function(String, {bool split}) _watchConversation;
   final ConversationHistory _history;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final void Function(String) _stopWatch;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
+  final RpcCall _rpc;
   final ModelOption? Function() _readSplitSelectedModel;
   final Future<void> Function(String, {bool isSideQuestion})
   _callOpenSplitConversation;
 
   void selectSplitModel(ModelOption model) {
-    _state.currentSplitSelectedModel = model;
+    _state.splitModelOverride = model;
     _notify({ChangeSlice.splitConversation});
   }
 
@@ -55,11 +48,11 @@ class SplitChatController {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     final revision = ++_state.splitSelectionRevision;
-    final switching = _state.currentSplitCascadeId != cascadeId;
+    final switching = _state.splitCascadeId != cascadeId;
     _state.optimisticSplitStep = null;
-    _state.currentSplitCascadeId = cascadeId;
-    _state.currentSplitIsSideQuestion = isSideQuestion;
-    _state.currentSplitSteps.clear();
+    _state.splitCascadeId = cascadeId;
+    _state.splitIsSideQuestion = isSideQuestion;
+    _state.splitStepsByIndex.clear();
     _state.invalidateSteps(split: true);
     if (switching) _releaseInactiveCaches();
     _notify({ChangeSlice.splitConversation}, shellVisible: true);
@@ -81,16 +74,16 @@ class SplitChatController {
         return;
       }
       final observedTurn = _history.mergeTrajectoryHistory(
-        _state.currentSplitSteps,
+        _state.splitStepsByIndex,
         rawSteps,
         cascadeId: cascadeId,
       );
       if (observedTurn) {
-        final lastStep = _state.currentSplitSteps.isNotEmpty
-            ? _state.currentSplitSteps[_state.currentSplitSteps.keys.last]
+        final lastStep = _state.splitStepsByIndex.isNotEmpty
+            ? _state.splitStepsByIndex[_state.splitStepsByIndex.keys.last]
             : null;
         final receivedIdleDuringLoad =
-            _state.currentActiveCascadeId != cascadeId &&
+            _state.activeCascadeId != cascadeId &&
             _queue.hasObservedIdleAfterPendingTurns(cascadeId, startEpoch) &&
             lastStep?.isRunning != true &&
             lastStep?.waitingForInteraction != true &&
@@ -103,7 +96,7 @@ class SplitChatController {
       }
       _notify({
         ChangeSlice.splitConversation,
-        if (observedTurn && _state.currentActiveCascadeId == cascadeId)
+        if (observedTurn && _state.activeCascadeId == cascadeId)
           ChangeSlice.mainConversation,
       });
     } catch (e) {
@@ -115,10 +108,10 @@ class SplitChatController {
     _state.splitSelectionRevision++;
     _state.optimisticSplitStep = null;
     _stopWatch('agent_state_split');
-    final closing = _state.currentSplitCascadeId != null;
-    _state.currentSplitCascadeId = null;
-    _state.currentSplitIsSideQuestion = false;
-    _state.currentSplitSteps.clear();
+    final closing = _state.splitCascadeId != null;
+    _state.splitCascadeId = null;
+    _state.splitIsSideQuestion = false;
+    _state.splitStepsByIndex.clear();
     _state.invalidateSteps(split: true);
     if (notify) {
       if (closing) _releaseInactiveCaches();
@@ -127,7 +120,7 @@ class SplitChatController {
   }
 
   Future<void> cancelSplitRun() async {
-    final cid = _state.currentSplitCascadeId;
+    final cid = _state.splitCascadeId;
     if (cid == null || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     try {
@@ -143,7 +136,7 @@ class SplitChatController {
     String text, {
     bool forceImmediate = false,
   }) async {
-    final cid = _state.currentSplitCascadeId;
+    final cid = _state.splitCascadeId;
     if (cid == null) return;
     await _queue.sendSplitMessageForId(
       cid,
@@ -183,8 +176,8 @@ class SplitChatController {
       final label = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
           : 'Side Question';
-      _state.currentSideQuestions.removeWhere((e) => e.cascadeId == newId);
-      _state.currentSideQuestions.insert(0, (cascadeId: newId, title: label));
+      _state.sideQuestionEntries.removeWhere((e) => e.cascadeId == newId);
+      _state.sideQuestionEntries.insert(0, (cascadeId: newId, title: label));
       if (_state.splitSelectionRevision == selection) {
         await _callOpenSplitConversation(newId, isSideQuestion: true);
       } else {
@@ -193,7 +186,7 @@ class SplitChatController {
       if (!_session.disposed &&
           context == _session.serverContext &&
           _state.conversationAccountRevision == account &&
-          _state.currentSideQuestions.any((e) => e.cascadeId == newId)) {
+          _state.sideQuestionEntries.any((e) => e.cascadeId == newId)) {
         await _queue.sendSplitMessageForId(newId, trimmed, selModel);
       }
       return true;

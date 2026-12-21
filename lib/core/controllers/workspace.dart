@@ -7,7 +7,6 @@ import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
 import '../models.dart';
-
 import '../session.dart';
 
 enum FilePreviewKind { text, markdown, notebook, image, binary }
@@ -90,16 +89,10 @@ class WorkspaceController {
   final Future<void> Function(String, {bool recordHistory}) _callOpenFile;
   final bool Function() _readCanNavigateFileForward;
   final ServerSession _session;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
+  final RpcCall _rpc;
   final Future<void> Function() _refreshSlashCommands;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
   final void Function(String) _stopWatch;
   final void Function({bool includeLiveImages}) _releaseInactiveCaches;
   final void Function(ClientSettings) _updateClientSettings;
@@ -108,31 +101,18 @@ class WorkspaceController {
   final Future<void> Function(String) _callLoadDirectory;
   final void Function(String, String, String, Map<String, dynamic>) _watch;
   final void Function(String) _recordBreadcrumb;
-
-  List<String> currentTrackedWorkspaces = const [];
-
-  String? currentCurrentDirUri;
-
+  List<String> trackedWorkspaces = const [];
+  String? currentDirUri;
   List<WorkspaceEntry> _dirEntries = const [];
-
   int _directoryRequest = 0;
-
-  int currentWorkspaceGeneration = 0;
-
+  int workspaceGeneration = 0;
   final gitRoots = <String, String>{};
-
   String? _vcsStreamId;
-
   String? _vcsWorkspaceUri;
-
-  String? currentOpenedFileUri;
-
-  String currentOpenedFileContent = '';
-
+  String? openedFileUri;
+  String openedFileContent = '';
   List<int>? openedFileBase;
-
   String? openedFileTarget;
-
   bool openedFileRemote = false;
 
   final fileEdits =
@@ -151,67 +131,44 @@ class WorkspaceController {
       <String, ({List<int>? disk, String target, bool remote})>{};
 
   static const maxTextPreviewBytes = 2 * 1024 * 1024;
-
   static const maxImagePreviewBytes = 16 * 1024 * 1024;
-
   final savingFiles = <String>{};
-
   final savingTargets = <String>{};
-
-  bool currentGitWorkingTreeBusy = false;
-
+  bool gitWorkingTreeBusy = false;
   int gitWorkingTreeOp = 0;
-
   int currentWorkingTreeRevision = 0;
-
   int _fileRevision = 0;
-
   int openRequest = 0;
-
   String? lastOpenKey;
 
-  FilePreviewKind currentOpenedFileKind = FilePreviewKind.text;
+  FilePreviewKind openedFileKind = FilePreviewKind.text;
 
-  int? currentOpenedFileSizeBytes;
+  int? openedFileSizeBytes;
 
   int? _openedFileHighlightStart;
 
   int? _openedFileHighlightEnd;
 
   final List<String> _fileNavHistory = [];
-
   int _fileNavIndex = -1;
-
   List<String> _searchResults = const [];
-
   int _fileSearchRequestId = 0;
 
   VcsState _vcsState = const VcsState();
 
-  List<String> get trackedWorkspaces => currentTrackedWorkspaces;
-
-  String? get currentDirUri => currentCurrentDirUri;
-
   List<WorkspaceEntry> get dirEntries => _dirEntries;
-
-  int get workspaceGeneration => currentWorkspaceGeneration;
-
-  String? get openedFileUri => currentOpenedFileUri;
-
-  String get openedFileContent => currentOpenedFileContent;
-
   bool isFileDirty(String uri) => fileEdits.containsKey(fileKey(uri));
 
   bool get openedFileDirty =>
-      currentOpenedFileUri != null && _callIsFileDirty(currentOpenedFileUri!);
+      openedFileUri != null && _callIsFileDirty(openedFileUri!);
 
   bool get savingOpenedFile =>
-      currentOpenedFileUri != null &&
-      (savingFiles.contains(fileKey(currentOpenedFileUri!)) ||
+      openedFileUri != null &&
+      (savingFiles.contains(fileKey(openedFileUri!)) ||
           savingTargets.contains(openedFileTarget));
 
   ({List<int>? disk, String target, bool remote})? get openedFileConflict {
-    final uri = currentOpenedFileUri;
+    final uri = openedFileUri;
     return uri == null ? null : fileConflicts[fileKey(uri)];
   }
 
@@ -219,10 +176,6 @@ class WorkspaceController {
     final path = p.normalize(p.absolute(fileUriToPath(uri)));
     return Platform.isWindows ? path.toLowerCase() : path;
   }
-
-  FilePreviewKind get openedFileKind => currentOpenedFileKind;
-
-  int? get openedFileSizeBytes => currentOpenedFileSizeBytes;
 
   int? get openedFileHighlightStart => _openedFileHighlightStart;
 
@@ -298,8 +251,6 @@ class WorkspaceController {
 
   VcsState get vcsState => _vcsState;
 
-  bool get gitWorkingTreeBusy => currentGitWorkingTreeBusy;
-
   Future<void> refreshWorkspaces() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
@@ -317,7 +268,7 @@ class WorkspaceController {
       for (final r in _session.settings.recentWorkspaces) {
         if (!uris.contains(r)) uris.add(r);
       }
-      currentTrackedWorkspaces = uris;
+      trackedWorkspaces = uris;
 
       await _refreshSlashCommands();
       if (_session.disposed || context != _session.serverContext) return;
@@ -328,10 +279,10 @@ class WorkspaceController {
   }
 
   void resetWorkspaceWatch() {
-    currentWorkspaceGeneration++;
+    workspaceGeneration++;
     gitRoots.clear();
     gitWorkingTreeOp++;
-    currentGitWorkingTreeBusy = false;
+    gitWorkingTreeBusy = false;
     final stream = _vcsStreamId;
     _vcsStreamId = null;
     _vcsWorkspaceUri = null;
@@ -346,10 +297,10 @@ class WorkspaceController {
     final workspaceChanged = _session.settings.activeWorkspaceUri != uri;
     resetWorkspaceWatch();
     final context = _session.serverContext;
-    final generation = currentWorkspaceGeneration;
+    final generation = workspaceGeneration;
     _directoryRequest++;
     if (workspaceChanged) openRequest++;
-    currentCurrentDirUri = uri;
+    currentDirUri = uri;
     _dirEntries = const [];
     _fileSearchRequestId++;
     _searchResults = const [];
@@ -363,13 +314,13 @@ class WorkspaceController {
         recentWorkspaces: recent,
       ),
     );
-    if (!currentTrackedWorkspaces.contains(uri)) {
-      currentTrackedWorkspaces = [uri, ...currentTrackedWorkspaces];
+    if (!trackedWorkspaces.contains(uri)) {
+      trackedWorkspaces = [uri, ...trackedWorkspaces];
     }
 
     if (!_session.disposed &&
         context == _session.serverContext &&
-        generation == currentWorkspaceGeneration &&
+        generation == workspaceGeneration &&
         _session.serverStatus.isRunning) {
       unawaited(
         _rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((Object e) {
@@ -384,7 +335,7 @@ class WorkspaceController {
       await _callLoadDirectory(uri);
       if (_session.disposed ||
           context != _session.serverContext ||
-          generation != currentWorkspaceGeneration ||
+          generation != workspaceGeneration ||
           _session.settings.activeWorkspaceUri != uri ||
           !_session.serverStatus.isRunning) {
         return;
@@ -403,15 +354,15 @@ class WorkspaceController {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     final request = ++_directoryRequest;
-    final generation = currentWorkspaceGeneration;
-    if (currentCurrentDirUri != dirUri) _dirEntries = const [];
-    currentCurrentDirUri = dirUri;
+    final generation = workspaceGeneration;
+    if (currentDirUri != dirUri) _dirEntries = const [];
+    currentDirUri = dirUri;
     _notify({ChangeSlice.workspace});
     bool isCurrent() =>
         !_session.disposed &&
         context == _session.serverContext &&
         request == _directoryRequest &&
-        generation == currentWorkspaceGeneration;
+        generation == workspaceGeneration;
     try {
       final resp = await _rpc('ReadDir', {
         'uri': dirUri,
@@ -512,8 +463,8 @@ class WorkspaceController {
       final latestEdit = fileEdits[key];
       final remote = usedServer && base != null;
       final text = base == null ? '' : utf8.decode(base, allowMalformed: true);
-      currentOpenedFileUri = normalizedUri;
-      currentOpenedFileContent = latestEdit?.text ?? text;
+      openedFileUri = normalizedUri;
+      openedFileContent = latestEdit?.text ?? text;
       openedFileBase = latestEdit == null ? base : latestEdit.base;
       openedFileTarget = latestEdit == null ? target : latestEdit.target;
       openedFileRemote = latestEdit?.remote ?? remote;
@@ -536,8 +487,8 @@ class WorkspaceController {
           }
         }
       }
-      currentOpenedFileKind = kind;
-      currentOpenedFileSizeBytes = sizeBytes ?? base?.length;
+      openedFileKind = kind;
+      openedFileSizeBytes = sizeBytes ?? base?.length;
       _notify({ChangeSlice.workspace});
     } catch (e) {
       if (_session.disposed ||
@@ -551,9 +502,9 @@ class WorkspaceController {
   }
 
   void updateOpenedFileContent(String next) {
-    final uri = currentOpenedFileUri;
+    final uri = openedFileUri;
     if (uri == null) return;
-    currentOpenedFileContent = next;
+    openedFileContent = next;
     final key = fileKey(uri);
     fileEdits[key] = (
       revision: ++_fileRevision,
@@ -566,10 +517,8 @@ class WorkspaceController {
   }
 
   Future<void> saveOpenedFile() async {
-    final uri = currentOpenedFileUri;
-    if (uri == null ||
-        !_session.serverStatus.isRunning ||
-        currentGitWorkingTreeBusy) {
+    final uri = openedFileUri;
+    if (uri == null || !_session.serverStatus.isRunning || gitWorkingTreeBusy) {
       return;
     }
     final key = fileKey(uri);
@@ -618,8 +567,7 @@ class WorkspaceController {
       if (_session.disposed || serverContext != _session.serverContext) return;
       if (lastOpenKey == key) currentWorkingTreeRevision++;
       final base = utf8.encode(edit.text);
-      if (currentOpenedFileUri != null &&
-          fileKey(currentOpenedFileUri!) == key) {
+      if (openedFileUri != null && fileKey(openedFileUri!) == key) {
         openedFileBase = base;
         openedFileTarget = target;
         openedFileRemote = remote;
@@ -720,7 +668,7 @@ class WorkspaceController {
     String uri,
     ({List<int>? disk, String target, bool remote}) comparison,
   ) {
-    if (currentOpenedFileUri != uri) return;
+    if (openedFileUri != uri) return;
     final key = fileKey(uri);
     final edit = fileEdits[key];
     if (edit == null ||

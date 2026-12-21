@@ -7,14 +7,13 @@ import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
+import '../chat/state.dart';
+import '../controllers/workspace.dart';
 import '../diag_reporter.dart';
 import '../git_discard.dart';
 import '../models.dart';
-
 import '../session.dart';
-import '../controllers/workspace.dart';
 import 'git.dart';
-import '../chat/state.dart';
 
 class ReviewService {
   ReviewService({
@@ -34,7 +33,7 @@ class ReviewService {
   final ServerSession _session;
   final ConversationState _state;
   final bool Function(String) _isFileDirty;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final Future<void> Function() _refreshActiveDiffs;
 
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) {
@@ -308,16 +307,16 @@ class ReviewService {
   }) async {
     final uri = diff.uri;
     final target = WorkspaceController.fileKey(uri);
-    final generation = _workspace.currentWorkspaceGeneration;
+    final generation = _workspace.workspaceGeneration;
     final serverContext = _session.serverContext;
     ({File? pin, File? staged})? prepared;
     var reserved = false;
     void checkReview() {
       if (_session.disposed ||
-          generation != _workspace.currentWorkspaceGeneration ||
+          generation != _workspace.workspaceGeneration ||
           serverContext != _session.serverContext ||
-          _workspace.currentGitWorkingTreeBusy ||
-          !_state.currentActiveDiffs.contains(diff) ||
+          _workspace.gitWorkingTreeBusy ||
+          !_state.activeDiffs.contains(diff) ||
           WorkspaceController.classifyFilePreviewKind(uri) ==
               FilePreviewKind.image ||
           _isFileDirty(uri) ||
@@ -331,9 +330,9 @@ class ReviewService {
     }
 
     try {
-      if (_session.disposed || _workspace.currentGitWorkingTreeBusy) {
+      if (_session.disposed || _workspace.gitWorkingTreeBusy) {
         throw StateError(
-          _workspace.currentGitWorkingTreeBusy
+          _workspace.gitWorkingTreeBusy
               ? 'Wait for the current Git operation to finish before reverting.'
               : 'Controller is disposed.',
         );
@@ -352,30 +351,29 @@ class ReviewService {
       checkReview();
       await _commitReviewChange(uri, roots, expected, change);
       if (_session.disposed ||
-          generation != _workspace.currentWorkspaceGeneration ||
+          generation != _workspace.workspaceGeneration ||
           serverContext != _session.serverContext) {
         return true;
       }
       if (_workspace.lastOpenKey == target) {
         _workspace.currentWorkingTreeRevision++;
       }
-      if (_workspace.currentOpenedFileUri != null &&
-          WorkspaceController.fileKey(_workspace.currentOpenedFileUri!) ==
-              target &&
+      if (_workspace.openedFileUri != null &&
+          WorkspaceController.fileKey(_workspace.openedFileUri!) == target &&
           !_workspace.fileEdits.containsKey(target)) {
         if (replacement == null) {
-          _workspace.currentOpenedFileUri = null;
-          _workspace.currentOpenedFileContent = '';
+          _workspace.openedFileUri = null;
+          _workspace.openedFileContent = '';
           _workspace.openedFileBase = null;
           _workspace.openedFileTarget = null;
           _workspace.openedFileRemote = false;
-          _workspace.currentOpenedFileSizeBytes = null;
+          _workspace.openedFileSizeBytes = null;
         } else if (text != null) {
-          _workspace.currentOpenedFileContent = text;
+          _workspace.openedFileContent = text;
           _workspace.openedFileBase = replacement;
           _workspace.openedFileTarget = target;
           _workspace.openedFileRemote = false;
-          _workspace.currentOpenedFileSizeBytes = replacement.length;
+          _workspace.openedFileSizeBytes = replacement.length;
         }
       }
       _notify({ChangeSlice.workspace});

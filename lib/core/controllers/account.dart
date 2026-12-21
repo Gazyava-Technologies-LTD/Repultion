@@ -3,14 +3,13 @@ import 'dart:collection';
 import 'dart:io';
 
 import '../agy_ffi.dart';
-import '../models.dart';
-
-import '../session.dart';
-import '../services/quota.dart';
-import '../cluster/workers.dart';
-import '../chat/state.dart';
 import '../chat/drafts.dart';
 import '../chat/queue.dart';
+import '../chat/state.dart';
+import '../cluster/workers.dart';
+import '../models.dart';
+import '../services/quota.dart';
+import '../session.dart';
 
 class AccountController {
   AccountController({
@@ -49,18 +48,12 @@ class AccountController {
   final ServerSession _session;
   final List<AccountProfile> Function() _readAccounts;
   final AccountProfile Function() _readActiveAccount;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
+  final RpcCall _rpc;
   final QuotaService _quota;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final Future<void> Function({String? loginHintEmail}) _callStartLogin;
   final Future<void> Function({bool forceRefresh}) _refreshQuota;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final Future<bool> Function(ClientSettings, {bool notify})
   _saveClientSettings;
   final void Function() _advanceServerContext;
@@ -84,38 +77,20 @@ class AccountController {
   final Future<void> Function() _callRefreshAuthAndProfile;
   final Future<void> Function() _callRefreshModels;
   final Future<void> Function(String) _launchExternalUrl;
-
-  Timer? modelsRetryTimer;
-
+  Timer? _modelsRetryTimer;
   int modelsRetryAttempts = 0;
-
   int profileSwitchRequest = 0;
 
-  AuthStatus currentAuthStatus = const AuthStatus();
+  AuthStatus authStatus = const AuthStatus();
 
-  bool currentAuthChecked = false;
-
-  String? currentLoginUrl;
-
-  bool currentLoginInProgress = false;
-
+  bool authChecked = false;
+  String? loginUrl;
+  bool loginInProgress = false;
   int loginAttempt = 0;
-
   String? _autoLoginProfileId;
-
   String? _loginReturnProfileId;
-
-  List<ModelOption> currentModels = const [];
-
-  List<ModelModeOption> currentModelModes = const [];
-
-  AuthStatus get authStatus => currentAuthStatus;
-
-  bool get authChecked => currentAuthChecked;
-
-  String? get loginUrl => currentLoginUrl;
-
-  bool get loginInProgress => currentLoginInProgress;
+  List<ModelOption> models = const [];
+  List<ModelModeOption> modelModes = const [];
 
   List<AccountProfile> get accounts {
     AccountProfile? defaultProfile;
@@ -143,16 +118,16 @@ class AccountController {
       id: 'default',
       appDataDir: 'antigravity',
       email: _session.settings.activeAccountId == 'default'
-          ? currentAuthStatus.userEmail
+          ? authStatus.userEmail
           : '',
       userName: _session.settings.activeAccountId == 'default'
-          ? currentAuthStatus.userName
+          ? authStatus.userName
           : '',
       planName: _session.settings.activeAccountId == 'default'
-          ? currentAuthStatus.planName
+          ? authStatus.planName
           : '',
       isPro: _session.settings.activeAccountId == 'default'
-          ? currentAuthStatus.isPro
+          ? authStatus.isPro
           : false,
       label: 'Default',
       isolated: false,
@@ -208,25 +183,18 @@ class AccountController {
   List<AccountProfile> get proAccounts =>
       _readAccounts().where((a) => a.isPro).toList();
 
-  List<ModelOption> get models => currentModels;
-
-  List<ModelModeOption> get modelModes => currentModelModes;
-
   ModelOption? get selectedModelOption {
-    if (currentModels.isEmpty) return null;
+    if (models.isEmpty) return null;
     final sel = _session.settings.selectedModel;
     if (sel != null && sel.isNotEmpty) {
-      for (final m in currentModels) {
+      for (final m in models) {
         if (m.id == sel || m.label == sel) return m;
       }
     }
-    for (final m in currentModels) {
+    for (final m in models) {
       if (m.isRecommended && !m.disabled) return m;
     }
-    return currentModels.firstWhere(
-      (m) => !m.disabled,
-      orElse: () => currentModels.first,
-    );
+    return models.firstWhere((m) => !m.disabled, orElse: () => models.first);
   }
 
   Future<void> refreshAuthAndProfile() async {
@@ -317,18 +285,18 @@ class AccountController {
           (email.isNotEmpty && email != _readActiveAccount().email)) {
         _quota.forgetActiveQuota();
       }
-      currentAuthChecked = true;
-      currentAuthStatus = AuthStatus.fromAuthResult(
+      authChecked = true;
+      authStatus = AuthStatus.fromAuthResult(
         authResp,
         userEmail: email,
         userName: name,
         planName: plan,
         isPro: isPro,
       );
-      if (embeddedModelConfig != null && currentModels.isEmpty) {
+      if (embeddedModelConfig != null && models.isEmpty) {
         if (_applyModelConfigData(embeddedModelConfig)) {
-          modelsRetryTimer?.cancel();
-          modelsRetryTimer = null;
+          _modelsRetryTimer?.cancel();
+          _modelsRetryTimer = null;
           modelsRetryAttempts = 0;
           _notify({ChangeSlice.settings});
         }
@@ -338,7 +306,7 @@ class AccountController {
 
       if (_autoLoginProfileId == _readActiveAccount().id) {
         _autoLoginProfileId = null;
-        if (!currentAuthStatus.hasValidAuth && !currentLoginInProgress) {
+        if (!authStatus.hasValidAuth && !loginInProgress) {
           unawaited(_callStartLogin());
         }
       }
@@ -352,7 +320,7 @@ class AccountController {
   }
 
   void _syncActiveAccountProfile({bool clearStalePlan = false}) {
-    if (!currentAuthStatus.hasValidAuth && currentAuthStatus.userEmail.isEmpty) {
+    if (!authStatus.hasValidAuth && authStatus.userEmail.isEmpty) {
       return;
     }
     final activeId = _session.serverProfileId;
@@ -360,19 +328,19 @@ class AccountController {
     final list = List<AccountProfile>.from(_session.settings.accounts);
     final idx = list.indexWhere((a) => a.id == activeId);
     final existing = idx < 0 ? _readActiveAccount() : list[idx];
-    final resolvedEmail = currentAuthStatus.userEmail.isNotEmpty
-        ? currentAuthStatus.userEmail
+    final resolvedEmail = authStatus.userEmail.isNotEmpty
+        ? authStatus.userEmail
         : existing.email;
-    final resolvedPlan = currentAuthStatus.planName.isNotEmpty
-        ? currentAuthStatus.planName
-        : (clearStalePlan && !currentAuthStatus.isPro ? '' : existing.planName);
+    final resolvedPlan = authStatus.planName.isNotEmpty
+        ? authStatus.planName
+        : (clearStalePlan && !authStatus.isPro ? '' : existing.planName);
     final updated = existing.copyWith(
       email: resolvedEmail,
-      userName: currentAuthStatus.userName.isNotEmpty
-          ? currentAuthStatus.userName
+      userName: authStatus.userName.isNotEmpty
+          ? authStatus.userName
           : existing.userName,
       planName: resolvedPlan,
-      isPro: currentAuthStatus.isPro,
+      isPro: authStatus.isPro,
     );
     if (idx < 0) {
       list.add(updated);
@@ -488,7 +456,7 @@ class AccountController {
         .firstOrNull;
     if (otherPro != null) {
       await _callSwitchAccount(otherPro.id);
-    } else if (!_readActiveAccount().isPro && !currentAuthStatus.isPro) {
+    } else if (!_readActiveAccount().isPro && !authStatus.isPro) {
       await _callAddAccount(label: 'Pro');
     }
   }
@@ -526,9 +494,7 @@ class AccountController {
     if (_workers.poolWorkers.containsKey(accountId)) _stopPoolWorker(accountId);
     _queue.removeAccountQueues(accountId);
     _state.draftProjects.remove(accountId);
-    _drafts.draftTexts.removeWhere((key, _) => key.$1 == accountId);
-    _drafts.draftAttachments.removeWhere((key, _) => key.$1 == accountId);
-    _drafts.draftRevisions.removeWhere((key, _) => key.$1 == accountId);
+    _drafts.removeProfile(accountId);
     _state.startingConversations.removeWhere((key) => key.$1 == accountId);
   }
 
@@ -544,7 +510,7 @@ class AccountController {
         !_session.disposed &&
         attempt == loginAttempt &&
         context == _session.serverContext;
-    if (currentLoginInProgress) {
+    if (loginInProgress) {
       try {
         await _rpc('CancelLogin');
       } catch (e) {
@@ -552,8 +518,8 @@ class AccountController {
       }
       if (!isCurrent()) return;
     }
-    currentLoginInProgress = true;
-    currentLoginUrl = null;
+    loginInProgress = true;
+    loginUrl = null;
     _session.lastError = null;
     _notify({ChangeSlice.server});
 
@@ -567,9 +533,9 @@ class AccountController {
             )
             .then((resp) async {
               if (!isCurrent()) return;
-              currentAuthStatus = AuthStatus.fromAuthResult(resp);
-              currentLoginInProgress = false;
-              currentLoginUrl = null;
+              authStatus = AuthStatus.fromAuthResult(resp);
+              loginInProgress = false;
+              loginUrl = null;
               _notify({ChangeSlice.server});
               await Future.wait([
                 _callRefreshAuthAndProfile(),
@@ -579,8 +545,8 @@ class AccountController {
             })
             .catchError((Object e) {
               if (!isCurrent()) return;
-              currentLoginInProgress = false;
-              currentLoginUrl = null;
+              loginInProgress = false;
+              loginUrl = null;
               final msg = e.toString();
               if (!msg.toLowerCase().contains('cancel')) {
                 _session.lastError = msg;
@@ -595,10 +561,10 @@ class AccountController {
       // so launching it again here would open a duplicate browser window.
       for (var i = 0; i < 25; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 150));
-        if (!currentLoginInProgress || !isCurrent()) break;
+        if (!loginInProgress || !isCurrent()) break;
         try {
           final sess = await _rpc('GetLoginSession');
-          if (!currentLoginInProgress || !isCurrent()) break;
+          if (!loginInProgress || !isCurrent()) break;
           final rawUrl = sess['authUrl']?.toString() ?? '';
           if (rawUrl.isNotEmpty) {
             var finalUrl = rawUrl;
@@ -614,7 +580,7 @@ class AccountController {
               }
               finalUrl = parsed.replace(queryParameters: nextParams).toString();
             }
-            currentLoginUrl = finalUrl;
+            loginUrl = finalUrl;
             _notify({ChangeSlice.server});
             break;
           }
@@ -624,14 +590,14 @@ class AccountController {
       }
     } catch (e) {
       if (!isCurrent()) return;
-      currentLoginInProgress = false;
+      loginInProgress = false;
       _session.lastError = e.toString();
       _notify({ChangeSlice.server});
     }
   }
 
   Future<void> reopenLoginUrl() async {
-    final url = currentLoginUrl;
+    final url = loginUrl;
     if (url != null && url.isNotEmpty) {
       await _launchExternalUrl(url);
     }
@@ -644,8 +610,8 @@ class AccountController {
     final returnTo = _loginReturnProfileId;
     _loginReturnProfileId = null;
     _autoLoginProfileId = null;
-    currentLoginInProgress = false;
-    currentLoginUrl = null;
+    loginInProgress = false;
+    loginUrl = null;
     _notify({ChangeSlice.server});
     if (_session.serverStatus.isRunning) {
       try {
@@ -662,7 +628,7 @@ class AccountController {
     }
     if (active.isolated &&
         _readActiveAccount().email.isEmpty &&
-        !currentAuthStatus.hasValidAuth) {
+        !authStatus.hasValidAuth) {
       await _removeAccount(active.id, returnTo: returnTo);
     }
   }
@@ -690,7 +656,7 @@ class AccountController {
       await _rpc('AuthLogout');
       if (_session.disposed || context != _session.serverContext) return;
       _quota.forgetActiveQuota();
-      currentAuthStatus = const AuthStatus();
+      authStatus = const AuthStatus();
       _notify({ChangeSlice.server});
     } catch (e) {
       if (_session.disposed || context != _session.serverContext) return;
@@ -706,10 +672,10 @@ class AccountController {
         .map(ModelOption.fromJson)
         .toList();
     if (parsed.isEmpty) return false;
-    currentModels = parsed;
+    models = parsed;
     final modes = payload['modelModes'] as List<dynamic>? ?? const [];
-    if (modes.isNotEmpty || currentModelModes.isEmpty) {
-      currentModelModes = modes
+    if (modes.isNotEmpty || modelModes.isEmpty) {
+      modelModes = modes
           .whereType<Map<String, dynamic>>()
           .map(ModelModeOption.fromJson)
           .toList();
@@ -720,16 +686,16 @@ class AccountController {
   void _scheduleModelsRetry(int context) {
     const delaysMs = [400, 1000, 2000, 4000];
     if (modelsRetryAttempts >= delaysMs.length) return;
-    if (modelsRetryTimer?.isActive ?? false) return;
+    if (_modelsRetryTimer?.isActive ?? false) return;
     final delay = Duration(milliseconds: delaysMs[modelsRetryAttempts++]);
-    modelsRetryTimer = Timer(delay, () {
-      modelsRetryTimer = null;
+    _modelsRetryTimer = Timer(delay, () {
+      _modelsRetryTimer = null;
       if (_session.disposed ||
           context != _session.serverContext ||
           !_session.serverStatus.isRunning) {
         return;
       }
-      if (currentModels.isNotEmpty) return;
+      if (models.isNotEmpty) return;
       unawaited(_callRefreshModels());
     });
   }
@@ -771,13 +737,34 @@ class AccountController {
     }
 
     if (_session.disposed || context != _session.serverContext) return;
-    if (loaded || currentModels.isNotEmpty) {
-      modelsRetryTimer?.cancel();
-      modelsRetryTimer = null;
+    if (loaded || models.isNotEmpty) {
+      _modelsRetryTimer?.cancel();
+      _modelsRetryTimer = null;
       modelsRetryAttempts = 0;
     } else if (_session.serverStatus.isRunning &&
-        currentAuthStatus.failureSummary == null) {
+        authStatus.failureSummary == null) {
       _scheduleModelsRetry(context);
     }
+  }
+
+  void cancelModelsRetry() {
+    _modelsRetryTimer?.cancel();
+    _modelsRetryTimer = null;
+  }
+
+  void resetProfile() {
+    authStatus = const AuthStatus();
+    authChecked = false;
+    loginUrl = null;
+    loginInProgress = false;
+    models = const [];
+    modelModes = const [];
+  }
+
+  void invalidateLogin() {
+    loginAttempt++;
+    loginInProgress = false;
+    loginUrl = null;
+    authChecked = false;
   }
 }

@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../models.dart';
-
 import '../session.dart';
 
 bool sameSidebarSummary(ConversationSummary? a, ConversationSummary? b) =>
@@ -61,13 +60,11 @@ class ConversationState {
   final ConversationSummary? Function() _readActiveConversationSummary;
   final String Function() _readActiveRunStatus;
   final bool Function() _readIsCloudMode;
-
   final draftProjects = <String, ProjectItem>{};
 
-  ProjectItem? get currentDraftProject =>
-      draftProjects[_readActiveAccount().id];
+  ProjectItem? get draftProject => draftProjects[_readActiveAccount().id];
 
-  set currentDraftProject(ProjectItem? project) {
+  set draftProject(ProjectItem? project) {
     final id = _readActiveAccount().id;
     if (project == null) {
       draftProjects.remove(id);
@@ -77,53 +74,38 @@ class ConversationState {
   }
 
   String? localPermissionPreset;
-
   int lastWaitingStepIndex = -1;
-
-  List<ProjectItem> currentProjects = const [];
-
+  List<ProjectItem> projects = const [];
   int conversationRefreshRequest = 0;
-
   int projectSelectionRequest = 0;
-
-  List<ConversationSummary> currentConversations = const [];
-
+  List<ConversationSummary> conversations = const [];
   final Map<String, ConversationSummary> streamedSummaries = {};
-
   final Map<String, ConversationSummary> sessionCloudConversations = {};
-
-  String? currentActiveCascadeId;
-
-  String? currentSplitCascadeId;
-
-  bool currentSplitIsSideQuestion = false;
-
+  String? activeCascadeId;
+  String? splitCascadeId;
+  bool splitIsSideQuestion = false;
   int splitSelectionRevision = 0;
-
   int activeSelectionRevision = 0;
-
   int conversationAccountRevision = 0;
-
   final Set<(String, String)> startingConversations = {};
 
   ChatStep? optimisticSplitStep;
 
-  ModelOption? currentSplitSelectedModel;
+  ModelOption? splitModelOverride;
 
-  final List<({String cascadeId, String title})> currentSideQuestions = [];
+  final List<({String cascadeId, String title})> sideQuestionEntries = [];
 
-  final SplayTreeMap<int, ChatStep> currentSplitSteps =
+  final SplayTreeMap<int, ChatStep> splitStepsByIndex =
       SplayTreeMap<int, ChatStep>();
 
-  bool currentLoadingConversation = false;
+  bool loadingConversation = false;
 
-  final SplayTreeMap<int, ChatStep> currentActiveSteps =
+  final SplayTreeMap<int, ChatStep> activeStepsByIndex =
       SplayTreeMap<int, ChatStep>();
 
   ChatStep? optimisticUserStep;
 
   List<ChatStep>? _activeStepsCache;
-
   List<ChatStep>? _splitStepsCache;
 
   ({List<ChatStep> source, List<ChatStep> visible, bool showTools})?
@@ -132,52 +114,31 @@ class ConversationState {
   ({List<ChatStep> source, List<ChatStep> visible})? _splitVisibleStepsCache;
 
   List<ProjectItem>? visibleProjectsCache;
-
   final Map<int, StepTokenUsage> stepTokenUsage = {};
-
   final Map<String, ({int maxStep, StepTokenUsage usage})> genCallUsage = {};
-
   final Map<String, ({String status, bool idle})> conversationRunStates = {};
-
-  bool currentActiveOpenElsewhere = false;
-
+  bool activeOpenElsewhere = false;
   bool openElsewhereDismissed = false;
 
-  ContextUsage? currentActiveContextUsage;
+  ContextUsage? activeContextUsage;
 
-  String currentActiveExecutionStatus = '';
-
-  List<FileDiffItem> currentActiveDiffs = const [];
-
+  String activeExecutionStatus = '';
+  List<FileDiffItem> activeDiffs = const [];
   int diffRequest = 0;
+  bool busy = false;
 
-  bool currentBusy = false;
-
-  ProjectItem? get draftProject => currentDraftProject;
-
-  List<ProjectItem> get projects => currentProjects;
-
-  List<ProjectItem> get visibleProjects =>
-      visibleProjectsCache ??= currentProjects
-          .where((p) => !p.isInternalProject)
-          .toList(growable: false);
-
-  List<ConversationSummary> get conversations => currentConversations;
-
-  String? get activeCascadeId => currentActiveCascadeId;
-
-  String? get splitCascadeId => currentSplitCascadeId;
-
-  bool get splitIsSideQuestion => currentSplitIsSideQuestion;
+  List<ProjectItem> get visibleProjects => visibleProjectsCache ??= projects
+      .where((p) => !p.isInternalProject)
+      .toList(growable: false);
 
   ModelOption? get splitSelectedModel =>
-      currentSplitSelectedModel ?? _readSelectedModelOption();
+      splitModelOverride ?? _readSelectedModelOption();
 
   List<({String cascadeId, String title})> get sideQuestions =>
-      List.unmodifiable(currentSideQuestions);
+      List.unmodifiable(sideQuestionEntries);
 
   List<ChatStep> get splitSteps => _splitStepsCache ??= List.unmodifiable([
-    ...currentSplitSteps.values,
+    ...splitStepsByIndex.values,
     ?optimisticSplitStep,
   ]);
 
@@ -194,10 +155,8 @@ class ConversationState {
     return visible;
   }
 
-  bool get loadingConversation => currentLoadingConversation;
-
   List<ChatStep> get activeSteps => _activeStepsCache ??= List.unmodifiable([
-    ...currentActiveSteps.values,
+    ...activeStepsByIndex.values,
     ?optimisticUserStep,
   ]);
 
@@ -243,25 +202,23 @@ class ConversationState {
 
   Set<ChangeSlice> conversationSlicesFor(String id) => {
     ChangeSlice.conversation,
-    if (id == currentActiveCascadeId) ChangeSlice.mainConversation,
-    if (id == currentSplitCascadeId) ChangeSlice.splitConversation,
+    if (id == activeCascadeId) ChangeSlice.mainConversation,
+    if (id == splitCascadeId) ChangeSlice.splitConversation,
   };
 
-  String get activeRunStatus => stateFor(currentActiveCascadeId).status;
+  String get activeRunStatus => stateFor(activeCascadeId).status;
 
-  bool get activeFullyIdle => stateFor(currentActiveCascadeId).idle;
+  bool get activeFullyIdle => stateFor(activeCascadeId).idle;
 
   ConversationSummary? get activeConversationSummary {
-    final id = currentActiveCascadeId;
+    final id = activeCascadeId;
     if (id == null) return null;
     return summaryFor(id);
   }
 
   ConversationSummary? listedSummary(String? id) => id == null
       ? null
-      : currentConversations
-            .where((summary) => summary.cascadeId == id)
-            .firstOrNull;
+      : conversations.where((summary) => summary.cascadeId == id).firstOrNull;
 
   Set<ChangeSlice> summaryPaneChanges(
     ConversationSummary? previousActive,
@@ -271,16 +228,14 @@ class ConversationState {
     if (!sameSummary(previousActive, _readActiveConversationSummary()) ||
         !sameSidebarSummary(
           previousListedActive,
-          listedSummary(currentActiveCascadeId),
+          listedSummary(activeCascadeId),
         ))
       ChangeSlice.mainConversation,
     if (previousSplit != splitSummaryState) ChangeSlice.splitConversation,
   };
 
-  (String?, ({String status, bool idle})) get splitSummaryState => (
-    listedSummary(currentSplitCascadeId)?.title,
-    stateFor(currentSplitCascadeId),
-  );
+  (String?, ({String status, bool idle})) get splitSummaryState =>
+      (listedSummary(splitCascadeId)?.title, stateFor(splitCascadeId));
 
   int get activeBackgroundTaskCount =>
       _readActiveConversationSummary()?.backgroundTaskCount ?? 0;
@@ -295,24 +250,18 @@ class ConversationState {
     if (sessionCloudConversations.containsKey(id)) return true;
     final streamed = streamedSummaries[id];
     if (streamed != null && streamed.isCloud) return true;
-    final conv = currentConversations
-        .where((c) => c.cascadeId == id)
-        .firstOrNull;
+    final conv = conversations.where((c) => c.cascadeId == id).firstOrNull;
     return conv?.isCloud == true;
   }
 
   bool get activeIsCloud {
-    final id = currentActiveCascadeId;
+    final id = activeCascadeId;
     if (id == null) return _readIsCloudMode();
     return isCloudConversation(id);
   }
 
-  bool get activeOpenElsewhere => currentActiveOpenElsewhere;
-
   bool get showOpenElsewhereBanner =>
-      currentActiveOpenElsewhere && !openElsewhereDismissed;
-
-  ContextUsage? get activeContextUsage => currentActiveContextUsage;
+      activeOpenElsewhere && !openElsewhereDismissed;
 
   /// Resolves `AgentStateUpdate.open_elsewhere` (proto3 omits `false` booleans
   /// on full state updates that include `status`, while incremental step updates
@@ -335,7 +284,7 @@ class ConversationState {
     if (genCallUsage.isEmpty) return stepTokenUsage[stepIndex];
 
     var turnStart = -1;
-    for (final entry in currentActiveSteps.entries) {
+    for (final entry in activeStepsByIndex.entries) {
       if (entry.key < stepIndex &&
           entry.value.kind == ChatStepKind.userInput &&
           entry.key > turnStart) {
@@ -354,12 +303,6 @@ class ConversationState {
 
   int get debugSessionCloudConversationCount =>
       sessionCloudConversations.length;
-
-  String get activeExecutionStatus => currentActiveExecutionStatus;
-
-  List<FileDiffItem> get activeDiffs => currentActiveDiffs;
-
-  bool get busy => currentBusy;
 
   bool sameWorkspace(String first, String second) =>
       p.equals(fileUriToPath(first), fileUriToPath(second));
@@ -414,5 +357,58 @@ class ConversationState {
         upper.contains('CANCEL') ||
         upper.contains('FAIL') ||
         upper.contains('ERROR');
+  }
+
+  void resetRunState() {
+    conversationRunStates.clear();
+    activeExecutionStatus = '';
+    activeOpenElsewhere = false;
+    openElsewhereDismissed = false;
+    loadingConversation = false;
+    busy = false;
+  }
+
+  static ConversationSummary _idleConversationSummary(ConversationSummary s) {
+    if (!s.notFullyIdle &&
+        !s.isRunning &&
+        !s.isWaitingForUser &&
+        s.backgroundTaskCount == 0 &&
+        !s.hasRunningSubagents) {
+      return s;
+    }
+    return ConversationSummary(
+      cascadeId: s.cascadeId,
+      trajectoryId: s.trajectoryId,
+      title: s.title,
+      snippet: s.snippet,
+      workspaceName: s.workspaceName,
+      stepCount: s.stepCount,
+      status: (s.isRunning || s.isWaitingForUser)
+          ? 'CASCADE_RUN_STATUS_IDLE'
+          : s.status,
+      lastModifiedTime: s.lastModifiedTime,
+      createdTime: s.createdTime,
+      workspaceUris: s.workspaceUris,
+      notFullyIdle: false,
+      waitingStepCount: 0,
+      backgroundTaskCount: 0,
+      hasRunningSubagents: false,
+      pinned: s.pinned,
+      starred: s.starred,
+      archived: s.archived,
+      isCloud: s.isCloud,
+      projectId: s.projectId,
+    );
+  }
+
+  void markConversationsIdle() {
+    for (final entry in streamedSummaries.entries.toList()) {
+      streamedSummaries[entry.key] = _idleConversationSummary(entry.value);
+    }
+    if (conversations.isNotEmpty) {
+      conversations = [
+        for (final conv in conversations) _idleConversationSummary(conv),
+      ];
+    }
   }
 }

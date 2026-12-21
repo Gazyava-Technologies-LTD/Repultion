@@ -3,11 +3,10 @@ import 'dart:collection';
 
 import '../agy_ffi.dart';
 import '../models.dart';
-
-import '../session.dart';
 import '../services/desktop.dart';
-import 'state.dart';
+import '../session.dart';
 import 'queue.dart';
+import 'state.dart';
 
 class TrajectoryController {
   TrajectoryController({
@@ -29,20 +28,13 @@ class TrajectoryController {
   final ConversationState _state;
   final bool Function() _readActiveIsCloud;
   final bool Function() _readActiveIsRunning;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
+  final RpcCall _rpc;
   final MessageQueue _queue;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
   final DesktopService _desktop;
   final Future<void> Function() _refreshConversations;
-
-  Timer? cloudSyncTimer;
+  Timer? _cloudSyncTimer;
 
   ({int context, int selection})? _activeSync;
 
@@ -50,16 +42,16 @@ class TrajectoryController {
     if (_session.disposed ||
         _readInTray() ||
         !_session.serverStatus.isRunning ||
-        _state.currentActiveCascadeId != cascadeId ||
-        cloudSyncTimer?.isActive == true) {
+        _state.activeCascadeId != cascadeId ||
+        _cloudSyncTimer?.isActive == true) {
       return;
     }
     final context = _session.serverContext;
-    cloudSyncTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
+    _cloudSyncTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
       if (_session.disposed ||
           _readInTray() ||
           context != _session.serverContext ||
-          _state.currentActiveCascadeId != cascadeId ||
+          _state.activeCascadeId != cascadeId ||
           !_session.serverStatus.isRunning) {
         timer.cancel();
         return;
@@ -76,7 +68,7 @@ class TrajectoryController {
   Future<void> syncActiveTrajectory(String cascadeId) async {
     if (_session.disposed ||
         !_session.serverStatus.isRunning ||
-        _state.currentActiveCascadeId != cascadeId) {
+        _state.activeCascadeId != cascadeId) {
       return;
     }
     final context = _session.serverContext;
@@ -84,7 +76,7 @@ class TrajectoryController {
     final sync = (context: context, selection: revision);
     if (_activeSync == sync) return;
     _activeSync = sync;
-    final previous = Map<int, ChatStep>.of(_state.currentActiveSteps);
+    final previous = Map<int, ChatStep>.of(_state.activeStepsByIndex);
     try {
       final stepsResp = await _rpc(
         'GetCascadeTrajectorySteps',
@@ -103,15 +95,15 @@ class TrajectoryController {
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
         if (item is Map<String, dynamic> &&
-            identical(_state.currentActiveSteps[i], previous[i]) &&
+            identical(_state.activeStepsByIndex[i], previous[i]) &&
             !jsonEquals(previous[i]?.raw, item)) {
           var step = ChatStep.fromJson(i, item);
           if (step.kind == ChatStepKind.userInput &&
-              _state.currentActiveSteps[i]?.kind != ChatStepKind.userInput) {
+              _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
             newUserStep = true;
             step = _queue.confirmUserStep(step);
           }
-          _state.currentActiveSteps[i] = step;
+          _state.activeStepsByIndex[i] = step;
           stepsChanged = true;
         }
       }
@@ -120,33 +112,33 @@ class TrajectoryController {
       }
       if (stepsChanged ||
           (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
-        _queue.recordKnownSteps(cascadeId, _state.currentActiveSteps);
+        _queue.recordKnownSteps(cascadeId, _state.activeStepsByIndex);
       }
       final previousRun = _state.stateFor(cascadeId);
-      final previousExecutionStatus = _state.currentActiveExecutionStatus;
+      final previousExecutionStatus = _state.activeExecutionStatus;
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final turnObserved =
           _queue.hasObservedPendingTurn(
             cascadeId,
-            _state.currentActiveSteps.values,
+            _state.activeStepsByIndex.values,
           ) ||
           (newUserStep && previous.isNotEmpty);
       // Reconcile stuck running/resuming state against streamed summary metadata.
       final summary =
           _state.streamedSummaries[cascadeId] ??
-          _state.currentConversations
+          _state.conversations
               .where((c) => c.cascadeId == cascadeId)
               .firstOrNull;
-      final lastStep = _state.currentActiveSteps.isNotEmpty
-          ? _state.currentActiveSteps[_state.currentActiveSteps.keys.reduce(
+      final lastStep = _state.activeStepsByIndex.isNotEmpty
+          ? _state.activeStepsByIndex[_state.activeStepsByIndex.keys.reduce(
               (a, b) => a > b ? a : b,
             )]
           : null;
       final summaryCoversLastStep =
           lastStep?.kind != ChatStepKind.userInput ||
           (summary != null &&
-              summary.stepCount >= _state.currentActiveSteps.length);
+              summary.stepCount >= _state.activeStepsByIndex.length);
       if (summary != null &&
           !summary.notFullyIdle &&
           !summary.isRunning &&
@@ -160,7 +152,7 @@ class TrajectoryController {
           status: summary.status,
           idle: true,
         );
-        _state.currentActiveExecutionStatus = '';
+        _state.activeExecutionStatus = '';
         _queue.updateQueueReadiness(
           cascadeId,
           ready: true,
@@ -180,10 +172,10 @@ class TrajectoryController {
                   true);
       if (stepsChanged ||
           statusChanged ||
-          previousExecutionStatus != _state.currentActiveExecutionStatus) {
+          previousExecutionStatus != _state.activeExecutionStatus) {
         _notify({
           ChangeSlice.mainConversation,
-          if (statusChanged && _state.currentSplitCascadeId == cascadeId)
+          if (statusChanged && _state.splitCascadeId == cascadeId)
             ChangeSlice.splitConversation,
         });
       }
@@ -200,12 +192,12 @@ class TrajectoryController {
   Future<void> syncSplitTrajectory(String cascadeId) async {
     if (_session.disposed ||
         !_session.serverStatus.isRunning ||
-        _state.currentSplitCascadeId != cascadeId) {
+        _state.splitCascadeId != cascadeId) {
       return;
     }
     final context = _session.serverContext;
     final revision = _state.splitSelectionRevision;
-    final previous = Map<int, ChatStep>.of(_state.currentSplitSteps);
+    final previous = Map<int, ChatStep>.of(_state.splitStepsByIndex);
     try {
       final stepsResp = await _rpc(
         'GetCascadeTrajectorySteps',
@@ -224,15 +216,15 @@ class TrajectoryController {
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
         if (item is Map<String, dynamic> &&
-            identical(_state.currentSplitSteps[i], previous[i]) &&
+            identical(_state.splitStepsByIndex[i], previous[i]) &&
             !jsonEquals(previous[i]?.raw, item)) {
           var step = ChatStep.fromJson(i, item);
           if (step.kind == ChatStepKind.userInput &&
-              _state.currentSplitSteps[i]?.kind != ChatStepKind.userInput) {
+              _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
             newUserStep = true;
             step = _queue.confirmUserStep(step, split: true);
           }
-          _state.currentSplitSteps[i] = step;
+          _state.splitStepsByIndex[i] = step;
           changed = true;
         }
       }
@@ -241,31 +233,31 @@ class TrajectoryController {
       }
       if (changed ||
           (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
-        _queue.recordKnownSteps(cascadeId, _state.currentSplitSteps);
+        _queue.recordKnownSteps(cascadeId, _state.splitStepsByIndex);
       }
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final turnObserved =
           _queue.hasObservedPendingTurn(
             cascadeId,
-            _state.currentSplitSteps.values,
+            _state.splitStepsByIndex.values,
           ) ||
           (newUserStep && previous.isNotEmpty);
-      if (_state.currentActiveCascadeId != cascadeId) {
+      if (_state.activeCascadeId != cascadeId) {
         final summary =
             _state.streamedSummaries[cascadeId] ??
-            _state.currentConversations
+            _state.conversations
                 .where((c) => c.cascadeId == cascadeId)
                 .firstOrNull;
-        final lastStep = _state.currentSplitSteps.isNotEmpty
-            ? _state.currentSplitSteps[_state.currentSplitSteps.keys.reduce(
+        final lastStep = _state.splitStepsByIndex.isNotEmpty
+            ? _state.splitStepsByIndex[_state.splitStepsByIndex.keys.reduce(
                 (a, b) => a > b ? a : b,
               )]
             : null;
         final summaryCoversLastStep =
             lastStep?.kind != ChatStepKind.userInput ||
             (summary != null &&
-                summary.stepCount >= _state.currentSplitSteps.length);
+                summary.stepCount >= _state.splitStepsByIndex.length);
         if (summary != null &&
             !summary.notFullyIdle &&
             !summary.isRunning &&
@@ -305,7 +297,7 @@ class TrajectoryController {
       if (changed || pendingChanged) {
         _notify({
           ChangeSlice.splitConversation,
-          if (pendingChanged && _state.currentActiveCascadeId == cascadeId)
+          if (pendingChanged && _state.activeCascadeId == cascadeId)
             ChangeSlice.mainConversation,
         });
       }
@@ -317,7 +309,7 @@ class TrajectoryController {
   Future<void> loadGeneratorMetadata(String cascadeId) async {
     if (_session.disposed ||
         !_session.serverStatus.isRunning ||
-        _state.currentActiveCascadeId != cascadeId) {
+        _state.activeCascadeId != cascadeId) {
       return;
     }
     final context = _session.serverContext;
@@ -343,8 +335,8 @@ class TrajectoryController {
   }
 
   void _ingestGeneratorMetadatas(List<dynamic> list) {
-    final fallbackMaxStep = _state.currentActiveSteps.isNotEmpty
-        ? _state.currentActiveSteps.keys.reduce((a, b) => a > b ? a : b)
+    final fallbackMaxStep = _state.activeStepsByIndex.isNotEmpty
+        ? _state.activeStepsByIndex.keys.reduce((a, b) => a > b ? a : b)
         : -1;
     for (var i = 0; i < list.length; i++) {
       final item = list[i];
@@ -386,7 +378,7 @@ class TrajectoryController {
   ) {
     if (streamId == 'agent_state_split') {
       final update = payload['update'] as Map<String, dynamic>?;
-      final splitId = _state.currentSplitCascadeId;
+      final splitId = _state.splitCascadeId;
       if (update == null || splitId == null) return;
       final cid = update['conversationId']?.toString();
       if (cid != null && cid != splitId) return;
@@ -404,7 +396,7 @@ class TrajectoryController {
           final stepMap = steps[i];
           if (stepMap is! Map<String, dynamic>) continue;
           final stepIdx = i < indices.length ? (indices[i] as num).toInt() : i;
-          final previousStep = _state.currentSplitSteps[stepIdx];
+          final previousStep = _state.splitStepsByIndex[stepIdx];
           if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
             waitingStep |= previousStep.waitingForInteraction;
             continue;
@@ -414,12 +406,12 @@ class TrajectoryController {
               _queue.knownSteps[splitId]?.userInputs[stepIdx] ==
               step.text.trim();
           if (step.kind == ChatStepKind.userInput &&
-              _state.currentSplitSteps[stepIdx]?.kind !=
+              _state.splitStepsByIndex[stepIdx]?.kind !=
                   ChatStepKind.userInput) {
             if (!alreadyKnownUser) newUserStep = true;
             step = _queue.confirmUserStep(step, split: true);
           }
-          _state.currentSplitSteps[stepIdx] = step;
+          _state.splitStepsByIndex[stepIdx] = step;
           _state.invalidateSteps(split: true);
           _queue.recordKnownStepUpdate(splitId, stepIdx, step);
           waitingStep |= step.waitingForInteraction;
@@ -431,8 +423,7 @@ class TrajectoryController {
         waitingStep: waitingStep,
       );
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
-      if (_state.currentActiveCascadeId != splitId &&
-          (state != null || newUserStep)) {
+      if (_state.activeCascadeId != splitId && (state != null || newUserStep)) {
         if (state != null) _state.conversationRunStates[splitId] = state;
         _queue.updateQueueReadiness(
           splitId,
@@ -442,7 +433,7 @@ class TrajectoryController {
               state?.idle == false ||
               _queue.hasObservedPendingTurn(
                 splitId,
-                _state.currentSplitSteps.values,
+                _state.splitStepsByIndex.values,
               ),
         );
       }
@@ -463,7 +454,7 @@ class TrajectoryController {
       final update = payload['update'] as Map<String, dynamic>?;
       if (update == null) return;
       final cid = update['conversationId']?.toString();
-      final activeId = _state.currentActiveCascadeId;
+      final activeId = _state.activeCascadeId;
       if (activeId == null || (cid != null && cid != activeId)) {
         return;
       }
@@ -475,16 +466,16 @@ class TrajectoryController {
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final nextOpenElsewhere = ConversationState.parseOpenElsewhereUpdate(
         update,
-        current: _state.currentActiveOpenElsewhere,
+        current: _state.activeOpenElsewhere,
       );
-      if (nextOpenElsewhere != _state.currentActiveOpenElsewhere) {
-        _state.currentActiveOpenElsewhere = nextOpenElsewhere;
+      if (nextOpenElsewhere != _state.activeOpenElsewhere) {
+        _state.activeOpenElsewhere = nextOpenElsewhere;
         if (!nextOpenElsewhere) {
           _state.openElsewhereDismissed = false;
         }
       }
       if (update['contextWindowUsage'] is Map<String, dynamic>) {
-        _state.currentActiveContextUsage = ContextUsage.fromJson(
+        _state.activeContextUsage = ContextUsage.fromJson(
           update['contextWindowUsage'] as Map<String, dynamic>,
         );
       }
@@ -492,16 +483,16 @@ class TrajectoryController {
         final es = update['executionStatus'] as Map<String, dynamic>;
         final initText = es['initialization']?.toString().trim() ?? '';
         if (initText.isNotEmpty) {
-          _state.currentActiveExecutionStatus = initText;
+          _state.activeExecutionStatus = initText;
         } else if (es['modelRequest'] != null) {
-          _state.currentActiveExecutionStatus = 'Generating response…';
+          _state.activeExecutionStatus = 'Generating response…';
         } else if (es['toolExecution'] != null) {
-          _state.currentActiveExecutionStatus = 'Running tool…';
+          _state.activeExecutionStatus = 'Running tool…';
         } else {
-          _state.currentActiveExecutionStatus = '';
+          _state.activeExecutionStatus = '';
         }
       } else if (_state.activeFullyIdle) {
-        _state.currentActiveExecutionStatus = '';
+        _state.activeExecutionStatus = '';
       }
 
       var newUserStep = false;
@@ -517,7 +508,7 @@ class TrajectoryController {
             final stepMap = steps[i];
             if (stepMap is Map<String, dynamic>) {
               final stepIdx = i < indices.length ? indices[i] : i;
-              final previousStep = _state.currentActiveSteps[stepIdx];
+              final previousStep = _state.activeStepsByIndex[stepIdx];
               if (previousStep != null &&
                   jsonEquals(previousStep.raw, stepMap)) {
                 waitingStep |= previousStep.waitingForInteraction;
@@ -528,23 +519,23 @@ class TrajectoryController {
                   _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
                   parsedStep.text.trim();
               if (parsedStep.kind == ChatStepKind.userInput &&
-                  _state.currentActiveSteps[stepIdx]?.kind !=
+                  _state.activeStepsByIndex[stepIdx]?.kind !=
                       ChatStepKind.userInput) {
                 if (!alreadyKnownUser) newUserStep = true;
                 parsedStep = _queue.confirmUserStep(parsedStep);
               }
-              _state.currentActiveSteps[stepIdx] = parsedStep;
+              _state.activeStepsByIndex[stepIdx] = parsedStep;
               _state.invalidateSteps(split: false);
               _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
               waitingStep |= parsedStep.waitingForInteraction;
-              if (_state.currentLoadingConversation) {
-                _state.currentLoadingConversation = false;
+              if (_state.loadingConversation) {
+                _state.loadingConversation = false;
               }
-              if (_state.currentActiveExecutionStatus.toLowerCase().contains(
+              if (_state.activeExecutionStatus.toLowerCase().contains(
                     'resuming',
                   ) &&
                   parsedStep.kind != ChatStepKind.userInput) {
-                _state.currentActiveExecutionStatus = '';
+                _state.activeExecutionStatus = '';
               }
               if (parsedStep.waitingForInteraction &&
                   stepIdx > _state.lastWaitingStepIndex) {
@@ -568,11 +559,11 @@ class TrajectoryController {
 
       final diffsUpd =
           update['trajectoryFileDiffsUpdate'] as Map<String, dynamic>?;
-      if (_state.currentActiveCascadeId != null &&
+      if (_state.activeCascadeId != null &&
           diffsUpd != null &&
           diffsUpd['diffs'] is List) {
         _state.diffRequest++;
-        _state.currentActiveDiffs = (diffsUpd['diffs'] as List<dynamic>)
+        _state.activeDiffs = (diffsUpd['diffs'] as List<dynamic>)
             .whereType<Map<String, dynamic>>()
             .map(FileDiffItem.fromJson)
             .where((d) => !d.isNoop)
@@ -590,7 +581,7 @@ class TrajectoryController {
             _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
         _state.conversationRunStates[activeId] = state;
         if (state.idle) {
-          _state.currentActiveExecutionStatus = '';
+          _state.activeExecutionStatus = '';
           if (wasBusy &&
               !(_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
                   true)) {
@@ -611,14 +602,14 @@ class TrajectoryController {
               state?.idle == false ||
               _queue.hasObservedPendingTurn(
                 activeId,
-                _state.currentActiveSteps.values,
+                _state.activeStepsByIndex.values,
               ),
         );
       }
       slices.add(ChangeSlice.mainConversation);
       final runChanged = previousRun != _state.stateFor(activeId);
       if (runChanged) slices.add(ChangeSlice.sidebar);
-      if (activeId == _state.currentSplitCascadeId &&
+      if (activeId == _state.splitCascadeId &&
           (runChanged ||
               hadPendingTurns !=
                   (_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
@@ -627,5 +618,10 @@ class TrajectoryController {
       }
       return;
     }
+  }
+
+  void cancelCloudSync() {
+    _cloudSyncTimer?.cancel();
+    _cloudSyncTimer = null;
   }
 }

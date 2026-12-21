@@ -4,7 +4,6 @@ import 'dart:collection';
 import '../account_harness.dart';
 import '../agy_ffi.dart';
 import '../models.dart';
-
 import '../session.dart';
 
 class WorkerPool {
@@ -37,13 +36,10 @@ class WorkerPool {
   final ServerStatus Function(String) _callPoolWorkerStatusFor;
   final void Function({String? binaryPath}) _startServer;
   final AgyCoreBackend _backend;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final AccountHarnessOrchestrator harness;
-
   final Set<String> quotaProbeWorkers = <String>{};
-
   final Map<String, Completer<ServerStatus>> poolWorkerReadyWaiters = {};
-
   final Map<String, ({ServerStatus status, String? email})> poolWorkers = {};
 
   Map<String, ServerStatus> get poolWorkerStatuses => Map.unmodifiable(
@@ -176,5 +172,15 @@ class WorkerPool {
       removePoolWorker(id);
     }
     harness.onWorkerStatusChanged();
+  }
+
+  void dispose() {
+    quotaProbeWorkers.clear();
+    for (final waiter in poolWorkerReadyWaiters.values) {
+      if (!waiter.isCompleted) {
+        waiter.complete(const ServerStatus(state: 'stopped'));
+      }
+    }
+    poolWorkerReadyWaiters.clear();
   }
 }

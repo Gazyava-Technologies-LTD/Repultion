@@ -4,10 +4,9 @@ import 'dart:math';
 
 import '../account_harness.dart';
 import '../agy_ffi.dart';
-import '../models.dart';
-
-import '../session.dart';
 import '../cluster/workers.dart';
+import '../models.dart';
+import '../session.dart';
 
 typedef QuotaKey = ({String id, String email});
 
@@ -54,18 +53,15 @@ class QuotaService {
   _poolRpc;
   final AccountProfile Function() _readActiveAccount;
   final List<AccountProfile> Function() _readAccounts;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
   final ServerStatus Function(String) _poolWorkerStatusFor;
   final AuthStatus Function() _readAuthStatus;
   final String Function() _readPrimaryProfileId;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final AccountQuotaSnapshot? Function(AccountProfile) _callQuotaForAccount;
-
   static const int _quotaProbeConcurrency = 2;
-
   static const Duration _quotaProbeStartTimeout = Duration(seconds: 25);
-
   Timer? _quotaRefreshTimer;
 
   DateTime? lastQuotaRefreshAt;
@@ -75,23 +71,20 @@ class QuotaService {
   Future<void>? _activeSleepingProbe;
 
   Map<String, dynamic> _quotaRaw = const {};
-
   List<QuotaSummaryGroup> _quotaGroups = const [];
 
   final Map<QuotaKey, ({AccountQuotaSnapshot snapshot, bool retry})>
   _accountQuotas = {};
 
-  final Map<QuotaKey, ({Object token, bool forced})> quotaRequests = {};
-
+  final Map<QuotaKey, ({Object token, bool forced})> _quotaRequests = {};
   Map<String, dynamic> get quotaRaw => _quotaRaw;
-
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
 
   bool get refreshingQuota =>
-      quotaRequests.keys.any((key) => key.id == _session.serverProfileId);
+      _quotaRequests.keys.any((key) => key.id == _session.serverProfileId);
 
   bool get refreshingAccountQuotas =>
-      _activeQuotaRefreshCount > 0 || quotaRequests.isNotEmpty;
+      _activeQuotaRefreshCount > 0 || _quotaRequests.isNotEmpty;
 
   AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
       _accountQuotas[(id: account.id, email: account.email)]?.snapshot;
@@ -187,7 +180,7 @@ class QuotaService {
     }
 
     final key = (id: id, email: email);
-    if (!quotaRequests.containsKey(key) &&
+    if (!_quotaRequests.containsKey(key) &&
         !(_accountQuotas[key]?.snapshot.fetchedAt.isAfter(started) ?? false) &&
         _readAccounts().any((a) => a.id == id && a.email == email)) {
       try {
@@ -493,7 +486,7 @@ class QuotaService {
     final server = _poolWorkerStatusFor(id);
     final key = (id: id, email: account.email);
     if (!active && _workers.poolWorkers[id]?.email != account.email) return;
-    final pending = quotaRequests[key];
+    final pending = _quotaRequests[key];
     // An explicit refresh can supersede an older read from the server cache.
     if (!server.isRunning ||
         (pending != null && (!forceRefresh || pending.forced))) {
@@ -506,7 +499,7 @@ class QuotaService {
                 _readAuthStatus().userEmail != account.email))) {
       return;
     }
-    final request = quotaRequests[key] = (
+    final request = _quotaRequests[key] = (
       token: Object(),
       forced: forceRefresh,
     );
@@ -519,7 +512,7 @@ class QuotaService {
         kLanguageServerService,
         active ? const Duration(seconds: 60) : poolTimeout,
       );
-      if (_session.disposed || quotaRequests[key] != request) return;
+      if (_session.disposed || _quotaRequests[key] != request) return;
       final current = _poolWorkerStatusFor(id);
       if (!server.sameRunningProcess(current) ||
           (!active &&
@@ -537,10 +530,10 @@ class QuotaService {
         _quotaGroups = snapshot.groups;
       }
     } catch (e) {
-      if (quotaRequests[key] == request) _reportCaught('QUOTA', e);
+      if (_quotaRequests[key] == request) _reportCaught('QUOTA', e);
     } finally {
-      if (quotaRequests[key] == request) {
-        quotaRequests.remove(key);
+      if (_quotaRequests[key] == request) {
+        _quotaRequests.remove(key);
         _notify({ChangeSlice.server});
       }
     }
@@ -548,19 +541,19 @@ class QuotaService {
 
   void forgetActiveQuota() {
     final id = _readActiveAccount().id;
-    quotaRequests.removeWhere((key, _) => key.id == id);
+    _quotaRequests.removeWhere((key, _) => key.id == id);
     _accountQuotas.removeWhere((key, _) => key.id == id);
     _quotaRaw = const {};
     _quotaGroups = const [];
   }
 
   void syncQuotaProfiles(AccountProfile previous) {
-    if (_accountQuotas.isNotEmpty || quotaRequests.isNotEmpty) {
+    if (_accountQuotas.isNotEmpty || _quotaRequests.isNotEmpty) {
       final profiles = {
         for (final a in _readAccounts()) (id: a.id, email: a.email),
       };
       _accountQuotas.removeWhere((key, _) => !profiles.contains(key));
-      quotaRequests.removeWhere((key, _) => !profiles.contains(key));
+      _quotaRequests.removeWhere((key, _) => !profiles.contains(key));
     }
     final active = _readActiveAccount();
     if (previous.id != active.id || previous.email != active.email) {
@@ -571,6 +564,6 @@ class QuotaService {
   }
 
   void cancelWorkerQuota(String id) {
-    quotaRequests.removeWhere((key, _) => key.id == id);
+    _quotaRequests.removeWhere((key, _) => key.id == id);
   }
 }

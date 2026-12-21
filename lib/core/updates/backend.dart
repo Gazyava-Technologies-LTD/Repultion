@@ -3,9 +3,8 @@ import 'dart:io';
 
 import '../agy_ffi.dart';
 import '../models.dart';
-import '../update_checker.dart';
-
 import '../session.dart';
+import '../update_checker.dart';
 
 class BackendUpdates {
   BackendUpdates({
@@ -24,7 +23,7 @@ class BackendUpdates {
   });
 
   final ServerSession _session;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final Directory? Function() _readManagedBackendsOverrideDir;
   final String? Function() _readActiveBackendBinaryPath;
   final void Function() _callRefreshAlphaGateState;
@@ -37,36 +36,23 @@ class BackendUpdates {
   final Future<void> Function(HubReleaseInfo)
   _callInstallAndSwitchBackendVersion;
   final Future<void> Function(String) _launchExternalUrl;
-
   int _backendSwitchRequest = 0;
 
-  BackendUpdateStatus currentBackendUpdateStatus = const BackendUpdateStatus();
+  BackendUpdateStatus backendUpdateStatus = const BackendUpdateStatus();
 
   bool backendUpdateBannerDismissed = false;
-
   bool _checkingBackendUpdates = false;
-
   int _backendUpdateRequest = 0;
-
   String? switchingBackendPath;
-
   bool _applyingBackendUpdate = false;
-
   String? _installingBackendVersion;
-
   String _backendInstallStage = '';
-
   double? _backendInstallProgress;
-
   String _alphaGateState = 'unknown';
-
   bool _alphaGateCanRestore = false;
 
-  BackendUpdateStatus get backendUpdateStatus => currentBackendUpdateStatus;
-
   bool get showBackendUpdateBanner =>
-      currentBackendUpdateStatus.updateAvailable &&
-      !backendUpdateBannerDismissed;
+      backendUpdateStatus.updateAvailable && !backendUpdateBannerDismissed;
 
   bool get checkingBackendUpdates => _checkingBackendUpdates;
 
@@ -123,12 +109,12 @@ class BackendUpdates {
     String currentVersion,
     List<InstalledBackendVersion> installed,
   ) {
-    final latest = currentBackendUpdateStatus.latestVersion;
+    final latest = backendUpdateStatus.latestVersion;
     final updateAvailable =
         currentVersion.isNotEmpty &&
         latest.isNotEmpty &&
         compareSemver(latest, currentVersion) > 0;
-    currentBackendUpdateStatus = currentBackendUpdateStatus.copyWith(
+    backendUpdateStatus = backendUpdateStatus.copyWith(
       currentVersion: currentVersion,
       updateAvailable: updateAvailable,
       installedBackends: installed,
@@ -172,8 +158,8 @@ class BackendUpdates {
         managedRootOverride: _readManagedBackendsOverrideDir(),
       );
       if (_session.disposed || request != _backendUpdateRequest) return;
-      currentBackendUpdateStatus = status;
-      if (currentBackendUpdateStatus.updateAvailable) {
+      backendUpdateStatus = status;
+      if (backendUpdateStatus.updateAvailable) {
         backendUpdateBannerDismissed = false;
       }
     } catch (e) {
@@ -184,7 +170,7 @@ class BackendUpdates {
           discoveredBinaryPath: _session.discoveredBinaryPath,
           managedRootOverride: _readManagedBackendsOverrideDir(),
         );
-        currentBackendUpdateStatus = currentBackendUpdateStatus.copyWith(
+        backendUpdateStatus = backendUpdateStatus.copyWith(
           currentVersion: detectInstalledAntigravityVersion(binaryPath),
           checked: false,
           hasError: true,
@@ -248,9 +234,7 @@ class BackendUpdates {
 
   Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) async {
     if (_applyingBackendUpdate) return;
-    final existing = currentBackendUpdateStatus.installedByVersion(
-      release.version,
-    );
+    final existing = backendUpdateStatus.installedByVersion(release.version);
     _applyingBackendUpdate = true;
     _installingBackendVersion = release.version;
     _backendInstallStage = 'Preparing v${release.version}…';
@@ -294,8 +278,8 @@ class BackendUpdates {
 
   Future<void> applyBackendUpdate() async {
     if (_applyingBackendUpdate) return;
-    final latest = currentBackendUpdateStatus.releaseByVersion(
-      currentBackendUpdateStatus.latestVersion,
+    final latest = backendUpdateStatus.releaseByVersion(
+      backendUpdateStatus.latestVersion,
     );
     if (latest != null && latest.canDirectInstall) {
       await _callInstallAndSwitchBackendVersion(latest);
@@ -305,8 +289,8 @@ class BackendUpdates {
     _applyingBackendUpdate = true;
     _notify({ChangeSlice.server});
     try {
-      final targetUrl = currentBackendUpdateStatus.downloadUrl.isNotEmpty
-          ? currentBackendUpdateStatus.downloadUrl
+      final targetUrl = backendUpdateStatus.downloadUrl.isNotEmpty
+          ? backendUpdateStatus.downloadUrl
           : antigravityDownloadUrlForPlatform();
       await _launchExternalUrl(targetUrl);
       backendUpdateBannerDismissed = true;
@@ -323,7 +307,7 @@ class BackendUpdates {
   }
 
   Future<void> openBackendChangelog() async {
-    final url = currentBackendUpdateStatus.changelogUrl;
+    final url = backendUpdateStatus.changelogUrl;
     if (url.isEmpty) return;
     await _launchExternalUrl(url);
   }

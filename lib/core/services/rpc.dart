@@ -2,7 +2,6 @@ import 'dart:async';
 
 import '../agy_ffi.dart';
 import '../models.dart';
-
 import '../session.dart';
 
 class RpcDispatcher {
@@ -18,8 +17,7 @@ class RpcDispatcher {
   final AccountProfile Function() _readActiveAccount;
   final AgyCoreBackend _backend;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
-
+  final ReportCaught _reportCaught;
   int _rpcSeq = 0;
 
   final Map<

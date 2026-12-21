@@ -5,10 +5,9 @@ import 'package:flutter/foundation.dart';
 
 import '../agy_ffi.dart';
 import '../models.dart';
-
 import '../session.dart';
-import 'state.dart';
 import 'drafts.dart';
+import 'state.dart';
 
 class QueuedChatMessage {
   QueuedChatMessage._(
@@ -49,7 +48,6 @@ class PendingTurn {
   final int baselineMatchingUserInputs;
   final int baselineSummaryStepCount;
   final int createdAgentStateEpoch;
-
   bool matchesStep(ChatStep step) => _matchesStep(step, text, attachments);
 
   static bool _matchesStep(
@@ -147,7 +145,7 @@ class MessageQueue {
     required ModelOption? model,
   })
   _buildMessageRequest;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final ChatDraftTarget Function() _captureChatDraft;
   final bool Function() _readActiveGenerating;
   final bool Function() _readActiveIsCloud;
@@ -157,15 +155,9 @@ class MessageQueue {
   final void Function(String?, String, {bool split}) _setDraftText;
   final void Function(String?, List<PendingAttachment>) _setDraftAttachments;
   final void Function(QueuedChatMessage) _callRetryQueuedMessage;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
+  final RpcCall _rpc;
   final Future<void> Function() _refreshConversations;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final void Function(String) _ensureCloudSyncTimer;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
 
@@ -176,38 +168,36 @@ class MessageQueue {
       _profileMessageQueues.putIfAbsent(_readActiveAccount().id, () => {});
 
   final Map<String, KnownStepSnapshot> knownSteps = {};
-
   final Map<String, int> agentStateEpochs = {};
 
   bool get splitIsRunning {
     if (!_session.serverStatus.isRunning) return false;
-    final id = _state.currentSplitCascadeId;
+    final id = _state.splitCascadeId;
     if (id == null) return false;
     final run = _state.stateFor(id);
     return messageQueues[id]?.pendingTurns.isNotEmpty == true ||
         !run.idle ||
         (run.status.isEmpty &&
-            _state.currentSplitSteps.values.lastOrNull?.isRunning == true);
+            _state.splitStepsByIndex.values.lastOrNull?.isRunning == true);
   }
 
   List<QueuedChatMessage> get queuedMessages =>
-      _messagesFor(_state.currentActiveCascadeId);
+      _messagesFor(_state.activeCascadeId);
 
   List<QueuedChatMessage> get splitQueuedMessages =>
-      _messagesFor(_state.currentSplitCascadeId);
+      _messagesFor(_state.splitCascadeId);
 
   List<QueuedChatMessage> _messagesFor(String? id) =>
       List.unmodifiable(messageQueues[id]?.messages ?? const []);
 
   bool get creatingConversation =>
-      _state.currentActiveCascadeId == null &&
+      _state.activeCascadeId == null &&
       _state.startingConversations.contains(_drafts.draftKey(null));
 
   /// True while the foreground turn is running or waiting for the user.
   bool get activeGenerating =>
       _session.serverStatus.isRunning &&
-      (messageQueues[_state.currentActiveCascadeId]?.pendingTurns.isNotEmpty ==
-              true ||
+      (messageQueues[_state.activeCascadeId]?.pendingTurns.isNotEmpty == true ||
           _readActiveRunStatus().contains('RUNNING') ||
           _state.activeWaitingForInteraction ||
           (!_state.activeFullyIdle &&
@@ -217,8 +207,7 @@ class MessageQueue {
   /// True when the conversation is busy (generating, running background tasks, or subagents).
   bool get activeIsRunning =>
       _session.serverStatus.isRunning &&
-      (messageQueues[_state.currentActiveCascadeId]?.pendingTurns.isNotEmpty ==
-              true ||
+      (messageQueues[_state.activeCascadeId]?.pendingTurns.isNotEmpty == true ||
           !_state.activeFullyIdle ||
           _readActiveRunStatus().contains('RUNNING') ||
           _readActiveBackgroundTaskCount() > 0 ||
@@ -239,12 +228,12 @@ class MessageQueue {
       return true;
     }
     if (run.status.isEmpty) {
-      if (cascadeId == _state.currentActiveCascadeId &&
-          _state.currentActiveSteps.values.lastOrNull?.isRunning == true) {
+      if (cascadeId == _state.activeCascadeId &&
+          _state.activeStepsByIndex.values.lastOrNull?.isRunning == true) {
         return true;
       }
-      if (cascadeId == _state.currentSplitCascadeId &&
-          _state.currentSplitSteps.values.lastOrNull?.isRunning == true) {
+      if (cascadeId == _state.splitCascadeId &&
+          _state.splitStepsByIndex.values.lastOrNull?.isRunning == true) {
         return true;
       }
     }
@@ -371,12 +360,11 @@ class MessageQueue {
     var baselineMatchingUserInputs = 0;
     var knownStepCount = 0;
     final steps =
-        cascadeId == _state.currentActiveCascadeId &&
-            !_state.currentLoadingConversation
-        ? _state.currentActiveSteps
-        : (cascadeId == _state.currentSplitCascadeId &&
-                  _state.currentSplitSteps.isNotEmpty
-              ? _state.currentSplitSteps
+        cascadeId == _state.activeCascadeId && !_state.loadingConversation
+        ? _state.activeStepsByIndex
+        : (cascadeId == _state.splitCascadeId &&
+                  _state.splitStepsByIndex.isNotEmpty
+              ? _state.splitStepsByIndex
               : null);
     if (steps != null) {
       knownStepCount = steps.isEmpty ? 0 : steps.keys.last + 1;
@@ -472,14 +460,14 @@ class MessageQueue {
       );
       if (turn.matchesStep(parsed)) return true;
     }
-    if (cascadeId == _state.currentActiveCascadeId &&
-        !_state.currentLoadingConversation &&
-        turn.isObservedInSteps(_state.currentActiveSteps.values)) {
+    if (cascadeId == _state.activeCascadeId &&
+        !_state.loadingConversation &&
+        turn.isObservedInSteps(_state.activeStepsByIndex.values)) {
       return true;
     }
-    if (cascadeId == _state.currentSplitCascadeId &&
-        _state.currentSplitSteps.isNotEmpty &&
-        turn.isObservedInSteps(_state.currentSplitSteps.values)) {
+    if (cascadeId == _state.splitCascadeId &&
+        _state.splitStepsByIndex.isNotEmpty &&
+        turn.isObservedInSteps(_state.splitStepsByIndex.values)) {
       return true;
     }
     final summary = _state.summaryFor(cascadeId);
@@ -559,7 +547,7 @@ class MessageQueue {
 
     final context = _session.serverContext;
     final sourceDraft = _captureChatDraft();
-    final selectedId = _state.currentActiveCascadeId;
+    final selectedId = _state.activeCascadeId;
     final wasActivelyGenerating = selectedId != null && _readActiveGenerating();
     final isCloudConv = _readActiveIsCloud();
     final model = _readSelectedModelOption();
@@ -661,13 +649,13 @@ class MessageQueue {
     final current =
         identical(messageQueues, queues) && !_session.switchingProfile;
     if (error != null) {
-      if (current && cascadeId == _state.currentActiveCascadeId) {
+      if (current && cascadeId == _state.activeCascadeId) {
         _session.lastError = error.toString();
       }
       if (current &&
           message._unconfirmedTurn == null &&
           recoveryDraft != null &&
-          cascadeId == _state.currentActiveCascadeId &&
+          cascadeId == _state.activeCascadeId &&
           queue.messages.isEmpty &&
           _drafts.isCurrentDraft(recoveryDraft) &&
           !_drafts.draftTexts.containsKey(recoveryDraft.key) &&
@@ -812,7 +800,8 @@ class MessageQueue {
         );
       }
       final step = ChatStep.fromJson(index, raw);
-      if (step.kind != ChatStepKind.userInput || step.text.trim() != turn.text) {
+      if (step.kind != ChatStepKind.userInput ||
+          step.text.trim() != turn.text) {
         continue;
       }
       if (turn.matchesStep(step)) {
@@ -891,17 +880,17 @@ class MessageQueue {
     queue.pendingTurns.add(turn);
     queue.inFlight++;
     final optimistic = _optimisticMessage(text, attachments);
-    if (_state.currentActiveCascadeId == cascadeId) {
+    if (_state.activeCascadeId == cascadeId) {
       _state.optimisticUserStep = optimistic;
       _state.invalidateSteps(split: false);
     }
-    if (_state.currentSplitCascadeId == cascadeId) {
+    if (_state.splitCascadeId == cascadeId) {
       _state.optimisticSplitStep = optimistic;
       _state.invalidateSteps(split: true);
     }
 
     try {
-      if (_state.currentActiveCascadeId == cascadeId && _readActiveIsCloud()) {
+      if (_state.activeCascadeId == cascadeId && _readActiveIsCloud()) {
         _ensureCloudSyncTimer(cascadeId);
       }
       final response = _rpc('SendUserCascadeMessage', {
@@ -970,9 +959,7 @@ class MessageQueue {
     if (message.sending ||
         message._editing ||
         message._unconfirmedTurn != null ||
-        messageQueues[_state.currentActiveCascadeId]?.messages.contains(
-              message,
-            ) !=
+        messageQueues[_state.activeCascadeId]?.messages.contains(message) !=
             true) {
       return false;
     }
@@ -1001,5 +988,16 @@ class MessageQueue {
 
   void removeAccountQueues(String accountId) {
     _profileMessageQueues.remove(accountId)?.clear();
+  }
+
+  void resetPendingTurns() {
+    for (final entry in messageQueues.entries.toList()) {
+      final queue = entry.value;
+      queue.pendingTurns.clear();
+      queue.ready = false;
+      if (queue.inFlight == 0 && queue.messages.isEmpty) {
+        messageQueues.remove(entry.key);
+      }
+    }
   }
 }

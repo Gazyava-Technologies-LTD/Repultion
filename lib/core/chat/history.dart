@@ -6,10 +6,9 @@ import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
 import '../models.dart';
-
 import '../session.dart';
-import 'state.dart';
 import 'queue.dart';
+import 'state.dart';
 
 class ConversationHistory {
   ConversationHistory({
@@ -24,17 +23,11 @@ class ConversationHistory {
 
   final ServerSession _session;
   final ConversationState _state;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
+  final RpcCall _rpc;
   final MessageQueue _queue;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final ConversationSummary? Function() _readActiveConversationSummary;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
 
   Future<void> refreshConversations() async {
     if (!_session.serverStatus.isRunning) return;
@@ -223,7 +216,7 @@ class ConversationHistory {
               .where((project) => ids.contains(project.id))
               .toList();
           final parsedProjects = [
-            for (final project in _state.currentProjects)
+            for (final project in _state.projects)
               if (!ids.contains(project.id) &&
                   (project.isCloud ? !cloudListed : !localListed))
                 project,
@@ -331,7 +324,7 @@ class ConversationHistory {
             final tb = b.updatedAt ?? DateTime(1970);
             return tb.compareTo(ta);
           });
-          _state.currentProjects = parsedProjects;
+          _state.projects = parsedProjects;
         }
       } catch (e) {
         _reportCaught('PROJECTS', e);
@@ -381,15 +374,12 @@ class ConversationHistory {
           return tb.compareTo(ta);
         });
       final previousActive = _readActiveConversationSummary();
-      final previousListedActive = _state.listedSummary(
-        _state.currentActiveCascadeId,
-      );
+      final previousListedActive = _state.listedSummary(_state.activeCascadeId);
       final previousSplit = _state.splitSummaryState;
-      _state.currentConversations = parsed;
+      _state.conversations = parsed;
       for (final entry in summaryUpdates.entries) {
         final id = entry.key;
-        if (id == _state.currentActiveCascadeId ||
-            id == _state.currentSplitCascadeId) {
+        if (id == _state.activeCascadeId || id == _state.splitCascadeId) {
           continue;
         }
         final queue = _queue.messageQueues[id];
@@ -456,8 +446,8 @@ class ConversationHistory {
     String? cascadeId,
   }) {
     assert(
-      identical(steps, _state.currentActiveSteps) ||
-          identical(steps, _state.currentSplitSteps),
+      identical(steps, _state.activeStepsByIndex) ||
+          identical(steps, _state.splitStepsByIndex),
     );
     final previousLength = steps.length;
     for (var index = 0; index < rawSteps.length; index++) {
@@ -467,7 +457,7 @@ class ConversationHistory {
       }
     }
     if (steps.length != previousLength) {
-      _state.invalidateSteps(split: identical(steps, _state.currentSplitSteps));
+      _state.invalidateSteps(split: identical(steps, _state.splitStepsByIndex));
     }
     if (cascadeId == null) return false;
     _queue.recordKnownSteps(cascadeId, steps);
@@ -476,7 +466,7 @@ class ConversationHistory {
 
   void _mergeStreamedSummariesIntoState(Set<String> removedIds) {
     final byId = <String, ConversationSummary>{
-      for (final c in _state.currentConversations)
+      for (final c in _state.conversations)
         if (!removedIds.contains(c.cascadeId)) c.cascadeId: c,
     };
     for (final entry in _state.streamedSummaries.entries) {
@@ -516,9 +506,9 @@ class ConversationHistory {
     }
 
     // Re-link newly arrived cloud/local conversations into existing projects by projectId.
-    if (_state.currentProjects.isNotEmpty) {
+    if (_state.projects.isNotEmpty) {
       final updatedProjects = <ProjectItem>[];
-      for (final proj in _state.currentProjects) {
+      for (final proj in _state.projects) {
         final matched = [
           for (final id in proj.conversationIds)
             if (!removedIds.contains(id)) id,
@@ -549,10 +539,10 @@ class ConversationHistory {
           ),
         );
       }
-      _state.currentProjects = updatedProjects;
+      _state.projects = updatedProjects;
     }
 
-    _state.currentConversations = byId.values.toList()
+    _state.conversations = byId.values.toList()
       ..sort((a, b) {
         final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
         final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
@@ -570,9 +560,7 @@ class ConversationHistory {
       final updates = payload['updates'];
       final deletes = payload['deletes'] as List<dynamic>? ?? const [];
       final previousActive = _readActiveConversationSummary();
-      final previousListedActive = _state.listedSummary(
-        _state.currentActiveCascadeId,
-      );
+      final previousListedActive = _state.listedSummary(_state.activeCascadeId);
       final previousSplit = _state.splitSummaryState;
       final removedIds = <String>{};
       var changed = false;
@@ -583,12 +571,11 @@ class ConversationHistory {
             final parsed = ConversationSummary.fromMapEntry(id, val);
             if (isCloudStream || parsed.isCloud) {
               if (_state.sessionCloudConversations.remove(id) != null &&
-                  id == _state.currentActiveCascadeId) {
+                  id == _state.activeCascadeId) {
                 slices.add(ChangeSlice.mainConversation);
               }
             }
-            if (id != _state.currentActiveCascadeId &&
-                id != _state.currentSplitCascadeId) {
+            if (id != _state.activeCascadeId && id != _state.splitCascadeId) {
               final notIdle = val['notFullyIdle'];
               final state = ConversationState.runState(
                 val.containsKey('status') ? parsed.status : null,
@@ -652,31 +639,30 @@ class ConversationHistory {
           removedIds.add(id);
         }
         if (_state.sessionCloudConversations.remove(id) != null &&
-            id == _state.currentActiveCascadeId) {
+            id == _state.activeCascadeId) {
           slices.add(ChangeSlice.mainConversation);
         }
       }
 
       if (changed || removedIds.isNotEmpty) {
-        final previousConversations = _state.currentConversations;
-        final previousProjects = _state.currentProjects;
+        final previousConversations = _state.conversations;
+        final previousProjects = _state.projects;
         _mergeStreamedSummariesIntoState(removedIds);
         final sidebarChanged =
-            previousConversations.length !=
-                _state.currentConversations.length ||
-            Iterable<int>.generate(_state.currentConversations.length).any(
+            previousConversations.length != _state.conversations.length ||
+            Iterable<int>.generate(_state.conversations.length).any(
               (i) => !sameSidebarSummary(
                 previousConversations[i],
-                _state.currentConversations[i],
+                _state.conversations[i],
               ),
             ) ||
-            Iterable<int>.generate(_state.currentProjects.length).any(
+            Iterable<int>.generate(_state.projects.length).any(
               (i) =>
                   previousProjects[i].updatedAt !=
-                      _state.currentProjects[i].updatedAt ||
+                      _state.projects[i].updatedAt ||
                   !listEquals(
                     previousProjects[i].conversationIds,
-                    _state.currentProjects[i].conversationIds,
+                    _state.projects[i].conversationIds,
                   ),
             );
         if (sidebarChanged) slices.add(ChangeSlice.sidebar);

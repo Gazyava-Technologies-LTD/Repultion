@@ -2,15 +2,14 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
 
+import '../chat/drafts.dart';
+import '../chat/history.dart';
+import '../chat/queue.dart';
+import '../chat/state.dart';
+import '../chat/trajectory.dart';
 import '../models.dart';
-
 import '../session.dart';
 import 'workspace.dart';
-import '../chat/state.dart';
-import '../chat/drafts.dart';
-import '../chat/queue.dart';
-import '../chat/history.dart';
-import '../chat/trajectory.dart';
 
 class ChatController {
   ChatController({
@@ -52,7 +51,7 @@ class ChatController {
 
   final ConversationState _state;
   final Future<void> Function(String) _openWorkspace;
-  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final NotifyChanges _notify;
   final ChatDrafts _drafts;
   final Future<({String? error, bool ok, ProjectItem? project})> Function({
     List<String> folderPathsOrUris,
@@ -62,17 +61,11 @@ class ChatController {
   _callCreateProject;
   final ServerSession _session;
   final WorkspaceController _workspace;
-  final Future<Map<String, dynamic>> Function(
-    String, [
-    Map<String, dynamic>,
-    String,
-    Duration,
-  ])
-  _rpc;
+  final RpcCall _rpc;
   final void Function(String, String, String) _logDiag;
   final Future<void> Function() _refreshConversations;
   final List<ProjectItem> Function() _readVisibleProjects;
-  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final ReportCaught _reportCaught;
   final void Function(String) _setExecutionMode;
   final void Function({bool preserveDraft, ProjectItem? project})
   _callStartNewDraft;
@@ -104,13 +97,13 @@ class ChatController {
   final Future<String?> Function(String) _callExportConversationMarkdown;
 
   void setDraftProject(ProjectItem? proj) {
-    if (_state.currentDraftProject?.id != proj?.id) {
-      _drafts.currentNewDraftRevision++;
-      if (_state.currentActiveCascadeId == null) {
+    if (_state.draftProject?.id != proj?.id) {
+      _drafts.newDraftRevision++;
+      if (_state.activeCascadeId == null) {
         _state.activeSelectionRevision++;
       }
     }
-    _state.currentDraftProject = proj;
+    _state.draftProject = proj;
     if (proj != null && proj.workspaceUris.isNotEmpty) {
       unawaited(_openWorkspace(proj.workspaceUris.first));
     }
@@ -151,13 +144,13 @@ class ChatController {
     final context = _session.serverContext;
     final request = ++_state.projectSelectionRequest;
     final selection = _state.activeSelectionRevision;
-    var workspace = _workspace.currentWorkspaceGeneration;
+    var workspace = _workspace.workspaceGeneration;
     bool current() =>
         !_session.disposed &&
         context == _session.serverContext &&
         request == _state.projectSelectionRequest &&
         selection == _state.activeSelectionRevision &&
-        workspace == _workspace.currentWorkspaceGeneration;
+        workspace == _workspace.workspaceGeneration;
 
     final uris = <String>[];
     for (final raw in folderPathsOrUris) {
@@ -273,11 +266,9 @@ class ChatController {
             )
             .firstOrNull;
         if (created != null) {
-          _state.currentProjects = [
+          _state.projects = [
             created,
-            ..._state.currentProjects.where(
-              (project) => project.id != createdId,
-            ),
+            ..._state.projects.where((project) => project.id != createdId),
           ];
           _notify({ChangeSlice.sidebar});
         }
@@ -294,9 +285,9 @@ class ChatController {
         isCloud: isRemote,
         updatedAt: DateTime.now(),
       );
-      _state.currentProjects = [
+      _state.projects = [
         created,
-        ..._state.currentProjects.where((project) => project.id != createdId),
+        ..._state.projects.where((project) => project.id != createdId),
       ];
       _notify({ChangeSlice.sidebar});
     }
@@ -312,11 +303,11 @@ class ChatController {
       await _rpc('DeleteProject', {'id': projectId});
       if (_session.disposed || context != _session.serverContext) return;
       _state.conversationRefreshRequest++;
-      _state.currentProjects = _state.currentProjects
+      _state.projects = _state.projects
           .where((project) => project.id != projectId)
           .toList();
-      if (_state.currentDraftProject?.id == projectId) {
-        _state.currentDraftProject = null;
+      if (_state.draftProject?.id == projectId) {
+        _state.draftProject = null;
       }
       _notify({ChangeSlice.sidebar, ChangeSlice.mainConversation});
       await _refreshConversations();
@@ -362,22 +353,22 @@ class ChatController {
   Future<void> selectConversation(String cascadeId) async {
     if (!_session.serverStatus.isRunning) return;
     _recordBreadcrumb('select_conversation:$cascadeId');
-    _trajectory.cloudSyncTimer?.cancel();
+    _trajectory.cancelCloudSync();
     final revision = ++_state.activeSelectionRevision;
-    final switching = _state.currentActiveCascadeId != cascadeId;
-    _state.currentActiveCascadeId = cascadeId;
-    _state.currentLoadingConversation = true;
-    _state.currentActiveSteps.clear();
+    final switching = _state.activeCascadeId != cascadeId;
+    _state.activeCascadeId = cascadeId;
+    _state.loadingConversation = true;
+    _state.activeStepsByIndex.clear();
     _state.invalidateSteps(split: false);
     _state.optimisticUserStep = null;
     _state.stepTokenUsage.clear();
     _state.genCallUsage.clear();
     _state.diffRequest++;
-    _state.currentActiveDiffs = const [];
-    _state.currentActiveOpenElsewhere = false;
+    _state.activeDiffs = const [];
+    _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;
-    _state.currentActiveContextUsage = null;
-    _state.currentActiveExecutionStatus = '';
+    _state.activeContextUsage = null;
+    _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
     if (switching) _releaseInactiveCaches();
     _notify({ChangeSlice.mainConversation}, shellVisible: true);
@@ -400,20 +391,20 @@ class ChatController {
       );
       if (!isCurrent()) return;
       observedTurn = _history.mergeTrajectoryHistory(
-        _state.currentActiveSteps,
+        _state.activeStepsByIndex,
         rawSteps,
         cascadeId: cascadeId,
       );
     } catch (e) {
       _reportCaught('SELECT_CONVERSATION', e);
     } finally {
-      if (isCurrent()) _state.currentLoadingConversation = false;
+      if (isCurrent()) _state.loadingConversation = false;
     }
 
     if (!isCurrent()) return;
     if (observedTurn) {
-      final lastStep = _state.currentActiveSteps.isNotEmpty
-          ? _state.currentActiveSteps[_state.currentActiveSteps.keys.last]
+      final lastStep = _state.activeStepsByIndex.isNotEmpty
+          ? _state.activeStepsByIndex[_state.activeStepsByIndex.keys.last]
           : null;
       final receivedIdleDuringLoad =
           _queue.hasObservedIdleAfterPendingTurns(cascadeId, startEpoch) &&
@@ -433,7 +424,7 @@ class ChatController {
     }
     _notify({
       ChangeSlice.mainConversation,
-      if (observedTurn && _state.currentSplitCascadeId == cascadeId)
+      if (observedTurn && _state.splitCascadeId == cascadeId)
         ChangeSlice.splitConversation,
     });
   }
@@ -445,39 +436,39 @@ class ChatController {
   }
 
   Future<void> reloadActiveConversation() async {
-    final cid = _state.currentActiveCascadeId;
+    final cid = _state.activeCascadeId;
     if (cid == null || !_session.serverStatus.isRunning) return;
     await _callSelectConversation(cid);
   }
 
   void startNewDraft({ProjectItem? project, bool preserveDraft = false}) {
     _stopWatch('agent_state');
-    _trajectory.cloudSyncTimer?.cancel();
+    _trajectory.cancelCloudSync();
     final currentKey = _drafts.draftKey(null);
     final hasUnsentDraft =
         _drafts.draftTexts.containsKey(currentKey) ||
         _drafts.draftAttachments.containsKey(currentKey) ||
         _state.startingConversations.contains(currentKey);
     _state.activeSelectionRevision++;
-    _drafts.currentNewDraftRevision++;
-    final switching = _state.currentActiveCascadeId != null;
-    _state.currentActiveCascadeId = null;
-    _state.currentLoadingConversation = false;
-    _state.currentDraftProject =
+    _drafts.newDraftRevision++;
+    final switching = _state.activeCascadeId != null;
+    _state.activeCascadeId = null;
+    _state.loadingConversation = false;
+    _state.draftProject =
         project ??
-        (preserveDraft && hasUnsentDraft ? _state.currentDraftProject : null);
+        (preserveDraft && hasUnsentDraft ? _state.draftProject : null);
     _state.localPermissionPreset = null;
-    _state.currentActiveSteps.clear();
+    _state.activeStepsByIndex.clear();
     _state.invalidateSteps(split: false);
     _state.optimisticUserStep = null;
     _state.stepTokenUsage.clear();
     _state.genCallUsage.clear();
     _state.diffRequest++;
-    _state.currentActiveDiffs = const [];
-    _state.currentActiveOpenElsewhere = false;
+    _state.activeDiffs = const [];
+    _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;
-    _state.currentActiveContextUsage = null;
-    _state.currentActiveExecutionStatus = '';
+    _state.activeContextUsage = null;
+    _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
     if (switching) _releaseInactiveCaches();
     if (!preserveDraft) _clearDraft(null);
@@ -499,7 +490,7 @@ class ChatController {
             )
           : null;
 
-      final proj = _state.currentDraftProject;
+      final proj = _state.draftProject;
       final ws =
           workspaceUri ??
           (proj != null && proj.workspaceUris.isNotEmpty
@@ -577,7 +568,7 @@ class ChatController {
     int stepIndex, {
     bool conversationOnly = false,
   }) async {
-    final id = _state.currentActiveCascadeId;
+    final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning || stepIndex < 0) {
       return false;
     }
@@ -595,11 +586,11 @@ class ChatController {
         return false;
       }
       final reloads = <Future<void>>[_callSelectConversation(id)];
-      if (_state.currentSplitCascadeId == id) {
+      if (_state.splitCascadeId == id) {
         reloads.add(
           _openSplitConversation(
             id,
-            isSideQuestion: _state.currentSplitIsSideQuestion,
+            isSideQuestion: _state.splitIsSideQuestion,
           ),
         );
       }
@@ -678,7 +669,7 @@ class ChatController {
   }
 
   Future<void> cancelActiveCascade() async {
-    final id = _state.currentActiveCascadeId;
+    final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     try {
@@ -709,12 +700,12 @@ class ChatController {
       _state.conversationRunStates.remove(cascadeId);
       _clearDraft(cascadeId);
       _clearDraft(cascadeId, split: true);
-      _state.currentSideQuestions.removeWhere((q) => q.cascadeId == cascadeId);
-      _state.currentConversations = _state.currentConversations
+      _state.sideQuestionEntries.removeWhere((q) => q.cascadeId == cascadeId);
+      _state.conversations = _state.conversations
           .where((c) => c.cascadeId != cascadeId)
           .toList();
-      if (_state.currentSplitCascadeId == cascadeId) _closeSplitConversation();
-      if (_state.currentActiveCascadeId == cascadeId) {
+      if (_state.splitCascadeId == cascadeId) _closeSplitConversation();
+      if (_state.activeCascadeId == cascadeId) {
         _callStartNewDraft(preserveDraft: true);
       }
       _notify({ChangeSlice.sidebar, ChangeSlice.conversation});
@@ -731,7 +722,7 @@ class ChatController {
   }
 
   Future<void> forkActiveConversation() async {
-    final id = _state.currentActiveCascadeId;
+    final id = _state.activeCascadeId;
     if (id == null) return;
     await _callForkConversation(id);
   }
@@ -770,7 +761,7 @@ class ChatController {
   }
 
   Future<String?> exportActiveMarkdown() async {
-    final id = _state.currentActiveCascadeId;
+    final id = _state.activeCascadeId;
     if (id == null) return null;
     return _callExportConversationMarkdown(id);
   }
@@ -797,7 +788,7 @@ class ChatController {
     required Map<String, dynamic> interactionPayload,
     String? cascadeId,
   }) async {
-    final id = cascadeId ?? _state.currentActiveCascadeId;
+    final id = cascadeId ?? _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     try {
@@ -817,7 +808,7 @@ class ChatController {
   }
 
   Future<void> refreshActiveDiffs() async {
-    final id = _state.currentActiveCascadeId;
+    final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     try {
@@ -825,12 +816,12 @@ class ChatController {
       final resp = await _rpc('GetTrajectoryFileDiffs', {'conversationId': id});
       if (_session.disposed ||
           context != _session.serverContext ||
-          _state.currentActiveCascadeId != id ||
+          _state.activeCascadeId != id ||
           request != _state.diffRequest) {
         return;
       }
       final raw = resp['diffs'] as List<dynamic>? ?? const [];
-      _state.currentActiveDiffs = raw
+      _state.activeDiffs = raw
           .whereType<Map<String, dynamic>>()
           .map(FileDiffItem.fromJson)
           .where((d) => !d.isNoop)
@@ -842,36 +833,36 @@ class ChatController {
   }
 
   void resetConversationState() {
-    _state.currentProjects = const [];
+    _state.projects = const [];
     _state.conversationRefreshRequest++;
     _state.projectSelectionRequest++;
-    _state.currentConversations = const [];
+    _state.conversations = const [];
     _state.streamedSummaries.clear();
     _state.sessionCloudConversations.clear();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;
     _state.optimisticSplitStep = null;
-    _state.currentSplitSelectedModel = null;
+    _state.splitModelOverride = null;
     _queue.knownSteps.clear();
     _queue.agentStateEpochs.clear();
-    _drafts.currentNewDraftRevision++;
-    _state.currentActiveCascadeId = null;
+    _drafts.newDraftRevision++;
+    _state.activeCascadeId = null;
     _state.conversationRunStates.clear();
-    _state.currentLoadingConversation = false;
-    _state.currentBusy = false;
-    _state.currentSideQuestions.clear();
+    _state.loadingConversation = false;
+    _state.busy = false;
+    _state.sideQuestionEntries.clear();
     _closeSplitConversation(notify: false);
-    _state.currentActiveOpenElsewhere = false;
+    _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;
-    _state.currentActiveSteps.clear();
+    _state.activeStepsByIndex.clear();
     _state.invalidateSteps(split: false);
     _state.optimisticUserStep = null;
     _state.stepTokenUsage.clear();
     _state.genCallUsage.clear();
     _state.diffRequest++;
-    _state.currentActiveDiffs = const [];
-    _state.currentActiveContextUsage = null;
-    _state.currentActiveExecutionStatus = '';
+    _state.activeDiffs = const [];
+    _state.activeContextUsage = null;
+    _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
   }
 }
