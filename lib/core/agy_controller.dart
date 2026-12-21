@@ -9,7 +9,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
-import 'package:url_launcher/url_launcher.dart';
 
 import 'account_harness.dart';
 import 'agy_ffi.dart';
@@ -23,7 +22,18 @@ import 'controllers/terminal.dart';
 import 'controllers/workspace.dart';
 import 'services/git.dart';
 import 'services/review.dart';
+import 'services/desktop.dart';
 export 'controllers/workspace.dart' show FilePreviewKind;
+export 'services/desktop.dart'
+    show
+        isSafeExternalUri,
+        debugExternalUriLauncher,
+        launchSafeExternalUri,
+        buildExternalUrlFallbackCommand,
+        buildExternalFileOpenCommand,
+        buildRevealInFileManagerCommand,
+        isSafeWslDistroName,
+        buildWslTerminalCommand;
 
 typedef QuotaKey = ({String id, String email});
 
@@ -171,159 +181,16 @@ class ChatDraftTarget {
   final int _accountRevision;
 }
 
-final RegExp _kControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
-final RegExp _kSafeWslDistroRe = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
-
-/// Validates an external [Uri] before launching via `url_launcher` or OS handlers.
-bool isSafeExternalUri(Uri uri, {bool allowMailto = false}) {
-  final raw = uri.toString();
-  if (raw.isEmpty || _kControlCharRe.hasMatch(raw)) {
-    return false;
-  }
-  final scheme = uri.scheme.toLowerCase();
-  if (scheme == 'http' || scheme == 'https') {
-    return uri.hasAuthority &&
-        uri.host.trim().isNotEmpty &&
-        !RegExp(r'\s').hasMatch(uri.host);
-  }
-  if (allowMailto && scheme == 'mailto') {
-    return !uri.hasAuthority &&
-        uri.path.trim().isNotEmpty &&
-        !RegExp(r'\s').hasMatch(uri.path);
-  }
-  return false;
-}
-
-@visibleForTesting
-Future<bool> Function(Uri uri)? debugExternalUriLauncher;
-
-Future<bool> launchSafeExternalUri(
-  Uri uri, {
-  bool allowMailto = false,
-  Future<bool> Function(Uri uri)? launcher,
-}) async {
-  if (!isSafeExternalUri(uri, allowMailto: allowMailto)) {
-    return false;
-  }
-  try {
-    final fn = launcher ?? debugExternalUriLauncher;
-    if (fn != null) {
-      return await fn(uri);
-    }
-    return await launchUrl(uri, mode: LaunchMode.externalApplication);
-  } catch (_) {
-    return false;
-  }
-}
-
-@visibleForTesting
-({String executable, List<String> arguments})? buildExternalUrlFallbackCommand(
-  Uri uri, {
-  bool? isWindows,
-  bool? isMacOS,
-}) {
-  if (!isSafeExternalUri(uri)) return null;
-  final normalized = uri.toString();
-  final win = isWindows ?? Platform.isWindows;
-  final mac = isMacOS ?? Platform.isMacOS;
-  if (win) {
-    return (
-      executable: 'rundll32.exe',
-      arguments: ['url.dll,FileProtocolHandler', normalized],
-    );
-  }
-  if (mac) {
-    return (executable: 'open', arguments: ['--', normalized]);
-  }
-  return (executable: 'xdg-open', arguments: [normalized]);
-}
-
-({String executable, List<String> arguments})? buildExternalFileOpenCommand(
-  String rawPath, {
-  bool? isWindows,
-  bool? isMacOS,
-}) {
-  final trimmed = rawPath.trim();
-  if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) {
-    return null;
-  }
-  final win = isWindows ?? Platform.isWindows;
-  final mac = isMacOS ?? Platform.isMacOS;
-  final pathCtx = win ? p.windows : p.posix;
-  final absPath = pathCtx.isAbsolute(trimmed)
-      ? pathCtx.normalize(trimmed)
-      : pathCtx.normalize(pathCtx.absolute(trimmed));
-  if (absPath.isEmpty || absPath.startsWith('-')) {
-    return null;
-  }
-  if (win) {
-    return (executable: 'explorer.exe', arguments: [absPath]);
-  }
-  if (mac) {
-    return (executable: 'open', arguments: ['--', absPath]);
-  }
-  return (executable: 'xdg-open', arguments: [absPath]);
-}
-
-({String executable, List<String> arguments})? buildRevealInFileManagerCommand(
-  String rawPath, {
-  bool isDirectory = false,
-  bool? isWindows,
-  bool? isMacOS,
-}) {
-  final trimmed = rawPath.trim();
-  if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) {
-    return null;
-  }
-  final win = isWindows ?? Platform.isWindows;
-  final mac = isMacOS ?? Platform.isMacOS;
-  final pathCtx = win ? p.windows : p.posix;
-  final absPath = pathCtx.isAbsolute(trimmed)
-      ? pathCtx.normalize(trimmed)
-      : pathCtx.normalize(pathCtx.absolute(trimmed));
-  if (absPath.isEmpty || absPath.startsWith('-')) {
-    return null;
-  }
-  if (win) {
-    return (
-      executable: 'explorer.exe',
-      arguments: [if (isDirectory) absPath else '/select,$absPath'],
-    );
-  }
-  if (mac) {
-    return (
-      executable: 'open',
-      arguments: [if (!isDirectory) '-R', '--', absPath],
-    );
-  }
-  return (
-    executable: 'xdg-open',
-    arguments: [isDirectory ? absPath : pathCtx.dirname(absPath)],
-  );
-}
-
-@visibleForTesting
-bool isSafeWslDistroName(String distro) {
-  if (distro.isEmpty || distro.contains('..')) return false;
-  return _kSafeWslDistroRe.hasMatch(distro);
-}
-
-@visibleForTesting
-({String executable, List<String> arguments})? buildWslTerminalCommand(
-  String distro, {
-  bool useWindowsTerminal = true,
-}) {
-  if (!isSafeWslDistroName(distro)) return null;
-  if (useWindowsTerminal) {
-    return (executable: 'wt.exe', arguments: ['wsl.exe', '-d', distro]);
-  }
-  return (
-    executable: 'cmd.exe',
-    arguments: ['/c', 'start', '', 'wsl.exe', '-d', distro],
-  );
-}
-
 class AgyController extends ChangeNotifier {
+  late final DesktopService _desktop = DesktopService(
+    backend: _backend,
+    session: _session,
+    notify: _notify,
+    readGeminiUserSettings: () => _geminiUserSettings,
+    reportCaught: _reportCaught,
+    reportUserError: _reportUserError,
+  );
+
   late final ReviewService _review = ReviewService(
     git: _git,
     readActiveConversationSummary: () => activeConversationSummary,
@@ -613,8 +480,6 @@ class AgyController extends ChangeNotifier {
 
   String? _cloudUnavailableReason;
 
-  List<String> _wslDistros = const [];
-
   BackendUpdateStatus _backendUpdateStatus = const BackendUpdateStatus();
 
   bool _backendUpdateBannerDismissed = false;
@@ -636,10 +501,6 @@ class AgyController extends ChangeNotifier {
   String _alphaGateState = 'unknown';
 
   bool _alphaGateCanRestore = false;
-
-  String? _inAppNotice;
-
-  Timer? _noticeTimer;
 
   int _lastWaitingStepIndex = -1;
 
@@ -982,7 +843,7 @@ class AgyController extends ChangeNotifier {
 
   RemoteControlInfo get remoteControlInfo => _remoteControlInfo;
 
-  List<String> get wslDistros => _wslDistros;
+  List<String> get wslDistros => _desktop.wslDistros;
 
   BackendUpdateStatus get backendUpdateStatus => _backendUpdateStatus;
 
@@ -1013,7 +874,7 @@ class AgyController extends ChangeNotifier {
       _session.settings.languageServerPath ??
       _session.discoveredBinaryPath;
 
-  String? get inAppNotice => _inAppNotice;
+  String? get inAppNotice => _desktop.inAppNotice;
 
   ProjectItem? get draftProject => _draftProject;
 
@@ -1725,7 +1586,7 @@ class AgyController extends ChangeNotifier {
   }
 
   Map<String, dynamic> readClipboardMediaSync() =>
-      _backend.readClipboardMedia();
+      _desktop.readClipboardMediaSync();
 
   void dismissBackendUpdateBanner() {
     _backendUpdateBannerDismissed = true;
@@ -1782,7 +1643,7 @@ class AgyController extends ChangeNotifier {
 
   void setAlphaChannelOverride(bool next) {
     if (_alphaGateState == 'patched' && !_alphaGateCanRestore && !next) {
-      _setInAppNotice(
+      _desktop.setInAppNotice(
         'Backend was patched externally without backup; switch to a clean version to revert to 0.',
       );
       return;
@@ -1876,7 +1737,7 @@ class AgyController extends ChangeNotifier {
       _switchingBackendPath = trimmed;
       startServer(binaryPath: trimmed);
     } else {
-      _setInAppNotice('Updated language_server binary path.');
+      _desktop.setInAppNotice('Updated language_server binary path.');
     }
     return true;
   }
@@ -1905,7 +1766,7 @@ class AgyController extends ChangeNotifier {
         },
       );
       if (!await _switchBackendBinary(installedPath, verify: true)) return;
-      _setInAppNotice(
+      _desktop.setInAppNotice(
         'Installed standalone language_server v${release.version} (without Electron app).',
       );
     } catch (e) {
@@ -1941,9 +1802,9 @@ class AgyController extends ChangeNotifier {
       final targetUrl = _backendUpdateStatus.downloadUrl.isNotEmpty
           ? _backendUpdateStatus.downloadUrl
           : antigravityDownloadUrlForPlatform();
-      await _launchExternalUrl(targetUrl);
+      await _desktop.launchExternalUrl(targetUrl);
       _backendUpdateBannerDismissed = true;
-      _setInAppNotice(
+      _desktop.setInAppNotice(
         'Opened the official Antigravity download page. Install the update and restart the backend.',
       );
     } catch (e) {
@@ -1955,22 +1816,10 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  void _setInAppNotice(String message) {
-    _inAppNotice = message;
-    _noticeTimer?.cancel();
-    _noticeTimer = Timer(const Duration(seconds: 6), () {
-      if (!_session.disposed) {
-        _inAppNotice = null;
-        _notify({}, shellVisible: true);
-      }
-    });
-    _notify({}, shellVisible: true);
-  }
-
   Future<void> openBackendChangelog() async {
     final url = _backendUpdateStatus.changelogUrl;
     if (url.isEmpty) return;
-    await _launchExternalUrl(url);
+    await _desktop.launchExternalUrl(url);
   }
 
   void clearError() {
@@ -1978,51 +1827,9 @@ class AgyController extends ChangeNotifier {
     _notify({});
   }
 
-  void clearInAppNotice() {
-    _noticeTimer?.cancel();
-    _inAppNotice = null;
-    _notify({}, shellVisible: true);
-  }
+  void clearInAppNotice() => _desktop.clearInAppNotice();
 
-  void _triggerNotification({
-    required bool isPermission,
-    required String message,
-  }) {
-    final enabled = isPermission
-        ? _session.settings.notifyPermissionPrompt
-        : _session.settings.notifyTaskComplete;
-    if (!enabled) return;
-
-    if (_session.settings.notifySound ||
-        _geminiUserSettings.enableSoundsForSpecialEvents) {
-      unawaited(SystemSound.play(SystemSoundType.alert));
-    }
-    _inAppNotice = message;
-    _noticeTimer?.cancel();
-    _noticeTimer = Timer(const Duration(seconds: 6), () {
-      if (!_session.disposed) {
-        _inAppNotice = null;
-        _notify({}, shellVisible: true);
-      }
-    });
-    _notify({}, shellVisible: true);
-  }
-
-  void triggerTestNotification() {
-    if (_session.settings.notifySound ||
-        _geminiUserSettings.enableSoundsForSpecialEvents) {
-      unawaited(SystemSound.play(SystemSoundType.alert));
-    }
-    _inAppNotice = 'Notifications are active';
-    _noticeTimer?.cancel();
-    _noticeTimer = Timer(const Duration(seconds: 4), () {
-      if (!_session.disposed) {
-        _inAppNotice = null;
-        _notify({}, shellVisible: true);
-      }
-    });
-    _notify({}, shellVisible: true);
-  }
+  void triggerTestNotification() => _desktop.triggerTestNotification();
 
   File? _geminiConfigFile() {
     if (_geminiConfigOverride != null) return _geminiConfigOverride;
@@ -2233,87 +2040,15 @@ class AgyController extends ChangeNotifier {
     check('${file.path}.lock');
   }
 
-  Future<void> refreshWslDistros() async {
-    if (!Platform.isWindows) return;
-    try {
-      final res = await Process.run(
-        'wsl.exe',
-        ['--list', '--quiet'],
-        stdoutEncoding: null,
-        stderrEncoding: null,
-      );
-      if (res.exitCode != 0) return;
-      final bytes = res.stdout is List<int>
-          ? res.stdout as List<int>
-          : const <int>[];
-      if (bytes.isEmpty) return;
-      // wsl.exe outputs UTF-16LE on Windows; decode cleanly by stripping null bytes.
-      final decoded = String.fromCharCodes(bytes.where((b) => b != 0));
-      final distros = decoded
-          .split(RegExp(r'[\r\n]+'))
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
-      _wslDistros = distros;
-      _notify({ChangeSlice.settings});
-    } catch (e) {
-      _reportCaught('WSL', e, null, 'DEBUG');
-    }
-  }
+  Future<void> refreshWslDistros() => _desktop.refreshWslDistros();
 
-  Future<void> openWslTerminal(String distro) async {
-    if (!Platform.isWindows || distro.isEmpty) return;
-    final wtCmd = buildWslTerminalCommand(distro, useWindowsTerminal: true);
-    final fallbackCmd = buildWslTerminalCommand(
-      distro,
-      useWindowsTerminal: false,
-    );
-    if (wtCmd == null || fallbackCmd == null) {
-      _session.lastError = 'Invalid WSL distribution name: $distro';
-      _notify({});
-      return;
-    }
-    try {
-      await Process.start(wtCmd.executable, wtCmd.arguments);
-    } catch (_) {
-      try {
-        await Process.start(fallbackCmd.executable, fallbackCmd.arguments);
-      } catch (e) {
-        _session.lastError = 'Could not launch WSL terminal for $distro: $e';
-        _notify({});
-      }
-    }
-  }
+  Future<void> openWslTerminal(String distro) =>
+      _desktop.openWslTerminal(distro);
 
-  Future<void> openWslFiles(String distro) async {
-    if (!Platform.isWindows || !isSafeWslDistroName(distro)) return;
-    try {
-      await Process.start('explorer.exe', ['\\\\wsl.localhost\\$distro']);
-    } catch (e) {
-      _session.lastError = 'Could not open WSL folder for $distro: $e';
-      _notify({});
-    }
-  }
+  Future<void> openWslFiles(String distro) => _desktop.openWslFiles(distro);
 
-  Future<void> openSystemNotificationSettings() async {
-    try {
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', ['ms-settings:notifications']);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [
-          'x-apple.systempreferences:com.apple.preference.notifications',
-        ]);
-      } else {
-        await Process.start('xdg-open', ['settings://notifications']);
-      }
-    } catch (e) {
-      _reportUserError(
-        'NOTIFY_SETTINGS',
-        'Could not open notification settings',
-        e,
-      );
-    }
-  }
+  Future<void> openSystemNotificationSettings() =>
+      _desktop.openSystemNotificationSettings();
 
   Future<void> initialize({String? dataDir}) async {
     if (_session.disposed) return;
@@ -2636,7 +2371,7 @@ class AgyController extends ChangeNotifier {
           p.equals(p.absolute(requested), p.absolute(path))) {
         _backendUpdateBannerDismissed = !_backendUpdateStatus.updateAvailable;
         final version = _backendUpdateStatus.currentVersion;
-        _setInAppNotice(
+        _desktop.setInAppNotice(
           version.isEmpty
               ? 'Switched language_server binary.'
               : 'Switched language_server to v$version.',
@@ -3462,29 +3197,6 @@ class AgyController extends ChangeNotifier {
       _dirtyWhileInTray.addAll(slices);
     } else if (slices.isNotEmpty) {
       _notify(slices);
-    }
-  }
-
-  Future<void> _launchExternalUrl(String rawUrl) async {
-    if (_session.disposed) return;
-    final context = _session.serverContext;
-    final trimmed = rawUrl.trim();
-    if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) return;
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null || !isSafeExternalUri(uri)) return;
-    if (await launchSafeExternalUri(uri)) return;
-    if (_session.disposed || context != _session.serverContext) return;
-    if (debugExternalUriLauncher != null) return;
-    final fallback = buildExternalUrlFallbackCommand(uri);
-    if (fallback == null) return;
-    try {
-      await Process.start(fallback.executable, fallback.arguments);
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) {
-        _reportCaught('OPEN_URL', e);
-        return;
-      }
-      _reportUserError('OPEN_URL', 'Could not open link', e);
     }
   }
 
@@ -4496,7 +4208,7 @@ class AgyController extends ChangeNotifier {
   Future<void> reopenLoginUrl() async {
     final url = _loginUrl;
     if (url != null && url.isNotEmpty) {
-      await _launchExternalUrl(url);
+      await _desktop.launchExternalUrl(url);
     }
   }
 
@@ -7090,21 +6802,8 @@ class AgyController extends ChangeNotifier {
   }
 
   /// Launches a new independent AgyClient window, optionally opening [workspaceUri].
-  Future<void> openNewWindow({String? workspaceUri}) async {
-    try {
-      final exe = Platform.resolvedExecutable;
-      final args = <String>[
-        if (workspaceUri != null && workspaceUri.isNotEmpty) ...[
-          '--workspace',
-          workspaceUri,
-        ],
-      ];
-      await Process.start(exe, args, mode: ProcessStartMode.detached);
-    } catch (e) {
-      _session.lastError = 'Failed to open new window: $e';
-      _notify({});
-    }
-  }
+  Future<void> openNewWindow({String? workspaceUri}) =>
+      _desktop.openNewWindow(workspaceUri: workspaceUri);
 
   bool get gitWorkingTreeBusy => _workspace.gitWorkingTreeBusy;
 
@@ -7285,7 +6984,7 @@ class AgyController extends ChangeNotifier {
     final context = _session.serverContext;
     try {
       if (server.authUrl.isNotEmpty) {
-        await _launchExternalUrl(server.authUrl);
+        await _desktop.launchExternalUrl(server.authUrl);
         return;
       }
       final resp = await rpc('StartMcpOAuthSignIn', {
@@ -7294,7 +6993,7 @@ class AgyController extends ChangeNotifier {
       if (_session.disposed || context != _session.serverContext) return;
       final url = (resp['authUrl'] ?? resp['url'] ?? '').toString().trim();
       if (url.isNotEmpty) {
-        await _launchExternalUrl(url);
+        await _desktop.launchExternalUrl(url);
         if (_session.disposed || context != _session.serverContext) return;
       }
       await refreshMcpServers();
@@ -7615,7 +7314,7 @@ class AgyController extends ChangeNotifier {
   Future<bool> togglePluginEnabled(PluginItem plugin, bool enabled) async {
     if (_session.disposed) return false;
     if (plugin.forceDisabled) {
-      _setInAppNotice(
+      _desktop.setInAppNotice(
         plugin.disabledReason.isNotEmpty
             ? plugin.disabledReason
             : 'This plugin is disabled by policy.',
@@ -7722,13 +7421,15 @@ class AgyController extends ChangeNotifier {
   Future<bool> uninstallPlugin(PluginItem plugin) async {
     if (_session.disposed) return false;
     if (plugin.isBuiltin) {
-      _setInAppNotice(
+      _desktop.setInAppNotice(
         'Built-in plugins cannot be uninstalled; disable it instead.',
       );
       return false;
     }
     if (!_session.serverStatus.isRunning) {
-      _setInAppNotice('Connect to language_server to uninstall plugins.');
+      _desktop.setInAppNotice(
+        'Connect to language_server to uninstall plugins.',
+      );
       return false;
     }
     final context = _session.serverContext;
@@ -7761,12 +7462,14 @@ class AgyController extends ChangeNotifier {
       if (_session.disposed || context != _session.serverContext) return false;
       await _refreshPluginDependents(includeUpdates: true);
       if (_session.disposed || context != _session.serverContext) return false;
-      _setInAppNotice('Uninstalled ${plugin.effectiveDisplayName}.');
+      _desktop.setInAppNotice('Uninstalled ${plugin.effectiveDisplayName}.');
       return true;
     } catch (e) {
       _reportCaught('PLUGINS', e);
       if (_session.disposed || context != _session.serverContext) return false;
-      _setInAppNotice('Failed to uninstall ${plugin.effectiveDisplayName}: $e');
+      _desktop.setInAppNotice(
+        'Failed to uninstall ${plugin.effectiveDisplayName}: $e',
+      );
       return false;
     }
   }
@@ -8077,7 +7780,7 @@ class AgyController extends ChangeNotifier {
       return false;
     }
     if (!_session.serverStatus.isRunning) {
-      _setInAppNotice('Connect to language_server to install plugins.');
+      _desktop.setInAppNotice('Connect to language_server to install plugins.');
       return false;
     }
     final context = _session.serverContext;
@@ -8098,12 +7801,14 @@ class AgyController extends ChangeNotifier {
       _marketplaceItemCache.remove(key);
       await _refreshPluginDependents(includeUpdates: true);
       if (_session.disposed || context != _session.serverContext) return false;
-      _setInAppNotice(isUpgrade ? 'Updated plugin.' : 'Installed plugin.');
+      _desktop.setInAppNotice(
+        isUpgrade ? 'Updated plugin.' : 'Installed plugin.',
+      );
       return true;
     } catch (e) {
       _reportCaught('MARKETPLACE', e);
       if (_session.disposed || context != _session.serverContext) return false;
-      _setInAppNotice('Failed to install plugin: $e');
+      _desktop.setInAppNotice('Failed to install plugin: $e');
       return false;
     } finally {
       if (!_session.disposed && context == _session.serverContext) {
@@ -8224,7 +7929,7 @@ class AgyController extends ChangeNotifier {
       _checkExtensionResponse(resp, 'Could not start plugin sign-in.');
       final url = resp['authUrl']?.toString().trim() ?? '';
       if (url.isNotEmpty) {
-        await _launchExternalUrl(url);
+        await _desktop.launchExternalUrl(url);
         if (_session.disposed || context != _session.serverContext) return null;
       }
       final providers = await refreshPluginAuthProviders(plugin);
@@ -8611,7 +8316,8 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  Future<void> openExternalPluginUrl(String url) => _launchExternalUrl(url);
+  Future<void> openExternalPluginUrl(String url) =>
+      _desktop.launchExternalUrl(url);
 
   Future<void> refreshCloudEnvironments() async {
     if (!_session.serverStatus.isRunning) return;
@@ -8860,7 +8566,7 @@ class AgyController extends ChangeNotifier {
     } else {
       _appUpdater.pauseAutoChecks();
     }
-    _noticeTimer?.cancel();
+    _desktop.noticeTimer?.cancel();
     _quotaProbeWorkers.clear();
     for (final waiter in _poolWorkerReadyWaiters.values) {
       if (!waiter.isCompleted) {
@@ -9038,7 +8744,7 @@ class AgyController extends ChangeNotifier {
               if (parsedStep.waitingForInteraction &&
                   stepIdx > _lastWaitingStepIndex) {
                 _lastWaitingStepIndex = stepIdx;
-                _triggerNotification(
+                _desktop.triggerNotification(
                   isPermission: true,
                   message: 'Agent is waiting for your confirmation',
                 );
@@ -9079,7 +8785,7 @@ class AgyController extends ChangeNotifier {
           if (wasBusy &&
               !(_messageQueues[activeId]?.pendingTurns.isNotEmpty == true)) {
             unawaited(refreshConversations());
-            _triggerNotification(
+            _desktop.triggerNotification(
               isPermission: false,
               message: 'Agent completed response',
             );
