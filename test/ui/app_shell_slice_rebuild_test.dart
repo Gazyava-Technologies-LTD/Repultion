@@ -5,6 +5,8 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
+import 'package:agy_client/ui/pages/inspector/files.dart';
+import 'package:agy_client/ui/pages/inspector/git.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/shell/sidebar/lists.dart';
@@ -201,6 +203,8 @@ void main() {
         AppSidebar: 0,
         SidebarLists: 0,
         SidebarToolbar: 0,
+        InspectorFilesTab: 0,
+        InspectorGitTab: 0,
         InspectorPanel: 0,
         SettingsPage: 0,
       };
