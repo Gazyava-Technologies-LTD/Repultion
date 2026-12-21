@@ -1,0 +1,164 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/models.dart';
+
+/// Minimal Antigravity arch emblem painted smoothly for the empty chat hero.
+class AntigravityEmblemPainter extends CustomPainter {
+  const AntigravityEmblemPainter({
+    required this.topColor,
+    required this.bottomColor,
+  });
+
+  final Color topColor;
+  final Color bottomColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final path = Path()
+      ..moveTo(w * 0.14, h * 0.88)
+      ..cubicTo(w * 0.25, h * 0.56, w * 0.34, h * 0.12, w * 0.50, h * 0.12)
+      ..cubicTo(w * 0.66, h * 0.12, w * 0.75, h * 0.56, w * 0.86, h * 0.88)
+      ..cubicTo(w * 0.73, h * 0.78, w * 0.63, h * 0.54, w * 0.50, h * 0.54)
+      ..cubicTo(w * 0.37, h * 0.54, w * 0.27, h * 0.78, w * 0.14, h * 0.88)
+      ..close();
+
+    final paint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [topColor, bottomColor],
+      ).createShader(Rect.fromLTWH(0, 0, w, h))
+      ..style = PaintingStyle.fill;
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant AntigravityEmblemPainter oldDelegate) =>
+      topColor != oldDelegate.topColor || bottomColor != oldDelegate.bottomColor;
+}
+
+class ConversationHeading extends StatelessWidget {
+  const ConversationHeading({
+    super.key,
+    required this.projectName,
+    required this.active,
+    required this.contextUsage,
+    required this.showFullContext,
+  });
+
+  final String projectName;
+  final ConversationSummary? active;
+  final ContextUsage? contextUsage;
+  final bool showFullContext;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final active = this.active;
+    final contextUsage = this.contextUsage;
+    return Row(
+      children: [
+        if (projectName.isNotEmpty)
+          Flexible(
+            child: Tooltip(
+              message: projectName,
+              child: Text(
+                projectName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+        if (projectName.isNotEmpty && active != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Text(
+              '/',
+              style: textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
+              ),
+            ),
+          ),
+        if (active != null)
+          Flexible(
+            flex: 2,
+            child: Tooltip(
+              message: active.title,
+              child: Text(
+                active.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        if (active?.isCloud == true) ...[
+          const SizedBox(width: 6),
+          Tooltip(
+            message: 'Cloud conversation',
+            child: Icon(
+              Icons.cloud_outlined,
+              size: 15,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+        if (contextUsage != null && contextUsage.maxContextTokens > 0) ...[
+          const SizedBox(width: 6),
+          Tooltip(
+            message:
+                'Context window: ${formatTokenCount(contextUsage.estimatedTokensUsed)} used / '
+                '${formatTokenCount(contextUsage.maxContextTokens)} max '
+                '(${formatTokenCount(contextUsage.remainingTokens)} left)',
+            child: Material(
+              color: scheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(999),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox.square(
+                      dimension: 12,
+                      child: CircularProgressIndicator(
+                        value: contextUsage.fraction,
+                        strokeWidth: 2,
+                        backgroundColor: scheme.surfaceContainerHighest,
+                        color: contextUsage.fraction > 0.85
+                            ? scheme.error
+                            : scheme.primary,
+                      ),
+                    ),
+                    if (showFullContext) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        '${(contextUsage.fraction * 100).round()}% · '
+                        '${formatTokenCount(contextUsage.estimatedTokensUsed)} / '
+                        '${formatTokenCount(contextUsage.maxContextTokens)} · '
+                        '${formatTokenCount(contextUsage.remainingTokens)} left',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}

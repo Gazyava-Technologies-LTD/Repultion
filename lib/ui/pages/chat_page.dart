@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -10,24 +9,33 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
-import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
-import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
+import '../theme.dart' show agyFieldDecoration;
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
 import '../widgets/chat_timeline_view.dart';
-import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
 import '../widgets/conversation_delete_dialog.dart';
 import '../widgets/create_project_dialog.dart';
-import '../widgets/file_icon.dart';
 import '../widgets/plugin_chat_widgets.dart';
 import '../widgets/model_picker_popover.dart';
 import '../widgets/permission_picker_popover.dart';
 import '../widgets/work_steps_group.dart';
 import 'inspector_panel.dart';
+
+import 'chat/heading.dart';
+import 'chat/suggestions.dart';
+import 'chat/attachments.dart';
+import 'chat/timeline.dart';
+import 'chat/changes.dart';
+import 'chat/mcp.dart';
+import 'chat/composer.dart';
+import 'chat/actions.dart';
+
+export 'chat/attachments.dart' show kMaxAttachmentBytes, readPendingAttachmentsFromPaths;
+export 'chat/suggestions.dart' show slashCommandIcon;
 
 /// Conversation timeline and composer, including the new-draft welcome screen.
 class ChatPage extends StatefulWidget {
@@ -98,8 +106,8 @@ class _ChatPageContent extends StatefulWidget {
 
 class _ChatPageState extends State<_ChatPageContent> {
   ChatPage get _page => widget.currentPage();
-  late final _ComposerTextEditingController _inputCtrl =
-      _ComposerTextEditingController(
+  late final ComposerTextEditingController _inputCtrl =
+      ComposerTextEditingController(
         resolveCommandIcon: _resolveInlineCommandIcon,
       );
   final TextEditingController _chatSearchCtrl = TextEditingController();
@@ -135,7 +143,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   final _stepSearchFields = Expando<List<String>>();
   final _entrySearchFields = Expando<List<String>>();
   List<ChatStep>? _turnChangeSteps;
-  Map<int, _TurnChanges> _turnChangesByStep = const {};
+  Map<int, TurnChanges> _turnChangesByStep = const {};
   static final _changeStatPattern = RegExp(r'\+(\d+)\s*-(\d+)');
 
   static const List<SlashCommandItem> _builtinSlashCommands = [
@@ -530,8 +538,8 @@ class _ChatPageState extends State<_ChatPageContent> {
       return;
     }
     final position = controller.position;
-    final rowHeight = _suggestionRowHeight(context);
-    final top = _suggestionListPadding + index * rowHeight;
+    final rowHeight = suggestionRowHeight(context);
+    final top = suggestionListPadding + index * rowHeight;
     final bottom = top + rowHeight;
     final target =
         top < position.pixels || rowHeight >= position.viewportDimension
@@ -583,7 +591,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     _inputFocusNode.requestFocus();
   }
 
-  void _applyMention(_MentionCandidate item) {
+  void _applyMention(MentionCandidate item) {
     final text = _inputCtrl.text;
     final cursor = _inputCtrl.selection.baseOffset.clamp(0, text.length);
     final start = _mentionStartOffset >= 0 && _mentionStartOffset <= cursor
@@ -668,17 +676,17 @@ class _ChatPageState extends State<_ChatPageContent> {
     }
   }
 
-  List<_MentionCandidate> _matchingMentions(AgyController ctrl) {
+  List<MentionCandidate> _matchingMentions(AgyController ctrl) {
     final q = _mentionQuery;
     if (q == null || _mentionDismissed) return const [];
-    final items = <_MentionCandidate>[];
+    final items = <MentionCandidate>[];
 
     // 0. Context providers: @terminal, @git, @symbol
     final activeTerm = ctrl.activeTerminal;
     final termSnippet = activeTerm != null && activeTerm.output.trim().isNotEmpty
         ? activeTerm.output.trim().split('\n').reversed.take(40).toList().reversed.join('\n')
         : '';
-    items.add(_MentionCandidate(
+    items.add(MentionCandidate(
       category: 'Context',
       label: 'terminal',
       subtitle: activeTerm != null
@@ -693,7 +701,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     final gitSummary = vcs.currentRef.isNotEmpty
         ? 'Branch: ${vcs.currentRef} (staged: ${vcs.stagedChanges.length}, modified: ${vcs.workingChanges.length})'
         : 'Current git status & branch';
-    items.add(_MentionCandidate(
+    items.add(MentionCandidate(
       category: 'Context',
       label: 'git',
       subtitle: gitSummary,
@@ -702,7 +710,7 @@ class _ChatPageState extends State<_ChatPageContent> {
           : '@git',
       icon: Icons.account_tree_rounded,
     ));
-    items.add(_MentionCandidate(
+    items.add(MentionCandidate(
       category: 'Context',
       label: 'symbol',
       subtitle: 'Reference a class/function symbol in workspace',
@@ -722,7 +730,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         final m = symRe.firstMatch(lines[li]);
         if (m != null) {
           final symName = m.group(1)!;
-          items.add(_MentionCandidate(
+          items.add(MentionCandidate(
             category: 'Symbol',
             label: symName,
             subtitle: '${p.basename(fsPath)}:${li + 1}',
@@ -737,7 +745,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     // 1. Workspace files & directories
     for (final entry in ctrl.dirEntries) {
       final fsPath = fileUriToPath(entry.uri);
-      items.add(_MentionCandidate(
+      items.add(MentionCandidate(
         category: entry.isDirectory ? 'Folder' : 'File',
         label: entry.name,
         subtitle: fsPath,
@@ -756,7 +764,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     for (final diff in ctrl.activeDiffs) {
       final fsPath = fileUriToPath(diff.uri);
       if (seenPaths.add(fsPath.toLowerCase())) {
-        items.add(_MentionCandidate(
+        items.add(MentionCandidate(
           category: 'Modified',
           label: diff.displayName,
           subtitle: fsPath,
@@ -769,7 +777,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     // 3. Conversations
     for (final conv in ctrl.conversations.take(12)) {
       if (conv.cascadeId == ctrl.activeCascadeId) continue;
-      items.add(_MentionCandidate(
+      items.add(MentionCandidate(
         category: 'Chat',
         label: conv.title,
         subtitle: conv.workspaceName,
@@ -779,7 +787,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     }
     // 4. Rules & Skills
     for (final r in ctrl.rules) {
-      items.add(_MentionCandidate(
+      items.add(MentionCandidate(
         category: 'Rule',
         label: r.name,
         subtitle: r.description,
@@ -788,7 +796,7 @@ class _ChatPageState extends State<_ChatPageContent> {
       ));
     }
     for (final s in ctrl.skills) {
-      items.add(_MentionCandidate(
+      items.add(MentionCandidate(
         category: 'Skill',
         label: s.name,
         subtitle: s.description,
@@ -799,7 +807,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     // 5. MCP Servers
     for (final srv in ctrl.mcpServers) {
       if (srv.disabled) continue;
-      items.add(_MentionCandidate(
+      items.add(MentionCandidate(
         category: 'MCP',
         label: srv.name,
         subtitle: '${srv.tools.length} tools',
@@ -1243,7 +1251,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                   icon: const Icon(Icons.view_sidebar_outlined, size: 19),
                 ),
               Expanded(
-                child: _ConversationHeading(
+                child: ConversationHeading(
                   projectName: projectName,
                   active: active,
                   contextUsage: contextUsage,
@@ -1269,7 +1277,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                   ),
                 ],
               if (cascadeId != null || (showTools && compact))
-                _ConversationActionsMenu(
+                ConversationActionsMenu(
                   showTools: showTools && compact,
                   hasConversation: cascadeId != null,
                   tools: tools,
@@ -1402,7 +1410,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                               child: Center(
                                 child: CustomPaint(
                                   size: Size.square(emblemSize * 0.57),
-                                  painter: _AntigravityEmblemPainter(
+                                  painter: AntigravityEmblemPainter(
                                     topColor: scheme.onPrimaryContainer,
                                     bottomColor: scheme.onPrimaryContainer
                                         .withValues(alpha: 0.5),
@@ -1546,7 +1554,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     double contentWidth,
   ) {
     if (steps.isEmpty) {
-      return _TimelineEmptyState(loading: ctrl.loadingConversation);
+      return TimelineEmptyState(loading: ctrl.loadingConversation);
     }
 
     if (!identical(_cachedTimelineSteps, steps)) {
@@ -1694,7 +1702,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         ),
         ValueListenableBuilder<bool>(
           valueListenable: _showScrollToBottom,
-          child: _ScrollToLatestButton(onPressed: _scrollToBottom),
+          child: ScrollToLatestButton(onPressed: _scrollToBottom),
           builder: (context, show, child) =>
               show ? child! : const SizedBox.shrink(),
         ),
@@ -1839,12 +1847,12 @@ class _ChatPageState extends State<_ChatPageContent> {
     );
   }
 
-  Map<int, _TurnChanges> _buildTurnChangeStats(List<ChatStep> steps) {
-    final stats = <int, _TurnChanges>{};
-    final byKey = <String, _TurnFileChange>{};
+  Map<int, TurnChanges> _buildTurnChangeStats(List<ChatStep> steps) {
+    final stats = <int, TurnChanges>{};
+    final byKey = <String, TurnFileChange>{};
     var added = 0;
     var removed = 0;
-    _TurnChanges? turnChanges;
+    TurnChanges? turnChanges;
     for (final step in steps) {
       if (step.kind == ChatStepKind.userInput) {
         byKey.clear();
@@ -1903,10 +1911,10 @@ class _ChatPageState extends State<_ChatPageContent> {
 
   Widget _buildTurnFilesChangedCard({
     required int stepIndex,
-    required _TurnChanges turnChanges,
+    required TurnChanges turnChanges,
   }) {
     final expanded = _expandedTurnChangeSteps.contains(stepIndex);
-    return _TurnFilesChangedCard(
+    return TurnFilesChangedCard(
       turnChanges: turnChanges,
       expanded: expanded,
       onToggle: () => setState(() {
@@ -2108,7 +2116,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     AgyController ctrl, {
     required bool isEmptyDraft,
     required List<SlashCommandItem> slashMatches,
-    required List<_MentionCandidate> mentionMatches,
+    required List<MentionCandidate> mentionMatches,
     required double maxSuggestionsHeight,
   }) {
     final scheme = Theme.of(context).colorScheme;
@@ -2185,7 +2193,7 @@ class _ChatPageState extends State<_ChatPageContent> {
               ),
             ),
           ),
-        _McpSignInPrompts(controller: ctrl),
+        McpSignInPrompts(controller: ctrl),
         for (final message in ctrl.queuedMessages)
           _buildQueuedMessage(context, ctrl, message),
         if (ctrl.activeIsRunning)
@@ -2225,7 +2233,7 @@ class _ChatPageState extends State<_ChatPageContent> {
             ),
           ),
         if (mentionMatches.isNotEmpty)
-          _MentionSuggestions(
+          MentionSuggestions(
             key: ValueKey((_mentionQuery, _mentionStartOffset)),
             items: mentionMatches,
             selectedIndex: _mentionSelectedIndex,
@@ -2239,7 +2247,7 @@ class _ChatPageState extends State<_ChatPageContent> {
             },
           ),
         if (slashMatches.isNotEmpty)
-          _SlashSuggestions(
+          SlashSuggestions(
             key: ValueKey((_slashQuery, _slashStartOffset)),
             items: slashMatches,
             selectedIndex: _slashSelectedIndex,
@@ -2296,14 +2304,14 @@ class _ChatPageState extends State<_ChatPageContent> {
               ),
             ],
             if (_attachments.isNotEmpty) ...[
-              _ComposerAttachments(
+              ComposerAttachments(
                 attachments: _attachments,
                 onRemove: _removeAttachment,
                 onPreview: _openAttachmentImagePreview,
               ),
               const SizedBox(height: 10),
             ],
-            _ComposerInput(
+            ComposerInput(
               controller: _inputCtrl,
               focusNode: _inputFocusNode,
               enabled: ctrl.serverStatus.isRunning,
@@ -2421,7 +2429,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    _ComposerSendButton(
+                    ComposerSendButton(
                       generating: ctrl.activeGenerating,
                       hasContent: _hasInput || _attachments.isNotEmpty,
                       sendImmediately:
@@ -2589,1350 +2597,6 @@ class _ChatPageState extends State<_ChatPageContent> {
           ),
         );
       },
-    );
-  }
-}
-
-/// Minimal Antigravity arch emblem painted smoothly for the empty chat hero.
-class _AntigravityEmblemPainter extends CustomPainter {
-  const _AntigravityEmblemPainter({
-    required this.topColor,
-    required this.bottomColor,
-  });
-
-  final Color topColor;
-  final Color bottomColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final path = Path()
-      ..moveTo(w * 0.14, h * 0.88)
-      ..cubicTo(w * 0.25, h * 0.56, w * 0.34, h * 0.12, w * 0.50, h * 0.12)
-      ..cubicTo(w * 0.66, h * 0.12, w * 0.75, h * 0.56, w * 0.86, h * 0.88)
-      ..cubicTo(w * 0.73, h * 0.78, w * 0.63, h * 0.54, w * 0.50, h * 0.54)
-      ..cubicTo(w * 0.37, h * 0.54, w * 0.27, h * 0.78, w * 0.14, h * 0.88)
-      ..close();
-
-    final paint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [topColor, bottomColor],
-      ).createShader(Rect.fromLTWH(0, 0, w, h))
-      ..style = PaintingStyle.fill;
-
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _AntigravityEmblemPainter oldDelegate) =>
-      topColor != oldDelegate.topColor || bottomColor != oldDelegate.bottomColor;
-}
-
-class _MentionCandidate {
-  const _MentionCandidate({
-    required this.category,
-    required this.label,
-    required this.subtitle,
-    required this.insertText,
-    required this.icon,
-    this.filePath,
-    this.isDirectory = false,
-  });
-
-  final String category;
-  final String label;
-  final String subtitle;
-  final String insertText;
-  final IconData icon;
-  final String? filePath;
-  final bool isDirectory;
-}
-
-const int kMaxAttachmentBytes = 15 * 1024 * 1024;
-
-String _guessAttachmentMime(String path) {
-  final ext = p.extension(path).toLowerCase();
-  return switch (ext) {
-    '.png' => 'image/png',
-    '.jpg' || '.jpeg' => 'image/jpeg',
-    '.webp' => 'image/webp',
-    '.gif' => 'image/gif',
-    '.pdf' => 'application/pdf',
-    '.json' => 'application/json',
-    '.md' => 'text/markdown',
-    _ => 'text/plain',
-  };
-}
-
-@visibleForTesting
-Future<List<PendingAttachment>> readPendingAttachmentsFromPaths(
-  List<String> paths, {
-  File Function(String path)? fileFactory,
-  int maxBytes = kMaxAttachmentBytes,
-}) async {
-  final openFile = fileFactory ?? File.new;
-  final added = <PendingAttachment>[];
-  for (final path in paths) {
-    try {
-      final f = openFile(path);
-      if (!await f.exists()) continue;
-      if (await f.length() > maxBytes) continue;
-      final bytes = await f.readAsBytes();
-      if (bytes.length > maxBytes) continue;
-      added.add(PendingAttachment(
-        name: p.basename(path),
-        mimeType: _guessAttachmentMime(path),
-        base64Data: base64Encode(bytes),
-        filePath: path,
-      ));
-    } catch (e) {
-      reportCaughtError('ATTACH_FILE', e);
-    }
-  }
-  return added;
-}
-
-class _ConversationHeading extends StatelessWidget {
-  const _ConversationHeading({
-    required this.projectName,
-    required this.active,
-    required this.contextUsage,
-    required this.showFullContext,
-  });
-
-  final String projectName;
-  final ConversationSummary? active;
-  final ContextUsage? contextUsage;
-  final bool showFullContext;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final active = this.active;
-    final contextUsage = this.contextUsage;
-    return Row(
-      children: [
-        if (projectName.isNotEmpty)
-          Flexible(
-            child: Tooltip(
-              message: projectName,
-              child: Text(
-                projectName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-        if (projectName.isNotEmpty && active != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Text(
-              '/',
-              style: textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
-              ),
-            ),
-          ),
-        if (active != null)
-          Flexible(
-            flex: 2,
-            child: Tooltip(
-              message: active.title,
-              child: Text(
-                active.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-        if (active?.isCloud == true) ...[
-          const SizedBox(width: 6),
-          Tooltip(
-            message: 'Cloud conversation',
-            child: Icon(
-              Icons.cloud_outlined,
-              size: 15,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-        if (contextUsage != null && contextUsage.maxContextTokens > 0) ...[
-          const SizedBox(width: 6),
-          Tooltip(
-            message:
-                'Context window: ${formatTokenCount(contextUsage.estimatedTokensUsed)} used / '
-                '${formatTokenCount(contextUsage.maxContextTokens)} max '
-                '(${formatTokenCount(contextUsage.remainingTokens)} left)',
-            child: Material(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(999),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox.square(
-                      dimension: 12,
-                      child: CircularProgressIndicator(
-                        value: contextUsage.fraction,
-                        strokeWidth: 2,
-                        backgroundColor: scheme.surfaceContainerHighest,
-                        color: contextUsage.fraction > 0.85
-                            ? scheme.error
-                            : scheme.primary,
-                      ),
-                    ),
-                    if (showFullContext) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        '${(contextUsage.fraction * 100).round()}% · '
-                        '${formatTokenCount(contextUsage.estimatedTokensUsed)} / '
-                        '${formatTokenCount(contextUsage.maxContextTokens)} · '
-                        '${formatTokenCount(contextUsage.remainingTokens)} left',
-                        style: textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _TimelineEmptyState extends StatelessWidget {
-  const _TimelineEmptyState({required this.loading});
-
-  final bool loading;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (loading) ...[
-              if (MediaQuery.disableAnimationsOf(context))
-                Icon(Icons.sync_rounded, size: 24, color: scheme.primary)
-              else
-                ShapeLoadingIndicator(size: 24, color: scheme.primary),
-              const SizedBox(height: 12),
-            ],
-            Text(
-              loading
-                  ? 'Loading conversation…'
-                  : 'Send a message to start this conversation.',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ScrollToLatestButton extends StatelessWidget {
-  const _ScrollToLatestButton({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Positioned(
-      right: 28,
-      bottom: 14,
-      child: Tooltip(
-        message: 'Scroll to latest message',
-        child: FilledButton.tonal(
-          onPressed: onPressed,
-          style: FilledButton.styleFrom(
-            shape: const CircleBorder(),
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(36, 36),
-            maximumSize: const Size(36, 36),
-          ),
-          child: const Icon(Icons.arrow_downward_rounded, size: 18),
-        ),
-      ),
-    );
-  }
-}
-
-typedef _TurnFileChange = ({
-  String uri,
-  String fileName,
-  String dirPath,
-  int added,
-  int removed,
-});
-
-typedef _TurnChanges = ({
-  int files,
-  int added,
-  int removed,
-  List<_TurnFileChange> entries,
-});
-
-class _TurnFilesChangedCard extends StatelessWidget {
-  const _TurnFilesChangedCard({
-    required this.turnChanges,
-    required this.expanded,
-    required this.onToggle,
-    required this.onReview,
-    required this.onOpenFile,
-  });
-
-  final _TurnChanges turnChanges;
-  final bool expanded;
-  final VoidCallback onToggle;
-  final VoidCallback onReview;
-  final ValueChanged<String> onOpenFile;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
-    return Material(
-      color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: InkWell(
-                  onTap: onToggle,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          '${turnChanges.files} ${turnChanges.files == 1 ? 'file' : 'files'} changed',
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(
-                                color: scheme.onSurface,
-                                fontWeight: FontWeight.w500,
-                              ),
-                        ),
-                        if (turnChanges.added > 0 ||
-                            turnChanges.removed > 0) ...[
-                          Text(
-                            '+${turnChanges.added}',
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(
-                                  fontFamily: kCodeFontFamily,
-                                  fontWeight: FontWeight.w600,
-                                  color: diffAddedForeground(scheme.brightness),
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                          ),
-                          Text(
-                            '-${turnChanges.removed}',
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(
-                                  fontFamily: kCodeFontFamily,
-                                  fontWeight: FontWeight.w600,
-                                  color: diffRemovedForeground(
-                                    scheme.brightness,
-                                  ),
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                          ),
-                        ],
-                        AnimatedRotation(
-                          turns: expanded ? 0.25 : 0.0,
-                          duration: duration,
-                          curve: ExpressiveMotion.emphasizedDecelerate,
-                          child: Icon(
-                            Icons.keyboard_arrow_right_rounded,
-                            size: 16,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: Material(
-                  color: scheme.surfaceContainerHigh,
-                  borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: onReview,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.difference_outlined,
-                            size: 13,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            'Review',
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(
-                                  color: scheme.onSurface,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          AgyAnimatedSize(
-            duration: ExpressiveMotion.durationFast,
-            curve: ExpressiveMotion.emphasizedDecelerate,
-            alignment: Alignment.topCenter,
-            child: (expanded && turnChanges.entries.isNotEmpty)
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Divider(
-                        height: 1,
-                        color: scheme.outlineVariant.withValues(alpha: 0.25),
-                      ),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 220),
-                        child: ListView.builder(
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          itemCount: turnChanges.entries.length,
-                          itemBuilder: (context, idx) {
-                            final entry = turnChanges.entries[idx];
-                            return _TurnChangedFileRow(
-                              entry: entry,
-                              onTap: () => onOpenFile(entry.uri),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TurnChangedFileRow extends StatelessWidget {
-  const _TurnChangedFileRow({required this.entry, required this.onTap});
-
-  final _TurnFileChange entry;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        child: Row(
-          children: [
-            AgyFileIcon(entry.fileName, size: 14),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Tooltip(
-                message: entry.dirPath.isEmpty
-                    ? entry.fileName
-                    : '${entry.dirPath}/${entry.fileName}',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      entry.fileName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurface,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    if (entry.dirPath.isNotEmpty)
-                      Text(
-                        entry.dirPath,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            if (entry.added > 0 || entry.removed > 0) ...[
-              const SizedBox(width: 8),
-              Text(
-                '+${entry.added}',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  fontFamily: kCodeFontFamily,
-                  fontWeight: FontWeight.w600,
-                  color: diffAddedForeground(scheme.brightness),
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              const SizedBox(width: 5),
-              Text(
-                '-${entry.removed}',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  fontFamily: kCodeFontFamily,
-                  fontWeight: FontWeight.w600,
-                  color: diffRemovedForeground(scheme.brightness),
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _McpSignInPrompts extends StatelessWidget {
-  const _McpSignInPrompts({required this.controller});
-
-  final AgyController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller.extensionsChanges,
-      builder: (context, _) {
-        final servers = controller.mcpServersNeedingAuth;
-        if (servers.isEmpty) return const SizedBox.shrink();
-        final scheme = Theme.of(context).colorScheme;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final srv in servers)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Material(
-                    color: scheme.surfaceContainerHigh,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: ExpressiveShape.radius(
-                        ExpressiveShape.medium,
-                      ),
-                      side: BorderSide(
-                        color: scheme.primary.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.vpn_key_outlined,
-                            size: 16,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '${srv.name} requires sign-in to connect.',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: scheme.onSurface),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          FilledButton.tonal(
-                            onPressed: () =>
-                                controller.startMcpOAuthSignIn(srv),
-                            style: FilledButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 4,
-                              ),
-                            ),
-                            child: const Text('Sign in'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-const _suggestionListPadding = 4.0;
-
-double _suggestionRowHeight(BuildContext context) {
-  final textTheme = Theme.of(context).textTheme;
-  final scaler = MediaQuery.textScalerOf(context);
-  final body = textTheme.bodySmall;
-  final label = textTheme.labelSmall;
-  final bodyHeight = scaler.scale(body?.fontSize ?? 12) * (body?.height ?? 1.4);
-  final labelHeight =
-      scaler.scale(label?.fontSize ?? 11) * (label?.height ?? 1.4);
-  return math.max(16, math.max(bodyHeight, labelHeight)).ceilToDouble() + 14;
-}
-
-class _ComposerSuggestionRow extends StatelessWidget {
-  const _ComposerSuggestionRow({
-    required this.selected,
-    required this.icon,
-    required this.onTap,
-    required this.onHover,
-    required this.title,
-    required this.subtitle,
-    this.category,
-    this.leadingOverride,
-  });
-
-  final bool selected;
-  final IconData icon;
-  final VoidCallback onTap;
-  final VoidCallback onHover;
-  final String title;
-  final String subtitle;
-  final String? category;
-  final Widget? leadingOverride;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final textTheme = Theme.of(context).textTheme;
-    final primaryColor = selected
-        ? scheme.onSecondaryContainer
-        : scheme.onSurface;
-    final secondaryColor = selected
-        ? scheme.onSecondaryContainer
-        : scheme.onSurfaceVariant;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-      child: ClipRRect(
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-        child: Container(
-          color: selected ? scheme.secondaryContainer : Colors.transparent,
-          child: Material(
-            type: MaterialType.transparency,
-            child: MouseRegion(
-              onHover: (_) => onHover(),
-              child: InkWell(
-                onTap: onTap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    children: [
-                      AnimatedScale(
-                        scale: selected ? 1.12 : 1,
-                        duration: reduceMotion
-                            ? Duration.zero
-                            : ExpressiveMotion.durationFast,
-                        curve: ExpressiveMotion.emphasizedDecelerate,
-                        child:
-                            leadingOverride ??
-                            Icon(icon, size: 16, color: secondaryColor),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final scale =
-                                MediaQuery.textScalerOf(context).scale(12) / 12;
-                            final showCategory =
-                                category != null &&
-                                constraints.maxWidth >= 148 * scale;
-                            final categoryWidth = math.min(
-                              80.0,
-                              constraints.maxWidth * 0.32,
-                            );
-                            final labelWidth =
-                                constraints.maxWidth -
-                                (showCategory ? categoryWidth + 8 : 0);
-                            final showSubtitle =
-                                subtitle.isNotEmpty &&
-                                labelWidth >= 140 * scale;
-                            final detailStyle = textTheme.labelSmall?.copyWith(
-                              color: secondaryColor,
-                            );
-
-                            return Row(
-                              children: [
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: showSubtitle
-                                        ? labelWidth - 48 * scale
-                                        : labelWidth,
-                                  ),
-                                  child: Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: textTheme.bodySmall?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: primaryColor,
-                                    ),
-                                  ),
-                                ),
-                                if (showSubtitle) ...[
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      subtitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: detailStyle,
-                                    ),
-                                  ),
-                                ] else if (showCategory)
-                                  const Spacer(),
-                                if (showCategory) ...[
-                                  const SizedBox(width: 8),
-                                  ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxWidth: categoryWidth,
-                                    ),
-                                    child: Text(
-                                      category!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: detailStyle,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MentionSuggestions extends StatelessWidget {
-  const _MentionSuggestions({
-    super.key,
-    required this.items,
-    required this.selectedIndex,
-    required this.maxHeight,
-    required this.scrollController,
-    required this.onSelected,
-    required this.onHoverIndex,
-  });
-
-  final List<_MentionCandidate> items;
-  final int selectedIndex;
-  final double maxHeight;
-  final ScrollController scrollController;
-  final ValueChanged<_MentionCandidate> onSelected;
-  final ValueChanged<int> onHoverIndex;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: scheme.surfaceContainerHigh,
-        elevation: 4,
-        shadowColor: Colors.black.withValues(alpha: 0.32),
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-        clipBehavior: Clip.antiAlias,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: ListView.builder(
-            controller: scrollController,
-            primary: false,
-            shrinkWrap: true,
-            itemExtent: _suggestionRowHeight(context),
-            padding: const EdgeInsets.symmetric(
-              vertical: _suggestionListPadding,
-            ),
-            itemCount: items.length,
-            itemBuilder: (context, index) {
-              final item = items[index];
-              final selected =
-                  index == selectedIndex.clamp(0, items.length - 1);
-              return _ComposerSuggestionRow(
-                selected: selected,
-                icon: item.icon,
-                leadingOverride: item.filePath != null
-                    ? AgyFileIcon(
-                        item.filePath!,
-                        isDirectory: item.isDirectory,
-                        size: 16,
-                      )
-                    : null,
-                onTap: () => onSelected(item),
-                onHover: () => onHoverIndex(index),
-                title: item.label,
-                subtitle: item.subtitle,
-                category: item.category,
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SlashSuggestions extends StatelessWidget {
-  const _SlashSuggestions({
-    super.key,
-    required this.items,
-    required this.selectedIndex,
-    required this.maxHeight,
-    required this.scrollController,
-    required this.onSelected,
-    required this.onHoverIndex,
-  });
-
-  final List<SlashCommandItem> items;
-  final int selectedIndex;
-  final double maxHeight;
-  final ScrollController scrollController;
-  final ValueChanged<SlashCommandItem> onSelected;
-  final ValueChanged<int> onHoverIndex;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: scheme.surfaceContainerHigh,
-        elevation: 4,
-        shadowColor: Colors.black.withValues(alpha: 0.32),
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-        clipBehavior: Clip.antiAlias,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: ListView.builder(
-            controller: scrollController,
-            primary: false,
-            shrinkWrap: true,
-            itemExtent: _suggestionRowHeight(context),
-            padding: const EdgeInsets.symmetric(
-              vertical: _suggestionListPadding,
-            ),
-            itemCount: items.length,
-            itemBuilder: (context, index) {
-              final cmd = items[index];
-              final selected =
-                  index == selectedIndex.clamp(0, items.length - 1);
-              return _ComposerSuggestionRow(
-                selected: selected,
-                icon: slashCommandIcon(cmd),
-                onTap: () => onSelected(cmd),
-                onHover: () => onHoverIndex(index),
-                title: cmd.displayName,
-                subtitle: cmd.description,
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Resolves the Antigravity 2.0 icon for a slash command, skill, workflow, or MCP prompt.
-IconData slashCommandIcon(SlashCommandItem cmd) {
-  final name = cmd.displayName.toLowerCase();
-  if (name == 'btw') return Icons.add_comment_outlined;
-  if (name == 'goal' || name == 'schedule' || name == 'automation') {
-    return Icons.timer_outlined;
-  }
-  if (name == 'browser') return Icons.language_rounded;
-  if (name == 'plan' || name == 'grill-me') return Icons.checklist_rounded;
-  if (name == 'compact') return Icons.compress_rounded;
-  if (name == 'swarm' || name == 'teamwork') return Icons.groups_outlined;
-  if (name == 'learn') return Icons.school_outlined;
-  if (name == 'boost') return Icons.rocket_launch_outlined;
-  if (name == 'run-workflow') return Icons.play_circle_outline_rounded;
-  if (name == 'generative_ui') return Icons.widgets_outlined;
-  if (name == 'agy-customizations') return Icons.tune_rounded;
-  if (name == 'antigravity-guide') return Icons.menu_book_outlined;
-  if (name == 'plugin') return Icons.extension_rounded;
-  if (name == 'theme') return Icons.palette_outlined;
-  if (cmd.category == 'mcp') return Icons.chat_bubble_outline_rounded;
-  if (cmd.category == 'workflow') return Icons.account_tree_outlined;
-  if (cmd.category == 'skill') return Icons.auto_awesome_outlined;
-  return Icons.bolt_rounded;
-}
-
-/// TextEditingController that renders recognized slash commands (e.g. `/goal`,
-/// `/plan`, `/btw`) with their inline icon directly inside the composer input,
-/// replacing only the single `/` character with a 1-code-unit [WidgetSpan] so
-/// cursor offsets, selection, copy/paste, and IME stay strictly 1:1.
-class _ComposerTextEditingController extends TextEditingController {
-  _ComposerTextEditingController({required this.resolveCommandIcon});
-
-  final IconData? Function(String slashTokenLower) resolveCommandIcon;
-
-  static final RegExp _slashTokenPattern = RegExp(
-    r'(?:^|\s)(/([a-zA-Z0-9_:-]+))(?=\s|$)',
-  );
-
-  @override
-  TextSpan buildTextSpan({
-    required BuildContext context,
-    TextStyle? style,
-    required bool withComposing,
-  }) {
-    final text = value.text;
-    if (text.isEmpty ||
-        !text.contains('/') ||
-        (withComposing &&
-            value.isComposingRangeValid &&
-            !value.composing.isCollapsed)) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
-
-    final scheme = Theme.of(context).colorScheme;
-    final iconSize = (style?.fontSize ?? 14) + 1.5;
-    final cmdStyle = (style ?? const TextStyle()).copyWith(
-      fontWeight: FontWeight.w600,
-      color: scheme.onSurface,
-    );
-
-    final children = <InlineSpan>[];
-    var cursor = 0;
-    var replacedAny = false;
-
-    for (final match in _slashTokenPattern.allMatches(text)) {
-      final token = match.group(1)!; // e.g. `/goal`
-      final cmdName = match.group(2)!; // e.g. `goal`
-      final slashIndex = match.end - token.length;
-      final icon = resolveCommandIcon(token.toLowerCase());
-      if (icon == null) continue;
-
-      replacedAny = true;
-      if (slashIndex > cursor) {
-        children.add(
-          TextSpan(text: text.substring(cursor, slashIndex), style: style),
-        );
-      }
-      // Replace the single `/` char (length 1) with a WidgetSpan (length 1)
-      // so UTF-16 character indices remain 1:1 with `value.text`.
-      children.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.only(right: 3),
-            child: Icon(
-              icon,
-              size: iconSize,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      );
-      children.add(TextSpan(text: cmdName, style: cmdStyle));
-      cursor = match.end;
-    }
-
-    if (!replacedAny) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
-
-    if (cursor < text.length) {
-      children.add(TextSpan(text: text.substring(cursor), style: style));
-    }
-    return TextSpan(style: style, children: children);
-  }
-}
-
-class _ComposerSendButton extends StatelessWidget {
-  const _ComposerSendButton({
-    required this.generating,
-    required this.hasContent,
-    required this.sendImmediately,
-    required this.useCtrlEnter,
-    required this.onCancel,
-    required this.onSubmit,
-  });
-
-  final bool generating;
-  final bool hasContent;
-  final bool sendImmediately;
-  final bool useCtrlEnter;
-  final VoidCallback onCancel;
-  final VoidCallback? onSubmit;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final shortcut = useCtrlEnter ? 'Ctrl+Enter' : 'Enter';
-    return AnimatedSwitcher(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : ExpressiveMotion.durationFast,
-      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-      switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-      transitionBuilder: (child, anim) => ScaleTransition(
-        scale: Tween<double>(begin: 0.82, end: 1.0).animate(anim),
-        child: FadeTransition(opacity: anim, child: child),
-      ),
-      child: (generating && !hasContent)
-          ? Tooltip(
-              key: const ValueKey('btn_stop'),
-              message: 'Stop generation',
-              child: FilledButton(
-                onPressed: onCancel,
-                style: FilledButton.styleFrom(
-                  backgroundColor: scheme.error,
-                  foregroundColor: scheme.onError,
-                  shape: ExpressiveShape.border(ExpressiveShape.small),
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  fixedSize: const Size.square(34),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.standard,
-                ),
-                child: const Icon(Icons.stop_rounded, size: 18),
-              ),
-            )
-          : Tooltip(
-              key: ValueKey(generating ? 'btn_queue' : 'btn_send'),
-              message: generating
-                  ? (sendImmediately
-                        ? 'Send immediately ($shortcut)'
-                        : 'Queue message ($shortcut)')
-                  : 'Send ($shortcut)',
-              child: FilledButton(
-                onPressed: hasContent ? onSubmit : null,
-                style: FilledButton.styleFrom(
-                  shape: ExpressiveShape.border(ExpressiveShape.small),
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  fixedSize: const Size.square(34),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.standard,
-                ),
-                child: Icon(
-                  generating
-                      ? Icons.arrow_upward_rounded
-                      : Icons.arrow_forward_rounded,
-                  size: 18,
-                ),
-              ),
-            ),
-    );
-  }
-}
-
-class _ComposerInput extends StatelessWidget {
-  const _ComposerInput({
-    required this.controller,
-    required this.focusNode,
-    required this.enabled,
-  });
-
-  final TextEditingController controller;
-  final FocusNode focusNode;
-  final bool enabled;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final style = Theme.of(context).textTheme.bodyMedium
-        ?.copyWith(height: 1.45);
-    return TextField(
-      controller: controller,
-      focusNode: focusNode,
-      minLines: 1,
-      maxLines: 6,
-      enabled: enabled,
-      style: style,
-      decoration: InputDecoration(
-        hintText: 'Ask anything, @ to mention, / for actions',
-        hintStyle: style?.copyWith(color: scheme.onSurfaceVariant),
-        hintMaxLines: 2,
-        filled: false,
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        focusedBorder: InputBorder.none,
-        disabledBorder: InputBorder.none,
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(vertical: 4),
-      ),
-    );
-  }
-}
-
-class _ConversationActionsMenu extends StatelessWidget {
-  const _ConversationActionsMenu({
-    required this.showTools,
-    required this.hasConversation,
-    required this.tools,
-    required this.activeTab,
-    required this.onSelected,
-  });
-
-  final bool showTools;
-  final bool hasConversation;
-  final Map<InspectorTab, (IconData, String)> tools;
-  final InspectorTab? activeTab;
-  final ValueChanged<Object> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<Object>(
-      tooltip: 'Conversation actions',
-      icon: const Icon(Icons.more_horiz_rounded, size: 16),
-      popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      onSelected: onSelected,
-      itemBuilder: (_) => [
-        if (showTools)
-          for (final MapEntry(key: tab, value: (icon, label)) in tools.entries)
-            PopupMenuItem(
-              height: 34,
-              value: tab,
-              child: Row(
-                children: [
-                  Icon(activeTab == tab ? Icons.check_rounded : icon, size: 16),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(label)),
-                ],
-              ),
-            ),
-        if (hasConversation) ...[
-          if (showTools) const PopupMenuDivider(),
-          const PopupMenuItem(
-            height: 34,
-            value: 'fork',
-            child: Text('Fork conversation'),
-          ),
-          const PopupMenuItem(
-            height: 34,
-            value: 'export',
-            child: Text('Copy as Markdown'),
-          ),
-          const PopupMenuItem(
-            height: 34,
-            value: 'delete',
-            child: Text('Delete conversation'),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _ComposerAttachments extends StatelessWidget {
-  const _ComposerAttachments({
-    required this.attachments,
-    required this.onRemove,
-    required this.onPreview,
-  });
-
-  final List<PendingAttachment> attachments;
-  final ValueChanged<int> onRemove;
-  final void Function(BuildContext, PendingAttachment) onPreview;
-
-  @override
-  Widget build(BuildContext context) {
-    final labelScale = MediaQuery.textScalerOf(context).scale(9) / 9;
-    final tileSize = 52.0 + 12 * (labelScale - 1).clamp(0.0, 1.5);
-    return SizedBox(
-      height: tileSize,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: attachments.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, i) => _attachmentThumbnail(
-          context,
-          attachments[i],
-          tileSize,
-          () => onRemove(i),
-        ),
-      ),
-    );
-  }
-
-  Widget _attachmentThumbnail(
-    BuildContext context,
-    PendingAttachment att,
-    double size,
-    VoidCallback onRemove,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    final ext = p.extension(att.name).replaceFirst('.', '').toUpperCase();
-
-    return Tooltip(
-      message: att.isImage ? '${att.name} (click to preview)' : att.name,
-      child: SizedBox.square(
-        dimension: size,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fill(
-              top: 4,
-              right: 4,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(11),
-                child: att.isImage
-                    ? Builder(
-                        builder: (context) {
-                          final imgBytes = decodeBase64Cached(att.base64Data);
-                          if (imgBytes == null) {
-                            return Container(
-                              color: scheme.surfaceContainerHigh,
-                              child: Icon(
-                                Icons.broken_image_outlined,
-                                size: 18,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            );
-                          }
-                          return MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              onTap: () => onPreview(context, att),
-                              child: Image.memory(
-                                imgBytes,
-                                fit: BoxFit.cover,
-                                cacheHeight: boundedImageCachePxForDpr(
-                                  size - 4,
-                                  MediaQuery.devicePixelRatioOf(context),
-                                ),
-                                gaplessPlayback: true,
-                              ),
-                            ),
-                          );
-                        },
-                      )
-                    : Container(
-                        color: scheme.surfaceContainerHigh,
-                        padding: const EdgeInsets.all(4),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            AgyFileIcon(att.name, size: 16),
-                            if (ext.isNotEmpty)
-                              Flexible(
-                                child: Text(
-                                  ext.length > 4 ? ext.substring(0, 4) : ext,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelSmall
-                                      ?.copyWith(
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w700,
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-              ),
-            ),
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Material(
-                color: scheme.surfaceContainerHighest,
-                shape: const CircleBorder(),
-                elevation: 2,
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: onRemove,
-                  child: Padding(
-                    padding: const EdgeInsets.all(2.5),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 11,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
