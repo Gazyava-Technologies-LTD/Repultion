@@ -12,7 +12,7 @@ import '../../widgets/code_syntax.dart';
 import '../../widgets/dialog_lifecycle.dart';
 import '../git_action_feedback.dart';
 
-import 'navigation.dart';
+import 'git_actions.dart';
 import 'git_scope.dart';
 
 sealed class _BranchMenuAction {
@@ -33,7 +33,7 @@ class InspectorGitTab extends StatelessWidget {
   const InspectorGitTab(this.ctrl, this.state, {super.key});
 
   final AgyController ctrl;
-  final InspectorSession state;
+  final InspectorGitActions state;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(

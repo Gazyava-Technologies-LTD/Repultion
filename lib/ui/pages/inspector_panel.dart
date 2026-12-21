@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
-import 'package:flutter/rendering.dart' show RenderBox, RenderObject, RenderSliverToBoxAdapter, RenderViewport;
+import 'package:flutter/rendering.dart'
+    show RenderBox, RenderObject, RenderSliverToBoxAdapter, RenderViewport;
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,26 +14,25 @@ import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration;
-import '../widgets/plugin_chat_widgets.dart';
 import '../widgets/account_harness_panel.dart';
 import '../widgets/ansi_terminal_view.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/dialog_lifecycle.dart';
 import '../widgets/editor_tools.dart';
 import '../widgets/file_icon.dart';
-import '../widgets/markdown_view.dart';
+import '../widgets/plugin_chat_widgets.dart';
 import '../widgets/sidecar_panel.dart';
 import '../widgets/swarm_panel.dart';
-import 'git_action_feedback.dart';
-
-import 'inspector/navigation.dart';
-import 'inspector/review_cache.dart';
-import 'inspector/git_scope.dart';
-import 'inspector/terminal.dart';
+import 'inspector/diff_store.dart';
 import 'inspector/files.dart';
 import 'inspector/git.dart';
+import 'inspector/git_actions.dart';
+import 'inspector/navigation.dart';
 import 'inspector/overview.dart';
+import 'inspector/previews.dart';
 import 'inspector/review.dart';
+import 'inspector/review_cache.dart';
+import 'inspector/terminal.dart';
 
 export 'inspector/navigation.dart' show InspectorTab;
 export 'inspector/review_cache.dart' show revertReviewHunkContent;
@@ -87,23 +85,13 @@ class InspectorPanel extends StatefulWidget {
   static ({int entries, int bytes}) debugDiffCacheStats(
     State<InspectorPanel> state,
   ) {
-    final inspector = state as _InspectorPanelState;
-    return (
-      entries: inspector._diffCache.length,
-      bytes: inspector._diffCacheBytes,
-    );
+    return (state as _InspectorPanelState).diffs.cacheStats;
   }
 
   @visibleForTesting
   static ({int entries, int bytes, int queued, int running})
   debugReviewDiffStats(State<InspectorPanel> state) {
-    final inspector = state as _InspectorPanelState;
-    return (
-      entries: inspector._visibleDiffs.length,
-      bytes: inspector._visibleDiffBytes,
-      queued: inspector.diffJobs.values.where((job) => !job.started).length,
-      running: inspector._runningDiffUris.length,
-    );
+    return (state as _InspectorPanelState).diffs.jobStats;
   }
 }
 
@@ -132,45 +120,26 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   int _swarmSubTab = 0; // 0 = Account Cluster, 1 = Swarm Board
 
-
-  (AgyController, int, String?, String?)? _reviewScope;
-  static const _diffCacheMaxEntries = 64;
-  static const _diffCacheMaxBytes = 8 * 1024 * 1024;
-  static const _diffStatsMaxEntries = 2048;
-  static const _visibleDiffMaxEntries = 16;
-  static const _visibleDiffMaxBytes = 8 * 1024 * 1024;
-  static const _diffConcurrency = 2;
-  final _diffCache = <String, ReviewDiffCacheEntry>{};
-  final _diffStatsCache =
-      <String, ({ReviewDiffSnapshot snapshot, int added, int removed})>{};
-  final _diffStatsJobs = <String, ReviewDiffSnapshot>{};
-  final _runningDiffStatsUris = <String>{};
-  final _oversizedStatsUris = <String>{};
-
-  final _addedLinesCache =
-      <String, ({ReviewDiffSnapshot snapshot, Set<int> lines})>{};
-
-  int _diffCacheBytes = 0;
-  List<FileDiffItem>? _diffInputs;
-  bool _asyncDiffsFitInCache = true;
-  final _visibleDiffs = <String, ReviewDiffCacheEntry>{};
-  int _visibleDiffBytes = 0;
-
-  final _runningDiffUris = <String>{};
-
-  String? _notebookJson;
-  List<dynamic> _notebookCells = const [];
-  Object? _notebookError;
-
-  int _worktreesRequest = 0;
-
-  int _gitMetaRequest = 0;
-
-  int _gitInlineDiffRequest = 0;
-
-  Object? _gitActionRequest;
   @override
-  bool get gitBusy => _gitActionRequest != null;
+  late final git = InspectorGitActions(
+    readController: () => widget.controller,
+    isMounted: () => mounted,
+    updatePanel: setState,
+  );
+
+  @override
+  late final previews = FilePreviews(() => widget.controller);
+
+  @override
+  late final diffs = ReviewDiffStore(
+    readController: () => widget.controller,
+    isMounted: () => mounted,
+    showsDiffs: () => _showsDiffs,
+    showsOverview: () => widget.activeTab == InspectorTab.overview,
+    readDiffComputer: () => widget.debugComputeReviewDiff,
+    onChanged: () => setState(() {}),
+  );
+
   bool get _showsDiffs => switch (widget.activeTab) {
     InspectorTab.diffs || InspectorTab.overview || InspectorTab.files => true,
     _ => false,
@@ -181,7 +150,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     super.initState();
     widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.addListener(_syncScopes);
-    widget.controller.conversationChanges.addListener(_syncReviewScope);
+    widget.controller.conversationChanges.addListener(diffs.syncScope);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
@@ -195,11 +164,13 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
       oldWidget.controller.settingsChanges.removeListener(_syncScopes);
-      oldWidget.controller.conversationChanges.removeListener(_syncReviewScope);
-      oldWidget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
+      oldWidget.controller.conversationChanges.removeListener(diffs.syncScope);
+      oldWidget.controller.cacheEvictionSignal.removeListener(
+        _clearRenderCaches,
+      );
       widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
       widget.controller.settingsChanges.addListener(_syncScopes);
-      widget.controller.conversationChanges.addListener(_syncReviewScope);
+      widget.controller.conversationChanges.addListener(diffs.syncScope);
       widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     }
     _syncScopes();
@@ -213,11 +184,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (widget.activeTab != oldWidget.activeTab ||
         widget.controller != oldWidget.controller) {
       terminalViewRevision++;
-      _clearVisibleDiffs();
-      diffJobs.clear();
-      _diffStatsJobs.clear();
-      reviewDiffRequests.clear();
-      oversizedDiffUris.clear();
+      diffs.resetVisibleJobs();
       if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     }
     if (widget.focusDiffUri != oldWidget.focusDiffUri ||
@@ -230,9 +197,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   void dispose() {
     widget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.removeListener(_syncScopes);
-    widget.controller.conversationChanges.removeListener(_syncReviewScope);
+    widget.controller.conversationChanges.removeListener(diffs.syncScope);
     widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
-    _clearDiffCache();
+    diffs.clear();
     editorCtrl.dispose();
     editorFocusNode.dispose();
     searchCtrl.dispose();
@@ -240,23 +207,17 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     findCtrl.dispose();
     findFocusNode.dispose();
     replaceCtrl.dispose();
-    commitCtrl.dispose();
+    git.dispose();
     diffScrollCtrl.dispose();
     super.dispose();
   }
 
   @override
   void updatePanel(VoidCallback update) => setState(() {
-    final turn = selectedTurnStepIndex;
+    final turn = diffs.selectedTurnStepIndex;
     update();
     if (widget.activeTab != InspectorTab.diffs) return;
-    if (turn != selectedTurnStepIndex) {
-      diffJobs.clear();
-      reviewDiffRequests.clear();
-    } else {
-      diffJobs.removeWhere((uri, _) => collapsedDiffUris.contains(uri));
-      reviewDiffRequests.removeWhere(collapsedDiffUris.contains);
-    }
+    diffs.pruneJobs(turn);
   });
 
   void _onWorkspaceChanged() {
@@ -267,146 +228,19 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   void _syncScopes() {
     final ctrl = widget.controller;
-    if (gitScope?.matches(ctrl) != true) {
-      gitScope = GitScope(ctrl);
-      _gitActionRequest = null;
-      invalidateGitInlineDiff();
-      gitCommits = const [];
-      gitBranches = const [];
-      gitMetaRequested = false;
-      _gitMetaRequest++;
-      _worktreesRequest++;
-      worktreesRepoPath = null;
-      worktrees = const [];
-      loadingWorktrees = false;
-      commitCtrl.clear();
-    }
+    git.syncScope(ctrl);
     final searchScope = currentFileSearchScope(ctrl);
     if (_fileSearchScope != searchScope) {
       _fileSearchScope = searchScope;
       resetWorkspaceSearch();
     }
-    _syncReviewScope();
-  }
-
-  @override
-  bool isGitScopeCurrent(GitScope scope) =>
-      mounted && identical(gitScope, scope) && scope.matches(widget.controller);
-
-  @override
-  Future<void> withGitAction(
-    GitScope scope,
-    Future<void> Function(bool Function() isCurrent) action,
-  ) async {
-    if (!isGitScopeCurrent(scope) || gitBusy) return;
-    final request = Object();
-    setState(() => _gitActionRequest = request);
-    bool isCurrent() =>
-        identical(_gitActionRequest, request) && isGitScopeCurrent(scope);
-    try {
-      await action(isCurrent);
-    } finally {
-      if (isCurrent()) setState(() => _gitActionRequest = null);
-    }
-  }
-
-  void _syncReviewScope() {
-    final ctrl = widget.controller;
-    final reviewScope = (
-      ctrl,
-      ctrl.workspaceGeneration,
-      ctrl.activeCascadeId,
-      ctrl.settings.activeWorkspaceUri,
-    );
-    if (reviewScope != _reviewScope) {
-      _reviewScope = reviewScope;
-      selectedTurnStepIndex = null;
-      selectedDiffUri = null;
-      collapsedDiffUris.clear();
-      acceptedDiffsByUri.clear();
-      _clearDiffCache();
-      reviewListKey = GlobalKey();
-    }
-    final diffs = ctrl.activeDiffs;
-    if (identical(diffs, _diffInputs)) return;
-    final previousDiffs = _diffInputs;
-    _diffInputs = diffs;
-    final snapshots = {for (final diff in diffs) diff.uri: snapshotOf(diff)};
-    for (final uri in _diffCache.keys.toList()) {
-      if (_diffCache[uri]!.snapshot != snapshots[uri]) _removeCachedDiff(uri);
-    }
-    for (final uri in _visibleDiffs.keys.toList()) {
-      if (_visibleDiffs[uri]!.snapshot != snapshots[uri]) {
-        _removeVisibleDiff(uri);
-      }
-    }
-    diffJobs.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
-    _diffStatsCache.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
-    _diffStatsJobs.removeWhere((uri, snap) => snap != snapshots[uri]);
-    _addedLinesCache.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
-    for (final diff in previousDiffs ?? const <FileDiffItem>[]) {
-      if (snapshotOf(diff) == snapshots[diff.uri]) continue;
-      reviewDiffRequests.remove(diff.uri);
-      oversizedDiffUris.remove(diff.uri);
-      _oversizedStatsUris.remove(diff.uri);
-    }
-    acceptedDiffsByUri.removeWhere((uri, snapshot) {
-      if (snapshot == snapshots[uri]) return false;
-      collapsedDiffUris.remove(uri);
-      return true;
-    });
-
-    // Keep large results out of the main cache when the full set won't fit.
-    _asyncDiffsFitInCache = snapshots.length <= _diffCacheMaxEntries;
-    if (_asyncDiffsFitInCache) {
-      var bytes = 0;
-      for (final entry in snapshots.entries) {
-        bytes +=
-            _diffCache[entry.key]?.bytes ??
-            estimatedDiffBytes(entry.key, entry.value);
-        if (bytes > _diffCacheMaxBytes) {
-          _asyncDiffsFitInCache = false;
-          break;
-        }
-      }
-    }
-  }
-
-  void _clearDiffCache() {
-    _diffCache.clear();
-    _diffStatsCache.clear();
-    _diffStatsJobs.clear();
-    _oversizedStatsUris.clear();
-    lastStableOverviewTotals = null;
-    _addedLinesCache.clear();
-    _clearVisibleDiffs();
-    diffJobs.clear();
-    reviewDiffRequests.clear();
-    oversizedDiffUris.clear();
-    reviewImageCache.clear();
-    _diffCacheBytes = 0;
-    _diffInputs = null;
+    diffs.syncScope();
   }
 
   void _clearRenderCaches() {
-    _clearDiffCache();
+    diffs.clear();
     editorCtrl.clearRenderCache();
-    _notebookJson = null;
-    _notebookCells = const [];
-    _notebookError = null;
-  }
-
-  void _removeCachedDiff(String uri) {
-    _diffCacheBytes -= _diffCache.remove(uri)?.bytes ?? 0;
-  }
-
-  void _clearVisibleDiffs() {
-    _visibleDiffs.clear();
-    _visibleDiffBytes = 0;
-  }
-
-  void _removeVisibleDiff(String uri) {
-    _visibleDiffBytes -= _visibleDiffs.remove(uri)?.bytes ?? 0;
+    previews.clear();
   }
 
   @override
@@ -458,14 +292,15 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       }
     }
 
-    final renderObject = reviewListKey.currentContext?.findRenderObject();
+    final renderObject = diffs.reviewListKey.currentContext?.findRenderObject();
     if (renderObject != null) findViewport(renderObject);
     return viewport;
   }
 
   @override
   void scrollToDiffFile(String uri) {
-    final list = reviewListKey.currentWidget as VirtualizedReviewDiffList?;
+    final list =
+        diffs.reviewListKey.currentWidget as VirtualizedReviewDiffList?;
     if (list == null) return;
     final pathKey = reviewPathKey(fileUriToPath(uri));
     var index = list.files.indexWhere(
@@ -508,21 +343,21 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         .where((diff) => reviewPathKey(fileUriToPath(diff.uri)) == pathKey)
         .firstOrNull;
     if (diff == null) return;
-    if (selectedTurnStepIndex != null &&
+    if (diffs.selectedTurnStepIndex != null &&
         !collectReviewTurns(widget.controller).any(
           (turn) =>
-              turn.stepIndex == selectedTurnStepIndex &&
+              turn.stepIndex == diffs.selectedTurnStepIndex &&
               turn.fileUris.contains(pathKey),
         )) {
-      selectedTurnStepIndex = null;
+      diffs.selectedTurnStepIndex = null;
     }
-    selectedDiffUri = diff.uri;
-    collapsedDiffUris.remove(diff.uri);
-    reviewDiffRequests.remove(diff.uri);
-    final scope = _reviewScope;
+    diffs.selectedDiffUri = diff.uri;
+    diffs.collapsedDiffUris.remove(diff.uri);
+    diffs.allowRetry(diff.uri);
+    final scope = diffs.scope;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted &&
-          _reviewScope == scope &&
+          diffs.scope == scope &&
           widget.activeTab == InspectorTab.diffs &&
           widget.focusDiffUri == uri) {
         scrollToDiffFile(diff.uri);
@@ -531,262 +366,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 
   @override
-  ComputedDiff? cachedDiffOrScheduleAsync(
-    FileDiffItem d, {
-    bool schedule = true,
-  }) {
-    if (widget.controller.isInTray) return null;
-    final snapshot = snapshotOf(d);
-    final hit = _diffCache.remove(d.uri);
-    if (hit != null && hit.snapshot == snapshot) {
-      _diffCache[d.uri] = hit;
-      return hit.diff;
-    }
-    if (hit != null) _diffCacheBytes -= hit.bytes;
-    final visible = _visibleDiffs[d.uri];
-    if (visible?.snapshot == snapshot) return visible!.diff;
-    final isLarge =
-        snapshot.original.length + snapshot.modified.length >=
-        asyncInspectorDiffThreshold;
-    if (isLarge &&
-        (!schedule ||
-            diffJobs[d.uri]?.snapshot == snapshot ||
-            oversizedDiffUris.contains(d.uri))) {
-      return null;
-    }
-    final entry = ReviewDiffCacheEntry(
-      snapshot,
-      estimatedDiffBytes(d.uri, snapshot),
-    );
-    if (!isLarge) {
-      entry.diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
-      _storeDiff(d.uri, entry, overflow: false);
-      _recordDiffStats(d.uri, snapshot, entry.diff!.addedCount, entry.diff!.removedCount);
-      return entry.diff;
-    }
-    if (entry.bytes > _visibleDiffMaxBytes) {
-      oversizedDiffUris.add(d.uri);
-      return null;
-    }
-    diffJobs[d.uri] = entry;
-    _pumpDiffQueue();
-    return null;
-  }
-
-  void _storeDiff(
-    String uri,
-    ReviewDiffCacheEntry entry, {
-    required bool overflow,
-  }) {
-    if (overflow) {
-      _removeVisibleDiff(uri);
-      final selectedBytes = _visibleDiffs[selectedDiffUri]?.bytes ?? 0;
-      if (selectedBytes + entry.bytes > _visibleDiffMaxBytes) return;
-      while (_visibleDiffs.length >= _visibleDiffMaxEntries ||
-          _visibleDiffBytes + entry.bytes > _visibleDiffMaxBytes) {
-        final oldest = _visibleDiffs.keys
-            .firstWhere((key) => key != selectedDiffUri);
-        _removeVisibleDiff(oldest);
-      }
-      _visibleDiffs[uri] = entry;
-      _visibleDiffBytes += entry.bytes;
-      return;
-    }
-    _removeCachedDiff(uri);
-    while (_diffCache.length >= _diffCacheMaxEntries ||
-        _diffCacheBytes + entry.bytes > _diffCacheMaxBytes) {
-      _removeCachedDiff(_diffCache.keys.first);
-    }
-    _diffCache[uri] = entry;
-    _diffCacheBytes += entry.bytes;
-  }
-
-  void _pumpDiffQueue() {
-    if (!mounted || widget.controller.isInTray || !_showsDiffs) return;
-    while (_runningDiffUris.length < _diffConcurrency) {
-      final next = diffJobs.entries
-          .where(
-            (job) => !job.value.started && !_runningDiffUris.contains(job.key),
-          )
-          .firstOrNull;
-      if (next == null) return;
-      next.value.started = true;
-      _runningDiffUris.add(next.key);
-      unawaited(_runDiffJob(next.key, next.value));
-    }
-  }
-
-  Future<void> _runDiffJob(String uri, ReviewDiffCacheEntry entry) async {
-    try {
-      try {
-        final compute = widget.debugComputeReviewDiff ?? computeInspectorDiff;
-        final snapshot = entry.snapshot;
-        entry.diff = await compute(snapshot.original, snapshot.modified);
-      } catch (error, stack) {
-        reportCaughtError('REVIEW_DIFF', error, stack);
-        entry.failed = true;
-      }
-      if (mounted &&
-          !widget.controller.isInTray &&
-          identical(diffJobs[uri], entry)) {
-        if (entry.diff != null) {
-          _recordDiffStats(
-            uri,
-            entry.snapshot,
-            entry.diff!.addedCount,
-            entry.diff!.removedCount,
-          );
-        }
-        final overflow =
-            !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
-        _storeDiff(uri, entry, overflow: overflow);
-        setState(() {});
-      }
-    } finally {
-      if (identical(diffJobs[uri], entry)) diffJobs.remove(uri);
-      _runningDiffUris.remove(uri);
-      _pumpDiffQueue();
-    }
-  }
-
-  void _recordDiffStats(
-    String uri,
-    ReviewDiffSnapshot snapshot,
-    int added,
-    int removed,
-  ) {
-    _diffStatsCache.remove(uri);
-    while (_diffStatsCache.length >= _diffStatsMaxEntries) {
-      _diffStatsCache.remove(_diffStatsCache.keys.first);
-    }
-    _diffStatsCache[uri] = (
-      snapshot: snapshot,
-      added: added,
-      removed: removed,
-    );
-  }
-
-  @override
-  /// Lightweight `(added, removed)` lookup for Overview that never evicts or
-  /// re-queues heavy `ComputedDiff` rows, eliminating random Review count jumps.
-  ({int added, int removed})? diffStatsOrScheduleAsync(FileDiffItem d) {
-    if (widget.controller.isInTray) return null;
-    final snapshot = snapshotOf(d);
-    final statsHit = _diffStatsCache[d.uri];
-    if (statsHit != null && statsHit.snapshot == snapshot) {
-      return (added: statsHit.added, removed: statsHit.removed);
-    }
-    final cached = _diffCache[d.uri];
-    if (cached != null && cached.snapshot == snapshot && cached.diff != null) {
-      _recordDiffStats(
-        d.uri,
-        snapshot,
-        cached.diff!.addedCount,
-        cached.diff!.removedCount,
-      );
-      return (added: cached.diff!.addedCount, removed: cached.diff!.removedCount);
-    }
-    final visible = _visibleDiffs[d.uri];
-    if (visible != null &&
-        visible.snapshot == snapshot &&
-        visible.diff != null) {
-      _recordDiffStats(
-        d.uri,
-        snapshot,
-        visible.diff!.addedCount,
-        visible.diff!.removedCount,
-      );
-      return (
-        added: visible.diff!.addedCount,
-        removed: visible.diff!.removedCount,
-      );
-    }
-    final isLarge =
-        snapshot.original.length + snapshot.modified.length >=
-        asyncInspectorDiffThreshold;
-    if (!isLarge) {
-      final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
-      _recordDiffStats(d.uri, snapshot, diff.addedCount, diff.removedCount);
-      return (added: diff.addedCount, removed: diff.removedCount);
-    }
-    if (_oversizedStatsUris.contains(d.uri)) {
-      return (added: 0, removed: 0);
-    }
-    if (estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes * 2) {
-      _oversizedStatsUris.add(d.uri);
-      return (added: 0, removed: 0);
-    }
-    if (_diffStatsJobs[d.uri] != snapshot &&
-        !_runningDiffStatsUris.contains(d.uri)) {
-      _diffStatsJobs[d.uri] = snapshot;
-      _pumpDiffStatsQueue();
-    }
-    return null;
-  }
-
-  void _pumpDiffStatsQueue() {
-    if (!mounted ||
-        widget.controller.isInTray ||
-        widget.activeTab != InspectorTab.overview) {
-      return;
-    }
-    while (_runningDiffStatsUris.length < _diffConcurrency) {
-      final next = _diffStatsJobs.entries
-          .where((job) => !_runningDiffStatsUris.contains(job.key))
-          .firstOrNull;
-      if (next == null) return;
-      _runningDiffStatsUris.add(next.key);
-      unawaited(_runDiffStatsJob(next.key, next.value));
-    }
-  }
-
-  Future<void> _runDiffStatsJob(
-    String uri,
-    ReviewDiffSnapshot snapshot,
-  ) async {
-    ({int added, int removed})? counts;
-    try {
-      final customCompute = widget.debugComputeReviewDiff;
-      if (customCompute != null) {
-        final diff = await customCompute(snapshot.original, snapshot.modified);
-        counts = (added: diff.addedCount, removed: diff.removedCount);
-      } else {
-        counts = await Isolate.run(() {
-          final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
-          return (added: diff.addedCount, removed: diff.removedCount);
-        });
-      }
-    } catch (error, stack) {
-      reportCaughtError('REVIEW_DIFF_STATS', error, stack);
-    } finally {
-      final stillCurrent = _diffStatsJobs[uri] == snapshot;
-      if (stillCurrent) _diffStatsJobs.remove(uri);
-      _runningDiffStatsUris.remove(uri);
-      if (mounted &&
-          !widget.controller.isInTray &&
-          stillCurrent &&
-          counts != null) {
-        _recordDiffStats(uri, snapshot, counts.added, counts.removed);
-      }
-      _pumpDiffStatsQueue();
-      // Batch UI rebuild until the stats batch finishes so the Overview counter
-      // transitions atomically without intermediate jumps.
-      if (mounted &&
-          !widget.controller.isInTray &&
-          _diffStatsJobs.isEmpty &&
-          _runningDiffStatsUris.isEmpty) {
-        setState(() {});
-      }
-    }
-  }
-
-  @override
-  bool diffFailed(String uri) =>
-      (_visibleDiffs[uri] ?? _diffCache[uri])?.failed ?? false;
-
-  @override
   Future<void> pickFolder() async {
-    final uri = await FilePicker.pickDirectory(dialogTitle: 'Select workspace folder');
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: 'Select workspace folder',
+    );
     if (uri != null) {
       await widget.controller.openWorkspace(uri.toString());
     }
@@ -800,7 +383,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     required bool expanded,
     required VoidCallback onOpen,
   }) async {
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
     final position = RelativeRect.fromRect(
       Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
@@ -973,7 +557,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     child: InspectorFilesTab(ctrl, this),
                   ),
                   InspectorTab.diffs => InspectorReviewTab(ctrl, this),
-                  InspectorTab.git => InspectorGitTab(ctrl, this),
+                  InspectorTab.git => InspectorGitTab(ctrl, git),
                   InspectorTab.terminal => InspectorTerminalTab(
                     ctrl,
                     this,
@@ -1130,11 +714,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                   )
                 : Row(
                     children: [
-                      Icon(
-                        tabIcon,
-                        size: 16,
-                        color: scheme.onSurfaceVariant,
-                      ),
+                      Icon(tabIcon, size: 16, color: scheme.onSurfaceVariant),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
@@ -1222,10 +802,11 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                         label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: foreground,
-                          fontWeight: selected ? FontWeight.w600 : null,
-                        ),
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: foreground,
+                              fontWeight: selected ? FontWeight.w600 : null,
+                            ),
                       ),
                     ),
                   ],
@@ -1239,8 +820,14 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 
   @override
-  (AgyController, int, String?, String?) currentFileSearchScope(AgyController ctrl) =>
-      (ctrl, ctrl.workspaceGeneration, ctrl.settings.activeWorkspaceUri, ctrl.currentDirUri);
+  (AgyController, int, String?, String?) currentFileSearchScope(
+    AgyController ctrl,
+  ) => (
+    ctrl,
+    ctrl.workspaceGeneration,
+    ctrl.settings.activeWorkspaceUri,
+    ctrl.currentDirUri,
+  );
 
   @override
   void resetWorkspaceSearch() {
@@ -1255,7 +842,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   bool isCurrentWorkspaceSearch(
     int request,
     (AgyController, int, String?, String?) scope,
-  ) => mounted &&
+  ) =>
+      mounted &&
       widget.activeTab == InspectorTab.files &&
       workspaceSearchRequest == request &&
       currentFileSearchScope(widget.controller) == scope;
@@ -1282,10 +870,14 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (wsUri == null || q.isEmpty) return;
     setState(() => grepSearching = true);
     final hits = await grepWorkspaceFiles(
-      fileUriToPath(wsUri), q,
+      fileUriToPath(wsUri),
+      q,
       isCurrent: () => isCurrentWorkspaceSearch(request, scope),
     );
-    if (!isCurrentWorkspaceSearch(request, scope) || searchCtrl.text.trim() != q) return;
+    if (!isCurrentWorkspaceSearch(request, scope) ||
+        searchCtrl.text.trim() != q) {
+      return;
+    }
     setState(() {
       grepHits = hits;
       grepSearching = false;
@@ -1304,7 +896,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final sel = editMode
         ? editorCtrl.selection
         : const TextSelection.collapsed(offset: -1);
-    var symbol = (editMode &&
+    var symbol =
+        (editMode &&
             sel.isValid &&
             !sel.isCollapsed &&
             sel.start >= 0 &&
@@ -1352,13 +945,18 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       definitionsOnly: definitionsOnly,
       isCurrent: () => isCurrentWorkspaceSearch(request, scope),
     );
-    if (!isCurrentWorkspaceSearch(request, scope) || searchCtrl.text != symbol) return;
+    if (!isCurrentWorkspaceSearch(request, scope) ||
+        searchCtrl.text != symbol) {
+      return;
+    }
     setState(() {
       grepHits = hits;
       grepSearching = false;
     });
     if (definitionsOnly && hits.length == 1) {
-      await ctrl.openFile('${pathToFileUri(hits.first.filePath)}#L${hits.first.lineNumber}');
+      await ctrl.openFile(
+        '${pathToFileUri(hits.first.filePath)}#L${hits.first.lineNumber}',
+      );
     }
   }
 
@@ -1413,8 +1011,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                 binary
                     ? 'The disk version is binary. Your edits are still open.'
                     : disk == null
-                        ? 'The file was removed. Your edits are still open.'
-                        : 'Removed lines are from disk. Added lines are from your editor.',
+                    ? 'The file was removed. Your edits are still open.'
+                    : 'Removed lines are from disk. Added lines are from your editor.',
               ),
               const SizedBox(height: 8),
               if (!binary)
@@ -1523,343 +1121,6 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     );
   }
 
-  Future<void> _revealInFileManager(String fsPath) async {
-    final cmd = buildRevealInFileManagerCommand(fsPath, isDirectory: false);
-    if (cmd == null) return;
-    try {
-      await Process.start(cmd.executable, cmd.arguments);
-    } catch (e) {
-      reportCaughtError('REVEAL_FILE', e);
-    }
-  }
-
-  Future<void> _openExternally(String fsPath) async {
-    final cmd = buildExternalFileOpenCommand(fsPath);
-    if (cmd == null) return;
-    try {
-      await Process.start(cmd.executable, cmd.arguments);
-    } catch (e) {
-      reportCaughtError('OPEN_EXTERNAL', e);
-    }
-  }
-
-  String _formatBytes(int? bytes) {
-    if (bytes == null) return '';
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
-  }
-
-  @override
-  Widget buildImagePreview(
-    BuildContext context,
-    String fsPath,
-    int? sizeBytes,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final file = File(fsPath);
-    final sizeLabel = _formatBytes(sizeBytes);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: InteractiveViewer(
-            minScale: 0.25,
-            maxScale: 5.0,
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Image.file(
-                  file,
-                  fit: BoxFit.contain,
-                  cacheWidth: boundedImageCachePxForDpr(
-                    1920,
-                    MediaQuery.devicePixelRatioOf(context),
-                    maxPx: 2560,
-                  ),
-                  errorBuilder: (_, _, _) => Text(
-                    'Unable to load image.',
-                    style: textTheme.bodySmall?.copyWith(color: scheme.error),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          color: scheme.surfaceContainerLow,
-          child: Row(
-            children: [
-              Text(
-                '${p.extension(fsPath).toUpperCase().replaceFirst('.', '')}'
-                '${sizeLabel.isNotEmpty ? ' · $sizeLabel' : ''}',
-                style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              const Spacer(),
-              TextButton.icon(
-                onPressed: () => _revealInFileManager(fsPath),
-                icon: const Icon(Icons.folder_open_outlined, size: 15),
-                label: const Text('Reveal'),
-                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-              ),
-              const SizedBox(width: 4),
-              FilledButton.tonalIcon(
-                onPressed: () => _openExternally(fsPath),
-                icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                label: const Text('Open'),
-                style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  @override
-  Widget buildBinaryFileCard(
-    BuildContext context,
-    String fsPath,
-    int? sizeBytes,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final ext = p.extension(fsPath).toLowerCase();
-    final icon = switch (ext) {
-      '.pdf' => Icons.picture_as_pdf_outlined,
-      '.zip' || '.7z' || '.rar' || '.tar' || '.gz' => Icons.folder_zip_outlined,
-      '.mp4' || '.mkv' || '.avi' || '.mov' || '.webm' => Icons.video_file_outlined,
-      '.mp3' || '.wav' || '.flac' || '.ogg' => Icons.audio_file_outlined,
-      _ => Icons.insert_drive_file_outlined,
-    };
-    final sizeLabel = _formatBytes(sizeBytes);
-
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: ExpressiveCard(
-          color: scheme.surfaceContainerLow,
-          corner: ExpressiveShape.large,
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 42, color: scheme.primary),
-              const SizedBox(height: 12),
-              Text(
-                p.basename(fsPath),
-                textAlign: TextAlign.center,
-                style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '${ext.isNotEmpty ? ext.substring(1).toUpperCase() : 'Binary'} file'
-                '${sizeLabel.isNotEmpty ? ' · $sizeLabel' : ''}',
-                style: textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'This file cannot be displayed in the text editor.',
-                textAlign: TextAlign.center,
-                style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () => _revealInFileManager(fsPath),
-                    icon: const Icon(Icons.folder_open_outlined, size: 16),
-                    label: const Text('Reveal in File Manager'),
-                  ),
-                  FilledButton.tonalIcon(
-                    onPressed: () => _openExternally(fsPath),
-                    icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                    label: const Text('Open Externally'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Set<int> addedLinesForUri(AgyController ctrl, String uri) {
-    final norm = reviewPathKey(fileUriToPath(uri));
-    final match = ctrl.activeDiffs
-        .where((d) => reviewPathKey(fileUriToPath(d.uri)) == norm)
-        .firstOrNull;
-    if (match == null) return const {};
-    final snapshot = snapshotOf(match);
-    final hit = _addedLinesCache[match.uri];
-    if (hit != null && hit.snapshot == snapshot) return hit.lines;
-    final diff = cachedDiffOrScheduleAsync(match);
-    if (diff == null) return const {};
-    final out = <int>{};
-    for (final r in diff.rawRows) {
-      if (r.kind == DiffRowKind.added && r.newLine != null) {
-        out.add(r.newLine!);
-      }
-    }
-    _addedLinesCache[match.uri] = (snapshot: snapshot, lines: out);
-    return out;
-  }
-
-  @override
-  Widget buildRichFilePreview(
-    BuildContext context,
-    String uri,
-    String content,
-    double codeFontSize,
-  ) {
-    final lower = uri.toLowerCase();
-    if (lower.endsWith('.ipynb')) {
-      return _buildNotebookPreview(context, content, codeFontSize);
-    }
-    final isArtifactDoc = lower.contains('/brain/') ||
-        lower.contains('\\brain\\') ||
-        lower.endsWith('implementation_plan.md') ||
-        lower.endsWith('walkthrough.md');
-    final scheme = Theme.of(context).colorScheme;
-    final mdScroll = SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
-      child: AgyMarkdownView(
-        data: content,
-        codeFontSize: codeFontSize,
-        onOpenFile: widget.controller.openFile,
-        onAddToChat: (quote) {
-          final fsPath = fileUriToPath(uri);
-          final note = '@$fsPath\n> ${quote.replaceAll('\n', '\n> ')}\n';
-          final added = widget.controller.appendToChatDraft(note);
-          if (added && context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Added selection comment to chat draft'),
-                duration: Duration(seconds: 2),
-              ),
-            );
-          }
-        },
-      ),
-    );
-    if (!isArtifactDoc) return mdScroll;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(child: mdScroll),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainer,
-            border: Border(
-              top: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.3),
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.auto_awesome_outlined, size: 15, color: scheme.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Select any text to add review feedback, or proceed.',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: () => widget.controller.sendMessage('Proceed'),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                ),
-                child: const Text('Proceed'),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildNotebookPreview(
-    BuildContext context,
-    String rawJson,
-    double codeFontSize,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    if (_notebookJson != rawJson) {
-      _notebookJson = rawJson;
-      _notebookCells = const [];
-      _notebookError = null;
-      try {
-        final decoded = jsonDecode(rawJson);
-        _notebookCells =
-            (decoded is Map<String, dynamic> ? decoded['cells'] : null)
-                as List<dynamic>? ??
-            const [];
-      } catch (error) {
-        _notebookError = error;
-      }
-    }
-    final error = _notebookError;
-    if (error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(
-            'Could not parse notebook JSON: $error',
-            style: textTheme.bodySmall?.copyWith(color: scheme.error),
-          ),
-        ),
-      );
-    }
-    final cells = _notebookCells;
-    if (cells.isEmpty) {
-      return Center(
-        child: Text(
-          'Empty notebook.',
-          style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-      );
-    }
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: cells.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (context, idx) {
-        final cell = cells[idx] is Map<String, dynamic>
-            ? cells[idx] as Map<String, dynamic>
-            : const <String, dynamic>{};
-        return NotebookCell(
-          cell: cell,
-          codeFontSize: codeFontSize,
-          onOpenFile: widget.controller.openFile,
-        );
-      },
-    );
-  }
-
   @override
   String relativeDirFor(String uri, AgyController ctrl) {
     final fsPath = fileUriToPath(uri);
@@ -1883,9 +1144,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 
   @override
-  List<({int stepIndex, String label, Set<String> fileUris})> collectReviewTurns(
-    AgyController ctrl,
-  ) {
+  List<({int stepIndex, String label, Set<String> fileUris})>
+  collectReviewTurns(AgyController ctrl) {
     final steps = ctrl.activeSteps;
     final turns = <({int stepIndex, String label, Set<String> fileUris})>[];
     int? curStepIdx;
@@ -1894,11 +1154,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
     void flush() {
       if (curStepIdx != null && curFiles.isNotEmpty) {
-        turns.add((
-          stepIndex: curStepIdx,
-          label: curLabel,
-          fileUris: curFiles,
-        ));
+        turns.add((stepIndex: curStepIdx, label: curLabel, fileUris: curFiles));
       }
     }
 
@@ -1920,469 +1176,5 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     }
     flush();
     return turns;
-  }
-
-  @override
-  Future<void> showQuickCommitDialog(
-    BuildContext context,
-    AgyController ctrl,
-  ) async {
-    final scope = gitScope!;
-    if (!scope.matches(ctrl) || !isGitScopeCurrent(scope) || gitBusy) return;
-    final initialDraft = commitCtrl.text;
-    final msgCtrl = TextEditingController(text: initialDraft);
-    var generating = false;
-    var committing = false;
-    String? commitError;
-
-    Future<void> generate(BuildContext dialog, StateSetter update) async {
-      if (!ctrl.serverStatus.isRunning) return;
-      await withGitAction(scope, (isCurrent) async {
-        final draft = msgCtrl.text;
-        update(() {
-          generating = true;
-          commitError = null;
-        });
-        try {
-          final generated = await ctrl.generateCommitMessage();
-          if (isCurrent() &&
-              dialog.mounted &&
-              msgCtrl.text == draft &&
-              generated != null &&
-              generated.isNotEmpty) {
-            msgCtrl.text = generated;
-          }
-        } catch (error) {
-          reportCaughtError('GEN_COMMIT_MSG', error);
-          if (isCurrent() && dialog.mounted) {
-            commitError = 'Could not generate commit message: $error';
-          }
-        } finally {
-          if (dialog.mounted) update(() => generating = false);
-        }
-      });
-    }
-
-    Future<void> commit(BuildContext dialog, StateSetter update) async {
-      if (!isGitScopeCurrent(scope)) {
-        Navigator.of(dialog).pop();
-        return;
-      }
-      final message = msgCtrl.text.trim();
-      if (message.isEmpty || !ctrl.serverStatus.isRunning) return;
-      await withGitAction(scope, (isCurrent) async {
-        update(() {
-          committing = true;
-          commitError = null;
-        });
-        try {
-          final error = await runGitActionForFeedback(
-            ctrl,
-            'Commit',
-            () => ctrl.gitCommit(message),
-          );
-          if (!isCurrent() || !dialog.mounted) return;
-          if (error != null) {
-            commitError = error;
-            return;
-          }
-          if (commitCtrl.text == initialDraft) commitCtrl.clear();
-          Navigator.of(dialog).pop();
-          try {
-            await ctrl.refreshActiveDiffs();
-          } catch (error) {
-            reportCaughtError('DIFFS', error);
-          }
-        } finally {
-          if (dialog.mounted) update(() => committing = false);
-        }
-      });
-    }
-
-    await showManagedDialog<void>(
-      context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (dialogCtx, setDialogState) {
-          final scheme = Theme.of(dialogCtx).colorScheme;
-          return AlertDialog(
-            title: const Text('Commit Changes'),
-            scrollable: true,
-            content: SizedBox(
-              width: 420,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: msgCtrl,
-                    autofocus: true,
-                    maxLines: 3,
-                    minLines: 2,
-                    decoration: agyFieldDecoration(
-                      dialogCtx,
-                      hintText: 'Enter commit message…',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: generating || committing
-                          ? null
-                          : () => generate(dialogCtx, setDialogState),
-                      icon: generating
-                          ? const SizedBox.square(
-                              dimension: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.auto_awesome_outlined, size: 16),
-                      label: const Text('Generate message'),
-                    ),
-                  ),
-                  if (commitError != null) ...[
-                    const SizedBox(height: 6),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 128),
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: SelectableText(
-                          commitError!,
-                          style: Theme.of(dialogCtx).textTheme.bodySmall
-                              ?.copyWith(color: scheme.error),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: committing
-                    ? null
-                    : () => Navigator.of(dialogCtx).pop(),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: generating || committing
-                    ? null
-                    : () => commit(dialogCtx, setDialogState),
-                child: committing
-                    ? const SizedBox.square(
-                        dimension: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('Commit'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    msgCtrl.dispose();
-  }
-
-  @override
-  Future<void> loadGitWorktrees(
-    GitScope scope,
-    String repoPath, {
-    bool force = false,
-  }) async {
-    if (!isGitScopeCurrent(scope) ||
-        repoPath.isEmpty ||
-        repoPath != scope.controller.vcsState.repoPath ||
-        (!force && (loadingWorktrees || worktreesRepoPath == repoPath))) {
-      return;
-    }
-    final request = ++_worktreesRequest;
-    worktreesRepoPath = repoPath;
-    loadingWorktrees = true;
-    try {
-      final res = await Process.run(
-        'git',
-        ['worktree', 'list', '--porcelain'],
-        workingDirectory: fileUriToPath(repoPath),
-      );
-      if (res.exitCode != 0 ||
-          !isGitScopeCurrent(scope) ||
-          request != _worktreesRequest ||
-          repoPath != scope.controller.vcsState.repoPath) {
-        return;
-      }
-      final parsed = <({String path, String branch})>[];
-      String? curPath;
-      String curBranch = '';
-      for (final raw in const LineSplitter().convert(res.stdout.toString())) {
-        final line = raw.trim();
-        if (line.startsWith('worktree ')) {
-          if (curPath != null) {
-            parsed.add((path: curPath, branch: curBranch));
-          }
-          curPath = line.substring('worktree '.length).trim();
-          curBranch = '';
-        } else if (line.startsWith('branch ')) {
-          curBranch = line
-              .substring('branch '.length)
-              .replaceFirst('refs/heads/', '')
-              .trim();
-        } else if (line == 'detached') {
-          curBranch = 'detached HEAD';
-        }
-      }
-      if (curPath != null) {
-        parsed.add((path: curPath, branch: curBranch));
-      }
-      setState(() => worktrees = parsed);
-    } catch (e) {
-      reportCaughtError('GIT_WORKTREES', e, null, 'DEBUG');
-    } finally {
-      if (request == _worktreesRequest) loadingWorktrees = false;
-    }
-  }
-
-  @override
-  Future<void> createWorktreeDialog(
-    BuildContext context,
-    GitScope scope,
-    String repoPath,
-  ) async {
-    final ctrl = scope.controller;
-    if (!isGitScopeCurrent(scope) ||
-        gitBusy ||
-        ctrl.vcsState.repoPath != repoPath) {
-      return;
-    }
-    final branchCtrl = TextEditingController();
-    final branch = await showManagedDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('New Git Worktree'),
-        content: TextField(
-          controller: branchCtrl,
-          autofocus: true,
-          decoration: agyFieldDecoration(
-            ctx,
-            labelText: 'New branch name',
-            hintText: 'feat/my-task',
-          ),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(branchCtrl.text.trim()),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    );
-    branchCtrl.dispose();
-    if (!context.mounted ||
-        !isGitScopeCurrent(scope) ||
-        branch == null ||
-        branch.isEmpty ||
-        ctrl.vcsState.repoPath != repoPath) {
-      return;
-    }
-    final root = fileUriToPath(repoPath);
-    final safeDir = branch.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final targetDir = p.join(p.dirname(root), '${p.basename(root)}-$safeDir');
-    await withGitAction(scope, (isCurrent) async {
-      bool isCurrentRepo() =>
-          isCurrent() && ctrl.vcsState.repoPath == repoPath;
-      String error;
-      try {
-        final result = await Process.run(
-          'git',
-          ['worktree', 'add', '-b', branch, targetDir],
-          workingDirectory: root,
-        );
-        if (!isCurrentRepo()) return;
-        if (result.exitCode == 0) {
-          await loadGitWorktrees(scope, repoPath, force: true);
-          if (isCurrentRepo()) await ctrl.openWorkspace(targetDir);
-          return;
-        }
-        error = result.stderr.toString().trim();
-      } catch (exception) {
-        error = exception.toString();
-      }
-      if (isCurrentRepo() && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('git worktree failed: $error')),
-        );
-      }
-    });
-  }
-
-  @override
-  Future<void> refreshGitMeta(GitScope scope) async {
-    if (!isGitScopeCurrent(scope)) return;
-    gitMetaRequested = true;
-    final request = ++_gitMetaRequest;
-    final ctrl = scope.controller;
-
-    bool isCurrent() =>
-        isGitScopeCurrent(scope) && request == _gitMetaRequest;
-    try {
-      final branches = await ctrl.gitListBranches();
-      if (!isCurrent()) return;
-      final commits = await ctrl.gitLog(limit: 12);
-      if (!isCurrent()) return;
-      setState(() {
-        gitBranches = branches;
-        gitCommits = commits;
-      });
-    } catch (error) {
-      reportCaughtError('GIT_META', error, null, 'DEBUG');
-    }
-  }
-
-  @override
-  Future<void> runGitAction(
-    BuildContext context,
-    GitScope scope,
-    String label,
-    Future<({bool ok, String output})> Function(bool Function() isCurrent) run,
-  ) => withGitAction(scope, (isCurrent) async {
-    ({bool ok, String output}) result;
-    try {
-      result = await run(isCurrent);
-    } catch (error) {
-      result = (ok: false, output: error.toString());
-    }
-    if (!isCurrent()) return;
-    await refreshGitMeta(scope);
-    if (isCurrent() && context.mounted) {
-      final firstLine = const LineSplitter().convert(result.output).firstOrNull;
-      final details = firstLine == null ? '' : ': $firstLine';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            result.ok
-                ? '$label succeeded$details'
-                : '$label failed: ${result.output}',
-          ),
-          duration: const Duration(seconds: 3),
-        ),
-      );
-    }
-  });
-
-  @override
-  void invalidateGitInlineDiff() {
-    _gitInlineDiffRequest++;
-    gitInlineDiffPath = null;
-    gitInlineDiffOrig = '';
-    gitInlineDiffMod = '';
-    gitInlineDiff = null;
-    gitInlineDiffMessage = null;
-  }
-
-  @override
-  Future<void> openGitInlineDiff(
-    GitScope scope,
-    VcsState snapshot,
-    VcsChangeItem change,
-  ) async {
-    if (!isGitScopeCurrent(scope) || gitBusy) return;
-    final request = ++_gitInlineDiffRequest;
-    final ctrl = scope.controller;
-    ({List<int>? original, List<int>? modified})? contents;
-    try {
-      contents = await ctrl.gitChangeDiff(snapshot, change);
-    } on FileSystemException catch (error) {
-      reportCaughtError('GIT_INLINE_DIFF', error, null, 'DEBUG');
-    }
-    if (!isGitScopeCurrent(scope) || request != _gitInlineDiffRequest) {
-      return;
-    }
-    final before = contents?.original;
-    final after = contents?.modified;
-    final binary = AgyController.classifyFilePreviewKind(change.path) == FilePreviewKind.image ||
-        AgyController.classifyFilePreviewKind(change.path) == FilePreviewKind.binary ||
-        (before != null && AgyController.isLikelyBinaryBytes(before)) ||
-        (after != null && AgyController.isLikelyBinaryBytes(after));
-    final original = before == null || binary
-        ? ''
-        : utf8.decode(before, allowMalformed: true);
-    final modified = after == null || binary
-        ? ''
-        : utf8.decode(after, allowMalformed: true);
-    ComputedDiff? computed;
-    if (contents != null && !binary) {
-      try {
-        computed = await computeInspectorDiff(original, modified);
-      } catch (error, stack) {
-        reportCaughtError('GIT_INLINE_DIFF', error, stack);
-      }
-      if (!isGitScopeCurrent(scope) ||
-          request != _gitInlineDiffRequest ||
-          !ctrl.isCurrentVcsSnapshot(snapshot)) {
-        return;
-      }
-    }
-    setState(() {
-      gitInlineDiffPath = change.path;
-      gitInlineDiffMessage = contents == null
-          ? 'Could not load this Git diff.'
-          : binary
-          ? before == null
-                ? 'Binary file added'
-                : after == null
-                ? 'Binary file removed'
-                : listEquals(before, after)
-                ? 'Binary content unchanged'
-                : 'Binary file changed'
-          : computed == null
-          ? 'Could not compute this Git diff.'
-          : null;
-      gitInlineDiffOrig = original;
-      gitInlineDiffMod = modified;
-      gitInlineDiff = computed;
-    });
-  }
-
-  @override
-  Future<void> showCreateBranchDialog(
-    BuildContext context,
-    GitScope scope,
-  ) async {
-    if (!isGitScopeCurrent(scope) || gitBusy) return;
-    final nameCtrl = TextEditingController();
-    final name = await showManagedDialog<String>(
-      context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Create Branch'),
-        content: TextField(
-          controller: nameCtrl,
-          autofocus: true,
-          decoration: agyFieldDecoration(dCtx, hintText: 'feature/my-branch'),
-          onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(nameCtrl.text.trim()),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    );
-    nameCtrl.dispose();
-    if (name != null && name.isNotEmpty && context.mounted) {
-      await runGitAction(
-        context,
-        scope,
-        'Create branch $name',
-        (_) => scope.controller.gitCreateBranch(name),
-      );
-    }
   }
 }

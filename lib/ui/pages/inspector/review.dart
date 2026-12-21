@@ -33,7 +33,7 @@ class InspectorReviewTab extends StatelessWidget {
         return;
       }
       final list =
-          state.reviewListKey.currentWidget as VirtualizedReviewDiffList?;
+          state.diffs.reviewListKey.currentWidget as VirtualizedReviewDiffList?;
       final viewport = state.reviewViewport();
       if (list == null || viewport == null) return;
 
@@ -53,33 +53,13 @@ class InspectorReviewTab extends StatelessWidget {
         }
         sliver = viewport.childAfter(sliver);
       }
-      final selected = state.selectedDiffUri;
+      final selected = state.diffs.selectedDiffUri;
       if (selected != null &&
           list.files.any((file) => file.uri == selected && !file.collapsed)) {
         wanted.add(selected);
       }
 
-      final pendingBefore = state.diffJobs.length;
-      final oversizedBefore = state.oversizedDiffUris.length;
-      state.diffJobs.removeWhere(
-        (uri, job) => !job.started && !wanted.contains(uri),
-      );
-      state.reviewDiffRequests.retainAll(wanted);
-      state.oversizedDiffUris.retainAll(wanted);
-      var changed =
-          pendingBefore != state.diffJobs.length ||
-          oversizedBefore != state.oversizedDiffUris.length;
-      for (final diff in state.controller.activeDiffs) {
-        if (!wanted.contains(diff.uri) ||
-            diff.originalContent.length + diff.modifiedContent.length <
-                asyncInspectorDiffThreshold ||
-            AgyController.classifyFilePreviewKind(fileUriToPath(diff.uri)) ==
-                FilePreviewKind.image ||
-            !state.reviewDiffRequests.add(diff.uri)) {
-          continue;
-        }
-        if (state.cachedDiffOrScheduleAsync(diff) == null) changed = true;
-      }
+      final changed = state.diffs.scheduleVisible(wanted);
       if (changed) state.updatePanel(() {});
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -100,9 +80,9 @@ class InspectorReviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final allDiffs = ctrl.activeDiffs;
     final snapshotsByUri = {for (final d in allDiffs) d.uri: snapshotOf(d)};
-    state.acceptedDiffsByUri.removeWhere((uri, snapshot) {
+    state.diffs.acceptedDiffsByUri.removeWhere((uri, snapshot) {
       if (snapshotsByUri[uri] == snapshot) return false;
-      state.collapsedDiffUris.remove(uri);
+      state.diffs.collapsedDiffUris.remove(uri);
       return true;
     });
 
@@ -122,12 +102,12 @@ class InspectorReviewTab extends StatelessWidget {
     }
 
     final turns = state.collectReviewTurns(ctrl);
-    final selectedTurn = state.selectedTurnStepIndex == null
+    final selectedTurn = state.diffs.selectedTurnStepIndex == null
         ? null
         : turns
-              .where((t) => t.stepIndex == state.selectedTurnStepIndex)
+              .where((t) => t.stepIndex == state.diffs.selectedTurnStepIndex)
               .firstOrNull;
-    final diffs = state.selectedTurnStepIndex == null
+    final diffs = state.diffs.selectedTurnStepIndex == null
         ? allDiffs
         : allDiffs
               .where(
@@ -139,11 +119,11 @@ class InspectorReviewTab extends StatelessWidget {
               )
               .toList();
 
-    final activeUri = diffs.any((d) => d.uri == state.selectedDiffUri)
-        ? state.selectedDiffUri!
+    final activeUri = diffs.any((d) => d.uri == state.diffs.selectedDiffUri)
+        ? state.diffs.selectedDiffUri!
         : diffs.firstOrNull?.uri;
     final allCollapsed = diffs.every(
-      (d) => state.collapsedDiffUris.contains(d.uri),
+      (d) => state.diffs.collapsedDiffUris.contains(d.uri),
     );
 
     final reviewFiles = diffs.map((d) {
@@ -153,8 +133,8 @@ class InspectorReviewTab extends StatelessWidget {
           AgyController.classifyFilePreviewKind(fsPath) ==
           FilePreviewKind.image;
       if (isImg) {
-        final collapsed = state.collapsedDiffUris.contains(d.uri);
-        final cache = state.reviewImageCache;
+        final collapsed = state.diffs.collapsedDiffUris.contains(d.uri);
+        final cache = state.diffs.reviewImageCache;
         return ReviewDiffFile(
           uri: d.uri,
           filePath: fsPath,
@@ -162,7 +142,7 @@ class InspectorReviewTab extends StatelessWidget {
           displayDir: relDir,
           diff: const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
           collapsed: collapsed,
-          accepted: state.acceptedDiffsByUri.containsKey(d.uri),
+          accepted: state.diffs.acceptedDiffsByUri.containsKey(d.uri),
           customCardBuilder: collapsed
               ? null
               : (_) => ReviewImageCard(
@@ -173,7 +153,7 @@ class InspectorReviewTab extends StatelessWidget {
                   generation: cache.generation,
                   displayDir: relDir,
                   onCollapse: () =>
-                      state.updatePanel(() => state.collapsedDiffUris.add(d.uri)),
+                      state.updatePanel(() => state.diffs.collapsedDiffUris.add(d.uri)),
                   onOpenFile: () {
                     ctrl.openFile(d.uri);
                     state.onTabChanged(InspectorTab.files);
@@ -181,14 +161,14 @@ class InspectorReviewTab extends StatelessWidget {
                 ),
         );
       }
-      final collapsed = state.collapsedDiffUris.contains(d.uri);
-      final cachedDiff = state.cachedDiffOrScheduleAsync(d, schedule: false);
-      final failed = state.diffFailed(d.uri);
-      final oversized = state.oversizedDiffUris.contains(d.uri);
+      final collapsed = state.diffs.collapsedDiffUris.contains(d.uri);
+      final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(d, schedule: false);
+      final failed = state.diffs.diffFailed(d.uri);
+      final oversized = state.diffs.isOversized(d.uri);
       final evicted =
           cachedDiff == null &&
-          state.reviewDiffRequests.contains(d.uri) &&
-          !state.diffJobs.containsKey(d.uri);
+          state.diffs.wasRequested(d.uri) &&
+          !state.diffs.isPending(d.uri);
       final message = oversized
           ? 'Diff exceeds the Review size limit. Showing file excerpts.'
           : failed
@@ -217,9 +197,9 @@ class InspectorReviewTab extends StatelessWidget {
               addedCount: 0,
               removedCount: 0,
             ),
-        loading: !collapsed && state.diffJobs.containsKey(d.uri),
+        loading: !collapsed && state.diffs.isPending(d.uri),
         collapsed: collapsed,
-        accepted: state.acceptedDiffsByUri.containsKey(d.uri),
+        accepted: state.diffs.acceptedDiffsByUri.containsKey(d.uri),
       );
     }).toList();
 
@@ -242,7 +222,7 @@ class InspectorReviewTab extends StatelessWidget {
               context,
               turns,
               selectedTurn?.label ??
-                  (state.selectedTurnStepIndex == null
+                  (state.diffs.selectedTurnStepIndex == null
                       ? null
                       : 'Turn unavailable'),
               allDiffs.length,
@@ -364,9 +344,9 @@ class InspectorReviewTab extends StatelessWidget {
                   iconSize: 16,
                   onPressed: () => state.updatePanel(() {
                     if (allCollapsed) {
-                      state.collapsedDiffUris.clear();
+                      state.diffs.collapsedDiffUris.clear();
                     } else {
-                      state.collapsedDiffUris.addAll(diffs.map((d) => d.uri));
+                      state.diffs.collapsedDiffUris.addAll(diffs.map((d) => d.uri));
                     }
                   }),
                   icon: Icon(
@@ -419,7 +399,7 @@ class InspectorReviewTab extends StatelessWidget {
           padding: EdgeInsets.zero,
           position: PopupMenuPosition.under,
           onSelected: (val) => state.updatePanel(
-            () => state.selectedTurnStepIndex = val == uncommittedTurn
+            () => state.diffs.selectedTurnStepIndex = val == uncommittedTurn
                 ? null
                 : val,
           ),
@@ -482,7 +462,7 @@ class InspectorReviewTab extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             InkWell(
-              onTap: () => state.showQuickCommitDialog(context, ctrl),
+              onTap: () => state.git.showQuickCommitDialog(context, ctrl),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 34),
                 child: Padding(
@@ -516,7 +496,7 @@ class InspectorReviewTab extends StatelessWidget {
               position: PopupMenuPosition.under,
               onSelected: (action) {
                 if (action == 'commit') {
-                  state.showQuickCommitDialog(context, ctrl);
+                  state.git.showQuickCommitDialog(context, ctrl);
                 } else if (action == 'git') {
                   state.onTabChanged(InspectorTab.git);
                 } else if (action == 'refresh') {
@@ -552,25 +532,25 @@ class InspectorReviewTab extends StatelessWidget {
   ) {
     return RepaintBoundary(
       child: VirtualizedReviewDiffList(
-        key: state.reviewListKey,
+        key: state.diffs.reviewListKey,
         scrollController: state.diffScrollCtrl,
         files: reviewFiles,
         fontSize: ctrl.settings.codeFontSize - 0.5,
         expandAllHunks: state.expandAllDiffHunks,
         padding: EdgeInsets.fromLTRB(10, 0, showSidebar ? 6 : 10, 14),
         onToggleFileCollapse: (uri) => state.updatePanel(() {
-          if (state.collapsedDiffUris.contains(uri)) {
-            state.collapsedDiffUris.remove(uri);
+          if (state.diffs.collapsedDiffUris.contains(uri)) {
+            state.diffs.collapsedDiffUris.remove(uri);
           } else {
-            state.collapsedDiffUris.add(uri);
+            state.diffs.collapsedDiffUris.add(uri);
           }
         }),
         onAcceptFile: (uri) => state.updatePanel(() {
           final snapshot = snapshotsByUri[uri];
           if (snapshot == null) return;
-          if (state.acceptedDiffsByUri.remove(uri) == null) {
-            state.acceptedDiffsByUri[uri] = snapshot;
-            state.collapsedDiffUris.add(uri);
+          if (state.diffs.acceptedDiffsByUri.remove(uri) == null) {
+            state.diffs.acceptedDiffsByUri[uri] = snapshot;
+            state.diffs.collapsedDiffUris.add(uri);
           }
         }),
         onRevertFile: (uri) async {
@@ -718,9 +698,9 @@ class InspectorReviewTab extends StatelessWidget {
                     child: InkWell(
                       onTap: () {
                         state.updatePanel(() {
-                          state.selectedDiffUri = d.uri;
-                          state.collapsedDiffUris.remove(d.uri);
-                          state.reviewDiffRequests.remove(d.uri);
+                          state.diffs.selectedDiffUri = d.uri;
+                          state.diffs.collapsedDiffUris.remove(d.uri);
+                          state.diffs.allowRetry(d.uri);
                         });
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (state.mounted) state.scrollToDiffFile(d.uri);

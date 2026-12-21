@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
@@ -14,7 +13,6 @@ import '../../widgets/agy_search_field.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
 import '../../widgets/code_syntax.dart';
 import '../../widgets/file_icon.dart';
-import '../../widgets/markdown_view.dart';
 
 import 'navigation.dart';
 
@@ -1071,19 +1069,19 @@ class InspectorFilesTab extends StatelessWidget {
 
   Widget _fileContent(BuildContext context) {
     return switch (ctrl.openedFileKind) {
-      FilePreviewKind.image => state.buildImagePreview(
+      FilePreviewKind.image => state.previews.buildImagePreview(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
       ),
-      FilePreviewKind.binary => state.buildBinaryFileCard(
+      FilePreviewKind.binary => state.previews.buildBinaryFileCard(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
       ),
       FilePreviewKind.markdown || FilePreviewKind.notebook
           when state.previewMode =>
-        state.buildRichFilePreview(
+        state.previews.buildRichFilePreview(
           context,
           ctrl.openedFileUri!,
           ctrl.openedFileContent,
@@ -1098,7 +1096,7 @@ class InspectorFilesTab extends StatelessWidget {
                 fontSize: ctrl.settings.codeFontSize - 0.5,
                 highlightStartLine: ctrl.openedFileHighlightStart,
                 highlightEndLine: ctrl.openedFileHighlightEnd,
-                addedLineNumbers: state.addedLinesForUri(
+                addedLineNumbers: state.diffs.addedLinesForUri(
                   ctrl,
                   ctrl.openedFileUri!,
                 ),
@@ -1233,157 +1231,6 @@ class InspectorFilesTab extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class NotebookCell extends StatelessWidget {
-  const NotebookCell({
-    super.key,
-    required this.cell,
-    required this.codeFontSize,
-    required this.onOpenFile,
-  });
-
-  final Map<String, dynamic> cell;
-  final double codeFontSize;
-  final ValueChanged<String> onOpenFile;
-
-  static final RegExp _ansiRe = RegExp(
-    r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07',
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final type = cell['cell_type']?.toString() ?? 'code';
-    final rawSrc = cell['source'];
-    final src = rawSrc is List
-        ? rawSrc.map((e) => e.toString()).join()
-        : (rawSrc?.toString() ?? '');
-    if (type == 'markdown') {
-      return AgyMarkdownView(
-        data: src,
-        codeFontSize: codeFontSize,
-        onOpenFile: onOpenFile,
-      );
-    }
-    final execCount = cell['execution_count'];
-    final outputs = cell['outputs'] as List<dynamic>? ?? const [];
-    final outText = StringBuffer();
-    final errText = StringBuffer();
-    final outImages = <Uint8List>[];
-    for (final o in outputs.whereType<Map<String, dynamic>>()) {
-      if (o['output_type'] == 'error') {
-        final ename = o['ename']?.toString() ?? 'Error';
-        final evalue = o['evalue']?.toString() ?? '';
-        errText.writeln('$ename: $evalue');
-        final tb = o['traceback'] as List<dynamic>? ?? const [];
-        for (final line in tb) {
-          errText.writeln(line.toString().replaceAll(_ansiRe, ''));
-        }
-        continue;
-      }
-      final t = o['text'];
-      if (t is List) {
-        outText.write(t.map((e) => e.toString()).join());
-      } else if (t is String) {
-        outText.write(t);
-      }
-      final data = o['data'];
-      if (data is Map) {
-        final tp = data['text/plain'];
-        if (tp != null) {
-          outText.write(tp is List ? tp.join() : tp.toString());
-        }
-        final rawImg = data['image/png'] ?? data['image/jpeg'];
-        if (rawImg != null) {
-          final b64 = (rawImg is List ? rawImg.join() : rawImg.toString())
-              .replaceAll(RegExp(r'\s+'), '');
-          try {
-            outImages.add(base64Decode(b64));
-          } catch (e) {
-            reportCaughtError('NOTEBOOK_IMAGE', e, null, 'DEBUG');
-          }
-        }
-      }
-    }
-    return ExpressiveCard(
-      color: scheme.surfaceContainerLow,
-      corner: ExpressiveShape.medium,
-      padding: const EdgeInsets.all(10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'In [${execCount ?? ' '}]',
-            style: textTheme.labelSmall?.copyWith(
-              color: scheme.primary,
-              fontFamily: kCodeFontFamily,
-            ),
-          ),
-          const SizedBox(height: 4),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SelectableText.rich(
-              highlightCodeBlock(
-                src.trimRight(),
-                brightness: Theme.of(context).brightness,
-                language: 'python',
-                baseStyle: TextStyle(
-                  fontFamily: kCodeFontFamily,
-                  fontSize: codeFontSize - 0.5,
-                  height: 1.4,
-                ),
-              ),
-            ),
-          ),
-          if (outText.isNotEmpty ||
-              errText.isNotEmpty ||
-              outImages.isNotEmpty) ...[
-            Divider(
-              height: 16,
-              color: scheme.outlineVariant.withValues(alpha: 0.35),
-            ),
-            if (outText.isNotEmpty)
-              SelectableText(
-                outText.toString().trimRight(),
-                style: TextStyle(
-                  fontFamily: kCodeFontFamily,
-                  fontSize: codeFontSize - 1,
-                  color: scheme.onSurfaceVariant,
-                  height: 1.35,
-                ),
-              ),
-            if (errText.isNotEmpty)
-              SelectableText(
-                errText.toString().trimRight(),
-                style: TextStyle(
-                  fontFamily: kCodeFontFamily,
-                  fontSize: codeFontSize - 1,
-                  color: scheme.error,
-                  height: 1.35,
-                ),
-              ),
-            for (final bytes in outImages)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.memory(
-                    bytes,
-                    fit: BoxFit.contain,
-                    cacheWidth: boundedImageCachePxForDpr(
-                      960,
-                      MediaQuery.devicePixelRatioOf(context),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ],
-      ),
     );
   }
 }

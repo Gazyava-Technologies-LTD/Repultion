@@ -49,7 +49,7 @@ class InspectorOverviewTab extends StatelessWidget {
     var totalRemoved = 0;
     var allStatsReady = true;
     for (final d in ctrl.activeDiffs) {
-      final counts = state.diffStatsOrScheduleAsync(d);
+      final counts = state.diffs.diffStatsOrScheduleAsync(d);
       if (counts != null) {
         totalAdded += counts.added;
         totalRemoved += counts.removed;
@@ -58,14 +58,14 @@ class InspectorOverviewTab extends StatelessWidget {
       }
     }
     if (allStatsReady) {
-      state.lastStableOverviewTotals = (
+      state.diffs.lastStableOverviewTotals = (
         cascadeId: activeId,
         added: totalAdded,
         removed: totalRemoved,
       );
-    } else if (state.lastStableOverviewTotals?.cascadeId == activeId) {
-      totalAdded = state.lastStableOverviewTotals!.added;
-      totalRemoved = state.lastStableOverviewTotals!.removed;
+    } else if (state.diffs.lastStableOverviewTotals?.cascadeId == activeId) {
+      totalAdded = state.diffs.lastStableOverviewTotals!.added;
+      totalRemoved = state.diffs.lastStableOverviewTotals!.removed;
     }
 
     // Collect Subagents for this conversation.

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 import 'dart:isolate';
 
@@ -6,12 +7,13 @@ import '../../../core/models.dart';
 import '../../widgets/code_syntax.dart';
 import '../../widgets/editor_tools.dart';
 
+String reviewPathKey(String path) =>
+    Platform.isWindows ? path.replaceAll('\\', '/').toLowerCase() : path;
+
 typedef ReviewDiffSnapshot = ({String original, String modified});
 
-ReviewDiffSnapshot snapshotOf(FileDiffItem diff) => (
-  original: diff.originalContent,
-  modified: diff.modifiedContent,
-);
+ReviewDiffSnapshot snapshotOf(FileDiffItem diff) =>
+    (original: diff.originalContent, modified: diff.modifiedContent);
 
 const asyncInspectorDiffThreshold = 4096;
 
