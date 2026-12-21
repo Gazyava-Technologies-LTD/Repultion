@@ -183,7 +183,7 @@ class ChatDraftTarget {
   final int _accountRevision;
 }
 
-class AgyController extends ChangeNotifier {
+class AgyController extends ChangeNotifier implements ClusterHost {
   late final WorkerPool _workers = WorkerPool(
     readPrimaryProfileId: () => _primaryProfileId,
     session: _session,
@@ -740,6 +740,7 @@ class AgyController extends ChangeNotifier {
 
   ServerStatus get serverStatus => _session.serverStatus;
 
+  @override
   ClientSettings get settings => _session.settings;
 
   String? get discoveredBinaryPath => _session.discoveredBinaryPath;
@@ -754,8 +755,10 @@ class AgyController extends ChangeNotifier {
 
   bool get loginInProgress => _account.loginInProgress;
 
+  @override
   List<AccountProfile> get accounts => _account.accounts;
 
+  @override
   AccountProfile get activeAccount => _account.activeAccount;
 
   List<AccountProfile> get sortedAccounts => _account.sortedAccounts;
@@ -766,6 +769,7 @@ class AgyController extends ChangeNotifier {
 
   List<ModelModeOption> get modelModes => _account.modelModes;
 
+  @override
   String get plannerMode => _session.settings.plannerMode;
 
   String get executionMode => _session.settings.executionMode;
@@ -816,6 +820,7 @@ class AgyController extends ChangeNotifier {
 
   String get globalPermissionPreset => _globalPermissionPreset;
 
+  @override
   String get effectivePermissionPreset =>
       _localPermissionPreset ?? _globalPermissionPreset;
 
@@ -1115,8 +1120,10 @@ class AgyController extends ChangeNotifier {
   int get debugSessionCloudConversationCount =>
       _sessionCloudConversations.length;
 
+  @override
   String? get logFilePath => _backend.getLogFilePath();
 
+  @override
   void logDiag(String level, String tag, String message) {
     _backend.logDiag(level, tag, message);
   }
@@ -1381,6 +1388,7 @@ class AgyController extends ChangeNotifier {
 
   String get activeExecutionStatus => _activeExecutionStatus;
 
+  @override
   List<FileDiffItem> get activeDiffs => _activeDiffs;
 
   List<SlashCommandItem> get slashCommands => _slashCommands;
@@ -1389,10 +1397,12 @@ class AgyController extends ChangeNotifier {
 
   String? get currentDirUri => _workspace.currentDirUri;
 
+  @override
   List<WorkspaceEntry> get dirEntries => _workspace.dirEntries;
 
   int get workspaceGeneration => _workspace.workspaceGeneration;
 
+  @override
   String? get openedFileUri => _workspace.openedFileUri;
 
   String get openedFileContent => _workspace.openedFileContent;
@@ -1437,6 +1447,7 @@ class AgyController extends ChangeNotifier {
 
   List<String> get searchResults => _workspace.searchResults;
 
+  @override
   VcsState get vcsState => _workspace.vcsState;
 
   List<TerminalSession> get terminals => _terminal.terminals;
@@ -1506,6 +1517,7 @@ class AgyController extends ChangeNotifier {
 
   bool get busy => _busy;
 
+  @override
   ModelOption? get selectedModelOption => _account.selectedModelOption;
 
   Map<String, dynamic> readClipboardMediaSync() =>
@@ -1984,22 +1996,29 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  @override
   Map<String, ServerStatus> get poolWorkerStatuses =>
       _workers.poolWorkerStatuses;
 
+  @override
   ServerStatus poolWorkerStatusFor(String profileId) =>
       _workers.poolWorkerStatusFor(profileId);
 
+  @override
   bool isQuotaProbeWorker(String profileId) =>
       _workers.isQuotaProbeWorker(profileId);
 
+  @override
   ServerStatus startPoolWorker(String profileId) =>
       _workers.startPoolWorker(profileId);
 
+  @override
   void stopPoolWorker(String profileId) => _workers.stopPoolWorker(profileId);
 
+  @override
   void stopAllPoolWorkers() => _workers.stopAllPoolWorkers();
 
+  @override
   Future<Map<String, dynamic>> poolRpc(
     String profileId,
     String method, [
@@ -2019,6 +2038,7 @@ class AgyController extends ChangeNotifier {
     );
   }
 
+  @override
   void startPoolStream(
     String streamId,
     String profileId,
@@ -2045,6 +2065,7 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  @override
   void stopPoolStream(String streamId) {
     _customStreamListeners.remove(streamId);
     _streamGenerations[streamId] = ++_nextStreamGeneration;
@@ -2432,6 +2453,7 @@ class AgyController extends ChangeNotifier {
 
   /// Reuse the cluster's existing read even if the worker goes to sleep before
   /// the account menu opens. Preflight still gets the original RPC response.
+  @override
   Future<Map<String, dynamic>> readPreflightQuota(String id) =>
       _quota.readPreflightQuota(id);
 
@@ -4907,6 +4929,7 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  @override
   Future<void> refreshActiveDiffs() async {
     final id = _activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
