@@ -853,8 +853,10 @@ class _InspectorFilesTab extends StatelessWidget {
           ),
         ] else if (ctrl.openedFileKind == FilePreviewKind.text) ...[
           TextButton(
-            onPressed: () =>
-                state._update(() => state._editMode = !state._editMode),
+            onPressed: () => state._update(() {
+              state._editMode = !state._editMode;
+              if (state._editMode) state._ensureEditorSynced(ctrl);
+            }),
             style: TextButton.styleFrom(
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -869,13 +871,18 @@ class _InspectorFilesTab extends StatelessWidget {
             iconSize: 16,
             onPressed: () {
               final filePath = fileUriToPath(ctrl.openedFileUri!);
-              final sel = state._editorCtrl.selection;
+              final content = state._editMode
+                  ? state._editorCtrl.text
+                  : ctrl.openedFileContent;
+              final sel = state._editMode
+                  ? state._editorCtrl.selection
+                  : const TextSelection.collapsed(offset: -1);
               final selectedText =
                   (sel.isValid &&
                       !sel.isCollapsed &&
                       sel.start >= 0 &&
-                      sel.end <= state._editorCtrl.text.length)
-                  ? state._editorCtrl.text.substring(sel.start, sel.end).trim()
+                      sel.end <= content.length)
+                  ? content.substring(sel.start, sel.end).trim()
                   : '';
               final snippet = selectedText.isNotEmpty
                   ? '@$filePath\n```\n$selectedText\n```\n'
@@ -923,7 +930,9 @@ class _InspectorFilesTab extends StatelessWidget {
             onPressed: () => state._update(() {
               if (state._splitFileUri == null) {
                 state._splitFileUri = ctrl.openedFileUri;
-                state._splitFileContent = state._editorCtrl.text;
+                state._splitFileContent = state._editMode
+                    ? state._editorCtrl.text
+                    : ctrl.openedFileContent;
               } else {
                 state._splitFileUri = null;
                 state._splitFileContent = '';
@@ -976,7 +985,7 @@ class _InspectorFilesTab extends StatelessWidget {
               ),
               if (searchPattern != null)
                 Text(
-                  '${searchPattern.allMatches(state._editorCtrl.text).length} hits',
+                  '${searchPattern.allMatches(state._editMode ? state._editorCtrl.text : ctrl.openedFileContent).length} hits',
                   style: Theme.of(context).textTheme.labelSmall
                       ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
@@ -1059,14 +1068,14 @@ class _InspectorFilesTab extends StatelessWidget {
         state._buildRichFilePreview(
           context,
           ctrl.openedFileUri!,
-          state._editorCtrl.text,
+          ctrl.openedFileContent,
           ctrl.settings.codeFontSize,
         ),
       _ =>
         !state._editMode
             ? HighlightedCodeViewer(
                 key: ValueKey(ctrl.openedFileUri),
-                content: state._editorCtrl.text,
+                content: ctrl.openedFileContent,
                 filePath: fileUriToPath(ctrl.openedFileUri!),
                 fontSize: ctrl.settings.codeFontSize - 0.5,
                 highlightStartLine: ctrl.openedFileHighlightStart,

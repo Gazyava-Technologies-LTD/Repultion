@@ -223,10 +223,19 @@ class _InspectorPanelState extends State<InspectorPanel> {
   (AgyController, int, String?, String?)? _reviewScope;
   static const _diffCacheMaxEntries = 64;
   static const _diffCacheMaxBytes = 8 * 1024 * 1024;
+  static const _diffStatsMaxEntries = 2048;
   static const _visibleDiffMaxEntries = 16;
   static const _visibleDiffMaxBytes = 8 * 1024 * 1024;
   static const _diffConcurrency = 2;
   final _diffCache = <String, _ReviewDiffCacheEntry>{};
+  final _diffStatsCache =
+      <String, ({_ReviewDiffSnapshot snapshot, int added, int removed})>{};
+  final _diffStatsJobs = <String, _ReviewDiffSnapshot>{};
+  final _runningDiffStatsUris = <String>{};
+  final _oversizedStatsUris = <String>{};
+  ({String? cascadeId, int added, int removed})? _lastStableOverviewTotals;
+  final _addedLinesCache =
+      <String, ({_ReviewDiffSnapshot snapshot, Set<int> lines})>{};
   final _reviewImageCache = _ReviewImageCache();
   int _diffCacheBytes = 0;
   List<FileDiffItem>? _diffInputs;
@@ -244,8 +253,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
   Object? _notebookError;
   ChatDraftTarget? _fileCommentTarget;
   ChatDraftTarget? _reviewCommentTarget;
+  bool _subagentsExpanded = false;
+  bool _sideQuestionsExpanded = true;
+  bool _sideQuestionsShowAll = false;
   bool _bgTasksExpanded = false;
+  bool _bgTasksShowAll = false;
   bool _goalsExpanded = false;
+  bool _artifactsExpanded = false;
+  bool _artifactsShowAll = false;
   List<({String path, String branch})> _worktrees = const [];
   String? _worktreesRepoPath;
   bool _loadingWorktrees = false;
@@ -307,6 +322,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _terminalViewRevision++;
       _clearVisibleDiffs();
       _diffJobs.clear();
+      _diffStatsJobs.clear();
       _reviewDiffRequests.clear();
       _oversizedDiffUris.clear();
       if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
@@ -429,10 +445,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
       }
     }
     _diffJobs.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
+    _diffStatsCache.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
+    _diffStatsJobs.removeWhere((uri, snap) => snap != snapshots[uri]);
+    _addedLinesCache.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
     for (final diff in previousDiffs ?? const <FileDiffItem>[]) {
       if (_snapshotOf(diff) == snapshots[diff.uri]) continue;
       _reviewDiffRequests.remove(diff.uri);
       _oversizedDiffUris.remove(diff.uri);
+      _oversizedStatsUris.remove(diff.uri);
     }
     _acceptedDiffsByUri.removeWhere((uri, snapshot) {
       if (snapshot == snapshots[uri]) return false;
@@ -458,6 +478,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   void _clearDiffCache() {
     _diffCache.clear();
+    _diffStatsCache.clear();
+    _diffStatsJobs.clear();
+    _oversizedStatsUris.clear();
+    _lastStableOverviewTotals = null;
+    _addedLinesCache.clear();
     _clearVisibleDiffs();
     _diffJobs.clear();
     _reviewDiffRequests.clear();
@@ -488,17 +513,29 @@ class _InspectorPanelState extends State<InspectorPanel> {
     _visibleDiffBytes -= _visibleDiffs.remove(uri)?.bytes ?? 0;
   }
 
+  void _ensureEditorSynced(AgyController ctrl) {
+    final uri = ctrl.openedFileUri;
+    final lang = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
+    if (_editorCtrl.language != lang) _editorCtrl.language = lang;
+    if (_editorCtrl.text != ctrl.openedFileContent) {
+      _editorCtrl.text = ctrl.openedFileContent;
+    }
+  }
+
   void _syncOpenedFileIntoEditor({bool notify = true}) {
     final ctrl = widget.controller;
     final uri = ctrl.openedFileUri;
     if (_lastSyncedFileUri == uri &&
-        (ctrl.openedFileDirty || _editorCtrl.text == ctrl.openedFileContent)) {
+        (ctrl.openedFileDirty ||
+            !_editMode ||
+            _editorCtrl.text == ctrl.openedFileContent)) {
       return;
     }
     if (uri == null) _openFileTabs.remove(_lastSyncedFileUri);
     _lastSyncedFileUri = uri;
-    _editorCtrl.language = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
-    _editorCtrl.text = ctrl.openedFileContent;
+    if (_editMode || uri == null) {
+      _ensureEditorSynced(ctrl);
+    }
     if (uri != null && uri.isNotEmpty && !_openFileTabs.contains(uri)) {
       _openFileTabs.add(uri);
       if (_openFileTabs.length > 12) {
@@ -624,6 +661,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (!isLarge) {
       entry.diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
       _storeDiff(d.uri, entry, overflow: false);
+      _recordDiffStats(d.uri, snapshot, entry.diff!.addedCount, entry.diff!.removedCount);
       return entry.diff;
     }
     if (entry.bytes > _visibleDiffMaxBytes) {
@@ -691,6 +729,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
       if (mounted &&
           !widget.controller.isInTray &&
           identical(_diffJobs[uri], entry)) {
+        if (entry.diff != null) {
+          _recordDiffStats(
+            uri,
+            entry.snapshot,
+            entry.diff!.addedCount,
+            entry.diff!.removedCount,
+          );
+        }
         final overflow =
             !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
         _storeDiff(uri, entry, overflow: overflow);
@@ -703,12 +749,138 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
   }
 
+  void _recordDiffStats(
+    String uri,
+    _ReviewDiffSnapshot snapshot,
+    int added,
+    int removed,
+  ) {
+    _diffStatsCache.remove(uri);
+    while (_diffStatsCache.length >= _diffStatsMaxEntries) {
+      _diffStatsCache.remove(_diffStatsCache.keys.first);
+    }
+    _diffStatsCache[uri] = (
+      snapshot: snapshot,
+      added: added,
+      removed: removed,
+    );
+  }
+
+  /// Lightweight `(added, removed)` lookup for Overview that never evicts or
+  /// re-queues heavy `ComputedDiff` rows, eliminating random Review count jumps.
+  ({int added, int removed})? _diffStatsOrScheduleAsync(FileDiffItem d) {
+    if (widget.controller.isInTray) return null;
+    final snapshot = _snapshotOf(d);
+    final statsHit = _diffStatsCache[d.uri];
+    if (statsHit != null && statsHit.snapshot == snapshot) {
+      return (added: statsHit.added, removed: statsHit.removed);
+    }
+    final cached = _diffCache[d.uri];
+    if (cached != null && cached.snapshot == snapshot && cached.diff != null) {
+      _recordDiffStats(
+        d.uri,
+        snapshot,
+        cached.diff!.addedCount,
+        cached.diff!.removedCount,
+      );
+      return (added: cached.diff!.addedCount, removed: cached.diff!.removedCount);
+    }
+    final visible = _visibleDiffs[d.uri];
+    if (visible != null &&
+        visible.snapshot == snapshot &&
+        visible.diff != null) {
+      _recordDiffStats(
+        d.uri,
+        snapshot,
+        visible.diff!.addedCount,
+        visible.diff!.removedCount,
+      );
+      return (
+        added: visible.diff!.addedCount,
+        removed: visible.diff!.removedCount,
+      );
+    }
+    final isLarge =
+        snapshot.original.length + snapshot.modified.length >=
+        _asyncInspectorDiffThreshold;
+    if (!isLarge) {
+      final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+      _recordDiffStats(d.uri, snapshot, diff.addedCount, diff.removedCount);
+      return (added: diff.addedCount, removed: diff.removedCount);
+    }
+    if (_oversizedStatsUris.contains(d.uri)) {
+      return (added: 0, removed: 0);
+    }
+    if (_estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes * 2) {
+      _oversizedStatsUris.add(d.uri);
+      return (added: 0, removed: 0);
+    }
+    if (_diffStatsJobs[d.uri] != snapshot &&
+        !_runningDiffStatsUris.contains(d.uri)) {
+      _diffStatsJobs[d.uri] = snapshot;
+      _pumpDiffStatsQueue();
+    }
+    return null;
+  }
+
+  void _pumpDiffStatsQueue() {
+    if (!mounted ||
+        widget.controller.isInTray ||
+        widget.activeTab != InspectorTab.overview) {
+      return;
+    }
+    while (_runningDiffStatsUris.length < _diffConcurrency) {
+      final next = _diffStatsJobs.entries
+          .where((job) => !_runningDiffStatsUris.contains(job.key))
+          .firstOrNull;
+      if (next == null) return;
+      _runningDiffStatsUris.add(next.key);
+      unawaited(_runDiffStatsJob(next.key, next.value));
+    }
+  }
+
+  Future<void> _runDiffStatsJob(
+    String uri,
+    _ReviewDiffSnapshot snapshot,
+  ) async {
+    ({int added, int removed})? counts;
+    try {
+      final customCompute = widget.debugComputeReviewDiff;
+      if (customCompute != null) {
+        final diff = await customCompute(snapshot.original, snapshot.modified);
+        counts = (added: diff.addedCount, removed: diff.removedCount);
+      } else {
+        counts = await Isolate.run(() {
+          final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+          return (added: diff.addedCount, removed: diff.removedCount);
+        });
+      }
+    } catch (error, stack) {
+      reportCaughtError('REVIEW_DIFF_STATS', error, stack);
+    } finally {
+      final stillCurrent = _diffStatsJobs[uri] == snapshot;
+      if (stillCurrent) _diffStatsJobs.remove(uri);
+      _runningDiffStatsUris.remove(uri);
+      if (mounted &&
+          !widget.controller.isInTray &&
+          stillCurrent &&
+          counts != null) {
+        _recordDiffStats(uri, snapshot, counts.added, counts.removed);
+      }
+      _pumpDiffStatsQueue();
+      // Batch UI rebuild until the stats batch finishes so the Overview counter
+      // transitions atomically without intermediate jumps.
+      if (mounted &&
+          !widget.controller.isInTray &&
+          _diffStatsJobs.isEmpty &&
+          _runningDiffStatsUris.isEmpty) {
+        setState(() {});
+      }
+    }
+  }
+
   bool _diffFailed(String uri) =>
       (_visibleDiffs[uri] ?? _diffCache[uri])?.failed ?? false;
-
-  ComputedDiff _cachedDiffFor(FileDiffItem d) =>
-      _cachedDiffOrScheduleAsync(d) ??
-      const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0);
 
   Future<void> _pickFolder() async {
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Select workspace folder');
@@ -822,6 +994,36 @@ class _InspectorPanelState extends State<InspectorPanel> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
+    if (widget.activeTab == InspectorTab.overview) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
+          child: Material(
+            key: const ValueKey('overview-floating-card'),
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(context, ctrl),
+                Flexible(
+                  fit: FlexFit.loose,
+                  child: _InspectorOverviewTab(ctrl, this),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Material(
       color: scheme.surface,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
@@ -1186,8 +1388,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final scope = _currentFileSearchScope(ctrl);
     setState(_resetWorkspaceSearch);
     final request = _workspaceSearchRequest;
-    final sel = _editorCtrl.selection;
-    var symbol = (sel.isValid &&
+    final sel = _editMode
+        ? _editorCtrl.selection
+        : const TextSelection.collapsed(offset: -1);
+    var symbol = (_editMode &&
+            sel.isValid &&
             !sel.isCollapsed &&
             sel.start >= 0 &&
             sel.end <= _editorCtrl.text.length)
@@ -1245,6 +1450,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   void _replaceInFile({required bool all}) {
+    _ensureEditorSynced(widget.controller);
     final find = _editorCtrl.searchPattern;
     if (find == null) return;
     final rep = _replaceCtrl.text;
@@ -1577,16 +1783,19 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final match = ctrl.activeDiffs
         .where((d) => _reviewPathKey(fileUriToPath(d.uri)) == norm)
         .firstOrNull;
-    _diffJobs.removeWhere((uri, _) => uri != match?.uri);
-    _oversizedDiffUris.removeWhere((uri) => uri != match?.uri);
     if (match == null) return const {};
-    final diff = _cachedDiffFor(match);
+    final snapshot = _snapshotOf(match);
+    final hit = _addedLinesCache[match.uri];
+    if (hit != null && hit.snapshot == snapshot) return hit.lines;
+    final diff = _cachedDiffOrScheduleAsync(match);
+    if (diff == null) return const {};
     final out = <int>{};
     for (final r in diff.rawRows) {
       if (r.kind == DiffRowKind.added && r.newLine != null) {
         out.add(r.newLine!);
       }
     }
+    _addedLinesCache[match.uri] = (snapshot: snapshot, lines: out);
     return out;
   }
 

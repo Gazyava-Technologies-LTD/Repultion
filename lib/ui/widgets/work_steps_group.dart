@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,7 +41,10 @@ class WorkStepsGroupCard extends StatefulWidget {
 class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   bool? _userExpandedOverride;
   final Set<int> _expandedStepIndices = <int>{};
+  DateTime? _localActiveStart;
+  Duration? _localCapturedDuration;
   bool get _hasRunningStep => widget.steps.any((s) => s.isRunning);
+  bool get _isLive => widget.isActiveTurn || _hasRunningStep;
 
   bool get _expanded {
     if (_userExpandedOverride != null) return _userExpandedOverride!;
@@ -50,8 +55,17 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _syncLiveTiming(wasLive: false);
+  }
+
+  @override
   void didUpdateWidget(covariant WorkStepsGroupCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final wasLive =
+        oldWidget.isActiveTurn || oldWidget.steps.any((s) => s.isRunning);
+    _syncLiveTiming(wasLive: wasLive);
     // When an active phase finishes, let it collapse back to `Worked for Xm >`
     // unless the user explicitly toggled it after completion.
     if (oldWidget.isActiveTurn && !widget.isActiveTurn) {
@@ -59,15 +73,34 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     }
   }
 
-  Duration? _computeGroupDuration() {
+  void _syncLiveTiming({required bool wasLive}) {
+    if (_isLive) {
+      _localActiveStart ??= _earliestStepStart() ?? DateTime.now();
+      _localCapturedDuration = null;
+    } else if (wasLive && _localActiveStart != null) {
+      final diff = DateTime.now().difference(_localActiveStart!);
+      if (!diff.isNegative) _localCapturedDuration = diff;
+    }
+  }
+
+  DateTime? _earliestStepStart() {
     DateTime? firstStart;
-    DateTime? lastEnd;
-    Duration summed = Duration.zero;
     for (final s in widget.steps) {
       if (s.startedAt != null &&
           (firstStart == null || s.startedAt!.isBefore(firstStart))) {
         firstStart = s.startedAt;
       }
+    }
+    return firstStart;
+  }
+
+  DateTime? _groupStartTime() => _earliestStepStart() ?? _localActiveStart;
+
+  Duration? _computeGroupDuration() {
+    final firstStart = _earliestStepStart();
+    DateTime? lastEnd;
+    Duration summed = Duration.zero;
+    for (final s in widget.steps) {
       if (s.completedAt != null &&
           (lastEnd == null || s.completedAt!.isAfter(lastEnd))) {
         lastEnd = s.completedAt;
@@ -75,11 +108,23 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       final d = s.effectiveThinkingDuration;
       if (d != null) summed += d;
     }
-    if (firstStart != null) {
-      final end = lastEnd ?? (widget.isActiveTurn ? DateTime.now() : null);
-      if (end != null && !end.isBefore(firstStart)) {
-        return end.difference(firstStart);
+    if (_isLive) {
+      final start = firstStart ?? _localActiveStart;
+      if (start != null) {
+        final elapsedMs = DateTime.now().difference(start).inMilliseconds;
+        if (elapsedMs >= 0) {
+          // Round to nearest whole second so 1s periodic ticks never repeat
+          // or skip a second due to ±50ms event-loop jitter.
+          return Duration(seconds: (elapsedMs + 500) ~/ 1000);
+        }
       }
+      return summed > Duration.zero ? summed : null;
+    }
+    if (firstStart != null && lastEnd != null && !lastEnd.isBefore(firstStart)) {
+      return lastEnd.difference(firstStart);
+    }
+    if (_localCapturedDuration != null && _localCapturedDuration! > Duration.zero) {
+      return _localCapturedDuration;
     }
     return summed > Duration.zero ? summed : null;
   }
@@ -88,30 +133,28 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     final steps = widget.steps;
     final focus = widget.focusTitle?.trim() ?? '';
     final totalDur = _computeGroupDuration();
+    final elapsedSuffix = totalDur != null && totalDur.inSeconds >= 1
+        ? '  ${formatThoughtDuration(totalDur)}'
+        : '';
 
     if (widget.isActiveTurn && focus.isNotEmpty) {
-      if (totalDur != null && totalDur.inSeconds >= 1) {
-        return '$focus  ${formatThoughtDuration(totalDur)}';
-      }
-      return focus;
+      return '$focus$elapsedSuffix';
     }
 
-    if (_hasRunningStep) {
-      if (focus.isNotEmpty) return focus;
+    if (_isLive) {
+      if (focus.isNotEmpty) return '$focus$elapsedSuffix';
       final running = steps.lastWhere((s) => s.isRunning, orElse: () => steps.last);
-      if (running.kind == ChatStepKind.plannerResponse) {
-        return 'Thinking…';
-      }
-      if (running.kind == ChatStepKind.runCommand && running.title != 'Run Command') {
-        return 'Running ${running.title.toLowerCase()}…';
-      }
-      if (running.kind == ChatStepKind.codeAction && running.text.isNotEmpty) {
-        return 'Editing ${running.text}…';
-      }
-      if (running.kind == ChatStepKind.viewFile && running.text.isNotEmpty) {
-        return 'Reading ${running.text}…';
-      }
-      return 'Working…';
+      final base = switch (running.kind) {
+        ChatStepKind.plannerResponse => 'Thinking…',
+        ChatStepKind.runCommand when running.title != 'Run Command' =>
+          'Running ${running.title.toLowerCase()}…',
+        ChatStepKind.codeAction when running.text.isNotEmpty =>
+          'Editing ${running.text}…',
+        ChatStepKind.viewFile when running.text.isNotEmpty =>
+          'Reading ${running.text}…',
+        _ => 'Working…',
+      };
+      return '$base$elapsedSuffix';
     }
 
     // Match Antigravity 2.0 completed work phase line: `Worked for 3m`
@@ -196,11 +239,13 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 ],
                 Flexible(
                   child: ElapsedDurationLabel(
-                    active: widget.isActiveTurn,
+                    active: _isLive,
+                    anchor: _groupStartTime(),
                     label: _groupHeaderLabel,
                     style: textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w500,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -319,6 +364,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 isOpen: isOpen,
                 isProgressUpdate: isProgressUpdate,
                 hasExpandableBody: hasExpandableBody,
+                onOpenFile: step.fileUri != null && widget.onOpenFile != null
+                    ? () => widget.onOpenFile!(step.fileUri!)
+                    : null,
               ),
             ),
           ),
@@ -369,52 +417,15 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     }
 
     if (step.kind == ChatStepKind.codeAction) {
-      final lines = step.codeOrOutput.split('\n');
-      final added = diffAddedForeground(scheme.brightness);
-      final removed = diffRemovedForeground(scheme.brightness);
-      final addedBackground = added.withValues(alpha: 0.14);
-      final removedBackground = removed.withValues(alpha: 0.14);
-      return Container(
-        constraints: const BoxConstraints(maxHeight: 260),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerLowest,
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final line in lines)
-                Container(
-                  color: line.startsWith('+ ')
-                      ? addedBackground
-                      : (line.startsWith('- ')
-                          ? removedBackground
-                          : Colors.transparent),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
-                  child: SelectableText(
-                    line,
-                    style: TextStyle(
-                      fontFamily: kCodeFontFamily,
-                      fontSize: widget.codeFontSize - 1,
-                      height: 1.38,
-                      color: line.startsWith('+ ')
-                          ? added
-                          : (line.startsWith('- ')
-                              ? removed
-                              : scheme.onSurfaceVariant),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
+      return _VirtualizedStepCodeBox(
+        text: step.codeOrOutput,
+        fontSize: widget.codeFontSize - 1,
+        diffMode: true,
+        maxHeight: 260,
       );
     }
 
-    // Terminal / Run Command or View File / MCP output: bounded scrollable box
+    // Terminal / Run Command or View File / MCP output: bounded virtualized box
     // matching Antigravity 2.0 (`cwd $ cmd` header + scrollable log).
     final shortCwd = step.subtitle.length > 36
         ? '…${step.subtitle.substring(step.subtitle.length - 35)}'
@@ -466,23 +477,121 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
               ),
             ),
           if (outputText.isNotEmpty)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 240),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(10),
-                child: SelectableText(
-                  outputText,
-                  style: TextStyle(
-                    fontFamily: kCodeFontFamily,
-                    fontSize: widget.codeFontSize - 1,
-                    height: 1.4,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
+            _VirtualizedStepCodeBox(
+              text: outputText,
+              fontSize: widget.codeFontSize - 1,
+              diffMode: false,
+              maxHeight: 240,
+              framed: false,
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Virtualized line renderer for expanded `Worked` codeAction/viewFile/command
+/// bodies. Avoids allocating N separate [SelectableText] widgets on expand.
+class _VirtualizedStepCodeBox extends StatefulWidget {
+  const _VirtualizedStepCodeBox({
+    required this.text,
+    required this.fontSize,
+    required this.diffMode,
+    required this.maxHeight,
+    this.framed = true,
+  });
+
+  final String text;
+  final double fontSize;
+  final bool diffMode;
+  final double maxHeight;
+  final bool framed;
+
+  @override
+  State<_VirtualizedStepCodeBox> createState() =>
+      _VirtualizedStepCodeBoxState();
+}
+
+class _VirtualizedStepCodeBoxState extends State<_VirtualizedStepCodeBox> {
+  late List<String> _lines;
+
+  @override
+  void initState() {
+    super.initState();
+    _lines = widget.text.split('\n');
+  }
+
+  @override
+  void didUpdateWidget(covariant _VirtualizedStepCodeBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) {
+      _lines = widget.text.split('\n');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final added = diffAddedForeground(scheme.brightness);
+    final removed = diffRemovedForeground(scheme.brightness);
+    final addedBg = added.withValues(alpha: 0.14);
+    final removedBg = removed.withValues(alpha: 0.14);
+    final scaler = MediaQuery.textScalerOf(context);
+    final lineHeight = (scaler.scale(widget.fontSize) * 1.38).ceilToDouble() + 2;
+    final contentHeight = math.min(
+      widget.maxHeight,
+      _lines.length * lineHeight + 12,
+    );
+    final baseStyle = TextStyle(
+      fontFamily: kCodeFontFamily,
+      fontSize: widget.fontSize,
+      height: 1.38,
+      color: scheme.onSurfaceVariant,
+    );
+    final addedStyle = baseStyle.copyWith(color: added);
+    final removedStyle = baseStyle.copyWith(color: removed);
+
+    final list = SizedBox(
+      height: contentHeight,
+      child: SelectionArea(
+        child: ListView.builder(
+          primary: false,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          itemCount: _lines.length,
+          itemExtent: lineHeight,
+          itemBuilder: (context, index) {
+            final line = _lines[index];
+            final isAdd = widget.diffMode && line.startsWith('+ ');
+            final isRem = widget.diffMode && line.startsWith('- ');
+            return Container(
+              color: isAdd
+                  ? addedBg
+                  : (isRem ? removedBg : Colors.transparent),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              alignment: Alignment.centerLeft,
+              child: Text(
+                line,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: isAdd
+                    ? addedStyle
+                    : (isRem ? removedStyle : baseStyle),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+
+    if (!widget.framed) return list;
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: list,
     );
   }
 }
@@ -493,12 +602,14 @@ class _CompactStepHeader extends StatelessWidget {
     required this.isOpen,
     required this.isProgressUpdate,
     required this.hasExpandableBody,
+    this.onOpenFile,
   });
 
   final ChatStep step;
   final bool isOpen;
   final bool isProgressUpdate;
   final bool hasExpandableBody;
+  final VoidCallback? onOpenFile;
 
   @override
   Widget build(BuildContext context) {
@@ -609,6 +720,24 @@ class _CompactStepHeader extends StatelessWidget {
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.error.withValues(alpha: 0.88),
                 fontSize: 12,
+              ),
+            ),
+          ),
+        ],
+        if (hasExpandableBody && isFileStep && onOpenFile != null) ...[
+          const SizedBox(width: 4),
+          Tooltip(
+            message: 'Open file',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: onOpenFile,
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: Icon(
+                  Icons.open_in_new_rounded,
+                  size: 12.5,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                ),
               ),
             ),
           ),
