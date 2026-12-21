@@ -3,6 +3,7 @@ import 'dart:async';
 import '../agy_ffi.dart';
 import '../chat/state.dart';
 import '../chat/trajectory.dart';
+import '../models.dart';
 import '../session.dart';
 
 class StreamSubscriptions {
@@ -23,11 +24,11 @@ class StreamSubscriptions {
   final void Function(String) _appendLog;
   final ConversationState _state;
   final TrajectoryController _trajectory;
-  final watches = <String, void Function()>{};
-  final streamGenerations = <String, int>{};
+  final _watches = <String, void Function()>{};
+  final _streamGenerations = <String, int>{};
   int _nextStreamGeneration = 0;
   final _reconnectTimers = <String, Timer>{};
-  final retryDelays = <String, int>{};
+  final _retryDelays = <String, int>{};
 
   final Map<
     String,
@@ -36,7 +37,102 @@ class StreamSubscriptions {
       void Function(String? error)? onClose,
     })
   >
-  customStreamListeners = {};
+  _customStreamListeners = {};
+
+  Map<String, int> snapshotGenerations() => Map.of(_streamGenerations);
+
+  void handleEvent(
+    CoreEvent event,
+    Map<String, int> generations,
+    Set<ChangeSlice> slices, {
+    required void Function(String, Map<String, dynamic>, Set<ChangeSlice>)
+    onMessage,
+    required void Function(String) onTerminalClosed,
+  }) {
+    final streamId = event.raw['streamId']?.toString() ?? '';
+    // A watch can be replaced while the native poll is awaiting its batch.
+    if (generations[streamId] != _streamGenerations[streamId]) return;
+    if (event.type == 'streamMessage') {
+      final payload = event.raw['payload'];
+      if (payload is Map<String, dynamic>) {
+        final custom = _customStreamListeners[streamId];
+        if (custom != null) {
+          custom.onMessage(payload);
+        } else {
+          _retryDelays.remove(streamId);
+          onMessage(streamId, payload, slices);
+        }
+      }
+
+      return;
+    }
+    final err = event.raw['error']?.toString();
+    final custom = _customStreamListeners.remove(streamId);
+    if (custom != null) {
+      custom.onClose?.call(err);
+    } else if (streamId.startsWith('term_')) {
+      onTerminalClosed(streamId);
+    } else {
+      _retryWatch(streamId);
+    }
+    if (err != null && err.isNotEmpty) {
+      _appendLog('[stream] $streamId closed: $err');
+      slices.add(ChangeSlice.server);
+    }
+  }
+
+  void clearPoolListeners() => _customStreamListeners.clear();
+
+  void restoreSubscriptions({
+    required bool Function() activeIsCloud,
+    required void Function() watchPlugins,
+  }) {
+    // A server restart invalidates native subscriptions without closing
+    // either pane. The user may already have selected another chat during bootstrap.
+    final active = _state.activeCascadeId;
+    if (active != null && !_watches.containsKey('agent_state')) {
+      watchConversation(active);
+      unawaited(_trajectory.syncActiveTrajectory(active));
+      if (activeIsCloud()) _trajectory.ensureCloudSyncTimer(active);
+    }
+    final split = _state.splitCascadeId;
+    if (split != null && !_watches.containsKey('agent_state_split')) {
+      watchConversation(split, split: true);
+      unawaited(_trajectory.syncSplitTrajectory(split));
+    }
+
+    // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
+    watch(
+      'summaries_local',
+      kLanguageServerService,
+      'JetboxSubscribeToSummaries',
+      const {},
+    );
+    watch(
+      'summaries_cloud',
+      kLanguageServerService,
+      'JetboxSubscribeToSummaries',
+      const {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
+    );
+    watch(
+      'mcp_states',
+      kLanguageServerService,
+      'SubscribeToMcpServerStates',
+      {},
+    );
+    watchPlugins();
+    watch('sidecars', kLanguageServerService, 'SubscribeToSidecars', const {});
+  }
+
+  void stopProfileWatches() {
+    stopWatch('agent_state');
+    _trajectory.cancelCloudSync();
+    stopWatch('summaries_local');
+    stopWatch('summaries_cloud');
+    stopWatch('mcp_states');
+    stopWatch('plugins');
+    stopWatch('sidecars');
+  }
 
   void startPoolStream(
     String streamId,
@@ -48,8 +144,8 @@ class StreamSubscriptions {
     void Function(String? error)? onClose,
   }) {
     if (_session.disposed) return;
-    streamGenerations[streamId] = ++_nextStreamGeneration;
-    customStreamListeners[streamId] = (onMessage: onMessage, onClose: onClose);
+    _streamGenerations[streamId] = ++_nextStreamGeneration;
+    _customStreamListeners[streamId] = (onMessage: onMessage, onClose: onClose);
     final trimmed = profileId.trim();
     try {
       if (trimmed.isEmpty || trimmed == _readPrimaryProfileId()) {
@@ -58,15 +154,15 @@ class StreamSubscriptions {
         _backend.poolStartStream(streamId, trimmed, service, method, body);
       }
     } catch (e) {
-      customStreamListeners.remove(streamId);
+      _customStreamListeners.remove(streamId);
       _reportCaught('POOL_STREAM', e);
       onClose?.call(e.toString());
     }
   }
 
   void stopPoolStream(String streamId) {
-    customStreamListeners.remove(streamId);
-    streamGenerations[streamId] = ++_nextStreamGeneration;
+    _customStreamListeners.remove(streamId);
+    _streamGenerations[streamId] = ++_nextStreamGeneration;
     try {
       _backend.stopStream(streamId);
     } catch (e) {
@@ -81,18 +177,18 @@ class StreamSubscriptions {
     Map<String, dynamic> body,
   ) {
     _reconnectTimers.remove(id)?.cancel();
-    retryDelays.remove(id);
+    _retryDelays.remove(id);
     void subscribe() {
-      streamGenerations[id] = ++_nextStreamGeneration;
+      _streamGenerations[id] = ++_nextStreamGeneration;
       _backend.startStream(id, service, method, body);
     }
 
-    watches[id] = subscribe;
+    _watches[id] = subscribe;
     try {
       subscribe();
     } catch (error) {
       _appendLog('[stream] $id failed: $error');
-      retryWatch(id);
+      _retryWatch(id);
     }
   }
 
@@ -111,35 +207,35 @@ class StreamSubscriptions {
   }
 
   void stopWatch(String id) {
-    streamGenerations[id] = ++_nextStreamGeneration;
+    _streamGenerations[id] = ++_nextStreamGeneration;
     _reconnectTimers.remove(id)?.cancel();
-    retryDelays.remove(id);
-    watches.remove(id);
+    _retryDelays.remove(id);
+    _watches.remove(id);
     _backend.stopStream(id);
   }
 
   void clearWatches() {
-    streamGenerations.clear();
+    _streamGenerations.clear();
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }
     _reconnectTimers.clear();
-    retryDelays.clear();
-    watches.clear();
+    _retryDelays.clear();
+    _watches.clear();
   }
 
-  void retryWatch(String id) {
-    final subscribe = watches[id];
+  void _retryWatch(String id) {
+    final subscribe = _watches[id];
     if (subscribe == null || _reconnectTimers.containsKey(id)) return;
     final context = _session.serverContext;
-    final delay = retryDelays[id] ?? 1500;
-    retryDelays[id] = (delay * 2).clamp(1500, 30000);
+    final delay = _retryDelays[id] ?? 1500;
+    _retryDelays[id] = (delay * 2).clamp(1500, 30000);
     _reconnectTimers[id] = Timer(Duration(milliseconds: delay), () {
       _reconnectTimers.remove(id);
       if (_session.disposed ||
           context != _session.serverContext ||
           !_session.serverStatus.isRunning ||
-          watches[id] != subscribe) {
+          _watches[id] != subscribe) {
         return;
       }
       try {
@@ -154,7 +250,7 @@ class StreamSubscriptions {
         }
       } catch (error) {
         _appendLog('[stream] $id reconnect failed: $error');
-        retryWatch(id);
+        _retryWatch(id);
       }
     });
   }

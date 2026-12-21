@@ -22,7 +22,13 @@ class EventPoller {
     required this._state,
     required this._terminal,
     required this._streams,
-    required this._applyPolledEvents,
+    required this._applyServerStatus,
+    required this._readAccounts,
+    required this._handleStreamMessage,
+    required this._handleLoginUrl,
+    required this._appendLog,
+    required this._recordBatch,
+    required this._notify,
     required this._reportCaught,
   });
 
@@ -36,7 +42,15 @@ class EventPoller {
   final ConversationState _state;
   final TerminalController _terminal;
   final StreamSubscriptions _streams;
-  final void Function(List<CoreEvent>, Map<String, int>) _applyPolledEvents;
+  final void Function(ServerStatus, Set<ChangeSlice>) _applyServerStatus;
+  final List<AccountProfile> Function() _readAccounts;
+  final void Function(String, Map<String, dynamic>, Set<ChangeSlice>)
+  _handleStreamMessage;
+  final void Function(String, Set<ChangeSlice>) _handleLoginUrl;
+  final void Function(String) _appendLog;
+  final void Function(int) _recordBatch;
+  final NotifyChanges _notify;
+  final _dirtyWhileInTray = <ChangeSlice>{};
   final ReportCaught _reportCaught;
   Timer? _pollTimer;
   bool _pollInFlight = false;
@@ -114,9 +128,7 @@ class EventPoller {
       do {
         _pollQueued = false;
         final context = _session.serverContext;
-        final streamGenerations = Map<String, int>.of(
-          _streams.streamGenerations,
-        );
+        final streamGenerations = _streams.snapshotGenerations();
         _session.receivedTerminalOutput = false;
         final events = await _backend.pollEventsAsync();
         if (_session.disposed) return;
@@ -143,6 +155,68 @@ class EventPoller {
       _pollQueued = false;
       _pollInFlight = false;
       scheduleNextPoll();
+    }
+  }
+
+  Set<ChangeSlice> takePendingChanges() {
+    final pending = Set<ChangeSlice>.of(_dirtyWhileInTray);
+    _dirtyWhileInTray.clear();
+    return pending;
+  }
+
+  void _applyPolledEvents(
+    List<CoreEvent> events,
+    Map<String, int> streamGenerations,
+  ) {
+    if (events.isEmpty) return;
+    _recordBatch(events.length);
+
+    final slices = <ChangeSlice>{};
+    for (final ev in events) {
+      switch (ev.type) {
+        case 'serverStatus':
+          final rawStatus =
+              ev.raw['status'] as Map<String, dynamic>? ?? const {};
+          _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
+          harness.onWorkerStatusChanged();
+
+        case 'poolWorkerStatus':
+          final profileId = ev.raw['profileId']?.toString() ?? '';
+          final rawStatus =
+              ev.raw['status'] as Map<String, dynamic>? ?? const {};
+          if (profileId != _rpc.primaryProfileId &&
+              _readAccounts().any((account) => account.id == profileId)) {
+            final next = ServerStatus.fromJson(rawStatus);
+            _workers.updatePoolWorker(profileId, next);
+            harness.onWorkerStatusChanged();
+          }
+
+        case 'rpcResult':
+          _rpc.completeRpc(ev);
+
+        case 'streamMessage':
+        case 'streamClosed':
+          _streams.handleEvent(
+            ev,
+            streamGenerations,
+            slices,
+            onMessage: _handleStreamMessage,
+            onTerminalClosed: _terminal.onTerminalClosed,
+          );
+
+        case 'openExternalUrl':
+          _handleLoginUrl(ev.raw['url']?.toString() ?? '', slices);
+
+        case 'logLine':
+          final line = ev.raw['line']?.toString() ?? '';
+          if (line.isNotEmpty) _appendLog(line);
+      }
+    }
+
+    if (_readInTray()) {
+      _dirtyWhileInTray.addAll(slices);
+    } else if (slices.isNotEmpty) {
+      _notify(slices);
     }
   }
 

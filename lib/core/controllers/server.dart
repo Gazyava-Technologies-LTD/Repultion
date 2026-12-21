@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
+import '../chat/state.dart';
 import '../cluster/workers.dart';
 import '../models.dart';
 import '../services/desktop.dart';
@@ -35,7 +36,13 @@ class ServerController {
     required this._readActiveBackendBinaryPath,
     required this._desktop,
     required this._quota,
-    required this._bootstrapAfterConnect,
+    required this._state,
+    required this._reportCaught,
+    required this._readActiveIsCloud,
+    required this._watchPlugins,
+    required this._openWorkspace,
+    required this._refreshOnConnect,
+    required this._refreshAfterStartup,
   });
 
   final ServerSession _session;
@@ -57,7 +64,75 @@ class ServerController {
   final String? Function() _readActiveBackendBinaryPath;
   final DesktopService _desktop;
   final QuotaService _quota;
-  final Future<void> Function() _bootstrapAfterConnect;
+  final ConversationState _state;
+  final ReportCaught _reportCaught;
+  final bool Function() _readActiveIsCloud;
+  final void Function() _watchPlugins;
+  final Future<void> Function(String) _openWorkspace;
+  final Future<void> Function() _refreshOnConnect;
+  final void Function() _refreshAfterStartup;
+  Timer? _followupTimer;
+
+  void cancelFollowup() {
+    _followupTimer?.cancel();
+    _followupTimer = null;
+  }
+
+  Future<void> bootstrapAfterConnect() async {
+    final context = _session.serverContext;
+    final workspaceGeneration = _workspace.workspaceGeneration;
+    _state.busy = true;
+    _notify({ChangeSlice.server});
+    try {
+      await _refreshOnConnect();
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          !_session.serverStatus.isRunning) {
+        return;
+      }
+
+      _streams.restoreSubscriptions(
+        activeIsCloud: _readActiveIsCloud,
+        watchPlugins: _watchPlugins,
+      );
+
+      if (_session.disposed) return;
+      // Follow-up refresh after cold-start background hydration in language_server.
+      _followupTimer?.cancel();
+      _followupTimer = Timer(const Duration(seconds: 3), () {
+        if (!_session.disposed &&
+            context == _session.serverContext &&
+            _session.serverStatus.isRunning) {
+          _refreshAfterStartup();
+        }
+      });
+
+      // Open active workspace if available.
+      final ws =
+          _session.settings.activeWorkspaceUri ??
+          (_workspace.trackedWorkspaces.isNotEmpty
+              ? _workspace.trackedWorkspaces.first
+              : null);
+      if (workspaceGeneration == _workspace.workspaceGeneration &&
+          ws != null &&
+          ws.isNotEmpty &&
+          (_workspace.currentDirUri == null ||
+              WorkspaceController.fileKey(_workspace.currentDirUri!) !=
+                  WorkspaceController.fileKey(pathToFileUri(ws)))) {
+        unawaited(_openWorkspace(ws));
+      }
+    } catch (e) {
+      _reportCaught('BOOTSTRAP', e);
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = e.toString();
+      }
+    } finally {
+      if (!_session.disposed && context == _session.serverContext) {
+        _state.busy = false;
+        _notify({ChangeSlice.server});
+      }
+    }
+  }
 
   void startServer({String? binaryPath}) {
     if (_session.disposed || _session.switchingProfile) return;
@@ -232,7 +307,7 @@ class ServerController {
       _scheduleNextPoll();
       _quota.scheduleQuotaRefreshTimer();
     }
-    if (newlyRunning) unawaited(_bootstrapAfterConnect());
+    if (newlyRunning) unawaited(bootstrapAfterConnect());
   }
 
   /// Fetches fresh model quota limits directly via `RetrieveUserQuotaSummary`.

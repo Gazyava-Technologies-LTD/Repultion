@@ -752,6 +752,12 @@ class AccountController {
     _modelsRetryTimer = null;
   }
 
+  void handleLoginUrl(String url, Set<ChangeSlice> slices) {
+    if (!loginInProgress || url.isEmpty || loginUrl != null) return;
+    loginUrl = url;
+    slices.add(ChangeSlice.server);
+  }
+
   void resetProfile() {
     authStatus = const AuthStatus();
     authChecked = false;

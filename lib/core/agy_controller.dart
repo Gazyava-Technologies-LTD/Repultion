@@ -71,7 +71,13 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     readActiveBackendBinaryPath: () => activeBackendBinaryPath,
     desktop: _desktop,
     quota: _quota,
-    bootstrapAfterConnect: _bootstrapAfterConnect,
+    state: _state,
+    reportCaught: _reportCaught,
+    readActiveIsCloud: () => activeIsCloud,
+    watchPlugins: _watchPlugins,
+    openWorkspace: openWorkspace,
+    refreshOnConnect: _refreshOnConnect,
+    refreshAfterStartup: _refreshAfterStartup,
   );
 
   late final EventPoller _events = EventPoller(
@@ -85,7 +91,14 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     state: _state,
     terminal: _terminal,
     streams: _streams,
-    applyPolledEvents: _applyPolledEvents,
+    applyServerStatus: (status, slices) =>
+        _server.applyServerStatus(status, slices),
+    readAccounts: () => accounts,
+    handleStreamMessage: _handleStreamMessage,
+    handleLoginUrl: (url, slices) => _account.handleLoginUrl(url, slices),
+    appendLog: _appendLog,
+    recordBatch: (count) => _lastBreadcrumb = 'poll_events($count)',
+    notify: _notify,
     reportCaught: _reportCaught,
   );
 
@@ -503,7 +516,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   Timer? _heartbeatTimer;
   bool _heartbeatReady = false;
   String _lastBreadcrumb = 'init';
-  Timer? _followupTimer;
 
   @visibleForTesting
   Stream<FileSystemEvent> Function(Directory)? get debugSettingsWatcher =>
@@ -524,7 +536,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   final _trayMode = ValueNotifier(false);
 
   bool get _inTray => _trayMode.value;
-  final _dirtyWhileInTray = <ChangeSlice>{};
+
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
   static AgyController? _trayOwner;
 
@@ -913,8 +925,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         _appUpdater.startAutoChecks();
         _appUpdater.onAppResumed();
       }
-      final pending = Set<ChangeSlice>.of(_dirtyWhileInTray);
-      _dirtyWhileInTray.clear();
+      final pending = _events.takePendingChanges();
       _notify(pending, shellVisible: true);
       if (pending.isNotEmpty && _state.activeCascadeId != null) {
         unawaited(refreshActiveDiffs());
@@ -1222,7 +1233,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         startServer();
       }
     } else if (_session.serverStatus.isRunning) {
-      unawaited(_bootstrapAfterConnect());
+      unawaited(_server.bootstrapAfterConnect());
     }
 
     if (_backend.isNativeLoaded) {
@@ -1234,8 +1245,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   }
 
   void _clearTransientRunState() {
-    _followupTimer?.cancel();
-    _followupTimer = null;
+    _server.cancelFollowup();
     _account.cancelModelsRetry();
     _account.modelsRetryAttempts = 0;
     _trajectory.cancelCloudSync();
@@ -1348,206 +1358,33 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   void _stopWatch(String id) => _streams.stopWatch(id);
 
-  void _applyPolledEvents(
-    List<CoreEvent> events,
-    Map<String, int> streamGenerations,
-  ) {
-    if (events.isEmpty) return;
-    _lastBreadcrumb = 'poll_events(${events.length})';
-
-    final slices = <ChangeSlice>{};
-    for (final ev in events) {
-      switch (ev.type) {
-        case 'serverStatus':
-          final rawStatus =
-              ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          _server.applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
-          harness.onWorkerStatusChanged();
-
-        case 'poolWorkerStatus':
-          final profileId = ev.raw['profileId']?.toString() ?? '';
-          final rawStatus =
-              ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          if (profileId != _rpc.primaryProfileId &&
-              accounts.any((account) => account.id == profileId)) {
-            final next = ServerStatus.fromJson(rawStatus);
-            _workers.updatePoolWorker(profileId, next);
-            harness.onWorkerStatusChanged();
-          }
-
-        case 'rpcResult':
-          _rpc.completeRpc(ev);
-
-        case 'streamMessage':
-          final streamId = ev.raw['streamId']?.toString() ?? '';
-          if (streamGenerations[streamId] !=
-              _streams.streamGenerations[streamId]) {
-            break;
-          }
-          final payload = ev.raw['payload'];
-          if (payload is Map<String, dynamic>) {
-            final custom = _streams.customStreamListeners[streamId];
-            if (custom != null) {
-              custom.onMessage(payload);
-            } else {
-              _streams.retryDelays.remove(streamId);
-              _handleStreamMessage(streamId, payload, slices);
-            }
-          }
-
-        case 'streamClosed':
-          final streamId = ev.raw['streamId']?.toString() ?? '';
-          if (streamGenerations[streamId] !=
-              _streams.streamGenerations[streamId]) {
-            break;
-          }
-          final err = ev.raw['error']?.toString();
-          final custom = _streams.customStreamListeners.remove(streamId);
-          if (custom != null) {
-            custom.onClose?.call(err);
-          } else if (streamId.startsWith('term_')) {
-            _terminal.onTerminalClosed(streamId);
-          } else {
-            _streams.retryWatch(streamId);
-          }
-          if (err != null && err.isNotEmpty) {
-            _appendLog('[stream] $streamId closed: $err');
-            slices.add(ChangeSlice.server);
-          }
-
-        case 'openExternalUrl':
-          final url = ev.raw['url']?.toString() ?? '';
-          if (_account.loginInProgress &&
-              url.isNotEmpty &&
-              _account.loginUrl == null) {
-            _account.loginUrl = url;
-            slices.add(ChangeSlice.server);
-          }
-
-        case 'logLine':
-          final line = ev.raw['line']?.toString() ?? '';
-          if (line.isNotEmpty) _appendLog(line);
-      }
-    }
-
-    if (_inTray) {
-      _dirtyWhileInTray.addAll(slices);
-    } else if (slices.isNotEmpty) {
-      _notify(slices);
-    }
-  }
-
   Future<void> _launchExternalUrl(String rawUrl) =>
       _desktop.launchExternalUrl(rawUrl);
 
-  Future<void> _bootstrapAfterConnect() async {
-    final context = _session.serverContext;
-    final workspaceGeneration = _workspace.workspaceGeneration;
-    _state.busy = true;
-    _notify({ChangeSlice.server});
-    try {
-      unawaited(refreshPluginUpdates());
-      await Future.wait([
-        refreshAuthAndProfile(),
-        refreshModels(),
-        refreshConversations(),
-        refreshWorkspaces(),
-        refreshMcpServers(),
-        refreshCustomizations(),
-        refreshPlugins(),
-        refreshTerminals(),
-        refreshTriggersAndSidecars(),
-        refreshServerSettings(),
-      ]);
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          !_session.serverStatus.isRunning) {
-        return;
-      }
+  Future<void> _refreshOnConnect() async {
+    unawaited(refreshPluginUpdates());
+    await Future.wait([
+      refreshAuthAndProfile(),
+      refreshModels(),
+      refreshConversations(),
+      refreshWorkspaces(),
+      refreshMcpServers(),
+      refreshCustomizations(),
+      refreshPlugins(),
+      refreshTerminals(),
+      refreshTriggersAndSidecars(),
+      refreshServerSettings(),
+    ]);
+  }
 
-      // A server restart invalidates native subscriptions without closing
-      // either pane. The user may already have selected another chat during bootstrap.
-      final active = _state.activeCascadeId;
-      if (active != null && !_streams.watches.containsKey('agent_state')) {
-        _streams.watchConversation(active);
-        unawaited(_trajectory.syncActiveTrajectory(active));
-        if (activeIsCloud) _trajectory.ensureCloudSyncTimer(active);
-      }
-      final split = _state.splitCascadeId;
-      if (split != null && !_streams.watches.containsKey('agent_state_split')) {
-        _streams.watchConversation(split, split: true);
-        unawaited(_trajectory.syncSplitTrajectory(split));
-      }
-
-      // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
-      _streams.watch(
-        'summaries_local',
-        kLanguageServerService,
-        'JetboxSubscribeToSummaries',
-        const {},
-      );
-      _streams.watch(
-        'summaries_cloud',
-        kLanguageServerService,
-        'JetboxSubscribeToSummaries',
-        const {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
-      );
-      _streams.watch(
-        'mcp_states',
-        kLanguageServerService,
-        'SubscribeToMcpServerStates',
-        {},
-      );
-      _plugin.watchPlugins();
-      _streams.watch(
-        'sidecars',
-        kLanguageServerService,
-        'SubscribeToSidecars',
-        const {},
-      );
-
-      if (_session.disposed) return;
-      // Follow-up refresh after cold-start background hydration in language_server.
-      _followupTimer?.cancel();
-      _followupTimer = Timer(const Duration(seconds: 3), () {
-        if (!_session.disposed &&
-            context == _session.serverContext &&
-            _session.serverStatus.isRunning) {
-          unawaited(refreshAuthAndProfile());
-          if (_account.models.isEmpty) unawaited(refreshModels());
-          unawaited(refreshConversations());
-          unawaited(refreshMcpServers());
-          unawaited(refreshCustomizations());
-          unawaited(refreshPlugins());
-          unawaited(checkBackendUpdates(silent: true));
-        }
-      });
-
-      // Open active workspace if available.
-      final ws =
-          _session.settings.activeWorkspaceUri ??
-          (_workspace.trackedWorkspaces.isNotEmpty
-              ? _workspace.trackedWorkspaces.first
-              : null);
-      if (workspaceGeneration == _workspace.workspaceGeneration &&
-          ws != null &&
-          ws.isNotEmpty &&
-          (_workspace.currentDirUri == null ||
-              WorkspaceController.fileKey(_workspace.currentDirUri!) !=
-                  WorkspaceController.fileKey(pathToFileUri(ws)))) {
-        unawaited(openWorkspace(ws));
-      }
-    } catch (e) {
-      _reportCaught('BOOTSTRAP', e);
-      if (!_session.disposed && context == _session.serverContext) {
-        _session.lastError = e.toString();
-      }
-    } finally {
-      if (!_session.disposed && context == _session.serverContext) {
-        _state.busy = false;
-        _notify({ChangeSlice.server});
-      }
-    }
+  void _refreshAfterStartup() {
+    unawaited(refreshAuthAndProfile());
+    if (_account.models.isEmpty) unawaited(refreshModels());
+    unawaited(refreshConversations());
+    unawaited(refreshMcpServers());
+    unawaited(refreshCustomizations());
+    unawaited(refreshPlugins());
+    unawaited(checkBackendUpdates(silent: true));
   }
 
   /// Fetches fresh model quota limits directly via `RetrieveUserQuotaSummary`.
@@ -1591,17 +1428,10 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   }
 
   void _resetProfileState(String previousActiveId) {
-    _followupTimer?.cancel();
-    _followupTimer = null;
+    _server.cancelFollowup();
     _account.cancelModelsRetry();
     _account.modelsRetryAttempts = 0;
-    _streams.stopWatch('agent_state');
-    _trajectory.cancelCloudSync();
-    _streams.stopWatch('summaries_local');
-    _streams.stopWatch('summaries_cloud');
-    _streams.stopWatch('mcp_states');
-    _streams.stopWatch('plugins');
-    _streams.stopWatch('sidecars');
+    _streams.stopProfileWatches();
     _workspace.resetWorkspaceWatch();
 
     _account.resetProfile();
@@ -2163,7 +1993,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _heartbeatTimer?.cancel();
     _plugin.cancelAuthPollTimers();
     _settings.stopWatching();
-    _followupTimer?.cancel();
+    _server.cancelFollowup();
     _account.cancelModelsRetry();
     _trajectory.cancelCloudSync();
     _quota.cancelQuotaRefreshTimer();
@@ -2182,7 +2012,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       notifier.dispose();
     }
     _rpc.clearPendingRpcs('Controller disposed');
-    _streams.customStreamListeners.clear();
+    _streams.clearPoolListeners();
     harness.dispose();
     unregisterDiagLogSink(_diagSink);
     _backend.shutdown();
