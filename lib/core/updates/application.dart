@@ -1,35 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../diag_reporter.dart';
-import 'version.dart' show compareSemver;
-
+import 'handoff.dart';
 import 'installation.dart';
 import 'integrity.dart';
 import 'releases.dart';
 import 'state.dart';
+import 'transfer.dart';
+import 'version.dart' show compareSemver;
 
 /// Minimum gap between automatic (non-forced) release checks.
 const Duration kAppUpdateAutoThrottle = Duration(minutes: 30);
 
 /// Default interval between background release checks when enabled.
 const Duration kAppUpdateAutoInterval = Duration(hours: 6);
-
-const int _kMaxMetadataBytes = 4 * 1024 * 1024;
-
-const int _kMaxAssetBytes = 512 * 1024 * 1024;
-
-const Duration _kMetadataTimeout = Duration(seconds: 15);
-
-const Duration _kDownloadIdleTimeout = Duration(seconds: 30);
-
-const Duration _kDownloadDeadline = Duration(minutes: 20);
 
 const Duration _kLeftoverRetention = Duration(minutes: 10);
 
@@ -100,7 +90,25 @@ class AppUpdateController extends ChangeNotifier {
   bool _inFlightCheckForced = false;
   int _checkGeneration = 0;
 
-  HttpClient? _activeDownloadClient;
+  late final _transfer = AppUpdateTransfer(
+    httpClientFactory: _httpClientFactory,
+    currentVersion: _state.currentVersion,
+    isCancelled: _isCancelled,
+  );
+
+  late final _handoff = AppUpdateHandoff(
+    operatingSystem: _operatingSystem,
+    executablePath: _executablePath,
+    environment: _environment,
+    processRunner: _processRunner,
+    processStarter: _processStarter,
+    beforeRestart: _beforeRestart,
+    exitProcess: _exitProcess,
+    isOstreeSystem: _isOstreeSystem,
+    tempDir: _tempDir,
+    openReleasePage: openReleasePage,
+  );
+
   bool _downloadCancelled = false;
   int _downloadGeneration = 0;
 
@@ -184,7 +192,9 @@ class AppUpdateController extends ChangeNotifier {
         if (_state.skippedVersion != null && _state.skippedVersion!.isNotEmpty)
           'skippedVersion': _state.skippedVersion,
         if (_state.lastAutoPromptAt != null)
-          'lastAutoPromptAt': _state.lastAutoPromptAt!.toUtc().toIso8601String(),
+          'lastAutoPromptAt': _state.lastAutoPromptAt!
+              .toUtc()
+              .toIso8601String(),
       });
       final tmp = File(
         '${file.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
@@ -198,7 +208,12 @@ class AppUpdateController extends ChangeNotifier {
         try {
           if (await tmp.exists()) await tmp.delete();
         } catch (cleanupErr, cleanupSt) {
-          reportCaughtError('APP_UPDATER_CLEANUP', cleanupErr, cleanupSt, 'DEBUG');
+          reportCaughtError(
+            'APP_UPDATER_CLEANUP',
+            cleanupErr,
+            cleanupSt,
+            'DEBUG',
+          );
         }
       }
     } catch (e, st) {
@@ -358,7 +373,8 @@ class AppUpdateController extends ChangeNotifier {
 
   Future<AppUpdateCheckResult?> _runCheck({required bool force}) async {
     final checkGen = ++_checkGeneration;
-    bool isStale() => _disposed || _state.isBusy || checkGen != _checkGeneration;
+    bool isStale() =>
+        _disposed || _state.isBusy || checkGen != _checkGeneration;
 
     final prevResult = _state.result;
     _emit(
@@ -372,7 +388,7 @@ class AppUpdateController extends ChangeNotifier {
     try {
       final installKind = await detectInstallKind();
       if (isStale()) return _state.result;
-      final body = await _httpGetTextWithRetry(_releasesApiUrl);
+      final body = await _transfer.getText(_releasesApiUrl);
       if (isStale()) return _state.result;
       final releases = parseGitHubReleases(jsonDecode(body));
       final now = _now();
@@ -497,18 +513,12 @@ class AppUpdateController extends ChangeNotifier {
     if (!_state.isDownloading) return;
     _downloadCancelled = true;
     _downloadGeneration++;
-    final client = _activeDownloadClient;
-    _activeDownloadClient = null;
-    if (client != null) {
-      try {
-        client.close(force: true);
-      } catch (e, st) {
-        reportCaughtError('APP_UPDATER_CANCEL', e, st, 'DEBUG');
-      }
-    }
+    _transfer.cancel();
     _emit(
       _state.copyWith(
-        phase: _state.hasUpdate ? AppUpdatePhase.available : AppUpdatePhase.idle,
+        phase: _state.hasUpdate
+            ? AppUpdatePhase.available
+            : AppUpdatePhase.idle,
         receivedBytes: 0,
         totalBytes: 0,
         stageMessage: '',
@@ -581,10 +591,12 @@ class AppUpdateController extends ChangeNotifier {
         ),
       );
 
-      await _downloadFile(
+      await _transfer.download(
         asset.downloadUrl,
         downloadedFile,
         expectedSize: asset.size,
+        onProgress: (received, total) =>
+            _emit(_state.copyWith(receivedBytes: received, totalBytes: total)),
         generation: gen,
       );
       if (_isCancelled(gen)) throw const AppUpdateCancelledException();
@@ -597,7 +609,7 @@ class AppUpdateController extends ChangeNotifier {
         ),
       );
 
-      final sumsManifest = await _httpGetTextWithRetry(
+      final sumsManifest = await _transfer.getText(
         release.sumsAsset!.downloadUrl,
         generation: gen,
       );
@@ -627,14 +639,13 @@ class AppUpdateController extends ChangeNotifier {
         ),
       );
 
-      final restarted = await _applyVerifiedAsset(
+      final restarted = await _handoff.applyVerifiedAsset(
         downloadedFile,
         downloadDir: downloadDir,
         asset: asset,
-        installKind: check.installKind,
       );
       if (!restarted) {
-        await _deleteDirectoryQuietly(downloadDir);
+        await deleteUpdateDirectory(downloadDir);
         if (!_disposed && gen == _downloadGeneration) {
           _emit(
             _state.copyWith(
@@ -649,7 +660,7 @@ class AppUpdateController extends ChangeNotifier {
       }
       return restarted;
     } on AppUpdateCancelledException {
-      await _deleteDirectoryQuietly(downloadDir);
+      await deleteUpdateDirectory(downloadDir);
       if (!_disposed && gen == _downloadGeneration) {
         _emit(
           _state.copyWith(
@@ -663,7 +674,7 @@ class AppUpdateController extends ChangeNotifier {
       }
       return false;
     } catch (e, st) {
-      await _deleteDirectoryQuietly(downloadDir);
+      await deleteUpdateDirectory(downloadDir);
       if (_isCancelled(gen)) {
         if (!_disposed && gen == _downloadGeneration) {
           _emit(
@@ -689,10 +700,6 @@ class AppUpdateController extends ChangeNotifier {
         );
       }
       return false;
-    } finally {
-      if (gen == _downloadGeneration) {
-        _activeDownloadClient = null;
-      }
     }
   }
 
@@ -724,600 +731,8 @@ class AppUpdateController extends ChangeNotifier {
 
   /// Sanitizes an untrusted asset filename, stripping any path segments or
   /// traversal markers (`..`) and non-filename characters.
-  static String sanitizeUpdateFilename(String name) {
-    final normalized = name.replaceAll('\\', '/');
-    final base = p.posix.basename(normalized).trim();
-    final cleaned = base.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
-      return 'repultion-update';
-    }
-    return cleaned;
-  }
-
-  Future<void> _deleteQuietly(File? file) async {
-    if (file == null) return;
-    try {
-      if (await file.exists()) await file.delete();
-    } catch (e, st) {
-      reportCaughtError('APP_UPDATER_DELETE', e, st, 'DEBUG');
-    }
-  }
-
-  Future<void> _deleteDirectoryQuietly(Directory? dir) async {
-    if (dir == null) return;
-    try {
-      if (await dir.exists()) await dir.delete(recursive: true);
-    } catch (e, st) {
-      reportCaughtError('APP_UPDATER_DELETE_DIR', e, st, 'DEBUG');
-    }
-  }
-
-  Future<String> _httpGetTextWithRetry(String url, {int? generation}) async {
-    for (var attempt = 0; ; attempt++) {
-      try {
-        return await _httpGetText(url, generation: generation);
-      } catch (e) {
-        if (generation != null && _isCancelled(generation)) {
-          throw const AppUpdateCancelledException();
-        }
-        final retryable =
-            e is SocketException ||
-            (e is HttpException &&
-                !e.message.startsWith('HTTP ') &&
-                !e.message.contains('exceeds'));
-        if (attempt > 0 || !retryable) rethrow;
-      }
-    }
-  }
-
-  Future<String> _httpGetText(String url, {int? generation}) async {
-    final uri = Uri.parse(url);
-    final client = _httpClientFactory()..connectionTimeout = _kMetadataTimeout;
-    if (generation != null) _activeDownloadClient = client;
-    final elapsed = Stopwatch()..start();
-    try {
-      final request = await client.getUrl(uri).timeout(_kMetadataTimeout);
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Repultion/${_state.currentVersion}',
-      );
-      if (uri.host == 'api.github.com') {
-        request.headers.set(
-          HttpHeaders.acceptHeader,
-          'application/vnd.github+json',
-        );
-      }
-      final response = await request
-          .close()
-          .timeout(_remaining(_kMetadataTimeout, elapsed));
-      if (response.statusCode == 403 || response.statusCode == 429) {
-        throw HttpException(
-          'GitHub API rate limit reached (HTTP ${response.statusCode}). Try again in a few minutes.',
-          uri: uri,
-        );
-      }
-      if (response.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${response.statusCode}', uri: uri);
-      }
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in _streamBounded(
-        response,
-        uri: uri,
-        maxBytes: _kMaxMetadataBytes,
-        elapsed: elapsed,
-        deadline: _kMetadataTimeout,
-        idleTimeout: _kMetadataTimeout,
-        generation: generation,
-      )) {
-        bytes.add(chunk);
-      }
-      return utf8.decode(bytes.takeBytes());
-    } finally {
-      if (generation != null && identical(_activeDownloadClient, client)) {
-        _activeDownloadClient = null;
-      }
-      client.close(force: true);
-    }
-  }
-
-  Future<void> _downloadFile(
-    String url,
-    File target, {
-    required int expectedSize,
-    required int generation,
-  }) async {
-    final uri = Uri.parse(url);
-    final client = _httpClientFactory()
-      ..autoUncompress = false
-      ..connectionTimeout = _kDownloadIdleTimeout;
-    _activeDownloadClient = client;
-    final elapsed = Stopwatch()..start();
-    RandomAccessFile? sink;
-    try {
-      final request = await client.getUrl(uri).timeout(_kDownloadIdleTimeout);
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Repultion/${_state.currentVersion}',
-      );
-      final response = await request.close().timeout(_kDownloadIdleTimeout);
-      if (response.statusCode != HttpStatus.ok) {
-        throw HttpException(
-          'Download failed (HTTP ${response.statusCode}).',
-          uri: uri,
-        );
-      }
-
-      final total = response.contentLength > 0
-          ? response.contentLength
-          : expectedSize;
-      var received = 0;
-      var lastEmitMs = 0;
-
-      sink = await target.open(mode: FileMode.write);
-      await for (final chunk in _streamBounded(
-        response,
-        uri: uri,
-        maxBytes: _kMaxAssetBytes,
-        elapsed: elapsed,
-        deadline: _kDownloadDeadline,
-        idleTimeout: _kDownloadIdleTimeout,
-        generation: generation,
-      )) {
-        await sink.writeFrom(chunk);
-        received += chunk.length;
-        final nowMs = elapsed.elapsedMilliseconds;
-        if (nowMs - lastEmitMs >= 50 || (total > 0 && received >= total)) {
-          lastEmitMs = nowMs;
-          _emit(
-            _state.copyWith(
-              receivedBytes: received,
-              totalBytes: total,
-            ),
-          );
-        }
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-
-      if (received == 0 ||
-          (response.contentLength > 0 && received != response.contentLength)) {
-        throw const FormatException('Downloaded update file is incomplete.');
-      }
-    } finally {
-      if (sink != null) {
-        try {
-          await sink.close();
-        } catch (e, st) {
-          reportCaughtError('APP_UPDATER_CLOSE', e, st, 'DEBUG');
-        }
-      }
-      if (identical(_activeDownloadClient, client)) {
-        _activeDownloadClient = null;
-      }
-      client.close(force: true);
-    }
-  }
-
-  Stream<List<int>> _streamBounded(
-    HttpClientResponse response, {
-    required Uri uri,
-    required int maxBytes,
-    required Stopwatch elapsed,
-    required Duration deadline,
-    required Duration idleTimeout,
-    int? generation,
-  }) async* {
-    if (response.contentLength > maxBytes) {
-      throw HttpException('Download exceeds $maxBytes bytes', uri: uri);
-    }
-    final iter = StreamIterator<List<int>>(response);
-    var total = 0;
-    try {
-      while (true) {
-        if (generation != null && _isCancelled(generation)) {
-          throw const AppUpdateCancelledException();
-        }
-        final rem = _remaining(deadline, elapsed);
-        final stepTimeout = rem < idleTimeout ? rem : idleTimeout;
-        if (!await iter.moveNext().timeout(stepTimeout)) {
-          return;
-        }
-        if (generation != null && _isCancelled(generation)) {
-          throw const AppUpdateCancelledException();
-        }
-        final chunk = iter.current;
-        total += chunk.length;
-        if (total > maxBytes) {
-          throw HttpException('Download exceeds $maxBytes bytes', uri: uri);
-        }
-        yield chunk;
-      }
-    } finally {
-      await iter.cancel();
-    }
-  }
-
-  static Duration _remaining(Duration deadline, Stopwatch elapsed) {
-    final rem = deadline - elapsed.elapsed;
-    if (rem <= Duration.zero) {
-      throw TimeoutException('Update request timed out.', deadline);
-    }
-    return rem;
-  }
-
-  // Platform-Specific Application & Restart
-
-  Future<bool> _applyVerifiedAsset(
-    File assetFile, {
-    required Directory downloadDir,
-    required AppUpdateAsset asset,
-    required AppInstallKind installKind,
-  }) async {
-    final lowerName = asset.name.toLowerCase();
-
-    if (_operatingSystem == 'windows') {
-      if (lowerName.endsWith('-setup.exe') || lowerName.endsWith('.exe')) {
-        return _applyWindowsSetup(assetFile, downloadDir: downloadDir);
-      }
-      if (lowerName.endsWith('.zip')) {
-        return _applyWindowsPortableZip(assetFile, downloadDir: downloadDir);
-      }
-      throw StateError('Unsupported Windows update asset: ${asset.name}');
-    }
-
-    if (_operatingSystem == 'linux') {
-      if (lowerName.endsWith('.appimage')) {
-        return _applyLinuxAppImage(
-          assetFile,
-          asset.name,
-          downloadDir: downloadDir,
-        );
-      }
-      if (lowerName.endsWith('.deb') || lowerName.endsWith('.rpm')) {
-        return _applyLinuxPackage(
-          assetFile,
-          asset.name,
-          downloadDir: downloadDir,
-        );
-      }
-      if (lowerName.endsWith('.tar.gz')) {
-        return _applyLinuxPortableTarball(assetFile, downloadDir: downloadDir);
-      }
-      throw StateError('Unsupported Linux update asset: ${asset.name}');
-    }
-
-    await openReleasePage();
-    return false;
-  }
-
-  Future<bool> _applyWindowsSetup(
-    File setupFile, {
-    required Directory downloadDir,
-  }) async {
-    final exePath = _effectiveExecutablePath;
-    final installDir = p.windows.dirname(exePath);
-    final scriptFile = File(p.join(downloadDir.path, 'setup_update.ps1'));
-    // UTF-8 BOM ensures Windows PowerShell 5.1 reads non-ASCII paths properly.
-    await scriptFile.writeAsString(
-      '\u{FEFF}${buildWindowsSetupUpdaterScript()}',
-      flush: true,
-    );
-
-    await _beforeRestart?.call();
-    // ProcessStartMode.normal ensures Windows PowerShell actually executes
-    // (detached mode breaks script execution in Windows Sandbox environments).
-    final proc = await _processStarter(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        scriptFile.path,
-        '-InstallerPath',
-        setupFile.path,
-        '-InstallDir',
-        installDir,
-        '-AppExecutable',
-        exePath,
-        '-ParentPid',
-        '$pid',
-        '-CleanupDir',
-        downloadDir.path,
-      ],
-      mode: ProcessStartMode.normal,
-    );
-    _drainProcessStreams(proc);
-    await _exitProcess();
-    return true;
-  }
-
-  Future<bool> _applyWindowsPortableZip(
-    File zipFile, {
-    required Directory downloadDir,
-  }) async {
-    final exePath = _effectiveExecutablePath;
-    final installDir = p.windows.dirname(exePath);
-    final extractDir = Directory(p.join(downloadDir.path, 'extracted'));
-    await extractDir.create(recursive: true);
-
-    final extractScript = File(p.join(downloadDir.path, 'extract_archive.ps1'));
-    await extractScript.writeAsString(
-      '\u{FEFF}${buildWindowsExtractZipScript()}',
-      flush: true,
-    );
-
-    final res = await _processRunner('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      extractScript.path,
-      '-ZipPath',
-      zipFile.path,
-      '-DestinationPath',
-      extractDir.path,
-    ]);
-    if (res.exitCode != 0) {
-      final msg = '${res.stderr}'.trim();
-      throw StateError(
-        msg.isEmpty ? 'Failed to extract Windows update archive.' : msg,
-      );
-    }
-
-    final payloadRoot = findExtractedPayloadRoot(extractDir, 'repultion.exe');
-    if (payloadRoot == null) {
-      throw StateError('Update archive does not contain repultion.exe.');
-    }
-
-    final scriptFile = File(p.join(downloadDir.path, 'apply_portable.ps1'));
-    await scriptFile.writeAsString(
-      '\u{FEFF}${buildWindowsPortableUpdaterScript()}',
-      flush: true,
-    );
-
-    await _beforeRestart?.call();
-    final proc = await _processStarter(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        scriptFile.path,
-        '-StagedDir',
-        payloadRoot,
-        '-InstallDir',
-        installDir,
-        '-AppExecutable',
-        exePath,
-        '-ParentPid',
-        '$pid',
-        '-WorkDir',
-        downloadDir.path,
-      ],
-      mode: ProcessStartMode.normal,
-    );
-    _drainProcessStreams(proc);
-    await _exitProcess();
-    return true;
-  }
-
-  Future<bool> _applyLinuxPortableTarball(
-    File archiveFile, {
-    required Directory downloadDir,
-  }) async {
-    final exePath = _effectiveExecutablePath;
-    final installDir = p.posix.dirname(exePath);
-    final stagingDir = await (await _tempDir()).createTemp(
-      '${kRepultionOtaTempPrefix}linux_',
-    );
-    File? scriptFile;
-    try {
-      final res = await _processRunner('tar', [
-        '-xzf',
-        archiveFile.path,
-        '-C',
-        stagingDir.path,
-      ]);
-      if (res.exitCode != 0) {
-        final msg = '${res.stderr}'.trim();
-        throw StateError(
-          msg.isEmpty ? 'Failed to extract Linux update archive.' : msg,
-        );
-      }
-
-      final payloadRoot = findExtractedPayloadRoot(stagingDir, 'repultion');
-      if (payloadRoot == null) {
-        throw StateError('Update archive does not contain repultion.');
-      }
-
-      scriptFile = await _writePosixUpdaterScript(
-        buildLinuxPortableUpdaterScript(),
-      );
-      await _beforeRestart?.call();
-      await _startPosixUpdaterScript(scriptFile, [
-        payloadRoot,
-        installDir,
-        exePath,
-        stagingDir.path,
-        downloadDir.path,
-      ]);
-      await _exitProcess();
-      return true;
-    } catch (_) {
-      await _deleteDirectoryQuietly(stagingDir);
-      await _deleteDirectoryQuietly(scriptFile?.parent);
-      rethrow;
-    }
-  }
-
-  Future<bool> _applyLinuxAppImage(
-    File newImage,
-    String assetName, {
-    required Directory downloadDir,
-  }) async {
-    final target = (_effectiveEnvironment['APPIMAGE'] ?? '').trim();
-    if (target.isNotEmpty &&
-        await File(target).exists() &&
-        await probeWritableDir(p.posix.dirname(target))) {
-      File? scriptFile;
-      try {
-        scriptFile = await _writePosixUpdaterScript(
-          buildLinuxAppImageUpdaterScript(),
-        );
-        await _beforeRestart?.call();
-        await _startPosixUpdaterScript(scriptFile, [
-          newImage.path,
-          target,
-          downloadDir.path,
-        ]);
-        await _exitProcess();
-        return true;
-      } catch (_) {
-        await _deleteDirectoryQuietly(scriptFile?.parent);
-        rethrow;
-      }
-    }
-
-    final saved = await _saveToLinuxDownloads(
-      newImage,
-      assetName,
-      executable: true,
-    );
-    throw StateError(
-      'Current AppImage path is not writable. Saved new AppImage to $saved.',
-    );
-  }
-
-  Future<bool> _applyLinuxPackage(
-    File packageFile,
-    String assetName, {
-    required Directory downloadDir,
-  }) async {
-    final isRpm = assetName.toLowerCase().endsWith('.rpm');
-    if (isRpm && _isOstreeSystem()) {
-      final saved = await _saveToLinuxDownloads(packageFile, assetName);
-      throw StateError(
-        'This immutable ostree system installs packages with rpm-ostree. '
-        'Saved package to $saved.',
-      );
-    }
-
-    final args = isRpm
-        ? ['rpm', '-U', '--nosignature', packageFile.path]
-        : ['apt-get', 'install', '-y', packageFile.path];
-    final ProcessResult res;
-    try {
-      res = await _processRunner('pkexec', args);
-    } on ProcessException {
-      final saved = await _saveToLinuxDownloads(packageFile, assetName);
-      throw StateError('pkexec is not available. Saved package to $saved.');
-    }
-
-    if (res.exitCode == 126) {
-      // Polkit authentication cancelled by user.
-      return false;
-    }
-    if (res.exitCode != 0) {
-      final detail = '${res.stderr}'.trim();
-      throw StateError(
-        detail.isEmpty
-            ? 'Package installation failed (exit ${res.exitCode}).'
-            : detail,
-      );
-    }
-
-    await _deleteDirectoryQuietly(downloadDir);
-    File? scriptFile;
-    try {
-      scriptFile = await _writePosixUpdaterScript(buildLinuxRelaunchScript());
-      await _beforeRestart?.call();
-      await _startPosixUpdaterScript(scriptFile, [_effectiveExecutablePath]);
-      await _exitProcess();
-      return true;
-    } catch (_) {
-      await _deleteDirectoryQuietly(scriptFile?.parent);
-      rethrow;
-    }
-  }
-
-  Future<String> _saveToLinuxDownloads(
-    File source,
-    String fileName, {
-    bool executable = false,
-  }) async {
-    var targetDir = _effectiveEnvironment['HOME'] ?? (await _tempDir()).path;
-    try {
-      final res = await _processRunner('xdg-user-dir', ['DOWNLOAD']);
-      final resolved = '${res.stdout}'.trim();
-      if (res.exitCode == 0 &&
-          resolved.isNotEmpty &&
-          await Directory(resolved).exists()) {
-        targetDir = resolved;
-      }
-    } catch (e, st) {
-      reportCaughtError('APP_UPDATER_XDG', e, st, 'DEBUG');
-    }
-    final safeName = sanitizeUpdateFilename(
-      fileName.trim().isEmpty ? p.basename(source.path) : fileName,
-    );
-    final destPath = p.join(targetDir, safeName);
-    await source.copy(destPath);
-    await _deleteQuietly(source);
-    if (executable) {
-      try {
-        await _processRunner('chmod', ['+x', destPath]);
-      } catch (e, st) {
-        reportCaughtError('APP_UPDATER_CHMOD', e, st, 'DEBUG');
-      }
-    }
-    return destPath;
-  }
-
-  Future<File> _writePosixUpdaterScript(String scriptContent) async {
-    final dir = await (await _tempDir()).createTemp(
-      '${kRepultionOtaTempPrefix}sh_',
-    );
-    final scriptFile = File(p.join(dir.path, 'apply.sh'));
-    await scriptFile.writeAsString(scriptContent, flush: true);
-    return scriptFile;
-  }
-
-  Future<void> _startPosixUpdaterScript(
-    File scriptFile,
-    List<String> args,
-  ) async {
-    final shArgs = [scriptFile.path, '$pid', ...args];
-    try {
-      await _processStarter(
-        'setsid',
-        ['sh', ...shArgs],
-        mode: ProcessStartMode.detached,
-      );
-    } on ProcessException catch (e, st) {
-      reportCaughtError('APP_UPDATER_SETSID', e, st, 'DEBUG');
-      await _processStarter('sh', shArgs, mode: ProcessStartMode.detached);
-    }
-  }
-
-  void _drainProcessStreams(Process proc) {
-    unawaited(
-      proc.stdout.drain<void>().catchError((Object e, StackTrace st) {
-        reportCaughtError('APP_UPDATER_STDOUT', e, st, 'DEBUG');
-      }),
-    );
-    unawaited(
-      proc.stderr.drain<void>().catchError((Object e, StackTrace st) {
-        reportCaughtError('APP_UPDATER_STDERR', e, st, 'DEBUG');
-      }),
-    );
-  }
+  static String sanitizeUpdateFilename(String name) =>
+      AppUpdateHandoff.sanitizeUpdateFilename(name);
 
   static String _formatError(Object error) {
     if (error is HttpException) return error.message;
@@ -1336,15 +751,7 @@ class AppUpdateController extends ChangeNotifier {
     _autoCheckTimer = null;
     _downloadCancelled = true;
     _downloadGeneration++;
-    final client = _activeDownloadClient;
-    _activeDownloadClient = null;
-    if (client != null) {
-      try {
-        client.close(force: true);
-      } catch (e, st) {
-        reportCaughtError('APP_UPDATER_DISPOSE', e, st, 'DEBUG');
-      }
-    }
+    _transfer.cancel(disposing: true);
     super.dispose();
   }
 }

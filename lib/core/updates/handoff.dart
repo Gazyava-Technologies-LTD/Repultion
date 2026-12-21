@@ -1,0 +1,433 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import '../diag_reporter.dart';
+
+import 'installation.dart';
+import 'releases.dart';
+
+Future<void> deleteUpdateDirectory(Directory? dir) async {
+  if (dir == null) return;
+  try {
+    if (await dir.exists()) await dir.delete(recursive: true);
+  } catch (e, st) {
+    reportCaughtError('APP_UPDATER_DELETE_DIR', e, st, 'DEBUG');
+  }
+}
+
+/// Starts a platform installer only after the caller has verified the asset.
+class AppUpdateHandoff {
+  AppUpdateHandoff({
+    required this._operatingSystem,
+    required this._executablePath,
+    required this._environment,
+    required this._processRunner,
+    required this._processStarter,
+    required this._beforeRestart,
+    required this._exitProcess,
+    required this._isOstreeSystem,
+    required this._tempDir,
+    required this._openReleasePage,
+  });
+
+  final String _operatingSystem;
+  final String? _executablePath;
+  final Map<String, String>? _environment;
+  final ProcessRunnerFn _processRunner;
+  final ProcessStarterFn _processStarter;
+  final Future<void> Function()? _beforeRestart;
+  final Future<void> Function() _exitProcess;
+  final bool Function() _isOstreeSystem;
+  final Future<Directory> Function() _tempDir;
+  final Future<bool> Function() _openReleasePage;
+
+  String get _effectiveExecutablePath =>
+      _executablePath ?? Platform.resolvedExecutable;
+
+  Map<String, String> get _effectiveEnvironment =>
+      _environment ?? Platform.environment;
+
+  /// Sanitizes an untrusted asset filename, stripping any path segments or
+  /// traversal markers (`..`) and non-filename characters.
+  static String sanitizeUpdateFilename(String name) {
+    final normalized = name.replaceAll('\\', '/');
+    final base = p.posix.basename(normalized).trim();
+    final cleaned = base.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+      return 'repultion-update';
+    }
+    return cleaned;
+  }
+
+  Future<void> _deleteQuietly(File? file) async {
+    if (file == null) return;
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (e, st) {
+      reportCaughtError('APP_UPDATER_DELETE', e, st, 'DEBUG');
+    }
+  }
+
+  Future<bool> applyVerifiedAsset(
+    File assetFile, {
+    required Directory downloadDir,
+    required AppUpdateAsset asset,
+  }) async {
+    final lowerName = asset.name.toLowerCase();
+
+    if (_operatingSystem == 'windows') {
+      if (lowerName.endsWith('-setup.exe') || lowerName.endsWith('.exe')) {
+        return _applyWindowsSetup(assetFile, downloadDir: downloadDir);
+      }
+      if (lowerName.endsWith('.zip')) {
+        return _applyWindowsPortableZip(assetFile, downloadDir: downloadDir);
+      }
+      throw StateError('Unsupported Windows update asset: ${asset.name}');
+    }
+
+    if (_operatingSystem == 'linux') {
+      if (lowerName.endsWith('.appimage')) {
+        return _applyLinuxAppImage(
+          assetFile,
+          asset.name,
+          downloadDir: downloadDir,
+        );
+      }
+      if (lowerName.endsWith('.deb') || lowerName.endsWith('.rpm')) {
+        return _applyLinuxPackage(
+          assetFile,
+          asset.name,
+          downloadDir: downloadDir,
+        );
+      }
+      if (lowerName.endsWith('.tar.gz')) {
+        return _applyLinuxPortableTarball(assetFile, downloadDir: downloadDir);
+      }
+      throw StateError('Unsupported Linux update asset: ${asset.name}');
+    }
+
+    await _openReleasePage();
+    return false;
+  }
+
+  Future<bool> _applyWindowsSetup(
+    File setupFile, {
+    required Directory downloadDir,
+  }) async {
+    final exePath = _effectiveExecutablePath;
+    final installDir = p.windows.dirname(exePath);
+    final scriptFile = File(p.join(downloadDir.path, 'setup_update.ps1'));
+    // UTF-8 BOM ensures Windows PowerShell 5.1 reads non-ASCII paths properly.
+    await scriptFile.writeAsString(
+      '\u{FEFF}${buildWindowsSetupUpdaterScript()}',
+      flush: true,
+    );
+
+    await _beforeRestart?.call();
+    // ProcessStartMode.normal ensures Windows PowerShell actually executes
+    // (detached mode breaks script execution in Windows Sandbox environments).
+    final proc = await _processStarter('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-WindowStyle',
+      'Hidden',
+      '-File',
+      scriptFile.path,
+      '-InstallerPath',
+      setupFile.path,
+      '-InstallDir',
+      installDir,
+      '-AppExecutable',
+      exePath,
+      '-ParentPid',
+      '$pid',
+      '-CleanupDir',
+      downloadDir.path,
+    ], mode: ProcessStartMode.normal);
+    _drainProcessStreams(proc);
+    await _exitProcess();
+    return true;
+  }
+
+  Future<bool> _applyWindowsPortableZip(
+    File zipFile, {
+    required Directory downloadDir,
+  }) async {
+    final exePath = _effectiveExecutablePath;
+    final installDir = p.windows.dirname(exePath);
+    final extractDir = Directory(p.join(downloadDir.path, 'extracted'));
+    await extractDir.create(recursive: true);
+
+    final extractScript = File(p.join(downloadDir.path, 'extract_archive.ps1'));
+    await extractScript.writeAsString(
+      '\u{FEFF}${buildWindowsExtractZipScript()}',
+      flush: true,
+    );
+
+    final res = await _processRunner('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      extractScript.path,
+      '-ZipPath',
+      zipFile.path,
+      '-DestinationPath',
+      extractDir.path,
+    ]);
+    if (res.exitCode != 0) {
+      final msg = '${res.stderr}'.trim();
+      throw StateError(
+        msg.isEmpty ? 'Failed to extract Windows update archive.' : msg,
+      );
+    }
+
+    final payloadRoot = findExtractedPayloadRoot(extractDir, 'repultion.exe');
+    if (payloadRoot == null) {
+      throw StateError('Update archive does not contain repultion.exe.');
+    }
+
+    final scriptFile = File(p.join(downloadDir.path, 'apply_portable.ps1'));
+    await scriptFile.writeAsString(
+      '\u{FEFF}${buildWindowsPortableUpdaterScript()}',
+      flush: true,
+    );
+
+    await _beforeRestart?.call();
+    final proc = await _processStarter('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-WindowStyle',
+      'Hidden',
+      '-File',
+      scriptFile.path,
+      '-StagedDir',
+      payloadRoot,
+      '-InstallDir',
+      installDir,
+      '-AppExecutable',
+      exePath,
+      '-ParentPid',
+      '$pid',
+      '-WorkDir',
+      downloadDir.path,
+    ], mode: ProcessStartMode.normal);
+    _drainProcessStreams(proc);
+    await _exitProcess();
+    return true;
+  }
+
+  Future<bool> _applyLinuxPortableTarball(
+    File archiveFile, {
+    required Directory downloadDir,
+  }) async {
+    final exePath = _effectiveExecutablePath;
+    final installDir = p.posix.dirname(exePath);
+    final stagingDir = await (await _tempDir()).createTemp(
+      '${kRepultionOtaTempPrefix}linux_',
+    );
+    File? scriptFile;
+    try {
+      final res = await _processRunner('tar', [
+        '-xzf',
+        archiveFile.path,
+        '-C',
+        stagingDir.path,
+      ]);
+      if (res.exitCode != 0) {
+        final msg = '${res.stderr}'.trim();
+        throw StateError(
+          msg.isEmpty ? 'Failed to extract Linux update archive.' : msg,
+        );
+      }
+
+      final payloadRoot = findExtractedPayloadRoot(stagingDir, 'repultion');
+      if (payloadRoot == null) {
+        throw StateError('Update archive does not contain repultion.');
+      }
+
+      scriptFile = await _writePosixUpdaterScript(
+        buildLinuxPortableUpdaterScript(),
+      );
+      await _beforeRestart?.call();
+      await _startPosixUpdaterScript(scriptFile, [
+        payloadRoot,
+        installDir,
+        exePath,
+        stagingDir.path,
+        downloadDir.path,
+      ]);
+      await _exitProcess();
+      return true;
+    } catch (_) {
+      await deleteUpdateDirectory(stagingDir);
+      await deleteUpdateDirectory(scriptFile?.parent);
+      rethrow;
+    }
+  }
+
+  Future<bool> _applyLinuxAppImage(
+    File newImage,
+    String assetName, {
+    required Directory downloadDir,
+  }) async {
+    final target = (_effectiveEnvironment['APPIMAGE'] ?? '').trim();
+    if (target.isNotEmpty &&
+        await File(target).exists() &&
+        await probeWritableDir(p.posix.dirname(target))) {
+      File? scriptFile;
+      try {
+        scriptFile = await _writePosixUpdaterScript(
+          buildLinuxAppImageUpdaterScript(),
+        );
+        await _beforeRestart?.call();
+        await _startPosixUpdaterScript(scriptFile, [
+          newImage.path,
+          target,
+          downloadDir.path,
+        ]);
+        await _exitProcess();
+        return true;
+      } catch (_) {
+        await deleteUpdateDirectory(scriptFile?.parent);
+        rethrow;
+      }
+    }
+
+    final saved = await _saveToLinuxDownloads(
+      newImage,
+      assetName,
+      executable: true,
+    );
+    throw StateError(
+      'Current AppImage path is not writable. Saved new AppImage to $saved.',
+    );
+  }
+
+  Future<bool> _applyLinuxPackage(
+    File packageFile,
+    String assetName, {
+    required Directory downloadDir,
+  }) async {
+    final isRpm = assetName.toLowerCase().endsWith('.rpm');
+    if (isRpm && _isOstreeSystem()) {
+      final saved = await _saveToLinuxDownloads(packageFile, assetName);
+      throw StateError(
+        'This immutable ostree system installs packages with rpm-ostree. '
+        'Saved package to $saved.',
+      );
+    }
+
+    final args = isRpm
+        ? ['rpm', '-U', '--nosignature', packageFile.path]
+        : ['apt-get', 'install', '-y', packageFile.path];
+    final ProcessResult res;
+    try {
+      res = await _processRunner('pkexec', args);
+    } on ProcessException {
+      final saved = await _saveToLinuxDownloads(packageFile, assetName);
+      throw StateError('pkexec is not available. Saved package to $saved.');
+    }
+
+    if (res.exitCode == 126) {
+      // Polkit authentication cancelled by user.
+      return false;
+    }
+    if (res.exitCode != 0) {
+      final detail = '${res.stderr}'.trim();
+      throw StateError(
+        detail.isEmpty
+            ? 'Package installation failed (exit ${res.exitCode}).'
+            : detail,
+      );
+    }
+
+    await deleteUpdateDirectory(downloadDir);
+    File? scriptFile;
+    try {
+      scriptFile = await _writePosixUpdaterScript(buildLinuxRelaunchScript());
+      await _beforeRestart?.call();
+      await _startPosixUpdaterScript(scriptFile, [_effectiveExecutablePath]);
+      await _exitProcess();
+      return true;
+    } catch (_) {
+      await deleteUpdateDirectory(scriptFile?.parent);
+      rethrow;
+    }
+  }
+
+  Future<String> _saveToLinuxDownloads(
+    File source,
+    String fileName, {
+    bool executable = false,
+  }) async {
+    var targetDir = _effectiveEnvironment['HOME'] ?? (await _tempDir()).path;
+    try {
+      final res = await _processRunner('xdg-user-dir', ['DOWNLOAD']);
+      final resolved = '${res.stdout}'.trim();
+      if (res.exitCode == 0 &&
+          resolved.isNotEmpty &&
+          await Directory(resolved).exists()) {
+        targetDir = resolved;
+      }
+    } catch (e, st) {
+      reportCaughtError('APP_UPDATER_XDG', e, st, 'DEBUG');
+    }
+    final safeName = sanitizeUpdateFilename(
+      fileName.trim().isEmpty ? p.basename(source.path) : fileName,
+    );
+    final destPath = p.join(targetDir, safeName);
+    await source.copy(destPath);
+    await _deleteQuietly(source);
+    if (executable) {
+      try {
+        await _processRunner('chmod', ['+x', destPath]);
+      } catch (e, st) {
+        reportCaughtError('APP_UPDATER_CHMOD', e, st, 'DEBUG');
+      }
+    }
+    return destPath;
+  }
+
+  Future<File> _writePosixUpdaterScript(String scriptContent) async {
+    final dir = await (await _tempDir()).createTemp(
+      '${kRepultionOtaTempPrefix}sh_',
+    );
+    final scriptFile = File(p.join(dir.path, 'apply.sh'));
+    await scriptFile.writeAsString(scriptContent, flush: true);
+    return scriptFile;
+  }
+
+  Future<void> _startPosixUpdaterScript(
+    File scriptFile,
+    List<String> args,
+  ) async {
+    final shArgs = [scriptFile.path, '$pid', ...args];
+    try {
+      await _processStarter('setsid', [
+        'sh',
+        ...shArgs,
+      ], mode: ProcessStartMode.detached);
+    } on ProcessException catch (e, st) {
+      reportCaughtError('APP_UPDATER_SETSID', e, st, 'DEBUG');
+      await _processStarter('sh', shArgs, mode: ProcessStartMode.detached);
+    }
+  }
+
+  void _drainProcessStreams(Process proc) {
+    unawaited(
+      proc.stdout.drain<void>().catchError((Object e, StackTrace st) {
+        reportCaughtError('APP_UPDATER_STDOUT', e, st, 'DEBUG');
+      }),
+    );
+    unawaited(
+      proc.stderr.drain<void>().catchError((Object e, StackTrace st) {
+        reportCaughtError('APP_UPDATER_STDERR', e, st, 'DEBUG');
+      }),
+    );
+  }
+}
