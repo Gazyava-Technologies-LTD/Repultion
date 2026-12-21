@@ -4,22 +4,16 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
-import '../agy_ffi.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
-
 import 'history.dart';
 import 'host.dart';
 import 'models.dart';
+import 'nodes.dart';
 import 'planning.dart';
+import 'run_worktrees.dart';
+import 'turns.dart';
 import 'worktrees.dart';
-
-class _HarnessTurnCancelled implements Exception {
-  const _HarnessTurnCancelled();
-
-  @override
-  String toString() => 'Cascade cancelled';
-}
 
 /// Orchestrates multiple signed-in Repultion account profiles as one unified
 /// parallel compute block (one isolated `language_server` worker per profile).
@@ -49,9 +43,6 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   bool _includeWorkspaceContext = true;
   bool _autoFailover = true;
 
-  /// `0` = off, `-1` = immediately after run, `> 0` = minutes of idle time.
-  int _autoSleepMinutes = 5;
-
   HarnessPhase _phase = HarnessPhase.idle;
   HarnessRunOutcome? _outcome;
   HarnessWorkspaceMode _runWorkspaceMode = HarnessWorkspaceMode.readOnly;
@@ -68,30 +59,31 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   bool _disposed = false;
   ({String profileId, String cascadeId})? _coordinator;
   String? _decompositionError;
-  int? _worktreeRunId;
-  final _worktrees =
-      <
-        int,
-        Map<String, ({String repo, String path, String branch, bool removed})>
-      >{};
-  final _worktreePreparations = <int, Future<void>>{};
-  final _cleaningWorktreeRuns = <int>{};
-  final _mergingWorktreeRuns = <int>{};
-  final Set<String> _activeStreams = <String>{};
-  final Map<String, Completer<String>> _activeTurnCompleters = {};
-  Timer? _idleSleepTimer;
+  late final _turns = ClusterTurns(_controller);
+  late final _nodes = ClusterNodes(
+    _controller,
+    isRunning: () => isRunning,
+    notify: notifyListeners,
+    readSelectedAccounts: () => selectedAccounts,
+  );
+  late final _worktrees = RunWorktrees(
+    _gitRunner,
+    updateSlice: _updateSliceByProfile,
+    isDisposed: () => _disposed,
+    notify: notifyListeners,
+    refreshActiveDiffs: _controller.refreshActiveDiffs,
+  );
   late final _history = ClusterHistory(
     historyFileOverride,
     () => _controller.logFilePath,
   );
-  late final _git = GitWorktrees(_gitRunner);
 
   HarnessMode get mode => _mode;
   HarnessWorkspaceMode get workspaceMode => _workspaceMode;
   bool get reviewPlanBeforeRun => _reviewPlanBeforeRun;
   bool get includeWorkspaceContext => _includeWorkspaceContext;
   bool get autoFailover => _autoFailover;
-  int get autoSleepMinutes => _autoSleepMinutes;
+  int get autoSleepMinutes => _nodes.autoSleepMinutes;
   HarnessPhase get phase => _phase;
   HarnessRunOutcome? get outcome => _outcome;
   String get currentPrompt => _currentPrompt;
@@ -111,8 +103,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       _phase == HarnessPhase.failover ||
       _phase == HarnessPhase.synthesizing;
 
-  bool get hasActiveWorktrees =>
-      _worktrees.isNotEmpty || _worktreePreparations.isNotEmpty;
+  bool get hasActiveWorktrees => _worktrees.hasActiveWorktrees;
 
   List<AccountProfile> get availableAccounts => _controller.accounts;
 
@@ -178,14 +169,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setAutoSleepMinutes(int minutes) {
-    if (_autoSleepMinutes == minutes) return;
-    _autoSleepMinutes = minutes;
-    if (!isRunning) {
-      _scheduleAutoSleepIfNeeded();
-    }
-    notifyListeners();
-  }
+  void setAutoSleepMinutes(int minutes) => _nodes.setAutoSleepMinutes(minutes);
 
   void toggleProfileSelected(String profileId) {
     _ensureDefaultSelection();
@@ -226,170 +210,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> powerOnSelectedNodes() async {
-    if (_disposed) return;
-    _idleSleepTimer?.cancel();
-    final targets = selectedAccounts;
-    if (targets.isEmpty) return;
-    await Future.wait([for (final acc in targets) _ensureNodeRunning(acc.id)]);
-    if (_disposed) return;
-    _scheduleAutoSleepIfNeeded();
-    notifyListeners();
-  }
-
-  Future<void> powerOnNode(String profileId) async {
-    if (_disposed) return;
-    _idleSleepTimer?.cancel();
-    await _ensureNodeRunning(profileId);
-    if (_disposed) return;
-    _scheduleAutoSleepIfNeeded();
-    notifyListeners();
-  }
-
-  void powerOffNode(String profileId) {
-    if (profileId == _controller.activeAccount.id) return;
-    _controller.stopPoolWorker(profileId);
-    notifyListeners();
-  }
-
-  void powerOffAllPoolNodes() {
-    _idleSleepTimer?.cancel();
-    _controller.stopAllPoolWorkers();
-    notifyListeners();
-  }
-
-  void _scheduleAutoSleepIfNeeded() {
-    _idleSleepTimer?.cancel();
-    if (_disposed || _autoSleepMinutes == 0 || isRunning) return;
-    final hasExtraWorkers = _controller.poolWorkerStatuses.values.any(
-      (s) => s.isRunning || s.isStarting,
-    );
-    if (!hasExtraWorkers) return;
-
-    if (_autoSleepMinutes < 0) {
-      _controller.logDiag(
-        'INFO',
-        'POOL',
-        'Auto-sleeping pool workers immediately after cluster run',
-      );
-      _controller.stopAllPoolWorkers();
-      return;
-    }
-    _idleSleepTimer = Timer(Duration(minutes: _autoSleepMinutes), () {
-      if (isRunning) return;
-      final stillHasWorkers = _controller.poolWorkerStatuses.values.any(
-        (s) => s.isRunning || s.isStarting,
-      );
-      if (!stillHasWorkers) return;
-      _controller.logDiag(
-        'INFO',
-        'POOL',
-        'Auto-sleeping idle pool workers after ${_autoSleepMinutes}m',
-      );
-      _controller.stopAllPoolWorkers();
-      notifyListeners();
-    });
-  }
-
-  Future<bool> _ensureNodeRunning(
-    String profileId, {
-    bool Function()? isCancelled,
-  }) async {
-    if (_disposed || isCancelled?.call() == true) return false;
-    final current = _controller.poolWorkerStatusFor(profileId);
-    final isProbe = _controller.isQuotaProbeWorker(profileId);
-    if (current.isRunning && !isProbe) return true;
-    if ((isProbe || !current.isStarting) &&
-        _controller.startPoolWorker(profileId).isError) {
-      return false;
-    }
-
-    final deadline = DateTime.now().add(const Duration(seconds: 35));
-    while (DateTime.now().isBefore(deadline)) {
-      if (_disposed || isCancelled?.call() == true) return false;
-      if (!availableAccounts.any((account) => account.id == profileId)) {
-        return false;
-      }
-      final st = _controller.poolWorkerStatusFor(profileId);
-      if (st.isRunning && !_controller.isQuotaProbeWorker(profileId)) {
-        return true;
-      }
-      if (st.isError) return false;
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-    }
-    return _controller.poolWorkerStatusFor(profileId).isRunning &&
-        !_controller.isQuotaProbeWorker(profileId);
-  }
-
-  /// Pre-flight checks auth status and model quota for a running worker before
-  /// splitting the task. Returns `null` when healthy, or a failure reason.
-  Future<String?> _preflightCheckNode(
-    String profileId, {
-    String? modelId,
-    required bool Function() isCancelled,
-  }) async {
-    if (isCancelled()) return null;
-    try {
-      final authResp = await _controller.poolRpc(
-        profileId,
-        'GetAuthStatus',
-        const {},
-        kLanguageServerService,
-        const Duration(seconds: 6),
-      );
-      if (authResp.isNotEmpty) {
-        final rawStatus = authResp['authStatus'] is Map<String, dynamic>
-            ? authResp['authStatus'] as Map<String, dynamic>
-            : authResp;
-        final hasExplicitInvalid =
-            rawStatus['hasValidAuth'] == false ||
-            rawStatus['needsLogin'] == true;
-        if (hasExplicitInvalid) {
-          final uiMsg = rawStatus['uiMessage']?.toString().trim() ?? '';
-          return uiMsg.isNotEmpty
-              ? 'Auth required: $uiMsg'
-              : 'Not signed in — open this profile to sign in';
-        }
-      }
-    } catch (e) {
-      reportCaughtError('HARNESS_PREFLIGHT_AUTH', e, null, 'DEBUG');
-    }
-
-    if (isCancelled()) return null;
-    try {
-      final quotaResp = await _controller.readPreflightQuota(profileId);
-      final rawGroups = quotaResp['groups'] as List<dynamic>? ?? const [];
-      final groups = rawGroups
-          .whereType<Map<String, dynamic>>()
-          .map(QuotaSummaryGroup.fromJson)
-          .where((g) => g.buckets.isNotEmpty)
-          .toList();
-      if (groups.isNotEmpty) {
-        final target = (modelId ?? '').toLowerCase();
-        final relevant = groups.where((g) {
-          if (target.isEmpty) return true;
-          final label = g.displayName.toLowerCase();
-          if (target.contains('claude') || target.contains('gpt')) {
-            return label.contains('claude') || label.contains('gpt');
-          }
-          if (target.contains('gemini')) {
-            return label.contains('gemini');
-          }
-          return true;
-        }).toList();
-        final checked = relevant.isNotEmpty ? relevant : groups;
-        final allExhausted = checked.every(
-          (g) => g.buckets.every((b) => b.remainingFraction <= 0.0),
-        );
-        if (allExhausted) {
-          return 'Quota exhausted for selected model';
-        }
-      }
-    } catch (e) {
-      reportCaughtError('HARNESS_PREFLIGHT_QUOTA', e, null, 'DEBUG');
-    }
-    return null;
-  }
+  Future<void> powerOnSelectedNodes() => _nodes.powerOnSelectedNodes();
+  Future<void> powerOnNode(String profileId) => _nodes.powerOnNode(profileId);
+  void powerOffNode(String profileId) => _nodes.powerOffNode(profileId);
+  void powerOffAllPoolNodes() => _nodes.powerOffAllPoolNodes();
 
   /// Builds a concise repository/workspace summary injected into the
   /// Auto-Split decomposition prompt so the lead assigns real, disjoint modules.
@@ -431,200 +255,19 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     return buf.toString().trim();
   }
 
-  Future<({bool ok, String message})> mergeWorktreeSlice(
-    String profileId,
-  ) async {
-    final runId = _worktreeRunId;
-    final slice = _slices.where((s) => s.profileId == profileId).firstOrNull;
-    final wtPath = slice?.worktreePath;
-    final branch = slice?.worktreeBranch;
-    final worktree = _worktrees[runId]?[profileId];
-    if (_disposed ||
-        runId == null ||
-        slice == null ||
-        wtPath == null ||
-        branch == null ||
-        worktree == null ||
-        worktree.removed ||
-        isRunning ||
-        _cleaningWorktreeRuns.contains(runId) ||
-        !_mergingWorktreeRuns.add(runId)) {
-      return (ok: false, message: 'No git worktree found for this node.');
-    }
-    final repoRoot = worktree.repo;
-    try {
-      final st = await _gitRunner(['-C', wtPath, 'status', '--porcelain']);
-      if (st.exitCode == 0 && st.stdout.trim().isNotEmpty) {
-        await _gitRunner(['-C', wtPath, 'add', '-A']);
-        final commit = await _gitRunner([
-          '-C',
-          wtPath,
-          'commit',
-          '-m',
-          'Cluster slice: ${slice.title}',
-        ]);
-        if (commit.exitCode != 0) {
-          return (
-            ok: false,
-            message: 'Commit in worktree failed: ${commit.stderr.trim()}',
-          );
-        }
-      }
-      final merge = await _gitRunner([
-        '-C',
-        repoRoot,
-        'merge',
-        '--no-edit',
-        branch,
-      ]);
-      if (merge.exitCode != 0) {
-        return (
-          ok: false,
-          message:
-              'Merge failed: ${merge.stderr.trim().isNotEmpty ? merge.stderr.trim() : merge.stdout.trim()}',
-        );
-      }
-      if (!_disposed && runId == _worktreeRunId) {
-        _updateSliceByProfile(
-          profileId,
-          (s) => s.copyWith(worktreeMerged: true),
-        );
-        unawaited(_controller.refreshActiveDiffs());
-      }
-      return (ok: true, message: 'Merged $branch into repository.');
-    } catch (e) {
-      reportCaughtError('HARNESS_WORKTREE_MERGE', e);
-      return (ok: false, message: e.toString());
-    } finally {
-      _mergingWorktreeRuns.remove(runId);
-    }
-  }
+  Future<({bool ok, String message})> mergeWorktreeSlice(String profileId) =>
+      _worktrees.mergeWorktreeSlice(
+        profileId,
+        _slices.where((s) => s.profileId == profileId).firstOrNull,
+        isRunning: isRunning,
+      );
 
-  Future<void> cleanupWorktrees({bool force = false}) async {
-    if (_disposed) return;
-    final runs = {..._worktrees.keys, ..._worktreePreparations.keys};
-    await Future.wait([
-      for (final runId in runs)
-        if (!(runId == _worktreeRunId &&
-            (isRunning || _phase == HarnessPhase.awaitingPlanApproval)))
-          _cleanupWorktreeRun(runId, force: force),
-    ]);
-  }
-
-  Future<void> _cleanupWorktreeRun(int runId, {bool force = false}) async {
-    if (_mergingWorktreeRuns.contains(runId) ||
-        !_cleaningWorktreeRuns.add(runId)) {
-      return;
-    }
-    try {
-      final preparation = _worktreePreparations[runId];
-      if (preparation != null) await preparation;
-      final entries = _worktrees[runId];
-      if (entries == null) return;
-      for (final entry in entries.entries.toList()) {
-        final profileId = entry.key;
-        final wt = entry.value;
-        try {
-          if (!force) {
-            if (!wt.removed) {
-              final status = await _gitRunner([
-                '-C',
-                wt.path,
-                'status',
-                '--porcelain',
-              ]);
-              if (status.exitCode != 0) {
-                throw StateError(
-                  'Keeping ${wt.path}: git status failed: ${status.stderr.trim()}',
-                );
-              }
-              if (status.stdout.trim().isNotEmpty) {
-                throw StateError(
-                  'Keeping ${wt.path}: worktree has uncommitted changes',
-                );
-              }
-            }
-            final branchRef = 'refs/heads/${wt.branch}';
-            // A worktree may have checked out another branch or a detached HEAD.
-            for (final (dir, source, target) in [
-              (wt.repo, branchRef, 'HEAD'),
-              if (!wt.removed) (wt.path, 'HEAD', branchRef),
-            ]) {
-              final merged = await _gitRunner([
-                '-C',
-                dir,
-                'merge-base',
-                '--is-ancestor',
-                source,
-                target,
-              ]);
-              if (merged.exitCode != 0) {
-                final reason = merged.exitCode == 1
-                    ? '$source is not merged into $target in $dir'
-                    : 'git merge-base failed in $dir: ${merged.stderr.trim()}';
-                throw StateError(
-                  'Skipping cleanup of ${wt.branch} at ${wt.path}: $reason',
-                );
-              }
-            }
-          }
-          if (!wt.removed) {
-            final result = await _gitRunner([
-              '-C',
-              wt.repo,
-              'worktree',
-              'remove',
-              if (force) '--force',
-              wt.path,
-            ]);
-            if (result.exitCode != 0) {
-              throw StateError(
-                'git worktree remove failed for ${wt.path}: ${result.stderr.trim()}',
-              );
-            }
-            entries[profileId] = (
-              repo: wt.repo,
-              path: wt.path,
-              branch: wt.branch,
-              removed: true,
-            );
-            if (runId == _worktreeRunId) {
-              _updateSliceByProfile(
-                profileId,
-                (s) => s.copyWith(clearWorktreePath: true),
-              );
-            }
-          }
-          final deleteFlag = force ? '-D' : '-d';
-          final result = await _gitRunner([
-            '-C',
-            wt.repo,
-            'branch',
-            deleteFlag,
-            wt.branch,
-          ]);
-          if (result.exitCode != 0) {
-            throw StateError(
-              'git branch $deleteFlag failed for ${wt.branch}: ${result.stderr.trim()}',
-            );
-          }
-          entries.remove(profileId);
-          if (runId == _worktreeRunId) {
-            _updateSliceByProfile(
-              profileId,
-              (s) => s.copyWith(clearWorktreeBranch: true),
-            );
-          }
-        } catch (e) {
-          reportCaughtError('HARNESS_WORKTREE_CLEANUP', e);
-        }
-      }
-      if (entries.isEmpty) _worktrees.remove(runId);
-    } finally {
-      _cleaningWorktreeRuns.remove(runId);
-      if (!_disposed) notifyListeners();
-    }
-  }
+  Future<void> cleanupWorktrees({bool force = false}) =>
+      _worktrees.cleanupWorktrees(
+        force: force,
+        protectActiveRun:
+            isRunning || _phase == HarnessPhase.awaitingPlanApproval,
+      );
 
   AccountProfile _leadAccount(List<AccountProfile> targets) {
     final activeId = _controller.activeAccount.id;
@@ -638,10 +281,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (_disposed ||
         isRunning ||
         _phase == HarnessPhase.awaitingPlanApproval ||
-        _mergingWorktreeRuns.contains(_worktreeRunId)) {
+        _worktrees.merging) {
       return;
     }
-    _idleSleepTimer?.cancel();
+    _nodes.cancelAutoSleep();
     final trimmedPrompt = prompt.trim();
     final targets = selectedAccounts;
     if (targets.isEmpty) {
@@ -660,7 +303,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
 
     final runId = ++_runSeq;
-    _worktreeRunId = runId;
+    _worktrees.currentRunId = runId;
     _runWorkspaceMode = _workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
     _cancelRequested = false;
@@ -676,7 +319,6 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
 
-    // 1. Boot all selected worker nodes in parallel.
     _phase = HarnessPhase.booting;
     _slices = targets
         .map(
@@ -701,7 +343,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     notifyListeners();
 
     final bootResults = await Future.wait([
-      for (final acc in targets) _ensureNodeRunning(acc.id, isCancelled: stale),
+      for (final acc in targets)
+        _nodes.ensureNodeRunning(acc.id, isCancelled: stale),
     ]);
     if (stale()) return;
 
@@ -732,7 +375,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       return;
     }
 
-    // 2. Pre-flight check: auth & model quota BEFORE decomposing the request.
+    // Exclude unavailable accounts before assigning work.
     _phase = HarnessPhase.preflight;
     notifyListeners();
 
@@ -741,7 +384,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         _controller.settings.selectedModel;
     final preflightErrors = await Future.wait([
       for (final acc in bootedAccounts)
-        _preflightCheckNode(
+        _nodes.preflightCheckNode(
           acc.id,
           modelId: _nodeModelOverrides[acc.id] ?? defaultModel,
           isCancelled: stale,
@@ -774,7 +417,6 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       return;
     }
 
-    // 3. Build slices according to mode (with repo context injected into Auto-Split!).
     final wsContext = buildWorkspaceContextSummary();
     if (_mode == HarnessMode.autoSplit && readyAccounts.length > 1) {
       _phase = HarnessPhase.decomposing;
@@ -782,7 +424,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       final lead = _leadAccount(readyAccounts);
       String decomposedRaw = '';
       try {
-        decomposedRaw = await _runSingleTurnOnProfile(
+        decomposedRaw = await _turns.run(
+          workspaceMode: _runWorkspaceMode,
+          workspaceUri: _runWorkspaceUri,
           runId: runId,
           streamTag: 'decompose',
           profileId: lead.id,
@@ -882,13 +526,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         .toList();
 
     if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree) {
-      final preparation = _prepareWorktrees(runId, runnable, stale);
-      _worktreePreparations[runId] = preparation;
-      try {
-        await preparation;
-      } finally {
-        _worktreePreparations.remove(runId);
-      }
+      await _worktrees.prepare(
+        runId,
+        runnable,
+        stale,
+        workspaceUri: _runWorkspaceUri,
+        reportFailure: (message) =>
+            _preflightNotes = [..._preflightNotes, message],
+      );
       if (stale()) return;
     }
 
@@ -939,65 +584,6 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     await synthesizeNow(runId: runId);
   }
 
-  Future<void> _prepareWorktrees(
-    int runId,
-    List<HarnessSlice> runnable,
-    bool Function() stale,
-  ) async {
-    void fail(HarnessSlice slice, String error) {
-      _preflightNotes = [..._preflightNotes, '${slice.accountLabel}: $error'];
-      _updateSliceByProfile(
-        slice.profileId,
-        (s) => s.copyWith(
-          status: HarnessNodeRunStatus.failed,
-          error: error,
-          finishedAt: DateTime.now(),
-        ),
-      );
-    }
-
-    final String repo;
-    try {
-      repo = await _git.resolveGitTopLevel(_runWorkspaceUri);
-    } catch (e) {
-      for (final slice in runnable) {
-        if (stale()) return;
-        fail(slice, 'Worktree setup failed: $e');
-      }
-      return;
-    }
-    for (var i = 0; i < runnable.length; i++) {
-      if (stale()) return;
-      final slice = runnable[i];
-      final wt = await _git.createGitWorktree(
-        repo,
-        runId,
-        i + 1,
-        slice.profileId,
-      );
-      final path = wt.path;
-      final branch = wt.branch;
-      if (path != null && branch != null) {
-        (_worktrees[runId] ??= {})[slice.profileId] = (
-          repo: repo,
-          path: path,
-          branch: branch,
-          removed: false,
-        );
-        if (stale()) {
-          if (!_disposed) notifyListeners();
-          return;
-        }
-        _updateSliceByProfile(
-          slice.profileId,
-          (s) => s.copyWith(worktreePath: path, worktreeBranch: branch),
-        );
-      } else if (!stale()) {
-        fail(slice, 'git worktree add failed: ${wt.error}');
-      }
-    }
-  }
-
   Future<void> _runNodeSlice(
     int runId,
     String sliceProfileId, {
@@ -1012,7 +598,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (slice == null) return;
     final wtPath = slice.worktreePath;
     if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
-        (wtPath == null || _cleaningWorktreeRuns.contains(_worktreeRunId))) {
+        (wtPath == null || _worktrees.cleaning)) {
       _updateSliceByProfile(
         sliceProfileId,
         (s) => s.copyWith(
@@ -1051,7 +637,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     final wtUri = wtPath == null ? null : pathToFileUri(wtPath);
 
     try {
-      final finalOutput = await _runSingleTurnOnProfile(
+      final finalOutput = await _turns.run(
+        workspaceMode: _runWorkspaceMode,
+        workspaceUri: _runWorkspaceUri,
         runId: runId,
         streamTag: overrideExecutorProfileId != null
             ? 'failover_$sliceProfileId'
@@ -1101,7 +689,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
       String? diffStat;
       if (slice.worktreePath != null && slice.worktreePath!.isNotEmpty) {
-        diffStat = await _git.collectWorktreeDiffStat(slice.worktreePath!);
+        diffStat = await _worktrees.collectDiffStat(slice.worktreePath!);
       }
       if (stale()) return;
       _updateSliceByProfile(
@@ -1195,12 +783,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (_disposed ||
         isRunning ||
         _phase == HarnessPhase.awaitingPlanApproval ||
-        _worktreePreparations.containsKey(_worktreeRunId) ||
-        _cleaningWorktreeRuns.contains(_worktreeRunId) ||
-        _mergingWorktreeRuns.contains(_worktreeRunId)) {
+        _worktrees.preparing ||
+        _worktrees.cleaning ||
+        _worktrees.merging) {
       return;
     }
-    _idleSleepTimer?.cancel();
+    _nodes.cancelAutoSleep();
     final slice = _slices.where((s) => s.profileId == profileId).firstOrNull;
     if (slice == null) return;
     final runId = ++_runSeq;
@@ -1209,7 +797,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _runError = null;
     _phase = HarnessPhase.running;
     notifyListeners();
-    final ok = await _ensureNodeRunning(
+    final ok = await _nodes.ensureNodeRunning(
       profileId,
       isCancelled: () => _cancelRequested || runId != _runSeq,
     );
@@ -1234,7 +822,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   HarnessRunOutcome _turnFailure(Object error) => switch (error) {
     TimeoutException() => HarnessRunOutcome.timedOut,
-    _HarnessTurnCancelled() => HarnessRunOutcome.cancelled,
+    HarnessTurnCancelled() => HarnessRunOutcome.cancelled,
     StateError(:final message)
         when RegExp(
           r'timed out|deadline[_ ]exceeded',
@@ -1280,7 +868,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       ];
     }
     _persistCurrentRunToHistory();
-    _scheduleAutoSleepIfNeeded();
+    _nodes.scheduleAutoSleepIfNeeded();
     notifyListeners();
   }
 
@@ -1344,7 +932,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         : completed.first.effectiveProfileId;
 
     try {
-      final merged = await _runSingleTurnOnProfile(
+      final merged = await _turns.run(
+        workspaceMode: _runWorkspaceMode,
+        workspaceUri: _runWorkspaceUri,
         runId: activeRunId,
         streamTag: 'synthesize',
         profileId: leadProfileId,
@@ -1402,23 +992,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
     _cancelRequested = true;
     final runId = ++_runSeq;
-    for (final streamId in _activeStreams.toList()) {
-      _controller.stopPoolStream(streamId);
-    }
-    _activeStreams.clear();
-    for (final completer in _activeTurnCompleters.values) {
-      if (!completer.isCompleted) {
-        completer.complete('');
-      }
-    }
-    _activeTurnCompleters.clear();
+    _turns.stopAll();
 
     final cancellations = <Future<void>>[];
     final coordinator = _coordinator;
     _coordinator = null;
     if (coordinator != null) {
       cancellations.add(
-        _cancelCascade(coordinator.profileId, coordinator.cascadeId),
+        _turns.cancelCascade(coordinator.profileId, coordinator.cascadeId),
       );
     }
     for (final slice in _slices) {
@@ -1427,7 +1008,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           (slice.status == HarnessNodeRunStatus.running ||
               slice.status == HarnessNodeRunStatus.waiting)) {
         cancellations.add(
-          _cancelCascade(slice.effectiveProfileId, slice.cascadeId!),
+          _turns.cancelCascade(slice.effectiveProfileId, slice.cascadeId!),
         );
       }
     }
@@ -1454,33 +1035,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (cancellations.isNotEmpty) {
       await Future.wait(cancellations);
     }
-    if (runId == _runSeq) _scheduleAutoSleepIfNeeded();
-  }
-
-  Future<void> _cancelCascade(String profileId, String cascadeId) async {
-    try {
-      await _controller.poolRpc(
-        profileId,
-        'CancelCascadeInvocation',
-        {'cascadeId': cascadeId},
-        kLanguageServerService,
-        const Duration(seconds: 6),
-      );
-    } catch (e) {
-      reportCaughtError('HARNESS_CANCEL', e, null, 'DEBUG');
-    }
+    if (runId == _runSeq) _nodes.scheduleAutoSleepIfNeeded();
   }
 
   void resetRun() {
     if (_disposed || isRunning) return;
-    final runId = _worktreeRunId;
-    if (runId != null &&
-        (_worktrees.containsKey(runId) ||
-            _worktreePreparations.containsKey(runId))) {
-      unawaited(_cleanupWorktreeRun(runId));
-    }
+    _worktrees.reset();
     _phase = HarnessPhase.idle;
-    _worktreeRunId = null;
     _outcome = null;
     _runSeq++;
     _slices = const [];
@@ -1496,7 +1057,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (_disposed || isRunning) return;
     _runSeq++;
     _cancelRequested = false;
-    _worktreeRunId = null;
+    _worktrees.currentRunId = null;
     _decompositionError = null;
     _currentPrompt = record.prompt;
     _mode = record.mode;
@@ -1559,319 +1120,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<String> _runSingleTurnOnProfile({
-    required int runId,
-    required String streamTag,
-    required String profileId,
-    required String prompt,
-    required String? modelId,
-    required String? workspaceUriOverride,
-    required bool includeWorkspace,
-    required void Function(String cascadeId) onCascadeStarted,
-    required void Function(
-      String response,
-      String thinking,
-      int stepCount,
-      List<HarnessToolActivity> recentTools,
-      ChatStep? waitingStep,
-    )
-    onProgress,
-    required void Function(bool waiting, ChatStep? step) onWaitingChanged,
-    required bool Function() isCancelled,
-  }) async {
-    if (isCancelled()) return '';
-    final wsUri =
-        workspaceUriOverride ?? (includeWorkspace ? _runWorkspaceUri : null);
-    final startBody = <String, dynamic>{
-      if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
-      if (modelId != null && modelId.isNotEmpty)
-        'requestedModel': {'model': modelId},
-    };
-    final startResp = await _controller.poolRpc(
-      profileId,
-      'StartCascade',
-      startBody,
-    );
-    if (isCancelled()) return '';
-    final cascadeId = (startResp['cascadeId'] ?? startResp['id'] ?? '')
-        .toString();
-    if (cascadeId.isEmpty) {
-      throw StateError('StartCascade did not return a cascadeId');
-    }
-    onCascadeStarted(cascadeId);
-    if (isCancelled()) return '';
-
-    final streamId = 'harness_${runId}_$streamTag';
-    final steps = <int, ChatStep>{};
-    final completer = Completer<String>();
-    completer.future.ignore();
-    _activeStreams.add(streamId);
-    _activeTurnCompleters[streamId] = completer;
-
-    String latestOutput() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      final responses = <String>[];
-      for (final entry in sorted) {
-        final step = entry.value;
-        if (step.kind == ChatStepKind.plannerResponse &&
-            step.text.trim().isNotEmpty) {
-          responses.add(step.text.trim());
-        }
-      }
-      return responses.isNotEmpty ? responses.last : '';
-    }
-
-    String latestThinking() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      for (var i = sorted.length - 1; i >= 0; i--) {
-        if (sorted[i].value.thinking.trim().isNotEmpty) {
-          return sorted[i].value.thinking.trim();
-        }
-      }
-      return '';
-    }
-
-    List<HarnessToolActivity> collectRecentTools() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      final tools = <HarnessToolActivity>[];
-      for (final entry in sorted) {
-        final step = entry.value;
-        if (step.kind == ChatStepKind.userInput ||
-            step.kind == ChatStepKind.plannerResponse) {
-          continue;
-        }
-        final title = step.title.isNotEmpty ? step.title : step.kind.name;
-        final subtitle = step.subtitle.isNotEmpty
-            ? step.subtitle
-            : (step.text.isNotEmpty ? step.text.split('\n').first : '');
-        tools.add(
-          HarnessToolActivity(
-            stepIndex: step.index,
-            kind: step.kind,
-            title: title,
-            subtitle: subtitle,
-            isRunning: step.isRunning,
-            waitingForInteraction: step.waitingForInteraction,
-          ),
-        );
-      }
-      return tools.length <= 8 ? tools : tools.sublist(tools.length - 8);
-    }
-
-    ChatStep? findWaitingStep() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => b.key.compareTo(a.key));
-      for (final entry in sorted) {
-        if (entry.value.waitingForInteraction) return entry.value;
-      }
-      return null;
-    }
-
-    bool observedRunningOrResponse = false;
-
-    void handleStepsUpdate(Map<String, dynamic> stepsUpdate) {
-      final indices = stepsUpdate['indices'] as List<dynamic>? ?? const [];
-      final rawSteps = stepsUpdate['steps'] as List<dynamic>? ?? const [];
-      final count = indices.length < rawSteps.length
-          ? indices.length
-          : rawSteps.length;
-      for (var i = 0; i < count; i++) {
-        final idx = (indices[i] as num?)?.toInt();
-        final raw = rawSteps[i];
-        if (idx != null && raw is Map<String, dynamic>) {
-          final parsed = ChatStep.fromJson(idx, raw);
-          steps[idx] = parsed;
-          if (parsed.kind == ChatStepKind.plannerResponse) {
-            observedRunningOrResponse = true;
-          }
-        }
-      }
-      onProgress(
-        latestOutput(),
-        latestThinking(),
-        steps.length,
-        collectRecentTools(),
-        findWaitingStep(),
-      );
-    }
-
-    void finishFromStatus(String status) {
-      if (completer.isCompleted || isCancelled()) return;
-      final upper = status.toUpperCase();
-      if (upper.contains('CANCEL')) {
-        completer.completeError(const _HarnessTurnCancelled());
-      } else if (upper.contains('TIMEOUT') || upper.contains('TIMED_OUT')) {
-        completer.completeError(
-          TimeoutException('Cascade $cascadeId timed out'),
-        );
-      } else if (upper.contains('ERROR') || upper.contains('FAIL')) {
-        completer.completeError(
-          StateError('Cascade $cascadeId ended with $status'),
-        );
-      } else if ((upper.contains('IDLE') ||
-              upper.contains('DONE') ||
-              upper.contains('COMPLETED')) &&
-          (observedRunningOrResponse || latestOutput().isNotEmpty) &&
-          findWaitingStep() == null) {
-        completer.complete(latestOutput());
-      }
-    }
-
-    _controller.startPoolStream(
-      streamId,
-      profileId,
-      kLanguageServerService,
-      'StreamAgentStateUpdates',
-      {'conversationId': cascadeId, 'subscriberId': 'repultion-$streamId'},
-      (payload) {
-        if (completer.isCompleted || isCancelled()) return;
-        final update = payload['update'] as Map<String, dynamic>? ?? payload;
-        final mainTraj =
-            update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
-        final status = (mainTraj?['status'] ?? update['status'] ?? '')
-            .toString();
-        final upperStatus = status.toUpperCase();
-        if (upperStatus.contains('RUNNING')) {
-          observedRunningOrResponse = true;
-        }
-        final stepsUpdate = mainTraj?['stepsUpdate'] as Map<String, dynamic>?;
-        if (stepsUpdate != null) {
-          handleStepsUpdate(stepsUpdate);
-        }
-        final waitingStep = findWaitingStep();
-        if (upperStatus.contains('WAITING') || waitingStep != null) {
-          onWaitingChanged(true, waitingStep);
-        } else if (upperStatus.contains('RUNNING')) {
-          onWaitingChanged(false, null);
-        }
-        finishFromStatus(status);
-      },
-      onClose: (err) {
-        if (!completer.isCompleted &&
-            !isCancelled() &&
-            err != null &&
-            err.isNotEmpty) {
-          completer.completeError(StateError(err));
-        }
-      },
-    );
-
-    final plannerModeEnum = _controller.plannerMode == 'fast'
-        ? 'CONVERSATIONAL_PLANNER_MODE_NO_PLANNING'
-        : 'CONVERSATIONAL_PLANNER_MODE_DEFAULT';
-    final effectivePreset = _runWorkspaceMode == HarnessWorkspaceMode.readOnly
-        ? 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW'
-        : _controller.effectivePermissionPreset;
-
-    final sendBody = <String, dynamic>{
-      'cascadeId': cascadeId,
-      'items': [
-        {'text': prompt},
-      ],
-      'cascadeConfig': {
-        'plannerConfig': {
-          if (modelId != null && modelId.isNotEmpty)
-            'requestedModel': {'model': modelId},
-          'conversational': {
-            'plannerMode': plannerModeEnum,
-            'agenticMode': true,
-          },
-          'toolConfig': {
-            'permissionConfig': {'effectivePermissionPreset': effectivePreset},
-          },
-        },
-      },
-    };
-
-    try {
-      await _controller.poolRpc(profileId, 'SendUserCascadeMessage', sendBody);
-      if (isCancelled()) return '';
-
-      var polling = false;
-      final pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
-        if (polling || completer.isCompleted || isCancelled()) return;
-        polling = true;
-        try {
-          final resp = await _controller.poolRpc(
-            profileId,
-            'GetCascadeTrajectorySteps',
-            {'cascadeId': cascadeId},
-            kLanguageServerService,
-            const Duration(seconds: 12),
-          );
-          if (completer.isCompleted || isCancelled()) return;
-          final raw = resp['steps'] as List<dynamic>? ?? const [];
-          for (var i = 0; i < raw.length; i++) {
-            final item = raw[i];
-            if (item is Map<String, dynamic>) {
-              steps[i] = ChatStep.fromJson(i, item);
-            }
-          }
-          final out = latestOutput();
-          final waitingStep = findWaitingStep();
-          onProgress(
-            out,
-            latestThinking(),
-            steps.length,
-            collectRecentTools(),
-            waitingStep,
-          );
-          final trajectory = resp['trajectory'];
-          var status =
-              resp['status'] ??
-              (trajectory is Map ? trajectory['status'] : null);
-          if (status == null) {
-            final summaries = await _controller.poolRpc(
-              profileId,
-              'GetAllCascadeTrajectories',
-              {'excludeSubtrajectories': true},
-              kLanguageServerService,
-              const Duration(seconds: 12),
-            );
-            final byId = summaries['trajectorySummaries'];
-            final summary = byId is Map ? byId[cascadeId] : null;
-            if (summary is Map) status = summary['status'];
-          }
-          finishFromStatus(status?.toString() ?? '');
-        } catch (e) {
-          reportCaughtError('HARNESS_POLL', e, null, 'DEBUG');
-        } finally {
-          polling = false;
-        }
-      });
-
-      try {
-        return await completer.future.timeout(const Duration(minutes: 10));
-      } finally {
-        pollTimer.cancel();
-      }
-    } on TimeoutException {
-      if (!isCancelled()) await _cancelCascade(profileId, cascadeId);
-      rethrow;
-    } finally {
-      final stillActive = _activeStreams.remove(streamId);
-      _activeTurnCompleters.remove(streamId);
-      if (stillActive) _controller.stopPoolStream(streamId);
-    }
-  }
-
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     _cancelRequested = true;
-    _idleSleepTimer?.cancel();
-    for (final streamId in _activeStreams.toList()) {
-      _controller.stopPoolStream(streamId);
-    }
-    _activeStreams.clear();
-    for (final c in _activeTurnCompleters.values) {
-      if (!c.isCompleted) c.complete('');
-    }
-    _activeTurnCompleters.clear();
+    _nodes.dispose();
+    _turns.stopAll();
     super.dispose();
   }
 }
