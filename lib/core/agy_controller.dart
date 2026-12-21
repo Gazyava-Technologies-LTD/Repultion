@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -31,6 +29,8 @@ import 'chat/drafts.dart';
 import 'chat/queue.dart';
 import 'chat/history.dart';
 import 'chat/trajectory.dart';
+import 'controllers/chat.dart';
+import 'chat/split.dart';
 export 'controllers/workspace.dart' show FilePreviewKind;
 export 'chat/drafts.dart' show ChatDraftTarget;
 export 'chat/queue.dart' show QueuedChatMessage;
@@ -46,6 +46,58 @@ export 'services/desktop.dart'
         buildWslTerminalCommand;
 
 class AgyController extends ChangeNotifier implements ClusterHost {
+  late final SplitChatController _split = SplitChatController(
+    notify: _notify,
+    state: _state,
+    session: _session,
+    releaseInactiveCaches: releaseInactiveCaches,
+    queue: _queue,
+    watchConversation: _watchConversation,
+    history: _history,
+    reportCaught: _reportCaught,
+    stopWatch: _stopWatch,
+    rpc: rpc,
+    readSplitSelectedModel: () => splitSelectedModel,
+    callOpenSplitConversation: openSplitConversation,
+  );
+
+  late final ChatController _chat = ChatController(
+    state: _state,
+    openWorkspace: openWorkspace,
+    notify: _notify,
+    drafts: _drafts,
+    callCreateProject: createProject,
+    session: _session,
+    workspace: _workspace,
+    rpc: rpc,
+    logDiag: logDiag,
+    refreshConversations: refreshConversations,
+    readVisibleProjects: () => visibleProjects,
+    reportCaught: _reportCaught,
+    setExecutionMode: setExecutionMode,
+    callStartNewDraft: startNewDraft,
+    readPlannerMode: () => plannerMode,
+    readEffectivePermissionPreset: () => effectivePermissionPreset,
+    recordBreadcrumb: _recordBreadcrumb,
+    trajectory: _trajectory,
+    releaseInactiveCaches: releaseInactiveCaches,
+    scheduleNextPoll: _scheduleNextPoll,
+    queue: _queue,
+    watchConversation: _watchConversation,
+    history: _history,
+    callRefreshActiveDiffs: refreshActiveDiffs,
+    readActiveIsCloud: () => activeIsCloud,
+    callSelectConversation: selectConversation,
+    stopWatch: _stopWatch,
+    clearDraft: clearDraft,
+    readSelectedModelOption: () => selectedModelOption,
+    openSplitConversation: openSplitConversation,
+    callRespondToInteraction: respondToInteraction,
+    closeSplitConversation: closeSplitConversation,
+    callForkConversation: forkConversation,
+    callExportConversationMarkdown: exportConversationMarkdown,
+  );
+
   late final TrajectoryController _trajectory = TrajectoryController(
     session: _session,
     readInTray: () => _inTray,
@@ -642,10 +694,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   List<ChatStep> get splitVisibleSteps => _state.splitVisibleSteps;
 
-  void selectSplitModel(ModelOption model) {
-    _state.currentSplitSelectedModel = model;
-    _notify({ChangeSlice.splitConversation});
-  }
+  void selectSplitModel(ModelOption model) => _split.selectSplitModel(model);
 
   bool get loadingConversation => _state.loadingConversation;
 
@@ -2051,7 +2100,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _remoteControlInfo = const RemoteControlInfo();
     _session.cloudEnvironments = const [];
     _cloudUnavailableReason = null;
-    _resetConversationState();
+    _chat.resetConversationState();
     _slashCommands = const [];
     _workspace.currentTrackedWorkspaces = const [];
     _plugin.resetPlugins();
@@ -2091,229 +2140,25 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     updateClientSettings(_session.settings.copyWith(executionMode: mode));
   }
 
-  void setDraftProject(ProjectItem? proj) {
-    if (_state.currentDraftProject?.id != proj?.id) {
-      _drafts.currentNewDraftRevision++;
-      if (_state.currentActiveCascadeId == null) {
-        _state.activeSelectionRevision++;
-      }
-    }
-    _state.currentDraftProject = proj;
-    if (proj != null && proj.workspaceUris.isNotEmpty) {
-      unawaited(openWorkspace(proj.workspaceUris.first));
-    }
-    _notify({ChangeSlice.mainConversation}, shellVisible: true);
-  }
+  void setDraftProject(ProjectItem? proj) => _chat.setDraftProject(proj);
 
   Future<void> createProjectFromFolder(
     String folderPathOrUri, {
     String? name,
-  }) async {
-    await createProject(folderPathsOrUris: [folderPathOrUri], name: name);
-  }
-
-  static String _generateUuidV4() {
-    final rng = Random.secure();
-    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    String hex(int start, int end) => bytes
-        .sublist(start, end)
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
-    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
-  }
+  }) => _chat.createProjectFromFolder(folderPathOrUri, name: name);
 
   Future<({bool ok, ProjectItem? project, String? error})> createProject({
     List<String> folderPathsOrUris = const [],
     String? name,
     bool isRemote = false,
-  }) async {
-    if (!_session.serverStatus.isRunning) {
-      return (
-        ok: false,
-        project: null,
-        error: 'Language server is not running.',
-      );
-    }
-    final context = _session.serverContext;
-    final request = ++_state.projectSelectionRequest;
-    final selection = _state.activeSelectionRevision;
-    var workspace = _workspace.currentWorkspaceGeneration;
-    bool current() =>
-        !_session.disposed &&
-        context == _session.serverContext &&
-        request == _state.projectSelectionRequest &&
-        selection == _state.activeSelectionRevision &&
-        workspace == _workspace.currentWorkspaceGeneration;
+  }) => _chat.createProject(
+    folderPathsOrUris: folderPathsOrUris,
+    name: name,
+    isRemote: isRemote,
+  );
 
-    final uris = <String>[];
-    for (final raw in folderPathsOrUris) {
-      final trimmed = raw.trim();
-      if (trimmed.isEmpty) continue;
-      final normalized = trimmed.startsWith('file://')
-          ? trimmed
-          : pathToFileUri(trimmed);
-      if (!uris.any((u) => _state.sameWorkspace(u, normalized))) {
-        uris.add(normalized);
-      }
-    }
-
-    final derivedName = uris.isNotEmpty
-        ? (fileUriToPath(uris.first)
-                  .replaceAll('\\', '/')
-                  .split('/')
-                  .where((s) => s.isNotEmpty)
-                  .lastOrNull ??
-              'Project')
-        : 'Untitled Project';
-    final projectName = (name != null && name.trim().isNotEmpty)
-        ? name.trim()
-        : derivedName;
-
-    final generatedId = _generateUuidV4();
-    final projectPayload = <String, dynamic>{
-      'id': generatedId,
-      'name': projectName,
-      'permissionGrants': const {'v2Migrated': true},
-      'settings': const <String, dynamic>{},
-      'isWorkspaceOnly': false,
-      if (!isRemote && uris.isNotEmpty)
-        'projectResources': {
-          'resources': [
-            for (final u in uris) {'folderUri': u},
-          ],
-        },
-      if (isRemote) 'backendType': 'BACKEND_TYPE_REMOTE_AICODE',
-    };
-    final requestBody = <String, dynamic>{
-      'project': projectPayload,
-      if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
-    };
-
-    String createdId = generatedId;
-    try {
-      final response = await rpc('CreateProject', requestBody);
-      final respProject = response['project'];
-      final responseId =
-          (response['id'] ??
-                  response['projectId'] ??
-                  (respProject is Map<String, dynamic>
-                      ? respProject['id']
-                      : null))
-              ?.toString();
-      if (responseId != null && responseId.isNotEmpty) {
-        createdId = responseId;
-      }
-    } catch (e) {
-      logDiag(
-        'ERROR',
-        'PROJECT',
-        'CreateProject failed name=$projectName remote=$isRemote folders=${uris.length} err=$e',
-      );
-      if (!_session.disposed && context == _session.serverContext) {
-        _session.lastError = 'Failed to create project: $e';
-        _notify({ChangeSlice.server}, shellVisible: true);
-      }
-      return (ok: false, project: null, error: e.toString());
-    }
-
-    if (!current()) return (ok: true, project: null, error: null);
-    if (!isRemote && uris.isNotEmpty) {
-      workspace++;
-      await openWorkspace(uris.first);
-      if (!current()) return (ok: true, project: null, error: null);
-    }
-    await refreshConversations();
-    if (!current()) return (ok: true, project: null, error: null);
-
-    ProjectItem? created = visibleProjects
-        .where(
-          (project) => project.id == createdId && project.isCloud == isRemote,
-        )
-        .firstOrNull;
-    if (created == null && !isRemote && uris.isNotEmpty) {
-      final exact = visibleProjects.where(
-        (project) =>
-            !project.isCloud &&
-            project.workspaceUris.any(
-              (u) => _state.sameWorkspace(u, uris.first),
-            ),
-      );
-      created = exact.where((project) => project.id == createdId).firstOrNull;
-    }
-    if (created == null) {
-      try {
-        final response = await rpc('ReadProjects', {
-          'ids': [createdId],
-          if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
-        });
-        if (!current()) return (ok: true, project: null, error: null);
-        final raw = response['projects'] as List<dynamic>? ?? const [];
-        created = raw
-            .whereType<Map<String, dynamic>>()
-            .map(ProjectItem.fromJson)
-            .where(
-              (project) =>
-                  project.id == createdId &&
-                  !project.archived &&
-                  !project.isInternalProject,
-            )
-            .firstOrNull;
-        if (created != null) {
-          _state.currentProjects = [
-            created,
-            ..._state.currentProjects.where(
-              (project) => project.id != createdId,
-            ),
-          ];
-          _notify({ChangeSlice.sidebar});
-        }
-      } catch (e) {
-        _reportCaught('PROJECT', e);
-      }
-    }
-    if (!current()) return (ok: true, project: null, error: null);
-    if (created == null) {
-      created = ProjectItem(
-        id: createdId,
-        name: projectName,
-        workspaceUris: isRemote ? const [] : uris,
-        isCloud: isRemote,
-        updatedAt: DateTime.now(),
-      );
-      _state.currentProjects = [
-        created,
-        ..._state.currentProjects.where((project) => project.id != createdId),
-      ];
-      _notify({ChangeSlice.sidebar});
-    }
-    setExecutionMode(isRemote ? 'cloud' : 'local');
-    startNewDraft(project: created, preserveDraft: true);
-    return (ok: true, project: created, error: null);
-  }
-
-  Future<void> deleteProject(String projectId) async {
-    if (!_session.serverStatus.isRunning || projectId.isEmpty) return;
-    final context = _session.serverContext;
-    try {
-      await rpc('DeleteProject', {'id': projectId});
-      if (_session.disposed || context != _session.serverContext) return;
-      _state.conversationRefreshRequest++;
-      _state.currentProjects = _state.currentProjects
-          .where((project) => project.id != projectId)
-          .toList();
-      if (_state.currentDraftProject?.id == projectId) {
-        _state.currentDraftProject = null;
-      }
-      _notify({ChangeSlice.sidebar, ChangeSlice.mainConversation});
-      await refreshConversations();
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  Future<void> deleteProject(String projectId) =>
+      _chat.deleteProject(projectId);
 
   Future<void> setPermissionPreset(
     String preset, {
@@ -2341,13 +2186,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     }
   }
 
-  void startNewConversationInProject(ProjectItem proj) {
-    setExecutionMode(proj.isCloud ? 'cloud' : 'local');
-    if (!proj.isCloud && proj.workspaceUris.isNotEmpty) {
-      unawaited(openWorkspace(proj.workspaceUris.first));
-    }
-    startNewDraft(project: proj, preserveDraft: true);
-  }
+  void startNewConversationInProject(ProjectItem proj) =>
+      _chat.startNewConversationInProject(proj);
 
   void selectModel(ModelOption option) {
     updateClientSettings(_session.settings.copyWith(selectedModel: option.id));
@@ -2361,266 +2201,28 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   Future<void> openSplitConversation(
     String cascadeId, {
     bool isSideQuestion = false,
-  }) async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final revision = ++_state.splitSelectionRevision;
-    final switching = _state.currentSplitCascadeId != cascadeId;
-    _state.optimisticSplitStep = null;
-    _state.currentSplitCascadeId = cascadeId;
-    _state.currentSplitIsSideQuestion = isSideQuestion;
-    _state.currentSplitSteps.clear();
-    _state.invalidateSteps(split: true);
-    if (switching) releaseInactiveCaches();
-    _notify({ChangeSlice.splitConversation}, shellVisible: true);
+  }) => _split.openSplitConversation(cascadeId, isSideQuestion: isSideQuestion);
 
-    final startEpoch = _queue.agentStateEpochFor(cascadeId);
-    _watchConversation(cascadeId, split: true);
+  void closeSplitConversation({bool notify = true}) =>
+      _split.closeSplitConversation(notify: notify);
 
-    try {
-      final rawSteps = await _history.readTrajectoryHistory(
-        cascadeId,
-        isCurrent: () =>
-            !_session.disposed &&
-            context == _session.serverContext &&
-            _state.splitSelectionRevision == revision,
-      );
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.splitSelectionRevision != revision) {
-        return;
-      }
-      final observedTurn = _history.mergeTrajectoryHistory(
-        _state.currentSplitSteps,
-        rawSteps,
-        cascadeId: cascadeId,
-      );
-      if (observedTurn) {
-        final lastStep = _state.currentSplitSteps.isNotEmpty
-            ? _state.currentSplitSteps[_state.currentSplitSteps.keys.last]
-            : null;
-        final receivedIdleDuringLoad =
-            _state.currentActiveCascadeId != cascadeId &&
-            _queue.hasObservedIdleAfterPendingTurns(cascadeId, startEpoch) &&
-            lastStep?.isRunning != true &&
-            lastStep?.waitingForInteraction != true &&
-            lastStep?.kind != ChatStepKind.userInput;
-        _queue.updateQueueReadiness(
-          cascadeId,
-          ready: receivedIdleDuringLoad,
-          turnObserved: true,
-        );
-      }
-      _notify({
-        ChangeSlice.splitConversation,
-        if (observedTurn && _state.currentActiveCascadeId == cascadeId)
-          ChangeSlice.mainConversation,
-      });
-    } catch (e) {
-      _reportCaught('OPEN_SPLIT', e);
-    }
-  }
-
-  void closeSplitConversation({bool notify = true}) {
-    _state.splitSelectionRevision++;
-    _state.optimisticSplitStep = null;
-    _stopWatch('agent_state_split');
-    final closing = _state.currentSplitCascadeId != null;
-    _state.currentSplitCascadeId = null;
-    _state.currentSplitIsSideQuestion = false;
-    _state.currentSplitSteps.clear();
-    _state.invalidateSteps(split: true);
-    if (notify) {
-      if (closing) releaseInactiveCaches();
-      _notify({ChangeSlice.splitConversation}, shellVisible: true);
-    }
-  }
-
-  Future<void> cancelSplitRun() async {
-    final cid = _state.currentSplitCascadeId;
-    if (cid == null || !_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      await rpc('CancelCascadeInvocation', {'cascadeId': cid});
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  Future<void> cancelSplitRun() => _split.cancelSplitRun();
 
   Map<String, dynamic> _buildMessageRequest({
     required bool isCloud,
     required ModelOption? model,
-  }) {
-    final plannerConfig = <String, dynamic>{
-      if (model != null) 'requestedModel': model.toModelOrAliasJson(),
-      'supportsLatexRendering': true,
-      'conversational': {
-        'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
-        'agenticMode': plannerMode != 'fast',
-      },
-      if (!isCloud)
-        'toolConfig': {
-          'permissionConfig': {
-            'effectivePermissionPreset': effectivePermissionPreset,
-          },
-        },
-    };
-    return {
-      'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
-      'cascadeConfig': {'plannerConfig': plannerConfig},
-    };
-  }
+  }) => _chat.buildMessageRequest(isCloud: isCloud, model: model);
 
-  Future<void> sendSplitMessage(
-    String text, {
-    bool forceImmediate = false,
-  }) async {
-    final cid = _state.currentSplitCascadeId;
-    if (cid == null) return;
-    await _queue.sendSplitMessageForId(
-      cid,
-      text.trim(),
-      splitSelectedModel,
-      forceImmediate: forceImmediate,
-    );
-  }
+  Future<void> sendSplitMessage(String text, {bool forceImmediate = false}) =>
+      _split.sendSplitMessage(text, forceImmediate: forceImmediate);
 
   /// Runs a `/btw` side question without changing the address of the send
   /// if the user picks a different split conversation during hydration.
-  Future<bool> askSideQuestion(String question) async {
-    final trimmed = question.trim();
-    if (!_session.serverStatus.isRunning) return false;
-    final context = _session.serverContext;
-    final selection = _state.splitSelectionRevision;
-    final account = _state.conversationAccountRevision;
-    try {
-      final selModel = splitSelectedModel;
-      final resp = await rpc('StartCascade', {
-        'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
-        'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
-        if (selModel?.modelEnum != null) 'requestedModel': selModel!.modelEnum,
-        if (_session.settings.activeWorkspaceUri != null &&
-            _session.settings.activeWorkspaceUri!.isNotEmpty)
-          'workspaceUris': [_session.settings.activeWorkspaceUri!],
-      });
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.conversationAccountRevision != account) {
-        return false;
-      }
-      final newId = resp['cascadeId']?.toString();
-      if (newId == null || newId.isEmpty) {
-        throw StateError('No side question was created');
-      }
-      final label = trimmed.isNotEmpty
-          ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
-          : 'Side Question';
-      _state.currentSideQuestions.removeWhere((e) => e.cascadeId == newId);
-      _state.currentSideQuestions.insert(0, (cascadeId: newId, title: label));
-      if (_state.splitSelectionRevision == selection) {
-        await openSplitConversation(newId, isSideQuestion: true);
-      } else {
-        _notify({ChangeSlice.splitConversation});
-      }
-      if (!_session.disposed &&
-          context == _session.serverContext &&
-          _state.conversationAccountRevision == account &&
-          _state.currentSideQuestions.any((e) => e.cascadeId == newId)) {
-        await _queue.sendSplitMessageForId(newId, trimmed, selModel);
-      }
-      return true;
-    } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.conversationAccountRevision != account) {
-        return false;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-      return false;
-    }
-  }
+  Future<bool> askSideQuestion(String question) =>
+      _split.askSideQuestion(question);
 
-  Future<void> selectConversation(String cascadeId) async {
-    if (!_session.serverStatus.isRunning) return;
-    _recordBreadcrumb('select_conversation:$cascadeId');
-    _trajectory.cloudSyncTimer?.cancel();
-    final revision = ++_state.activeSelectionRevision;
-    final switching = _state.currentActiveCascadeId != cascadeId;
-    _state.currentActiveCascadeId = cascadeId;
-    _state.currentLoadingConversation = true;
-    _state.currentActiveSteps.clear();
-    _state.invalidateSteps(split: false);
-    _state.optimisticUserStep = null;
-    _state.stepTokenUsage.clear();
-    _state.genCallUsage.clear();
-    _state.diffRequest++;
-    _state.currentActiveDiffs = const [];
-    _state.currentActiveOpenElsewhere = false;
-    _state.openElsewhereDismissed = false;
-    _state.currentActiveContextUsage = null;
-    _state.currentActiveExecutionStatus = '';
-    _state.lastWaitingStepIndex = -1;
-    if (switching) releaseInactiveCaches();
-    _notify({ChangeSlice.mainConversation}, shellVisible: true);
-    _scheduleNextPoll();
-
-    // Subscribe to live agent state stream.
-    final context = _session.serverContext;
-    final startEpoch = _queue.agentStateEpochFor(cascadeId);
-    _watchConversation(cascadeId);
-
-    bool isCurrent() =>
-        !_session.disposed &&
-        context == _session.serverContext &&
-        _state.activeSelectionRevision == revision;
-    var observedTurn = false;
-    try {
-      final rawSteps = await _history.readTrajectoryHistory(
-        cascadeId,
-        isCurrent: isCurrent,
-      );
-      if (!isCurrent()) return;
-      observedTurn = _history.mergeTrajectoryHistory(
-        _state.currentActiveSteps,
-        rawSteps,
-        cascadeId: cascadeId,
-      );
-    } catch (e) {
-      _reportCaught('SELECT_CONVERSATION', e);
-    } finally {
-      if (isCurrent()) _state.currentLoadingConversation = false;
-    }
-
-    if (!isCurrent()) return;
-    if (observedTurn) {
-      final lastStep = _state.currentActiveSteps.isNotEmpty
-          ? _state.currentActiveSteps[_state.currentActiveSteps.keys.last]
-          : null;
-      final receivedIdleDuringLoad =
-          _queue.hasObservedIdleAfterPendingTurns(cascadeId, startEpoch) &&
-          lastStep?.isRunning != true &&
-          lastStep?.waitingForInteraction != true &&
-          lastStep?.kind != ChatStepKind.userInput;
-      _queue.updateQueueReadiness(
-        cascadeId,
-        ready: receivedIdleDuringLoad,
-        turnObserved: true,
-      );
-    }
-    unawaited(refreshActiveDiffs());
-    unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
-    if (activeIsCloud) {
-      _trajectory.ensureCloudSyncTimer(cascadeId);
-    }
-    _notify({
-      ChangeSlice.mainConversation,
-      if (observedTurn && _state.currentSplitCascadeId == cascadeId)
-        ChangeSlice.splitConversation,
-    });
-  }
+  Future<void> selectConversation(String cascadeId) =>
+      _chat.selectConversation(cascadeId);
 
   void dismissQueuedMessage(QueuedChatMessage message) =>
       _queue.dismissQueuedMessage(message);
@@ -2628,140 +2230,15 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   void retryQueuedMessage(QueuedChatMessage message) =>
       _queue.retryQueuedMessage(message);
 
-  void dismissOpenElsewhereBanner() {
-    if (_state.openElsewhereDismissed) return;
-    _state.openElsewhereDismissed = true;
-    _notify({ChangeSlice.mainConversation});
-  }
+  void dismissOpenElsewhereBanner() => _chat.dismissOpenElsewhereBanner();
 
-  Future<void> reloadActiveConversation() async {
-    final cid = _state.currentActiveCascadeId;
-    if (cid == null || !_session.serverStatus.isRunning) return;
-    await selectConversation(cid);
-  }
+  Future<void> reloadActiveConversation() => _chat.reloadActiveConversation();
 
-  void startNewDraft({ProjectItem? project, bool preserveDraft = false}) {
-    _stopWatch('agent_state');
-    _trajectory.cloudSyncTimer?.cancel();
-    final currentKey = _drafts.draftKey(null);
-    final hasUnsentDraft =
-        _drafts.draftTexts.containsKey(currentKey) ||
-        _drafts.draftAttachments.containsKey(currentKey) ||
-        _state.startingConversations.contains(currentKey);
-    _state.activeSelectionRevision++;
-    _drafts.currentNewDraftRevision++;
-    final switching = _state.currentActiveCascadeId != null;
-    _state.currentActiveCascadeId = null;
-    _state.currentLoadingConversation = false;
-    _state.currentDraftProject =
-        project ??
-        (preserveDraft && hasUnsentDraft ? _state.currentDraftProject : null);
-    _state.localPermissionPreset = null;
-    _state.currentActiveSteps.clear();
-    _state.invalidateSteps(split: false);
-    _state.optimisticUserStep = null;
-    _state.stepTokenUsage.clear();
-    _state.genCallUsage.clear();
-    _state.diffRequest++;
-    _state.currentActiveDiffs = const [];
-    _state.currentActiveOpenElsewhere = false;
-    _state.openElsewhereDismissed = false;
-    _state.currentActiveContextUsage = null;
-    _state.currentActiveExecutionStatus = '';
-    _state.lastWaitingStepIndex = -1;
-    if (switching) releaseInactiveCaches();
-    if (!preserveDraft) clearDraft(null);
-    _notify({ChangeSlice.mainConversation}, shellVisible: true);
-  }
+  void startNewDraft({ProjectItem? project, bool preserveDraft = false}) =>
+      _chat.startNewDraft(project: project, preserveDraft: preserveDraft);
 
-  Future<String?> createNewConversation({String? workspaceUri}) async {
-    if (!_session.serverStatus.isRunning) return null;
-    final context = _session.serverContext;
-    final selection = _state.activeSelectionRevision;
-    final account = _state.conversationAccountRevision;
-    try {
-      final isCloud = _session.settings.executionMode == 'cloud';
-      final CloudEnvironmentInfo? selectedCapsule =
-          isCloud && _session.cloudEnvironments.isNotEmpty
-          ? _session.cloudEnvironments.firstWhere(
-              (e) => e.isDefault,
-              orElse: () => _session.cloudEnvironments.first,
-            )
-          : null;
-
-      final proj = _state.currentDraftProject;
-      final ws =
-          workspaceUri ??
-          (proj != null && proj.workspaceUris.isNotEmpty
-              ? proj.workspaceUris.first
-              : null);
-      final selModel = selectedModelOption;
-      final body = <String, dynamic>{
-        'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
-        'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
-        if (selModel?.modelEnum != null) 'requestedModel': selModel!.modelEnum,
-        if (!isCloud && ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
-        if (proj != null &&
-            proj.id.isNotEmpty &&
-            proj.id != 'outside-of-project' &&
-            proj.isCloud == isCloud)
-          'projectEnvConfig': {'projectId': proj.id},
-        if (isCloud) ...{
-          'backend': 'BACKEND_TYPE_REMOTE_AICODE',
-          if (selectedCapsule != null)
-            'cloudOptions': {
-              'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
-              'capsuleId': selectedCapsule.capsuleId,
-            },
-        },
-      };
-      final resp = await rpc('StartCascade', body);
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          account != _state.conversationAccountRevision) {
-        return null;
-      }
-      final id = resp['cascadeId']?.toString();
-      if (id != null && id.isNotEmpty) {
-        if (isCloud) {
-          final now = DateTime.now();
-          _state.sessionCloudConversations[id] = ConversationSummary(
-            cascadeId: id,
-            trajectoryId: id,
-            title: 'Cloud Conversation',
-            lastModifiedTime: now,
-            createdTime: now,
-            isCloud: true,
-          );
-          unawaited(
-            rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((Object e) {
-              _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
-              return const <String, dynamic>{};
-            }),
-          );
-        }
-        await refreshConversations();
-        if (_session.disposed ||
-            context != _session.serverContext ||
-            account != _state.conversationAccountRevision) {
-          return null;
-        }
-        if (_state.activeSelectionRevision == selection) {
-          unawaited(selectConversation(id));
-        }
-      }
-      return id;
-    } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          account != _state.conversationAccountRevision) {
-        return null;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-      return null;
-    }
-  }
+  Future<String?> createNewConversation({String? workspaceUri}) =>
+      _chat.createNewConversation(workspaceUri: workspaceUri);
 
   Future<void> sendMessage(
     String text, {
@@ -2773,65 +2250,11 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     forceImmediate: forceImmediate,
   );
 
-  Future<bool> revertToStep(
-    int stepIndex, {
-    bool conversationOnly = false,
-  }) async {
-    final id = _state.currentActiveCascadeId;
-    if (id == null || !_session.serverStatus.isRunning || stepIndex < 0) {
-      return false;
-    }
-    final context = _session.serverContext;
-    final selection = _state.activeSelectionRevision;
-    try {
-      await rpc('RevertToCascadeStep', {
-        'cascadeId': id,
-        'stepIndex': stepIndex,
-        'conversationOnly': conversationOnly,
-      });
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeSelectionRevision != selection) {
-        return false;
-      }
-      final reloads = <Future<void>>[selectConversation(id)];
-      if (_state.currentSplitCascadeId == id) {
-        reloads.add(
-          openSplitConversation(
-            id,
-            isSideQuestion: _state.currentSplitIsSideQuestion,
-          ),
-        );
-      }
-      await Future.wait(reloads);
-      return !_session.disposed &&
-          context == _session.serverContext &&
-          _state.activeSelectionRevision == selection + 1;
-    } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeSelectionRevision != selection) {
-        return false;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-      return false;
-    }
-  }
+  Future<bool> revertToStep(int stepIndex, {bool conversationOnly = false}) =>
+      _chat.revertToStep(stepIndex, conversationOnly: conversationOnly);
 
-  Future<void> sendFeedback(String messageId, {required bool positive}) async {
-    if (messageId.isEmpty || !_session.serverStatus.isRunning) return;
-    try {
-      await rpc('RecordChatFeedback', {
-        'messageId': messageId,
-        'feedback': positive
-            ? 'CHAT_FEEDBACK_TYPE_ACCEPT'
-            : 'CHAT_FEEDBACK_TYPE_REJECT',
-      });
-    } catch (e) {
-      _reportCaught('CHAT_FEEDBACK', e);
-    }
-  }
+  Future<void> sendFeedback(String messageId, {required bool positive}) =>
+      _chat.sendFeedback(messageId, positive: positive);
 
   Future<void> updateConversationAnnotations(
     String cascadeId, {
@@ -2839,208 +2262,53 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     bool? pinned,
     bool? starred,
     bool? archived,
-  }) async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      await rpc('UpdateConversationAnnotations', {
-        'cascadeId': cascadeId,
-        'mergeAnnotations': true,
-        'annotations': {
-          'title': ?title,
-          'pinned': ?pinned,
-          'starred': ?starred,
-          'archived': ?archived,
-        },
-      });
-      if (_session.disposed || context != _session.serverContext) return;
-      await refreshConversations();
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  }) => _chat.updateConversationAnnotations(
+    cascadeId,
+    title: title,
+    pinned: pinned,
+    starred: starred,
+    archived: archived,
+  );
 
   Future<void> submitAskQuestion(
     int stepIndex,
     List<Map<String, dynamic>> responses, {
     bool cancelled = false,
     String? cascadeId,
-  }) async {
-    await respondToInteraction(
-      cascadeId: cascadeId,
-      stepIndex: stepIndex,
-      interactionPayload: {
-        'askQuestion': {'responses': responses, 'cancelled': cancelled},
-      },
-    );
-  }
+  }) => _chat.submitAskQuestion(
+    stepIndex,
+    responses,
+    cancelled: cancelled,
+    cascadeId: cascadeId,
+  );
 
-  Future<void> cancelActiveCascade() async {
-    final id = _state.currentActiveCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      await rpc('CancelCascadeInvocation', {'cascadeId': id});
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  Future<void> cancelActiveCascade() => _chat.cancelActiveCascade();
 
-  Future<void> deleteConversation(String cascadeId) async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final account = _state.conversationAccountRevision;
-    try {
-      await rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          account != _state.conversationAccountRevision) {
-        return;
-      }
-      _state.streamedSummaries.remove(cascadeId);
-      _state.sessionCloudConversations.remove(cascadeId);
-      _queue.messageQueues.remove(cascadeId);
-      _queue.knownSteps.remove(cascadeId);
-      _queue.agentStateEpochs.remove(cascadeId);
-      _state.conversationRunStates.remove(cascadeId);
-      clearDraft(cascadeId);
-      clearDraft(cascadeId, split: true);
-      _state.currentSideQuestions.removeWhere((q) => q.cascadeId == cascadeId);
-      _state.currentConversations = _state.currentConversations
-          .where((c) => c.cascadeId != cascadeId)
-          .toList();
-      if (_state.currentSplitCascadeId == cascadeId) closeSplitConversation();
-      if (_state.currentActiveCascadeId == cascadeId) {
-        startNewDraft(preserveDraft: true);
-      }
-      _notify({ChangeSlice.sidebar, ChangeSlice.conversation});
-      await refreshConversations();
-    } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          account != _state.conversationAccountRevision) {
-        return;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  Future<void> deleteConversation(String cascadeId) =>
+      _chat.deleteConversation(cascadeId);
 
-  Future<void> forkActiveConversation() async {
-    final id = _state.currentActiveCascadeId;
-    if (id == null) return;
-    await forkConversation(id);
-  }
+  Future<void> forkActiveConversation() => _chat.forkActiveConversation();
 
-  Future<void> forkConversation(String cascadeId) async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final selection = _state.activeSelectionRevision;
-    final account = _state.conversationAccountRevision;
-    try {
-      final resp = await rpc('ForkConversation', {'cascadeId': cascadeId});
-      final newId =
-          resp['cascadeId']?.toString() ?? resp['newCascadeId']?.toString();
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.conversationAccountRevision != account) {
-        return;
-      }
-      await refreshConversations();
-      if (!_session.disposed &&
-          context == _session.serverContext &&
-          _state.activeSelectionRevision == selection &&
-          newId != null &&
-          newId.isNotEmpty) {
-        await selectConversation(newId);
-      }
-    } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.conversationAccountRevision != account) {
-        return;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  Future<void> forkConversation(String cascadeId) =>
+      _chat.forkConversation(cascadeId);
 
-  Future<String?> exportActiveMarkdown() async {
-    final id = _state.currentActiveCascadeId;
-    if (id == null) return null;
-    return exportConversationMarkdown(id);
-  }
+  Future<String?> exportActiveMarkdown() => _chat.exportActiveMarkdown();
 
-  Future<String?> exportConversationMarkdown(String cascadeId) async {
-    if (!_session.serverStatus.isRunning) return null;
-    final context = _session.serverContext;
-    try {
-      final resp = await rpc('ConvertTrajectoryToMarkdown', {
-        'cascadeId': cascadeId,
-      });
-      if (_session.disposed || context != _session.serverContext) return null;
-      return resp['markdown']?.toString();
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return null;
-      _session.lastError = e.toString();
-      _notify({});
-      return null;
-    }
-  }
+  Future<String?> exportConversationMarkdown(String cascadeId) =>
+      _chat.exportConversationMarkdown(cascadeId);
 
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,
     String? cascadeId,
-  }) async {
-    final id = cascadeId ?? _state.currentActiveCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      await rpc('HandleCascadeUserInteraction', {
-        'cascadeId': id,
-        'interaction': {
-          'trajectoryId': id,
-          'stepIndex': stepIndex,
-          ...interactionPayload,
-        },
-      });
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
+  }) => _chat.respondToInteraction(
+    stepIndex: stepIndex,
+    interactionPayload: interactionPayload,
+    cascadeId: cascadeId,
+  );
 
   @override
-  Future<void> refreshActiveDiffs() async {
-    final id = _state.currentActiveCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      final request = ++_state.diffRequest;
-      final resp = await rpc('GetTrajectoryFileDiffs', {'conversationId': id});
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.currentActiveCascadeId != id ||
-          request != _state.diffRequest) {
-        return;
-      }
-      final raw = resp['diffs'] as List<dynamic>? ?? const [];
-      _state.currentActiveDiffs = raw
-          .whereType<Map<String, dynamic>>()
-          .map(FileDiffItem.fromJson)
-          .where((d) => !d.isNoop)
-          .toList();
-      _notify({ChangeSlice.workspace});
-    } catch (e) {
-      _reportCaught('DIFFS', e);
-    }
-  }
+  Future<void> refreshActiveDiffs() => _chat.refreshActiveDiffs();
 
   bool beginQueuedMessageEdit(QueuedChatMessage message) =>
       _queue.beginQueuedMessageEdit(message);
@@ -3571,40 +2839,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         }
       }
     }
-  }
-
-  void _resetConversationState() {
-    _state.currentProjects = const [];
-    _state.conversationRefreshRequest++;
-    _state.projectSelectionRequest++;
-    _state.currentConversations = const [];
-    _state.streamedSummaries.clear();
-    _state.sessionCloudConversations.clear();
-    _state.conversationAccountRevision++;
-    _state.activeSelectionRevision++;
-    _state.optimisticSplitStep = null;
-    _state.currentSplitSelectedModel = null;
-    _queue.knownSteps.clear();
-    _queue.agentStateEpochs.clear();
-    _drafts.currentNewDraftRevision++;
-    _state.currentActiveCascadeId = null;
-    _state.conversationRunStates.clear();
-    _state.currentLoadingConversation = false;
-    _state.currentBusy = false;
-    _state.currentSideQuestions.clear();
-    closeSplitConversation(notify: false);
-    _state.currentActiveOpenElsewhere = false;
-    _state.openElsewhereDismissed = false;
-    _state.currentActiveSteps.clear();
-    _state.invalidateSteps(split: false);
-    _state.optimisticUserStep = null;
-    _state.stepTokenUsage.clear();
-    _state.genCallUsage.clear();
-    _state.diffRequest++;
-    _state.currentActiveDiffs = const [];
-    _state.currentActiveContextUsage = null;
-    _state.currentActiveExecutionStatus = '';
-    _state.lastWaitingStepIndex = -1;
   }
 
   void _cancelWorkerQuota(String id) => _quota.cancelWorkerQuota(id);
