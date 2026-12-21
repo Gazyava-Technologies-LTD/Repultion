@@ -1,0 +1,389 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/diag_reporter.dart';
+import '../../../core/models.dart';
+import '../../theme.dart' show kCodeFontFamily;
+
+import 'badges.dart';
+
+Widget buildSkillsSection(
+  BuildContext context,
+  PluginItem plugin, {
+  required ValueChanged<String>? onOpenFile,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  return ExpressiveGroup(
+    outerCorner: 8,
+    children: [
+      for (final skill in plugin.skills)
+        ExpressiveGroupTile(
+          color: scheme.surfaceContainerLow,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: InkWell(
+            onTap: skill.path.isNotEmpty && onOpenFile != null
+                ? () => onOpenFile(pathToFileUri(skill.path))
+                : null,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        skill.disableSlashCommand
+                            ? skill.effectiveDisplayName
+                            : '/${skill.name}',
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          fontFamily: skill.disableSlashCommand
+                              ? null
+                              : kCodeFontFamily,
+                        ),
+                      ),
+                      if (skill.description.isNotEmpty)
+                        Text(
+                          skill.description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (skill.path.isNotEmpty && onOpenFile != null)
+                  Icon(
+                    Icons.open_in_new_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+              ],
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+Widget buildRulesSection(
+  BuildContext context,
+  PluginItem plugin, {
+  required ValueChanged<String>? onOpenFile,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  return ExpressiveGroup(
+    outerCorner: 8,
+    children: [
+      for (final rule in plugin.rules)
+        ExpressiveGroupTile(
+          color: scheme.surfaceContainerLow,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: InkWell(
+            onTap: rule.path.isNotEmpty && onOpenFile != null
+                ? () => onOpenFile(pathToFileUri(rule.path))
+                : null,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        rule.title.isNotEmpty ? rule.title : 'AGENTS.md',
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (rule.path.isNotEmpty)
+                        Text(
+                          rule.path,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (rule.path.isNotEmpty && onOpenFile != null)
+                  Icon(
+                    Icons.open_in_new_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+              ],
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+Widget buildMcpServersSection(
+  BuildContext context,
+  AgyController ctrl,
+  PluginItem plugin,
+) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  return ExpressiveGroup(
+    outerCorner: 8,
+    children: [
+      for (final srv in plugin.mcpServers)
+        Builder(
+          builder: (context) {
+            final live = ctrl.mcpServers
+                .where(
+                  (m) =>
+                      m.name == srv.effectiveName ||
+                      m.name == srv.originalServerName ||
+                      m.name == '${plugin.name}_${srv.originalServerName}',
+                )
+                .firstOrNull;
+            return ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        live?.name ?? srv.effectiveName,
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        live != null
+                            ? '${live.tools.length} tools · ${live.status}'
+                            : (srv.serverUrl.isNotEmpty
+                                  ? srv.serverUrl
+                                  : srv.command),
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (live != null && live.needsAuth)
+                        FilledButton.tonal(
+                          onPressed: () =>
+                              unawaited(ctrl.startMcpOAuthSignIn(live)),
+                          child: const Text('Sign in'),
+                        ),
+                      IconButton(
+                        tooltip: 'Restart MCP servers',
+                        onPressed: () => unawaited(ctrl.reloadMcpServers()),
+                        icon: const Icon(Icons.refresh_rounded, size: 17),
+                      ),
+                      if (live != null)
+                        Switch(
+                          value: !live.disabled,
+                          onChanged: (v) =>
+                              unawaited(ctrl.toggleMcpServer(live.name, v)),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+    ],
+  );
+}
+
+Widget buildAgentsSection(BuildContext context, PluginItem plugin) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  return ExpressiveGroup(
+    outerCorner: 8,
+    children: [
+      for (final agent in plugin.agents)
+        ExpressiveGroupTile(
+          color: scheme.surfaceContainerLow,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                agent.name,
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (agent.description.isNotEmpty)
+                Text(
+                  agent.description,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+    ],
+  );
+}
+
+Widget buildHooksSection(
+  BuildContext context,
+  PluginItem plugin, {
+  required bool expanded,
+  required VoidCallback toggle,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  String formatted = plugin.hooksJson;
+  if (plugin.hooksJson.trim().isNotEmpty) {
+    try {
+      final decoded = jsonDecode(plugin.hooksJson);
+      formatted = const JsonEncoder.withIndent('  ').convert(decoded);
+    } catch (e, st) {
+      reportCaughtError('PLUGIN_HOOKS_JSON', e, st, 'DEBUG');
+    }
+  }
+  return ExpressiveCard(
+    corner: 10,
+    color: scheme.surfaceContainerLow,
+    padding: const EdgeInsets.all(12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: plugin.hooksJson.isNotEmpty ? toggle : null,
+          child: Row(
+            children: [
+              const Expanded(child: Text('hooks.json configured')),
+              if (plugin.hooksJson.isNotEmpty)
+                Icon(
+                  expanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  size: 18,
+                ),
+            ],
+          ),
+        ),
+        if (expanded && formatted.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: SelectableText(
+              formatted,
+              style: textTheme.bodySmall?.copyWith(
+                fontFamily: kCodeFontFamily,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+Widget buildThemesSection(
+  BuildContext context,
+  AgyController ctrl,
+  PluginItem plugin,
+) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  final activeId = ctrl.activePluginTheme?.id;
+
+  return ExpressiveGroup(
+    outerCorner: 8,
+    children: [
+      for (final t in plugin.themes)
+        ExpressiveGroupTile(
+          color: scheme.surfaceContainerLow,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final argb in [
+                    t.primaryArgb,
+                    t.backgroundArgb,
+                    t.sidebarArgb,
+                    t.cardArgb,
+                  ].whereType<int>())
+                    Container(
+                      width: 16,
+                      height: 16,
+                      margin: const EdgeInsets.only(right: 4),
+                      decoration: BoxDecoration(
+                        color: Color(argb),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.6),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 6),
+                  Text(
+                    t.label.isNotEmpty ? t.label : t.id,
+                    style: textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (t.mode.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    BadgeChip(
+                      t.mode,
+                      background: scheme.surfaceContainerHigh,
+                      foreground: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ],
+              ),
+              if (activeId == t.id)
+                OutlinedButton.icon(
+                  onPressed: () => unawaited(ctrl.setActivePluginTheme(null)),
+                  icon: const Icon(Icons.check_rounded, size: 15),
+                  label: const Text('Active · Reset'),
+                )
+              else
+                FilledButton.tonal(
+                  onPressed: plugin.enabled && !plugin.forceDisabled
+                      ? () => unawaited(ctrl.setActivePluginTheme(t.id))
+                      : null,
+                  child: const Text('Apply Theme'),
+                ),
+            ],
+          ),
+        ),
+    ],
+  );
+}

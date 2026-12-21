@@ -1,0 +1,256 @@
+import 'dart:async';
+
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
+import '../../widgets/plugin_chat_widgets.dart';
+
+import 'badges.dart';
+
+Widget buildHeroCard(
+  BuildContext context,
+  AgyController ctrl,
+  PluginItem plugin,
+  MarketplacePluginUpdateInfo? update, {
+  required bool busyAction,
+  required ValueChanged<PluginItem> confirmUninstall,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  final scopeLabel = plugin.isBuiltin
+      ? 'Built-in'
+      : (plugin.isGlobal ? 'Global' : 'Workspace');
+  final isUpdating =
+      update != null &&
+      ctrl.installingCatalogIds.contains(
+        (update.customization?.id ?? plugin.catalogId).trim().toLowerCase(),
+      );
+
+  return ExpressiveCard(
+    corner: 10,
+    color: scheme.surfaceContainerLow,
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            PluginLogoAvatar(
+              name: plugin.effectiveDisplayName,
+              localPath: plugin.resolvedLogoFilePath,
+              trustedRootPath: plugin.path,
+              size: 48,
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        plugin.effectiveDisplayName,
+                        style: textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (plugin.effectiveVersion.isNotEmpty)
+                        BadgeChip(
+                          'v${plugin.effectiveVersion}',
+                          background: scheme.surfaceContainerHigh,
+                          foreground: scheme.onSurfaceVariant,
+                        ),
+                      BadgeChip(
+                        scopeLabel,
+                        background: plugin.isBuiltin
+                            ? scheme.secondaryContainer
+                            : scheme.surfaceContainerHigh,
+                        foreground: plugin.isBuiltin
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                  if (plugin.author.name.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    plugin.author.hasUrl
+                        ? InkWell(
+                            onTap: () => unawaited(
+                              ctrl.openExternalPluginUrl(plugin.author.url),
+                            ),
+                            child: Text(
+                              'by ${plugin.author.name}',
+                              style: textTheme.labelMedium?.copyWith(
+                                color: scheme.primary,
+                                decoration: TextDecoration.underline,
+                              ),
+                            ),
+                          )
+                        : Text(
+                            'by ${plugin.author.name}',
+                            style: textTheme.labelMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                  ],
+                  if (plugin.description.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      plugin.description,
+                      style: textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Tooltip(
+              message: plugin.forceDisabled
+                  ? (plugin.disabledReason.isNotEmpty
+                        ? plugin.disabledReason
+                        : 'Disabled by policy')
+                  : (plugin.enabled ? 'Disable plugin' : 'Enable plugin'),
+              child: Switch(
+                value: plugin.enabled && !plugin.forceDisabled,
+                onChanged: plugin.forceDisabled || busyAction
+                    ? null
+                    : (v) => unawaited(ctrl.togglePluginEnabled(plugin, v)),
+              ),
+            ),
+          ],
+        ),
+        if (plugin.forceDisabled && plugin.disabledReason.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            plugin.disabledReason,
+            style: textTheme.bodySmall?.copyWith(color: scheme.error),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (update != null)
+              FilledButton.tonalIcon(
+                onPressed: isUpdating
+                    ? null
+                    : () => unawaited(
+                        ctrl.installMarketplaceCustomization(
+                          update.customization?.id ?? plugin.catalogId,
+                          isUpgrade: true,
+                        ),
+                      ),
+                icon: const Icon(Icons.system_update_alt_rounded, size: 16),
+                label: Text(
+                  isUpdating
+                      ? 'Updating…'
+                      : (update.latestVersion.isNotEmpty
+                            ? 'Update to v${update.latestVersion}'
+                            : 'Update'),
+                ),
+              ),
+            if (plugin.homepage.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () =>
+                    unawaited(ctrl.openExternalPluginUrl(plugin.homepage)),
+                icon: const Icon(Icons.language_rounded, size: 16),
+                label: const Text('Homepage'),
+              ),
+            if (plugin.repository.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () =>
+                    unawaited(ctrl.openExternalPluginUrl(plugin.repository)),
+                icon: const Icon(Icons.code_rounded, size: 16),
+                label: const Text('Repository'),
+              ),
+            if (plugin.isBuiltin)
+              Tooltip(
+                message: 'Built-in plugins cannot be uninstalled; disable them instead.',
+                child: OutlinedButton.icon(
+                  onPressed: null,
+                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                  label: const Text('Built-in'),
+                ),
+              )
+            else
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
+                onPressed: busyAction ? null : () => confirmUninstall(plugin),
+                icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                label: const Text('Uninstall'),
+              ),
+          ],
+        ),
+        if (plugin.isBuiltin) ...[
+          const SizedBox(height: 6),
+          Text(
+            'Built-in plugins ship with Antigravity and cannot be uninstalled. Toggle the switch to disable.',
+            style: textTheme.labelSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+Widget buildSuggestedPrompts(
+  BuildContext context,
+  PluginItem plugin, {
+  required ValueChanged<String>? onRunPrompt,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final prompt in plugin.suggestedPrompts)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Material(
+            color: scheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: onRunPrompt == null ? null : () => onRunPrompt(prompt),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.play_arrow_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(prompt, style: textTheme.bodyMedium)),
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.north_east_rounded,
+                      size: 15,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
+}
