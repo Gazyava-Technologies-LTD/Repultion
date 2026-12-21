@@ -1,0 +1,292 @@
+use super::*;
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(super) enum RpcKey {
+    Request(String),
+    Unary(u64),
+}
+
+pub(super) enum RpcDestination {
+    Event(String),
+    Unary(oneshot::Sender<CoreResult<Value>>),
+}
+
+pub(super) struct PendingRpc {
+    owner: EventOwner,
+    pub(super) abort: RpcAbortHandle,
+    task: tokio::task::Id,
+}
+
+#[derive(Default)]
+pub(super) struct RpcRegistry {
+    pub(super) pending: HashMap<RpcKey, PendingRpc>,
+    pub(super) shutting_down: bool,
+}
+
+impl RpcRegistry {
+    pub(super) fn cancel_owner(&self, owner: &EventOwner) {
+        for rpc in self.pending.values().filter(|rpc| &rpc.owner == owner) {
+            rpc.abort.abort();
+        }
+    }
+
+    pub(super) fn ensure_open(&self) -> CoreResult<()> {
+        if self.shutting_down {
+            return Err(CoreError::Transport("service is shutting down".to_string()));
+        }
+        Ok(())
+    }
+}
+
+impl AgyService {
+    pub fn rpc_unary(&self, service: &str, method: &str, body_json: &str) -> CoreResult<Value> {
+        let (send, receive) = oneshot::channel();
+        self.queue_rpc(
+            Some(&self.server),
+            RpcDestination::Unary(send),
+            service.to_owned(),
+            method.to_owned(),
+            body_json.to_owned(),
+        )?;
+        self.rt
+            .block_on(receive)
+            .map_err(|error| CoreError::Transport(error.to_string()))?
+    }
+
+    pub fn rpc_async(
+        &self,
+        request_id: String,
+        service: String,
+        method: String,
+        body_json: String,
+    ) -> CoreResult<()> {
+        self.queue_rpc(
+            Some(&self.server),
+            RpcDestination::Event(request_id),
+            service,
+            method,
+            body_json,
+        )
+    }
+
+    pub fn cancel_rpc(&self, request_id: &str) -> bool {
+        let mut rpcs = lock_or_recover(&self.rpcs);
+        if let Some(rpc) = rpcs.pending.remove(&RpcKey::Request(request_id.to_owned())) {
+            rpc.abort.abort();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn reserve_rpc_bytes(
+        budget: &Arc<Semaphore>,
+        bytes: usize,
+    ) -> CoreResult<OwnedSemaphorePermit> {
+        let exhausted = || CoreError::Transport("global RPC byte budget exceeded".to_string());
+        let bytes = u32::try_from(bytes).map_err(|_| exhausted())?;
+        Arc::clone(budget)
+            .try_acquire_many_owned(bytes)
+            .map_err(|_| exhausted())
+    }
+
+    pub(super) fn queue_rpc(
+        &self,
+        server: Option<&Mutex<ServerState>>,
+        destination: RpcDestination,
+        service: String,
+        method: String,
+        body_json: String,
+    ) -> CoreResult<()> {
+        crate::connect::check_rpc_body_size(body_json.len(), "request")?;
+        let current = server.map(lock_or_recover);
+        let mut rpcs = lock_or_recover(&self.rpcs);
+        rpcs.ensure_open()?;
+        let (key, result_reserve) = match &destination {
+            RpcDestination::Event(id) => (
+                RpcKey::Request(id.clone()),
+                RPC_RESULT_RESERVE.saturating_add(json_bytes(id)),
+            ),
+            RpcDestination::Unary(_) => (RpcKey::Unary(self.new_generation()), RPC_RESULT_RESERVE),
+        };
+        if rpcs.pending.contains_key(&key) {
+            return Err(CoreError::InvalidInput(
+                "RPC requestId is already in flight".to_string(),
+            ));
+        }
+        let slot = Arc::clone(&self.rpc_slots)
+            .try_acquire_owned()
+            .map_err(|_| {
+                CoreError::Transport(
+                    "too many pending RPCs; try again after polling events".to_string(),
+                )
+            })?;
+        let mut bytes = Self::reserve_rpc_bytes(&self.rpc_bytes, result_reserve)?;
+        let owner = current
+            .as_ref()
+            .map_or(EventOwner::Global, |state| state.owner());
+        let client = current
+            .as_ref()
+            .and_then(|state| state.running.as_ref())
+            .map(|running| running.client.clone());
+        let Some(client) = client else {
+            let wakeup = Self::finish_rpc(
+                &self.events,
+                &self.rpc_bytes,
+                owner,
+                destination,
+                Err(CoreError::NotRunning),
+                slot,
+                bytes,
+            );
+            drop(rpcs);
+            drop(current);
+            EventQueue::notify_wakeup(&self.events, wakeup);
+            return Ok(());
+        };
+
+        let request_bytes = Self::reserve_rpc_bytes(
+            &self.rpc_bytes,
+            body_json
+                .len()
+                .saturating_add(service.len())
+                .saturating_add(method.len()),
+        )?;
+        let budget = Arc::clone(&self.rpc_bytes);
+        let events = Arc::clone(&self.events);
+        let registry = Arc::clone(&self.rpcs);
+        let task_key = key.clone();
+        let task_owner = owner.clone();
+        let (abort, registration) = RpcAbortHandle::new_pair();
+        let handle = self.rt.spawn(async move {
+            let reply = Abortable::new(
+                async {
+                    let mut request_bytes = request_bytes;
+                    let body: Value = if body_json.trim().is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_str::<Value>(&body_json).map_err(|error| {
+                            CoreError::InvalidInput(format!("invalid json body: {error}"))
+                        })?
+                    };
+                    let input_bytes = body_json.len();
+                    drop(body_json);
+                    let payload_bytes = json_bytes(&body);
+                    crate::connect::check_rpc_body_size(payload_bytes, &method)?;
+                    if payload_bytes > input_bytes {
+                        request_bytes.merge(Self::reserve_rpc_bytes(
+                            &budget,
+                            payload_bytes - input_bytes,
+                        )?);
+                    }
+                    let payload = serde_json::to_vec(&body)?;
+                    drop(body);
+                    client
+                        .call_unary_json(&service, &method, payload, |len| {
+                            bytes.merge(Self::reserve_rpc_bytes(&budget, len)?);
+                            Ok(())
+                        })
+                        .await
+                },
+                registration,
+            )
+            .await;
+
+            let mut rpcs = lock_or_recover(&registry);
+            let Some(pending) = rpcs.pending.get(&task_key) else {
+                return;
+            };
+            if pending.task != tokio::task::id() {
+                return;
+            }
+            let result = if pending.abort.is_aborted() {
+                Err(CoreError::Transport(
+                    "RPC cancelled because the server stopped".to_string(),
+                ))
+            } else {
+                reply.unwrap_or_else(|_| Err(CoreError::Transport("RPC cancelled".to_string())))
+            };
+            rpcs.pending.remove(&task_key);
+            let wakeup = Self::finish_rpc(
+                &events,
+                &budget,
+                task_owner,
+                destination,
+                result,
+                slot,
+                bytes,
+            );
+            drop(rpcs);
+            EventQueue::notify_wakeup(&events, wakeup);
+        });
+        rpcs.pending.insert(
+            key,
+            PendingRpc {
+                owner,
+                abort,
+                task: handle.id(),
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn finish_rpc(
+        events: &Mutex<EventQueue>,
+        budget: &Arc<Semaphore>,
+        owner: EventOwner,
+        destination: RpcDestination,
+        result: CoreResult<Value>,
+        slot: OwnedSemaphorePermit,
+        mut bytes: OwnedSemaphorePermit,
+    ) -> Option<WakeupCallback> {
+        let request_id = match destination {
+            RpcDestination::Event(request_id) => request_id,
+            RpcDestination::Unary(sender) => {
+                let _ = sender.send(result);
+                return None;
+            }
+        };
+        let event = match result {
+            Ok(data) => CoreEvent::RpcResult {
+                request_id,
+                ok: true,
+                data: Some(data),
+                error: None,
+            },
+            Err(error) => CoreEvent::RpcResult {
+                request_id,
+                ok: false,
+                data: None,
+                error: Some(error.to_string()),
+            },
+        };
+        let mut item = QueuedEvent::new(owner, event);
+        let extra = item.event_bytes.saturating_sub(bytes.num_permits());
+        if extra != 0 {
+            match Self::reserve_rpc_bytes(budget, extra) {
+                Ok(extra) => bytes.merge(extra),
+                Err(error) => {
+                    if let CoreEvent::RpcResult {
+                        ok,
+                        data,
+                        error: event_error,
+                        ..
+                    } = &mut item.event
+                    {
+                        *ok = false;
+                        *data = None;
+                        *event_error = Some(error.to_string());
+                    }
+                    item.event_bytes = json_bytes(&item.event);
+                }
+            }
+        }
+        let Some(reservation) = bytes.split(item.event_bytes) else {
+            tracing::error!("RPC result exceeds its byte reservation");
+            return None;
+        };
+        item._slot = Some(slot);
+        item._rpc_bytes = Some(reservation);
+        lock_or_recover(events).insert(item).1
+    }
+}
