@@ -1,0 +1,420 @@
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+enum DiffRowKind { context, added, removed, collapsed }
+
+class DiffRow {
+  const DiffRow({
+    required this.kind,
+    this.oldLine,
+    this.newLine,
+    this.text = '',
+    this.collapsedCount = 0,
+    this.hunkId = -1,
+    this.hasUpperContext = true,
+    this.hasLowerContext = true,
+    this.changedStart,
+    this.changedEnd,
+  });
+
+  final DiffRowKind kind;
+  final int? oldLine;
+  final int? newLine;
+  final String text;
+  final int collapsedCount;
+  final int hunkId;
+  final bool hasUpperContext;
+  final bool hasLowerContext;
+  final int? changedStart;
+  final int? changedEnd;
+
+  DiffRow copyWithChangedRange(int start, int end) => DiffRow(
+        kind: kind,
+        oldLine: oldLine,
+        newLine: newLine,
+        text: text,
+        collapsedCount: collapsedCount,
+        hunkId: hunkId,
+        hasUpperContext: hasUpperContext,
+        hasLowerContext: hasLowerContext,
+        changedStart: start,
+        changedEnd: end,
+      );
+}
+
+class ComputedDiff {
+  const ComputedDiff({
+    required this.rawRows,
+    required this.addedCount,
+    required this.removedCount,
+  });
+
+  final List<DiffRow> rawRows;
+  final int addedCount;
+  final int removedCount;
+
+  /// Collapses long stretches of unchanged context lines (leaving [contextLines]
+  /// around every edit) unless their hunk index is in [expandedHunks].
+  /// [partialHunkExpansions] maps hunkId -> (top lines revealed, bottom lines revealed).
+  List<DiffRow> buildVisibleRows({
+    Set<int> expandedHunks = const {},
+    Map<int, ({int top, int bottom})> partialHunkExpansions = const {},
+    int contextLines = 3,
+  }) {
+    if (rawRows.isEmpty) return const [];
+    final n = rawRows.length;
+    final keep = List<bool>.filled(n, false);
+    var anyChange = false;
+    for (var i = 0; i < n; i++) {
+      if (rawRows[i].kind != DiffRowKind.context) {
+        anyChange = true;
+        final lo = math.max(0, i - contextLines);
+        final hi = math.min(n - 1, i + contextLines);
+        for (var j = lo; j <= hi; j++) {
+          keep[j] = true;
+        }
+      }
+    }
+    if (!anyChange) return rawRows;
+
+    final out = <DiffRow>[];
+    var i = 0;
+    var hunkCounter = 0;
+    while (i < n) {
+      if (keep[i]) {
+        out.add(rawRows[i]);
+        i++;
+      } else {
+        final start = i;
+        while (i < n && !keep[i]) {
+          i++;
+        }
+        final end = i;
+        final count = end - start;
+        final hid = hunkCounter++;
+        if (count <= 2 || expandedHunks.contains(hid)) {
+          for (var k = start; k < end; k++) {
+            out.add(rawRows[k]);
+          }
+        } else {
+          final partial = partialHunkExpansions[hid];
+          final topExtra = math.min(count, partial?.top ?? 0);
+          final bottomExtra = math.min(count - topExtra, partial?.bottom ?? 0);
+          final remaining = count - topExtra - bottomExtra;
+          if (remaining <= 2) {
+            for (var k = start; k < end; k++) {
+              out.add(rawRows[k]);
+            }
+          } else {
+            for (var k = start; k < start + topExtra; k++) {
+              out.add(rawRows[k]);
+            }
+            out.add(DiffRow(
+              kind: DiffRowKind.collapsed,
+              collapsedCount: remaining,
+              hunkId: hid,
+              hasUpperContext: start > 0,
+              hasLowerContext: end < n,
+            ));
+            for (var k = end - bottomExtra; k < end; k++) {
+              out.add(rawRows[k]);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/// Runs [computeUnifiedDiff] on a background Dart Isolate so opening Review on
+/// dozens of large files never freezes the UI thread.
+Future<ComputedDiff> computeUnifiedDiffAsync(
+  String original,
+  String modified,
+) {
+  // Tiny files (< 8 KB total) finish in < 0.2ms inline without Isolate overhead.
+  if (original.length + modified.length < 8192) {
+    return Future.value(computeUnifiedDiff(original, modified));
+  }
+  return Isolate.run(() => computeUnifiedDiff(original, modified));
+}
+
+/// Computes an ordered line-by-line unified diff between [original] and [modified]
+/// using unique-line Patience anchors (O(N log N)) + flat Int32List LCS DP per gap.
+ComputedDiff computeUnifiedDiff(String original, String modified) {
+  final a = original.isEmpty ? const <String>[] : original.split('\n');
+  final b = modified.isEmpty ? const <String>[] : modified.split('\n');
+
+  final rows = <DiffRow>[];
+  var added = 0;
+  var removed = 0;
+
+  void diffSlice(int aStart, int aEnd, int bStart, int bEnd) {
+    // 1. Trim common prefix & suffix in O(N).
+    var pre = 0;
+    final minLen = math.min(aEnd - aStart, bEnd - bStart);
+    while (pre < minLen && a[aStart + pre] == b[bStart + pre]) {
+      pre++;
+    }
+    var suf = 0;
+    while (suf < (minLen - pre) &&
+        a[aEnd - 1 - suf] == b[bEnd - 1 - suf]) {
+      suf++;
+    }
+
+    for (var i = 0; i < pre; i++) {
+      rows.add(DiffRow(
+        kind: DiffRowKind.context,
+        oldLine: aStart + i + 1,
+        newLine: bStart + i + 1,
+        text: a[aStart + i],
+      ));
+    }
+
+    final amStart = aStart + pre;
+    final amEnd = aEnd - suf;
+    final bmStart = bStart + pre;
+    final bmEnd = bEnd - suf;
+    final m = amEnd - amStart;
+    final n = bmEnd - bmStart;
+
+    if (m == 0) {
+      for (var j = bmStart; j < bmEnd; j++) {
+        rows.add(DiffRow(kind: DiffRowKind.added, newLine: j + 1, text: b[j]));
+        added++;
+      }
+    } else if (n == 0) {
+      for (var i = amStart; i < amEnd; i++) {
+        rows.add(DiffRow(kind: DiffRowKind.removed, oldLine: i + 1, text: a[i]));
+        removed++;
+      }
+    } else if (m * n <= 30000) {
+      // Fast flat Int32List LCS DP (zero nested List allocations).
+      final stride = n + 1;
+      final dp = Int32List((m + 1) * stride);
+      for (var i = m - 1; i >= 0; i--) {
+        final ai = a[amStart + i];
+        final rowOff = i * stride;
+        final nextOff = (i + 1) * stride;
+        for (var j = n - 1; j >= 0; j--) {
+          if (ai == b[bmStart + j]) {
+            dp[rowOff + j] = dp[nextOff + j + 1] + 1;
+          } else {
+            final down = dp[nextOff + j];
+            final right = dp[rowOff + j + 1];
+            dp[rowOff + j] = down >= right ? down : right;
+          }
+        }
+      }
+      var i = 0;
+      var j = 0;
+      while (i < m && j < n) {
+        if (a[amStart + i] == b[bmStart + j]) {
+          rows.add(DiffRow(
+            kind: DiffRowKind.context,
+            oldLine: amStart + i + 1,
+            newLine: bmStart + j + 1,
+            text: a[amStart + i],
+          ));
+          i++;
+          j++;
+        } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+          rows.add(DiffRow(
+            kind: DiffRowKind.removed,
+            oldLine: amStart + i + 1,
+            text: a[amStart + i],
+          ));
+          removed++;
+          i++;
+        } else {
+          rows.add(DiffRow(
+            kind: DiffRowKind.added,
+            newLine: bmStart + j + 1,
+            text: b[bmStart + j],
+          ));
+          added++;
+          j++;
+        }
+      }
+      while (i < m) {
+        rows.add(DiffRow(
+          kind: DiffRowKind.removed,
+          oldLine: amStart + i + 1,
+          text: a[amStart + i],
+        ));
+        removed++;
+        i++;
+      }
+      while (j < n) {
+        rows.add(DiffRow(
+          kind: DiffRowKind.added,
+          newLine: bmStart + j + 1,
+          text: b[bmStart + j],
+        ));
+        added++;
+        j++;
+      }
+    } else {
+      // Patience unique-line anchors: split large files into tiny independent slices.
+      final aCounts = <String, int>{};
+      final aPos = <String, int>{};
+      for (var i = amStart; i < amEnd; i++) {
+        final s = a[i];
+        final c = (aCounts[s] ?? 0) + 1;
+        aCounts[s] = c;
+        if (c == 1) aPos[s] = i;
+      }
+      final bCounts = <String, int>{};
+      final bPos = <String, int>{};
+      for (var j = bmStart; j < bmEnd; j++) {
+        final s = b[j];
+        final c = (bCounts[s] ?? 0) + 1;
+        bCounts[s] = c;
+        if (c == 1) bPos[s] = j;
+      }
+      final pairs = <({int ai, int bi})>[];
+      for (var i = amStart; i < amEnd; i++) {
+        final s = a[i];
+        if (aCounts[s] == 1 && bCounts[s] == 1) {
+          pairs.add((ai: i, bi: bPos[s]!));
+        }
+      }
+      // Longest Increasing Subsequence on bi in O(K log K).
+      final anchors = _lisAnchors(pairs);
+      if (anchors.isNotEmpty) {
+        var curA = amStart;
+        var curB = bmStart;
+        for (final anc in anchors) {
+          diffSlice(curA, anc.ai, curB, anc.bi);
+          rows.add(DiffRow(
+            kind: DiffRowKind.context,
+            oldLine: anc.ai + 1,
+            newLine: anc.bi + 1,
+            text: a[anc.ai],
+          ));
+          curA = anc.ai + 1;
+          curB = anc.bi + 1;
+        }
+        diffSlice(curA, amEnd, curB, bmEnd);
+      } else {
+        // Pure fallback if zero unique anchors exist.
+        for (var i = amStart; i < amEnd; i++) {
+          rows.add(DiffRow(kind: DiffRowKind.removed, oldLine: i + 1, text: a[i]));
+          removed++;
+        }
+        for (var j = bmStart; j < bmEnd; j++) {
+          rows.add(DiffRow(kind: DiffRowKind.added, newLine: j + 1, text: b[j]));
+          added++;
+        }
+      }
+    }
+
+    for (var k = 0; k < suf; k++) {
+      final oldIdx = aEnd - suf + k;
+      final newIdx = bEnd - suf + k;
+      rows.add(DiffRow(
+        kind: DiffRowKind.context,
+        oldLine: oldIdx + 1,
+        newLine: newIdx + 1,
+        text: a[oldIdx],
+      ));
+    }
+  }
+
+  diffSlice(0, a.length, 0, b.length);
+
+  // Compute O(line.length) word-level changed ranges for paired removed/added blocks.
+  _annotateWordDiffRanges(rows);
+
+  return ComputedDiff(
+    rawRows: rows,
+    addedCount: added,
+    removedCount: removed,
+  );
+}
+
+List<({int ai, int bi})> _lisAnchors(List<({int ai, int bi})> pairs) {
+  if (pairs.isEmpty) return const [];
+  final n = pairs.length;
+  final tailsIdx = <int>[];
+  final prev = Int32List(n);
+  for (var i = 0; i < n; i++) {
+    prev[i] = -1;
+    final bi = pairs[i].bi;
+    var lo = 0;
+    var hi = tailsIdx.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (pairs[tailsIdx[mid]].bi < bi) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo > 0) prev[i] = tailsIdx[lo - 1];
+    if (lo == tailsIdx.length) {
+      tailsIdx.add(i);
+    } else {
+      tailsIdx[lo] = i;
+    }
+  }
+  final res = <({int ai, int bi})>[];
+  var cur = tailsIdx.last;
+  while (cur >= 0) {
+    res.add(pairs[cur]);
+    cur = prev[cur];
+  }
+  return res.reversed.toList();
+}
+
+void _annotateWordDiffRanges(List<DiffRow> rows) {
+  var i = 0;
+  final n = rows.length;
+  while (i < n) {
+    if (rows[i].kind != DiffRowKind.removed) {
+      i++;
+      continue;
+    }
+    final remStart = i;
+    while (i < n && rows[i].kind == DiffRowKind.removed) {
+      i++;
+    }
+    final remEnd = i;
+    final addStart = i;
+    while (i < n && rows[i].kind == DiffRowKind.added) {
+      i++;
+    }
+    final addEnd = i;
+    final pairs = math.min(remEnd - remStart, addEnd - addStart);
+    for (var k = 0; k < pairs; k++) {
+      final r = rows[remStart + k];
+      final a = rows[addStart + k];
+      final s1 = r.text;
+      final s2 = a.text;
+      final minL = math.min(s1.length, s2.length);
+      var pre = 0;
+      while (pre < minL && s1.codeUnitAt(pre) == s2.codeUnitAt(pre)) {
+        pre++;
+      }
+      var suf = 0;
+      while (suf < (minL - pre) &&
+          s1.codeUnitAt(s1.length - 1 - suf) ==
+              s2.codeUnitAt(s2.length - 1 - suf)) {
+        suf++;
+      }
+      final rEnd = s1.length - suf;
+      final aEnd = s2.length - suf;
+      // Only annotate when lines share meaningful context (not a total rewrite).
+      if (pre + suf > 0) {
+        if (rEnd > pre) {
+          rows[remStart + k] = r.copyWithChangedRange(pre, rEnd);
+        }
+        if (aEnd > pre) {
+          rows[addStart + k] = a.copyWithChangedRange(pre, aEnd);
+        }
+      }
+    }
+  }
+}

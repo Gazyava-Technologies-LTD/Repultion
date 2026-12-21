@@ -1,0 +1,323 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../code/metrics.dart';
+import '../code/highlighting.dart';
+import 'computation.dart';
+
+const _diffTokenColorCacheMax = 256;
+final _diffTokenColors = <(Color, Color), Color>{};
+
+Color _contrastingDiffToken(Color foreground, Color background) {
+  final key = (foreground, background);
+  final cached = _diffTokenColors[key];
+  if (cached != null) return cached;
+  if (_diffTokenColors.length >= _diffTokenColorCacheMax) {
+    _diffTokenColors.remove(_diffTokenColors.keys.first);
+  }
+  return _diffTokenColors[key] = _adjustDiffTokenContrast(foreground, background);
+}
+
+Color _adjustDiffTokenContrast(Color foreground, Color background) {
+  final luminance = background.computeLuminance();
+  final withOffset = luminance + 0.05;
+  bool passes(Color color, double contrast) {
+    final foregroundLuminance = color.computeLuminance() + 0.05;
+    return foregroundLuminance <= withOffset / contrast ||
+        foregroundLuminance >= withOffset * contrast;
+  }
+
+  if (passes(foreground, 4.5)) return foreground;
+  // Keep a small margin for rounding the adjusted color to display channels.
+  const adjustedContrast = 4.55;
+  final target = luminance > 0.18 ? Colors.black : Colors.white;
+  var low = 0.0;
+  var high = 1.0;
+  for (var i = 0; i < 10; i++) {
+    final factor = (low + high) / 2;
+    if (passes(Color.lerp(foreground, target, factor)!, adjustedContrast)) {
+      high = factor;
+    } else {
+      low = factor;
+    }
+  }
+  return Color.lerp(foreground, target, high)!;
+}
+
+/// Keeps syntax colors readable against the actual row and intraline colors.
+List<TextSpan> _applyDiffHighlight(
+  List<TextSpan> spans,
+  int? start,
+  int? end,
+  Color rowBackground,
+  Color? highlightBg,
+) {
+  final wordBackground = highlightBg == null
+      ? null
+      : Color.alphaBlend(highlightBg, rowBackground);
+  final out = <TextSpan>[];
+  var offset = 0;
+  for (final sp in spans) {
+    final t = sp.text ?? '';
+    final spStart = offset;
+    final spEnd = offset + t.length;
+    offset = spEnd;
+    final color = sp.style?.color;
+    if (t.isEmpty || color == null) {
+      out.add(sp);
+      continue;
+    }
+    final rowColor = _contrastingDiffToken(color, rowBackground);
+    final style = sp.style!;
+    final rowStyle = rowColor == color ? style : style.copyWith(color: rowColor);
+    if (start == null ||
+        end == null ||
+        start >= end ||
+        wordBackground == null ||
+        spEnd <= start ||
+        spStart >= end) {
+      out.add(rowColor == color ? sp : TextSpan(text: t, style: rowStyle));
+      continue;
+    }
+    final hiStart = math.max(spStart, start) - spStart;
+    final hiEnd = math.min(spEnd, end) - spStart;
+    if (hiStart > 0) {
+      out.add(TextSpan(text: t.substring(0, hiStart), style: rowStyle));
+    }
+    final wordColor = _contrastingDiffToken(color, wordBackground);
+    out.add(TextSpan(
+      text: t.substring(hiStart, hiEnd),
+      style: style.copyWith(color: wordColor, backgroundColor: highlightBg),
+    ));
+    if (hiEnd < t.length) {
+      out.add(TextSpan(text: t.substring(hiEnd), style: rowStyle));
+    }
+  }
+  return out;
+}
+
+/// Single diff code row with isolated hover state and zero nested Scrollables.
+/// Hovering a row rebuilds ONLY this single row, keeping 60-120 FPS on huge diffs.
+class DiffLineRow extends StatefulWidget {
+  const DiffLineRow({
+    super.key,
+    required this.row,
+    required this.bg,
+    required this.sign,
+    required this.signColor,
+    required this.lineNo,
+    required this.canComment,
+    required this.isCommenting,
+    required this.brightness,
+    required this.lang,
+    required this.gutterWidth,
+    required this.gutterStyle,
+    required this.codeStyle,
+    this.wordHighlightBg,
+    this.hScrollOffset,
+    this.height,
+    this.onToggleComment,
+  });
+
+  final DiffRow row;
+  final Color? bg;
+  final String sign;
+  final Color signColor;
+  final int? lineNo;
+  final bool canComment;
+  final bool isCommenting;
+  final Brightness brightness;
+  final String lang;
+  final double gutterWidth;
+  final TextStyle gutterStyle;
+  final TextStyle codeStyle;
+  final Color? wordHighlightBg;
+  final ValueNotifier<double>? hScrollOffset;
+  final double? height;
+  final VoidCallback? onToggleComment;
+
+  @override
+  State<DiffLineRow> createState() => _DiffLineRowState();
+}
+
+class _DiffLineRowState extends State<DiffLineRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final showAddBtn = widget.canComment && (_hovered || widget.isCommenting);
+    final baseSpans = highlightCodeLineCached(
+      widget.row.text,
+      brightness: widget.brightness,
+      baseStyle: widget.codeStyle,
+      language: widget.lang,
+    );
+    final spans = switch (widget.row.kind) {
+      DiffRowKind.added || DiffRowKind.removed => _applyDiffHighlight(
+        baseSpans,
+        widget.row.changedStart,
+        widget.row.changedEnd,
+        widget.bg!,
+        widget.wordHighlightBg,
+      ),
+      _ => baseSpans,
+    };
+
+    final codeWidget = Text.rich(
+      TextSpan(children: spans),
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.clip,
+    );
+
+    return MouseRegion(
+      onEnter: widget.canComment ? (_) => setState(() => _hovered = true) : null,
+      onExit: widget.canComment ? (_) => setState(() => _hovered = false) : null,
+      child: Container(
+        height: widget.height,
+        color: widget.bg,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        alignment: Alignment.centerLeft,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            SelectionContainer.disabled(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: widget.gutterWidth,
+                    child: Text(
+                      widget.lineNo?.toString() ?? '',
+                      maxLines: 1,
+                      textAlign: TextAlign.right,
+                      style: widget.gutterStyle,
+                    ),
+                  ),
+                  SizedBox(
+                    width: diffSignWidth(context, widget.codeStyle.fontSize!),
+                    child: showAddBtn
+                        ? Tooltip(
+                            message: 'Comment on line ${widget.lineNo}',
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(4),
+                              onTap: widget.onToggleComment,
+                              child: Center(
+                                child: Container(
+                                  width: 15,
+                                  height: 15,
+                                  decoration: BoxDecoration(
+                                    color: scheme.primary,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Icon(
+                                    Icons.add_rounded,
+                                    size: 12,
+                                    color: scheme.onPrimary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        : Text(
+                            widget.sign,
+                            textAlign: TextAlign.center,
+                            style: widget.gutterStyle.copyWith(
+                              color: widget.signColor,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: ClipRect(
+                child: UnconstrainedBox(
+                  alignment: Alignment.centerLeft,
+                  constrainedAxis: Axis.vertical,
+                  clipBehavior: Clip.hardEdge,
+                  child: widget.hScrollOffset == null
+                      ? codeWidget
+                      : ValueListenableBuilder<double>(
+                          valueListenable: widget.hScrollOffset!,
+                          child: codeWidget,
+                          builder: (_, dx, child) => Transform.translate(
+                            offset: Offset(-dx, 0),
+                            child: child,
+                          ),
+                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class DiffLineComment extends StatelessWidget {
+  const DiffLineComment({
+    super.key,
+    required this.lineNo,
+    required this.controller,
+    required this.onSubmit,
+    required this.onCancel,
+  });
+
+  final int lineNo;
+  final TextEditingController controller;
+  final VoidCallback onSubmit;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(44, 4, 12, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              onSubmitted: (_) => onSubmit(),
+              style: Theme.of(context).textTheme.bodySmall,
+              decoration: InputDecoration(
+                hintText: 'Comment on line $lineNo for agent…',
+                border: InputBorder.none,
+                isDense: true,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          FilledButton.tonal(
+            onPressed: onSubmit,
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            ),
+            child: const Text('Add'),
+          ),
+          const SizedBox(width: 2),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 15,
+            onPressed: onCancel,
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+}
