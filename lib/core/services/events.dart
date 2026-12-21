@@ -1,0 +1,152 @@
+import 'dart:async';
+
+import '../account_harness.dart';
+import '../agy_ffi.dart';
+import '../models.dart';
+
+import '../session.dart';
+import '../controllers/terminal.dart';
+import '../cluster/workers.dart';
+import '../chat/state.dart';
+import 'rpc.dart';
+import 'stream.dart';
+
+class EventPoller {
+  EventPoller({
+    required this._session,
+    required this._backend,
+    required this._readInTray,
+    required this._readActiveIsRunning,
+    required this.harness,
+    required this._rpc,
+    required this._workers,
+    required this._state,
+    required this._terminal,
+    required this._streams,
+    required this._applyPolledEvents,
+    required this._reportCaught,
+  });
+
+  final ServerSession _session;
+  final AgyCoreBackend _backend;
+  final bool Function() _readInTray;
+  final bool Function() _readActiveIsRunning;
+  final AccountHarnessOrchestrator harness;
+  final RpcDispatcher _rpc;
+  final WorkerPool _workers;
+  final ConversationState _state;
+  final TerminalController _terminal;
+  final StreamSubscriptions _streams;
+  final void Function(List<CoreEvent>, Map<String, int>) _applyPolledEvents;
+  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+
+  Timer? pollTimer;
+
+  bool _pollInFlight = false;
+
+  bool _pollQueued = false;
+
+  /// Computes the adaptive FFI event-poll interval (slowed down dramatically
+  /// when hidden in the Windows system tray to keep idle CPU near 0%).
+  static Duration computePollInterval({
+    required bool inTray,
+    required bool activeIsRunning,
+    required bool hasPendingRpcs,
+    required bool isStarting,
+    required bool loadingConversation,
+    required bool hasTerminals,
+    bool hasTerminalOutput = false,
+    bool supportsEventWakeup = false,
+  }) {
+    if (supportsEventWakeup) return Duration(seconds: inTray ? 15 : 5);
+    if (inTray) {
+      return Duration(
+        milliseconds: (activeIsRunning || hasPendingRpcs) ? 350 : 1500,
+      );
+    }
+    final needsFastPoll =
+        activeIsRunning ||
+        hasPendingRpcs ||
+        isStarting ||
+        loadingConversation ||
+        (hasTerminals && hasTerminalOutput);
+    return Duration(milliseconds: needsFastPoll ? 33 : 200);
+  }
+
+  Duration? _pollTimerInterval;
+
+  void scheduleNextPoll({bool onlyIfFaster = false}) {
+    if (_session.disposed || _pollInFlight || _pollQueued) return;
+    final supportsEventWakeup = _backend.supportsEventWakeup;
+    if (supportsEventWakeup && pollTimer?.isActive == true) return;
+    final interval = computePollInterval(
+      inTray: _readInTray(),
+      activeIsRunning: _readActiveIsRunning() || harness.isRunning,
+      hasPendingRpcs: _rpc.pendingRpcs.isNotEmpty,
+      isStarting:
+          _session.serverStatus.isStarting ||
+          _workers.poolWorkers.values.any((worker) => worker.status.isStarting),
+      loadingConversation: _state.currentLoadingConversation,
+      hasTerminals: _terminal.currentTerminals.isNotEmpty,
+      hasTerminalOutput: _session.receivedTerminalOutput,
+      supportsEventWakeup: supportsEventWakeup,
+    );
+    if (onlyIfFaster &&
+        pollTimer?.isActive == true &&
+        _pollTimerInterval != null &&
+        interval >= _pollTimerInterval!) {
+      return;
+    }
+    pollTimer?.cancel();
+    _pollTimerInterval = interval;
+    pollTimer = Timer(interval, () => unawaited(_pollEvents()));
+  }
+
+  void onBackendEventWakeup() {
+    if (_session.disposed || _pollQueued || !_backend.hasPendingEvents()) {
+      return;
+    }
+    _pollQueued = true;
+    if (!_pollInFlight) scheduleMicrotask(() => unawaited(_pollEvents()));
+  }
+
+  Future<void> _pollEvents() async {
+    if (_session.disposed || _pollInFlight) return;
+    pollTimer?.cancel();
+    _pollInFlight = true;
+    try {
+      do {
+        _pollQueued = false;
+        final context = _session.serverContext;
+        final streamGenerations = Map<String, int>.of(
+          _streams.streamGenerations,
+        );
+        _session.receivedTerminalOutput = false;
+        final events = await _backend.pollEventsAsync();
+        if (_session.disposed) return;
+        if (context == _session.serverContext) {
+          _applyPolledEvents(events, streamGenerations);
+        } else {
+          final ownerEvents = events.where(
+            (event) =>
+                event.type == 'rpcResult' || event.type == 'poolWorkerStatus',
+          );
+          _applyPolledEvents(ownerEvents.toList(), streamGenerations);
+        }
+        if (_session.disposed ||
+            !_backend.supportsEventWakeup ||
+            !_backend.hasPendingEvents()) {
+          break;
+        }
+        // Give the UI event loop a turn during a sustained burst.
+        await Future<void>.delayed(Duration.zero);
+      } while (!_session.disposed);
+    } catch (e, stack) {
+      _reportCaught('POLL_EVENTS', e, stack);
+    } finally {
+      _pollQueued = false;
+      _pollInFlight = false;
+      scheduleNextPoll();
+    }
+  }
+}

@@ -31,6 +31,9 @@ import 'chat/history.dart';
 import 'chat/trajectory.dart';
 import 'controllers/chat.dart';
 import 'chat/split.dart';
+import 'services/rpc.dart';
+import 'services/stream.dart';
+import 'services/events.dart';
 export 'controllers/workspace.dart' show FilePreviewKind;
 export 'chat/drafts.dart' show ChatDraftTarget;
 export 'chat/queue.dart' show QueuedChatMessage;
@@ -46,6 +49,39 @@ export 'services/desktop.dart'
         buildWslTerminalCommand;
 
 class AgyController extends ChangeNotifier implements ClusterHost {
+  late final EventPoller _events = EventPoller(
+    session: _session,
+    backend: _backend,
+    readInTray: () => _inTray,
+    readActiveIsRunning: () => activeIsRunning,
+    harness: harness,
+    rpc: _rpc,
+    workers: _workers,
+    state: _state,
+    terminal: _terminal,
+    streams: _streams,
+    applyPolledEvents: _applyPolledEvents,
+    reportCaught: _reportCaught,
+  );
+
+  late final StreamSubscriptions _streams = StreamSubscriptions(
+    session: _session,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
+    backend: _backend,
+    reportCaught: _reportCaught,
+    appendLog: _appendLog,
+    state: _state,
+    trajectory: _trajectory,
+  );
+
+  late final RpcDispatcher _rpc = RpcDispatcher(
+    session: _session,
+    readActiveAccount: () => activeAccount,
+    backend: _backend,
+    scheduleNextPoll: _scheduleNextPoll,
+    reportCaught: _reportCaught,
+  );
+
   late final SplitChatController _split = SplitChatController(
     notify: _notify,
     state: _state,
@@ -195,7 +231,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   );
 
   late final WorkerPool _workers = WorkerPool(
-    readPrimaryProfileId: () => _primaryProfileId,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
     session: _session,
     clearPendingRpcs: _clearPendingRpcs,
     scheduleQuotaRefreshTimer: _scheduleQuotaRefreshTimer,
@@ -228,7 +264,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     reportCaught: _reportCaught,
     poolWorkerStatusFor: poolWorkerStatusFor,
     readAuthStatus: () => _account.currentAuthStatus,
-    readPrimaryProfileId: () => _primaryProfileId,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
     scheduleNextPoll: _scheduleNextPoll,
     callQuotaForAccount: quotaForAccount,
   );
@@ -246,7 +282,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     saveClientSettings: _saveClientSettings,
     advanceServerContext: _advanceServerContext,
     clearPendingRpcs: _clearPendingRpcs,
-    readPrimaryProfileId: () => _primaryProfileId,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
     refreshConversations: refreshConversations,
     logDiag: logDiag,
     recordBreadcrumb: _recordBreadcrumb,
@@ -410,7 +446,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       'APP_UPDATER',
       'Shutting down backend before app update restart',
     );
-    _pollTimer?.cancel();
+    _events.pollTimer?.cancel();
     _heartbeatTimer?.cancel();
     _trajectory.cloudSyncTimer?.cancel();
     _quota.cancelQuotaRefreshTimer();
@@ -430,12 +466,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     exit(0);
   }
 
-  Timer? _pollTimer;
-
-  bool _pollInFlight = false;
-
-  bool _pollQueued = false;
-
   Timer? _heartbeatTimer;
 
   bool _heartbeatReady = false;
@@ -443,16 +473,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   String _lastBreadcrumb = 'init';
 
   Timer? _followupTimer;
-
-  final _watches = <String, void Function()>{};
-
-  final _streamGenerations = <String, int>{};
-
-  int _nextStreamGeneration = 0;
-
-  final _reconnectTimers = <String, Timer>{};
-
-  final _retryDelays = <String, int>{};
 
   @visibleForTesting
   Stream<FileSystemEvent> Function(Directory)? get debugSettingsWatcher =>
@@ -479,27 +499,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
 
   static AgyController? _trayOwner;
-
-  int _rpcSeq = 0;
-
-  final Map<
-    String,
-    ({
-      Completer<Map<String, dynamic>> completer,
-      Timer timer,
-      ({String profileId, int? serverContext}) owner,
-    })
-  >
-  _pendingRpcs = {};
-
-  final Map<
-    String,
-    ({
-      void Function(Map<String, dynamic> payload) onMessage,
-      void Function(String? error)? onClose,
-    })
-  >
-  _customStreamListeners = {};
 
   late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(
     this,
@@ -853,21 +852,16 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     required bool hasTerminals,
     bool hasTerminalOutput = false,
     bool supportsEventWakeup = false,
-  }) {
-    if (supportsEventWakeup) return Duration(seconds: inTray ? 15 : 5);
-    if (inTray) {
-      return Duration(
-        milliseconds: (activeIsRunning || hasPendingRpcs) ? 350 : 1500,
-      );
-    }
-    final needsFastPoll =
-        activeIsRunning ||
-        hasPendingRpcs ||
-        isStarting ||
-        loadingConversation ||
-        (hasTerminals && hasTerminalOutput);
-    return Duration(milliseconds: needsFastPoll ? 33 : 200);
-  }
+  }) => EventPoller.computePollInterval(
+    inTray: inTray,
+    activeIsRunning: activeIsRunning,
+    hasPendingRpcs: hasPendingRpcs,
+    isStarting: isStarting,
+    loadingConversation: loadingConversation,
+    hasTerminals: hasTerminals,
+    hasTerminalOutput: hasTerminalOutput,
+    supportsEventWakeup: supportsEventWakeup,
+  );
 
   void releaseInactiveCaches({bool includeLiveImages = false}) {
     if (_session.disposed) return;
@@ -887,7 +881,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   void setInTray(bool inTray) {
     if (_session.disposed || _inTray == inTray) return;
-    _pollTimer?.cancel();
+    _events.pollTimer?.cancel();
     _trayMode.value = inTray;
     logDiag('INFO', 'TRAY', 'inTray=$inTray');
     _lastBreadcrumb = inTray ? 'in_tray' : 'restored_from_tray';
@@ -921,7 +915,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         unawaited(refreshActiveDiffs());
       }
     }
-    _scheduleNextPoll();
+    _events.scheduleNextPoll();
   }
 
   Future<void> hideToTray() async {
@@ -1181,7 +1175,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _session.settings = _backend.init(dataDir: dataDir);
       _heartbeatReady = _backend.isNativeLoaded;
       if (_backend.supportsEventWakeup) {
-        _backend.setEventWakeup(_onBackendEventWakeup);
+        _backend.setEventWakeup(_events.onBackendEventWakeup);
       }
       _session.discoveredBinaryPath = _backend.discoverBinary();
       _session.serverStatus = _backend.getServerStatus();
@@ -1203,7 +1197,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     unawaited(loadGeminiUserSettings());
     unawaited(refreshWslDistros());
 
-    _scheduleNextPoll();
+    _events.scheduleNextPoll();
     _quota.scheduleQuotaRefreshTimer();
     if (_backend.isNativeLoaded) {
       _startHeartbeatTimer();
@@ -1340,7 +1334,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       // The native service retires the worker when it becomes the primary.
       _workers.removePoolWorker(active.id);
       _advanceServerContext();
-      _clearWatches();
+      _streams.clearWatches();
       _account.loginAttempt++;
       _account.currentLoginInProgress = false;
       _account.currentLoginUrl = null;
@@ -1352,7 +1346,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         _session.switchingProfile = false;
       }
       _clearTransientRunState();
-      _clearPendingRpcs('Server restarted');
+      _rpc.clearPendingRpcs('Server restarted');
       _terminal.resetTerminals();
       slices.addAll({
         ChangeSlice.mainConversation,
@@ -1363,7 +1357,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         ChangeSlice.extensions,
       });
       _applyServerStatus(_backend.getServerStatus(), slices);
-      _scheduleNextPoll();
+      _events.scheduleNextPoll();
     } catch (e) {
       _updates.switchingBackendPath = null;
       _session.lastError = e.toString();
@@ -1377,7 +1371,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     try {
       final status = _backend.stopServerAsync();
       _advanceServerContext();
-      _clearWatches();
+      _streams.clearWatches();
       _account.loginAttempt++;
       _account.currentLoginInProgress = false;
       _account.currentLoginUrl = null;
@@ -1387,7 +1381,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _session.serverProfileId = null;
       _clearTransientRunState();
       _terminal.resetTerminals();
-      _clearPendingRpcs('Server stopped');
+      _rpc.clearPendingRpcs('Server stopped');
       slices.addAll({
         ChangeSlice.mainConversation,
         ChangeSlice.splitConversation,
@@ -1397,7 +1391,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         ChangeSlice.extensions,
       });
       _applyServerStatus(status, slices);
-      _scheduleNextPoll();
+      _events.scheduleNextPoll();
     } catch (e) {
       _session.lastError = e.toString();
     }
@@ -1429,7 +1423,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _account.currentLoginInProgress = false;
       _account.currentLoginUrl = null;
       _account.currentAuthChecked = false;
-      _clearWatches();
+      _streams.clearWatches();
       _terminal.resetTerminals();
       _workspace.resetWorkspaceWatch();
       _clearTransientRunState();
@@ -1441,7 +1435,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         ChangeSlice.terminal,
         ChangeSlice.extensions,
       });
-      _clearPendingRpcs(
+      _rpc.clearPendingRpcs(
         status.lastError?.isNotEmpty == true
             ? status.lastError!
             : (status.isRunning ? 'Server restarted' : 'Server stopped'),
@@ -1500,7 +1494,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     if (serverChanged ||
         previous.isRunning != status.isRunning ||
         previous.isStarting != status.isStarting) {
-      _scheduleNextPoll();
+      _events.scheduleNextPoll();
       _quota.scheduleQuotaRefreshTimer();
     }
     if (newlyRunning) unawaited(_bootstrapAfterConnect());
@@ -1517,74 +1511,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     Map<String, dynamic> body = const {},
     String service = kLanguageServerService,
     Duration timeout = const Duration(seconds: 60),
-  ]) {
-    return _submitRpc(method, body, service, timeout);
-  }
-
-  String get _primaryProfileId =>
-      _session.serverProfileId ??
-      _session.startingProfileId ??
-      activeAccount.id;
-
-  Future<Map<String, dynamic>> _submitRpc(
-    String method,
-    Map<String, dynamic> body,
-    String service,
-    Duration timeout, {
-    String? workerId,
-  }) {
-    if (_session.disposed) {
-      return Future.error(StateError('Controller disposed'));
-    }
-    if (workerId == null &&
-        (_session.switchingProfile || _primaryProfileId != activeAccount.id)) {
-      return Future.error(StateError('Switching account'));
-    }
-    final rid = '${workerId == null ? 'req' : 'pool_req'}_${++_rpcSeq}';
-    final completer = Completer<Map<String, dynamic>>();
-    final timer = Timer(timeout, () {
-      final pending = _pendingRpcs.remove(rid);
-      if (pending != null && !pending.completer.isCompleted) {
-        _cancelBackendRpc(rid);
-        pending.completer.completeError(
-          TimeoutException('RPC $method timed out', timeout),
-        );
-      }
-    });
-    _pendingRpcs[rid] = (
-      completer: completer,
-      timer: timer,
-      owner: (
-        profileId: workerId ?? _primaryProfileId,
-        serverContext: workerId == null ? _session.serverContext : null,
-      ),
-    );
-
-    try {
-      if (workerId == null) {
-        _backend.rpcAsync(rid, service, method, body);
-      } else {
-        _backend.poolRpcAsync(rid, workerId, service, method, body);
-      }
-      if (_pendingRpcs.length == 1 && !_backend.supportsEventWakeup) {
-        _scheduleNextPoll(onlyIfFaster: true);
-      }
-    } catch (e) {
-      _pendingRpcs.remove(rid);
-      timer.cancel();
-      completer.completeError(e);
-    }
-
-    return completer.future;
-  }
-
-  void _cancelBackendRpc(String requestId) {
-    try {
-      _backend.cancelRpc(requestId);
-    } catch (e) {
-      _reportCaught('CANCEL_RPC', e);
-    }
-  }
+  ]) => _rpc.rpc(method, body, service, timeout);
 
   @override
   Map<String, ServerStatus> get poolWorkerStatuses =>
@@ -1615,18 +1542,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     Map<String, dynamic> body = const {},
     String service = kLanguageServerService,
     Duration timeout = const Duration(seconds: 60),
-  ]) {
-    final trimmed = profileId.trim();
-    return _submitRpc(
-      method,
-      body,
-      service,
-      timeout,
-      workerId: trimmed.isEmpty || trimmed == _primaryProfileId
-          ? null
-          : trimmed,
-    );
-  }
+  ]) => _rpc.poolRpc(profileId, method, body, service, timeout);
 
   @override
   void startPoolStream(
@@ -1637,63 +1553,21 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     Map<String, dynamic> body,
     void Function(Map<String, dynamic> payload) onMessage, {
     void Function(String? error)? onClose,
-  }) {
-    if (_session.disposed) return;
-    _streamGenerations[streamId] = ++_nextStreamGeneration;
-    _customStreamListeners[streamId] = (onMessage: onMessage, onClose: onClose);
-    final trimmed = profileId.trim();
-    try {
-      if (trimmed.isEmpty || trimmed == _primaryProfileId) {
-        _backend.startStream(streamId, service, method, body);
-      } else {
-        _backend.poolStartStream(streamId, trimmed, service, method, body);
-      }
-    } catch (e) {
-      _customStreamListeners.remove(streamId);
-      _reportCaught('POOL_STREAM', e);
-      onClose?.call(e.toString());
-    }
-  }
+  }) => _streams.startPoolStream(
+    streamId,
+    profileId,
+    service,
+    method,
+    body,
+    onMessage,
+    onClose: onClose,
+  );
 
   @override
-  void stopPoolStream(String streamId) {
-    _customStreamListeners.remove(streamId);
-    _streamGenerations[streamId] = ++_nextStreamGeneration;
-    try {
-      _backend.stopStream(streamId);
-    } catch (e) {
-      _reportCaught('STOP_POOL_STREAM', e);
-    }
-  }
+  void stopPoolStream(String streamId) => _streams.stopPoolStream(streamId);
 
-  Duration? _pollTimerInterval;
-
-  void _scheduleNextPoll({bool onlyIfFaster = false}) {
-    if (_session.disposed || _pollInFlight || _pollQueued) return;
-    final supportsEventWakeup = _backend.supportsEventWakeup;
-    if (supportsEventWakeup && _pollTimer?.isActive == true) return;
-    final interval = computePollInterval(
-      inTray: _inTray,
-      activeIsRunning: activeIsRunning || harness.isRunning,
-      hasPendingRpcs: _pendingRpcs.isNotEmpty,
-      isStarting:
-          _session.serverStatus.isStarting ||
-          _workers.poolWorkers.values.any((worker) => worker.status.isStarting),
-      loadingConversation: _state.currentLoadingConversation,
-      hasTerminals: _terminal.currentTerminals.isNotEmpty,
-      hasTerminalOutput: _session.receivedTerminalOutput,
-      supportsEventWakeup: supportsEventWakeup,
-    );
-    if (onlyIfFaster &&
-        _pollTimer?.isActive == true &&
-        _pollTimerInterval != null &&
-        interval >= _pollTimerInterval!) {
-      return;
-    }
-    _pollTimer?.cancel();
-    _pollTimerInterval = interval;
-    _pollTimer = Timer(interval, () => unawaited(_pollEvents()));
-  }
+  void _scheduleNextPoll({bool onlyIfFaster = false}) =>
+      _events.scheduleNextPoll(onlyIfFaster: onlyIfFaster);
 
   void _appendLog(String line) {
     if (_logs.length >= 600) _logs.removeAt(0);
@@ -1705,131 +1579,12 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     String service,
     String method,
     Map<String, dynamic> body,
-  ) {
-    _reconnectTimers.remove(id)?.cancel();
-    _retryDelays.remove(id);
-    void subscribe() {
-      _streamGenerations[id] = ++_nextStreamGeneration;
-      _backend.startStream(id, service, method, body);
-    }
+  ) => _streams.watch(id, service, method, body);
 
-    _watches[id] = subscribe;
-    try {
-      subscribe();
-    } catch (error) {
-      _appendLog('[stream] $id failed: $error');
-      _retryWatch(id);
-    }
-  }
+  void _watchConversation(String id, {bool split = false}) =>
+      _streams.watchConversation(id, split: split);
 
-  void _watchConversation(String id, {bool split = false}) {
-    _watch(
-      split ? 'agent_state_split' : 'agent_state',
-      kLanguageServerService,
-      'StreamAgentStateUpdates',
-      {
-        'conversationId': id,
-        'subscriberId': split
-            ? 'agy_client_flutter_split'
-            : 'agy_client_flutter',
-      },
-    );
-  }
-
-  void _stopWatch(String id) {
-    _streamGenerations[id] = ++_nextStreamGeneration;
-    _reconnectTimers.remove(id)?.cancel();
-    _retryDelays.remove(id);
-    _watches.remove(id);
-    _backend.stopStream(id);
-  }
-
-  void _clearWatches() {
-    _streamGenerations.clear();
-    for (final timer in _reconnectTimers.values) {
-      timer.cancel();
-    }
-    _reconnectTimers.clear();
-    _retryDelays.clear();
-    _watches.clear();
-  }
-
-  void _retryWatch(String id) {
-    final subscribe = _watches[id];
-    if (subscribe == null || _reconnectTimers.containsKey(id)) return;
-    final context = _session.serverContext;
-    final delay = _retryDelays[id] ?? 1500;
-    _retryDelays[id] = (delay * 2).clamp(1500, 30000);
-    _reconnectTimers[id] = Timer(Duration(milliseconds: delay), () {
-      _reconnectTimers.remove(id);
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          !_session.serverStatus.isRunning ||
-          _watches[id] != subscribe) {
-        return;
-      }
-      try {
-        subscribe();
-        final cid = _state.currentActiveCascadeId;
-        if (id == 'agent_state' && cid != null) {
-          unawaited(_trajectory.syncActiveTrajectory(cid));
-        }
-        final splitId = _state.currentSplitCascadeId;
-        if (id == 'agent_state_split' && splitId != null) {
-          unawaited(_trajectory.syncSplitTrajectory(splitId));
-        }
-      } catch (error) {
-        _appendLog('[stream] $id reconnect failed: $error');
-        _retryWatch(id);
-      }
-    });
-  }
-
-  void _onBackendEventWakeup() {
-    if (_session.disposed || _pollQueued || !_backend.hasPendingEvents()) {
-      return;
-    }
-    _pollQueued = true;
-    if (!_pollInFlight) scheduleMicrotask(() => unawaited(_pollEvents()));
-  }
-
-  Future<void> _pollEvents() async {
-    if (_session.disposed || _pollInFlight) return;
-    _pollTimer?.cancel();
-    _pollInFlight = true;
-    try {
-      do {
-        _pollQueued = false;
-        final context = _session.serverContext;
-        final streamGenerations = Map<String, int>.of(_streamGenerations);
-        _session.receivedTerminalOutput = false;
-        final events = await _backend.pollEventsAsync();
-        if (_session.disposed) return;
-        if (context == _session.serverContext) {
-          _applyPolledEvents(events, streamGenerations);
-        } else {
-          final ownerEvents = events.where(
-            (event) =>
-                event.type == 'rpcResult' || event.type == 'poolWorkerStatus',
-          );
-          _applyPolledEvents(ownerEvents.toList(), streamGenerations);
-        }
-        if (_session.disposed ||
-            !_backend.supportsEventWakeup ||
-            !_backend.hasPendingEvents()) {
-          break;
-        }
-        // Give the UI event loop a turn during a sustained burst.
-        await Future<void>.delayed(Duration.zero);
-      } while (!_session.disposed);
-    } catch (e, stack) {
-      _reportCaught('POLL_EVENTS', e, stack);
-    } finally {
-      _pollQueued = false;
-      _pollInFlight = false;
-      _scheduleNextPoll();
-    }
-  }
+  void _stopWatch(String id) => _streams.stopWatch(id);
 
   void _applyPolledEvents(
     List<CoreEvent> events,
@@ -1851,7 +1606,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
           final profileId = ev.raw['profileId']?.toString() ?? '';
           final rawStatus =
               ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          if (profileId != _primaryProfileId &&
+          if (profileId != _rpc.primaryProfileId &&
               accounts.any((account) => account.id == profileId)) {
             final next = ServerStatus.fromJson(rawStatus);
             _workers.updatePoolWorker(profileId, next);
@@ -1859,37 +1614,39 @@ class AgyController extends ChangeNotifier implements ClusterHost {
           }
 
         case 'rpcResult':
-          _completeRpc(ev);
+          _rpc.completeRpc(ev);
 
         case 'streamMessage':
           final streamId = ev.raw['streamId']?.toString() ?? '';
-          if (streamGenerations[streamId] != _streamGenerations[streamId]) {
+          if (streamGenerations[streamId] !=
+              _streams.streamGenerations[streamId]) {
             break;
           }
           final payload = ev.raw['payload'];
           if (payload is Map<String, dynamic>) {
-            final custom = _customStreamListeners[streamId];
+            final custom = _streams.customStreamListeners[streamId];
             if (custom != null) {
               custom.onMessage(payload);
             } else {
-              _retryDelays.remove(streamId);
+              _streams.retryDelays.remove(streamId);
               _handleStreamMessage(streamId, payload, slices);
             }
           }
 
         case 'streamClosed':
           final streamId = ev.raw['streamId']?.toString() ?? '';
-          if (streamGenerations[streamId] != _streamGenerations[streamId]) {
+          if (streamGenerations[streamId] !=
+              _streams.streamGenerations[streamId]) {
             break;
           }
           final err = ev.raw['error']?.toString();
-          final custom = _customStreamListeners.remove(streamId);
+          final custom = _streams.customStreamListeners.remove(streamId);
           if (custom != null) {
             custom.onClose?.call(err);
           } else if (streamId.startsWith('term_')) {
             _terminal.onTerminalClosed(streamId);
           } else {
-            _retryWatch(streamId);
+            _streams.retryWatch(streamId);
           }
           if (err != null && err.isNotEmpty) {
             _appendLog('[stream] $streamId closed: $err');
@@ -1949,38 +1706,38 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       // A server restart invalidates native subscriptions without closing
       // either pane. The user may already have selected another chat during bootstrap.
       final active = _state.currentActiveCascadeId;
-      if (active != null && !_watches.containsKey('agent_state')) {
-        _watchConversation(active);
+      if (active != null && !_streams.watches.containsKey('agent_state')) {
+        _streams.watchConversation(active);
         unawaited(_trajectory.syncActiveTrajectory(active));
         if (activeIsCloud) _trajectory.ensureCloudSyncTimer(active);
       }
       final split = _state.currentSplitCascadeId;
-      if (split != null && !_watches.containsKey('agent_state_split')) {
-        _watchConversation(split, split: true);
+      if (split != null && !_streams.watches.containsKey('agent_state_split')) {
+        _streams.watchConversation(split, split: true);
         unawaited(_trajectory.syncSplitTrajectory(split));
       }
 
       // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
-      _watch(
+      _streams.watch(
         'summaries_local',
         kLanguageServerService,
         'JetboxSubscribeToSummaries',
         const {},
       );
-      _watch(
+      _streams.watch(
         'summaries_cloud',
         kLanguageServerService,
         'JetboxSubscribeToSummaries',
         const {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
       );
-      _watch(
+      _streams.watch(
         'mcp_states',
         kLanguageServerService,
         'SubscribeToMcpServerStates',
         {},
       );
       _plugin.watchPlugins();
-      _watch(
+      _streams.watch(
         'sidecars',
         kLanguageServerService,
         'SubscribeToSidecars',
@@ -2077,14 +1834,14 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _account.modelsRetryTimer?.cancel();
     _account.modelsRetryTimer = null;
     _account.modelsRetryAttempts = 0;
-    _stopWatch('agent_state');
+    _streams.stopWatch('agent_state');
     _trajectory.cloudSyncTimer?.cancel();
     _trajectory.cloudSyncTimer = null;
-    _stopWatch('summaries_local');
-    _stopWatch('summaries_cloud');
-    _stopWatch('mcp_states');
-    _stopWatch('plugins');
-    _stopWatch('sidecars');
+    _streams.stopWatch('summaries_local');
+    _streams.stopWatch('summaries_cloud');
+    _streams.stopWatch('mcp_states');
+    _streams.stopWatch('plugins');
+    _streams.stopWatch('sidecars');
     _workspace.resetWorkspaceWatch();
 
     _account.currentAuthStatus = const AuthStatus();
@@ -2748,21 +2505,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _terminal.applyTerminalEvent(streamId, payload, slices);
   }
 
-  void _clearPendingRpcs(String reason, {String? workerId}) {
-    _pendingRpcs.removeWhere((requestId, pending) {
-      final owner = pending.owner;
-      final matches = workerId == null
-          ? owner.serverContext != null
-          : owner.serverContext == null && owner.profileId == workerId;
-      if (!_session.disposed && !matches) return false;
-      pending.timer.cancel();
-      _cancelBackendRpc(requestId);
-      if (!pending.completer.isCompleted) {
-        pending.completer.completeError(StateError(reason));
-      }
-      return true;
-    });
-  }
+  void _clearPendingRpcs(String reason, {String? workerId}) =>
+      _rpc.clearPendingRpcs(reason, workerId: workerId);
 
   @override
   void dispose() {
@@ -2773,8 +2517,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       _trayOwner = null;
     }
     if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
-    _clearWatches();
-    _pollTimer?.cancel();
+    _streams.clearWatches();
+    _events.pollTimer?.cancel();
     _heartbeatTimer?.cancel();
     _plugin.cancelAuthPollTimers();
     for (final stop in _settings.stopSettingsWatches) {
@@ -2805,40 +2549,12 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     for (final notifier in _sliceChanges.values) {
       notifier.dispose();
     }
-    _clearPendingRpcs('Controller disposed');
-    _customStreamListeners.clear();
+    _rpc.clearPendingRpcs('Controller disposed');
+    _streams.customStreamListeners.clear();
     harness.dispose();
     unregisterDiagLogSink(_diagSink);
     _backend.shutdown();
     super.dispose();
-  }
-
-  void _completeRpc(CoreEvent ev) {
-    final rid = ev.raw['requestId']?.toString() ?? '';
-    final pending = _pendingRpcs.remove(rid);
-    if (pending != null) {
-      pending.timer.cancel();
-      final completer = pending.completer;
-      if (!completer.isCompleted) {
-        final owner = pending.owner;
-        if (owner.serverContext != null &&
-            (owner.serverContext != _session.serverContext ||
-                owner.profileId != _primaryProfileId)) {
-          completer.completeError(StateError('Server changed during RPC'));
-        } else if (ev.raw['ok'] == true) {
-          final data = ev.raw['data'];
-          completer.complete(
-            data is Map<String, dynamic>
-                ? data
-                : <String, dynamic>{'value': data},
-          );
-        } else {
-          completer.completeError(
-            StateError(ev.raw['error']?.toString() ?? 'RPC failed'),
-          );
-        }
-      }
-    }
   }
 
   void _cancelWorkerQuota(String id) => _quota.cancelWorkerQuota(id);
