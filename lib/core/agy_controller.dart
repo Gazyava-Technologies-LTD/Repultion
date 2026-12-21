@@ -21,6 +21,7 @@ import 'cluster/workers.dart';
 import 'controllers/account.dart';
 import 'controllers/chat.dart';
 import 'controllers/plugin.dart';
+import 'controllers/preferences.dart';
 import 'controllers/server.dart';
 import 'controllers/settings.dart';
 import 'controllers/terminal.dart';
@@ -228,6 +229,18 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     readActiveConversationSummary: () => activeConversationSummary,
     readActiveRunStatus: () => activeRunStatus,
     readIsCloudMode: () => isCloudMode,
+  );
+
+  late final ServerPreferences _preferences = ServerPreferences(
+    session: _session,
+    state: _state,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    rpc: rpc,
+    updateClientSettings: updateClientSettings,
+    loadGeminiUserSettings: loadGeminiUserSettings,
+    refreshServerSettings: refreshServerSettings,
+    refreshCloudEnvironments: refreshCloudEnvironments,
   );
 
   late final PluginController _plugin = PluginController(
@@ -520,12 +533,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   );
 
   final List<String> _logs = [];
-  String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
-  Map<String, dynamic> _permissionSettingsRaw = const {};
 
-  RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
-
-  String? _cloudUnavailableReason;
   final ChangeNotifier _shellChanges = ChangeNotifier();
   final ChangeNotifier cacheEvictionSignal = ChangeNotifier();
 
@@ -557,8 +565,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   Listenable get sidebarChanges => _sliceChanges[ChangeSlice.sidebar]!;
 
   Listenable get shellChanges => _shellChanges;
-
-  List<SlashCommandItem> _slashCommands = const [];
 
   @visibleForTesting
   Future<({bool ok, String output})> Function(List<String>, String)?
@@ -621,11 +627,11 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   List<CloudEnvironmentInfo> get cloudEnvironments =>
       _session.cloudEnvironments;
 
-  String? get cloudUnavailableReason => _cloudUnavailableReason;
+  String? get cloudUnavailableReason => _preferences.cloudUnavailableReason;
 
   GeminiUserSettings get geminiUserSettings => _settings.geminiUserSettings;
 
-  RemoteControlInfo get remoteControlInfo => _remoteControlInfo;
+  RemoteControlInfo get remoteControlInfo => _preferences.remoteControlInfo;
 
   List<String> get wslDistros => _desktop.wslDistros;
 
@@ -655,11 +661,11 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   ProjectItem? get draftProject => _state.draftProject;
 
-  String get globalPermissionPreset => _globalPermissionPreset;
+  String get globalPermissionPreset => _preferences.globalPermissionPreset;
 
   @override
   String get effectivePermissionPreset =>
-      _state.localPermissionPreset ?? _globalPermissionPreset;
+      _preferences.effectivePermissionPreset;
 
   Map<String, dynamic> get quotaRaw => _quota.quotaRaw;
   List<QuotaSummaryGroup> get quotaGroups => _quota.quotaGroups;
@@ -674,7 +680,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   Map<String, dynamic> get userSettingsRaw =>
       _settings.geminiUserSettings.toJsonPatch();
 
-  Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
+  Map<String, dynamic> get permissionSettingsRaw =>
+      _preferences.permissionSettingsRaw;
   List<ProjectItem> get projects => _state.projects;
   List<ProjectItem> get visibleProjects => _state.visibleProjects;
   List<ConversationSummary> get conversations => _state.conversations;
@@ -967,7 +974,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   @override
   List<FileDiffItem> get activeDiffs => _state.activeDiffs;
-  List<SlashCommandItem> get slashCommands => _slashCommands;
+  List<SlashCommandItem> get slashCommands => _plugin.slashCommands;
   List<String> get trackedWorkspaces => _workspace.trackedWorkspaces;
 
   String? get currentDirUri => _workspace.currentDirUri;
@@ -1599,14 +1606,9 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
     _account.resetProfile();
     _quota.cancelWorkerQuota(previousActiveId);
-    _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
-    _state.localPermissionPreset = null;
-    _permissionSettingsRaw = const {};
-    _remoteControlInfo = const RemoteControlInfo();
-    _session.cloudEnvironments = const [];
-    _cloudUnavailableReason = null;
+    _preferences.resetProfile();
     _chat.resetConversationState();
-    _slashCommands = const [];
+
     _workspace.trackedWorkspaces = const [];
     _plugin.resetPlugins();
   }
@@ -1634,16 +1636,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   Future<void> refreshModels() => _account.refreshModels();
 
-  void setPlannerMode(String mode) {
-    if (mode != 'planning' && mode != 'fast') return;
-    updateClientSettings(_session.settings.copyWith(plannerMode: mode));
-    _notify({ChangeSlice.mainConversation});
-  }
-
-  void setExecutionMode(String mode) {
-    if (mode != 'local' && mode != 'cloud') return;
-    updateClientSettings(_session.settings.copyWith(executionMode: mode));
-  }
+  void setPlannerMode(String mode) => _preferences.setPlannerMode(mode);
+  void setExecutionMode(String mode) => _preferences.setExecutionMode(mode);
 
   void setDraftProject(ProjectItem? proj) => _chat.setDraftProject(proj);
 
@@ -1664,39 +1658,15 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   Future<void> deleteProject(String projectId) =>
       _chat.deleteProject(projectId);
-
   Future<void> setPermissionPreset(
     String preset, {
     bool saveAsGlobal = false,
-  }) async {
-    _state.localPermissionPreset = preset;
-    if (saveAsGlobal) {
-      _globalPermissionPreset = preset;
-    }
-    _notify({
-      ChangeSlice.mainConversation,
-      if (saveAsGlobal) ChangeSlice.settings,
-    });
-    if (saveAsGlobal && _session.serverStatus.isRunning) {
-      final context = _session.serverContext;
-      try {
-        await rpc('UpdatePermissionSettings', {'preset': preset});
-        if (_session.disposed || context != _session.serverContext) return;
-        await refreshServerSettings();
-      } catch (e) {
-        if (_session.disposed || context != _session.serverContext) return;
-        _session.lastError = e.toString();
-        _notify({});
-      }
-    }
-  }
+  }) => _preferences.setPermissionPreset(preset, saveAsGlobal: saveAsGlobal);
 
   void startNewConversationInProject(ProjectItem proj) =>
       _chat.startNewConversationInProject(proj);
 
-  void selectModel(ModelOption option) {
-    updateClientSettings(_session.settings.copyWith(selectedModel: option.id));
-  }
+  void selectModel(ModelOption option) => _preferences.selectModel(option);
 
   Future<void> refreshConversations() => _history.refreshConversations();
 
@@ -1840,22 +1810,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   Future<void> refreshWorkspaces() => _workspace.refreshWorkspaces();
 
-  Future<void> refreshSlashCommands() async {
-    if (_session.disposed || !_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      final cmds = await rpc('GetSlashCommands');
-      if (_session.disposed || context != _session.serverContext) return;
-      _slashCommands = PluginController.rpcItems(
-        cmds['commands'],
-        SlashCommandItem.fromJson,
-      ).where((command) => command.name.length > 1).toList();
-    } catch (e) {
-      _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
-    }
-    if (_session.disposed || context != _session.serverContext) return;
-    _notify({ChangeSlice.mainConversation});
-  }
+  Future<void> refreshSlashCommands() => _plugin.refreshSlashCommands();
 
   Future<void> openWorkspace(String fsPathOrUri) =>
       _workspace.openWorkspace(fsPathOrUri);
@@ -2168,71 +2123,9 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   Future<void> openExternalPluginUrl(String url) =>
       _plugin.openExternalPluginUrl(url);
 
-  Future<void> refreshCloudEnvironments() async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      final resp = await rpc(
-        'ListEnvironments',
-        {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
-        kLanguageServerService,
-        const Duration(seconds: 10),
-      );
-      if (_session.disposed || context != _session.serverContext) return;
-      final list = (resp['environments'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(CloudEnvironmentInfo.fromJson)
-          .where((e) => e.capsuleId.isNotEmpty)
-          .toList();
-      _session.cloudEnvironments = list;
-      _cloudUnavailableReason = list.isEmpty
-          ? 'No active Cloud sandbox (Capsule) environments returned for this account.'
-          : null;
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.cloudEnvironments = const [];
-      final msg = e.toString().toLowerCase();
-      if (msg.contains('unimplemented')) {
-        _cloudUnavailableReason = 'Cloud sandboxes are not supported by standalone local language_server (local backend only).';
-      } else {
-        _cloudUnavailableReason = 'Cloud environments unavailable: $e';
-      }
-    }
-    _notify({ChangeSlice.server});
-  }
-
-  Future<void> refreshServerSettings() async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    unawaited(loadGeminiUserSettings());
-    try {
-      final ps = await rpc('GetPermissionSettings');
-      if (_session.disposed || context != _session.serverContext) return;
-      _permissionSettingsRaw = ps;
-      final gp = _permissionSettingsRaw['globalPreset']?.toString() ?? '';
-      if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
-        _globalPermissionPreset = gp;
-      }
-    } catch (e) {
-      _reportCaught('PERMISSIONS', e, null, 'DEBUG');
-    }
-    if (_session.disposed || context != _session.serverContext) return;
-    try {
-      final rc = await rpc(
-        'GetRemoteControlInfo',
-        const {},
-        kLanguageServerService,
-        const Duration(seconds: 8),
-      );
-      if (_session.disposed || context != _session.serverContext) return;
-      _remoteControlInfo = RemoteControlInfo.fromJson(rc);
-    } catch (e) {
-      _reportCaught('REMOTE_CONTROL', e, null, 'DEBUG');
-    }
-    if (_session.disposed || context != _session.serverContext) return;
-    unawaited(refreshCloudEnvironments());
-    _notify({ChangeSlice.settings});
-  }
+  Future<void> refreshCloudEnvironments() =>
+      _preferences.refreshCloudEnvironments();
+  Future<void> refreshServerSettings() => _preferences.refreshServerSettings();
 
   void _handleStreamMessage(
     String streamId,

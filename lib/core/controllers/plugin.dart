@@ -1578,7 +1578,28 @@ class PluginController {
     marketplaceItemCache.clear();
   }
 
+  List<SlashCommandItem> _slashCommands = const [];
+  List<SlashCommandItem> get slashCommands => _slashCommands;
+
+  Future<void> refreshSlashCommands() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      final cmds = await _rpc('GetSlashCommands');
+      if (_session.disposed || context != _session.serverContext) return;
+      _slashCommands = rpcItems(
+        cmds['commands'],
+        SlashCommandItem.fromJson,
+      ).where((command) => command.name.length > 1).toList();
+    } catch (e) {
+      _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    _notify({ChangeSlice.mainConversation});
+  }
+
   void resetPlugins() {
+    _slashCommands = const [];
     _mcpServers = const [];
     _skills = const [];
     _rules = const [];
