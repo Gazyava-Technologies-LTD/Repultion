@@ -1,0 +1,81 @@
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+Duration motionDuration(BuildContext context) =>
+    MediaQuery.disableAnimationsOf(context)
+    ? Duration.zero
+    : ExpressiveMotion.durationFast;
+
+typedef WorkspaceWidths = ({double sidebar, double split, double inspector});
+
+class WorkspaceWidthsTween extends Tween<WorkspaceWidths> {
+  WorkspaceWidthsTween(WorkspaceWidths end) : super(end: end);
+
+  @override
+  WorkspaceWidths lerp(double t) => (
+    sidebar: begin!.sidebar + (end!.sidebar - begin!.sidebar) * t,
+    split: begin!.split + (end!.split - begin!.split) * t,
+    inspector: begin!.inspector + (end!.inspector - begin!.inspector) * t,
+  );
+}
+
+class WorkspacePanel extends StatefulWidget {
+  const WorkspacePanel({
+    super.key,
+    required this.width,
+    required this.targetWidth,
+    required this.alignment,
+    required this.child,
+  });
+
+  final double width;
+  final double targetWidth;
+  final Alignment alignment;
+  final Widget? child;
+
+  @override
+  State<WorkspacePanel> createState() => _WorkspacePanelState();
+}
+
+class _WorkspacePanelState extends State<WorkspacePanel> {
+  ({Widget child, double width})? _closing;
+
+  @override
+  void didUpdateWidget(WorkspacePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.width == 0 || widget.child != null) {
+      _closing = null;
+    } else if (oldWidget.child case final child?) {
+      _closing = (child: child, width: oldWidget.targetWidth);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final closing = widget.child == null;
+    final child = widget.child ?? _closing?.child;
+    final layoutWidth = _closing?.width ?? widget.targetWidth;
+    return SizedBox(
+      width: widget.width,
+      child: child == null
+          ? null
+          : ClipRect(
+              child: IgnorePointer(
+                ignoring: closing,
+                child: ExcludeSemantics(
+                  excluding: closing,
+                  child: ExcludeFocus(
+                    excluding: closing,
+                    child: OverflowBox(
+                      alignment: widget.alignment,
+                      minWidth: layoutWidth,
+                      maxWidth: layoutWidth,
+                      child: child,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+    );
+  }
+}
