@@ -8,6 +8,9 @@ import '../models.dart';
 import '../session.dart';
 import '../services/quota.dart';
 import '../cluster/workers.dart';
+import '../chat/state.dart';
+import '../chat/drafts.dart';
+import '../chat/queue.dart';
 
 class AccountController {
   AccountController({
@@ -30,18 +33,14 @@ class AccountController {
     required this._resetProfileState,
     required this._startServer,
     required this._stopServer,
-    required this._notifyDraftChanged,
+    required this._drafts,
     required this._readProAccounts,
     required this._callSwitchAccount,
     required this._callAddAccount,
     required this._workers,
     required this._stopPoolWorker,
-    required this._draftProjects,
-    required this._draftTexts,
-    required this._draftAttachments,
-    required this._draftRevisions,
-    required this._startingConversations,
-    required this._removeAccountQueues,
+    required this._state,
+    required this._queue,
     required this._callRefreshAuthAndProfile,
     required this._callRefreshModels,
     required this._launchExternalUrl,
@@ -74,18 +73,14 @@ class AccountController {
   final void Function({String? binaryPath, int? profileSwitchRequest})
   _startServer;
   final void Function() _stopServer;
-  final void Function() _notifyDraftChanged;
+  final ChatDrafts _drafts;
   final List<AccountProfile> Function() _readProAccounts;
   final Future<void> Function(String) _callSwitchAccount;
   final Future<void> Function({String label}) _callAddAccount;
   final WorkerPool _workers;
   final void Function(String) _stopPoolWorker;
-  final Map<String, ProjectItem> _draftProjects;
-  final Map<(String, String), String> _draftTexts;
-  final Map<(String, String), List<PendingAttachment>> _draftAttachments;
-  final Map<(String, String), int> _draftRevisions;
-  final Set<(String, String)> _startingConversations;
-  final void Function(String) _removeAccountQueues;
+  final ConversationState _state;
+  final MessageQueue _queue;
   final Future<void> Function() _callRefreshAuthAndProfile;
   final Future<void> Function() _callRefreshModels;
   final Future<void> Function(String) _launchExternalUrl;
@@ -455,7 +450,7 @@ class AccountController {
       if (_readPrimaryProfileId() != _readActiveAccount().id) _stopServer();
       if (_session.disposed || request != profileSwitchRequest) return;
       _session.lastError ??= settingsError;
-      _notifyDraftChanged();
+      _drafts.notifyDraftChanged();
       _notify({
         ChangeSlice.settings,
         ChangeSlice.mainConversation,
@@ -529,12 +524,12 @@ class AccountController {
       return;
     }
     if (_workers.poolWorkers.containsKey(accountId)) _stopPoolWorker(accountId);
-    _removeAccountQueues(accountId);
-    _draftProjects.remove(accountId);
-    _draftTexts.removeWhere((key, _) => key.$1 == accountId);
-    _draftAttachments.removeWhere((key, _) => key.$1 == accountId);
-    _draftRevisions.removeWhere((key, _) => key.$1 == accountId);
-    _startingConversations.removeWhere((key) => key.$1 == accountId);
+    _queue.removeAccountQueues(accountId);
+    _state.draftProjects.remove(accountId);
+    _drafts.draftTexts.removeWhere((key, _) => key.$1 == accountId);
+    _drafts.draftAttachments.removeWhere((key, _) => key.$1 == accountId);
+    _drafts.draftRevisions.removeWhere((key, _) => key.$1 == accountId);
+    _state.startingConversations.removeWhere((key) => key.$1 == accountId);
   }
 
   Future<void> startLogin({String? loginHintEmail}) async {

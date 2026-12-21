@@ -5,6 +5,7 @@ import '../agy_ffi.dart';
 import '../models.dart';
 
 import '../session.dart';
+import '../chat/state.dart';
 
 class TerminalController {
   TerminalController({
@@ -13,7 +14,7 @@ class TerminalController {
     required this._notify,
     required this._reportCaught,
     required this._backend,
-    required this._readActiveCascadeId,
+    required this._state,
     required this._callCanSendTerminalInput,
   });
 
@@ -28,7 +29,7 @@ class TerminalController {
   final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
   final void Function(String, Object, [StackTrace?, String]) _reportCaught;
   final AgyCoreBackend _backend;
-  final String? Function() _readActiveCascadeId;
+  final ConversationState _state;
   final bool Function(String) _callCanSendTerminalInput;
 
   final Map<String, TerminalSession> currentTerminals = {};
@@ -156,8 +157,8 @@ class TerminalController {
       final resp = await _rpc('CreateTerminal', {
         if (_session.settings.activeWorkspaceUri != null)
           'workspaceUri': _session.settings.activeWorkspaceUri,
-        if (_readActiveCascadeId() != null)
-          'conversationId': _readActiveCascadeId(),
+        if (_state.currentActiveCascadeId != null)
+          'conversationId': _state.currentActiveCascadeId,
       });
       if (_session.disposed || generation != _terminalGeneration) return;
       final info = resp['terminal'] as Map<String, dynamic>?;

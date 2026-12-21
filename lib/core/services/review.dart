@@ -14,6 +14,7 @@ import '../models.dart';
 import '../session.dart';
 import '../controllers/workspace.dart';
 import 'git.dart';
+import '../chat/state.dart';
 
 class ReviewService {
   ReviewService({
@@ -21,7 +22,7 @@ class ReviewService {
     required this._readActiveConversationSummary,
     required this._workspace,
     required this._session,
-    required this._readActiveDiffs,
+    required this._state,
     required this._isFileDirty,
     required this._notify,
     required this._refreshActiveDiffs,
@@ -31,7 +32,7 @@ class ReviewService {
   final ConversationSummary? Function() _readActiveConversationSummary;
   final WorkspaceController _workspace;
   final ServerSession _session;
-  final List<FileDiffItem> Function() _readActiveDiffs;
+  final ConversationState _state;
   final bool Function(String) _isFileDirty;
   final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
   final Future<void> Function() _refreshActiveDiffs;
@@ -316,7 +317,7 @@ class ReviewService {
           generation != _workspace.currentWorkspaceGeneration ||
           serverContext != _session.serverContext ||
           _workspace.currentGitWorkingTreeBusy ||
-          !_readActiveDiffs().contains(diff) ||
+          !_state.currentActiveDiffs.contains(diff) ||
           WorkspaceController.classifyFilePreviewKind(uri) ==
               FilePreviewKind.image ||
           _isFileDirty(uri) ||
