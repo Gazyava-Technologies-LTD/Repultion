@@ -24,6 +24,9 @@ import 'services/review.dart';
 import 'services/desktop.dart';
 import 'controllers/settings.dart';
 import 'updates/backend.dart';
+import 'controllers/account.dart';
+import 'services/quota.dart';
+import 'cluster/workers.dart';
 export 'controllers/workspace.dart' show FilePreviewKind;
 export 'services/desktop.dart'
     show
@@ -35,8 +38,6 @@ export 'services/desktop.dart'
         buildRevealInFileManagerCommand,
         isSafeWslDistroName,
         buildWslTerminalCommand;
-
-typedef QuotaKey = ({String id, String email});
 
 bool _sameSidebarSummary(ConversationSummary? a, ConversationSummary? b) =>
     identical(a, b) ||
@@ -183,6 +184,82 @@ class ChatDraftTarget {
 }
 
 class AgyController extends ChangeNotifier {
+  late final WorkerPool _workers = WorkerPool(
+    readPrimaryProfileId: () => _primaryProfileId,
+    session: _session,
+    clearPendingRpcs: _clearPendingRpcs,
+    scheduleQuotaRefreshTimer: _scheduleQuotaRefreshTimer,
+    cancelWorkerQuota: _cancelWorkerQuota,
+    readAccounts: () => accounts,
+    readCanScheduleQuotaAutoRefresh: () => _quota.canScheduleQuotaAutoRefresh,
+    cancelQuotaRefreshTimer: _cancelQuotaRefreshTimer,
+    readActiveAccount: () => activeAccount,
+    callPoolWorkerStatusFor: poolWorkerStatusFor,
+    startServer: startServer,
+    backend: _backend,
+    reportCaught: _reportCaught,
+    harness: harness,
+  );
+
+  late final QuotaService _quota = QuotaService(
+    session: _session,
+    quotaNow: _quotaNow,
+    workers: _workers,
+    readInTray: () => _inTray,
+    quotaRefreshInterval: _quotaRefreshInterval,
+    backend: _backend,
+    readLoginInProgress: () => _account.currentLoginInProgress,
+    harness: harness,
+    callRefreshAccountQuotas: refreshAccountQuotas,
+    poolRpc: poolRpc,
+    readActiveAccount: () => activeAccount,
+    readAccounts: () => accounts,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    poolWorkerStatusFor: poolWorkerStatusFor,
+    readAuthStatus: () => _account.currentAuthStatus,
+    readPrimaryProfileId: () => _primaryProfileId,
+    scheduleNextPoll: _scheduleNextPoll,
+    callQuotaForAccount: quotaForAccount,
+  );
+
+  late final AccountController _account = AccountController(
+    session: _session,
+    readAccounts: () => accounts,
+    readActiveAccount: () => activeAccount,
+    rpc: rpc,
+    quota: _quota,
+    notify: _notify,
+    callStartLogin: startLogin,
+    refreshQuota: refreshQuota,
+    reportCaught: _reportCaught,
+    saveClientSettings: _saveClientSettings,
+    advanceServerContext: _advanceServerContext,
+    clearPendingRpcs: _clearPendingRpcs,
+    readPrimaryProfileId: () => _primaryProfileId,
+    refreshConversations: refreshConversations,
+    logDiag: logDiag,
+    recordBreadcrumb: _recordBreadcrumb,
+    resetProfileState: _resetProfileState,
+    startServer: _startServer,
+    stopServer: stopServer,
+    notifyDraftChanged: _notifyDraftChanged,
+    readProAccounts: () => proAccounts,
+    callSwitchAccount: switchAccount,
+    callAddAccount: addAccount,
+    workers: _workers,
+    stopPoolWorker: stopPoolWorker,
+    draftProjects: _draftProjects,
+    draftTexts: _draftTexts,
+    draftAttachments: _draftAttachments,
+    draftRevisions: _draftRevisions,
+    startingConversations: _startingConversations,
+    removeAccountQueues: _removeAccountQueues,
+    callRefreshAuthAndProfile: refreshAuthAndProfile,
+    callRefreshModels: refreshModels,
+    launchExternalUrl: _launchExternalUrl,
+  );
+
   late final BackendUpdates _updates = BackendUpdates(
     session: _session,
     notify: _notify,
@@ -208,7 +285,7 @@ class AgyController extends ChangeNotifier {
     updates: _updates,
     readActiveAccount: () => activeAccount,
     refreshAlphaGateState: refreshAlphaGateState,
-    syncQuotaProfiles: _syncQuotaProfiles,
+    quota: _quota,
   );
 
   late final DesktopService _desktop = DesktopService(
@@ -278,10 +355,6 @@ class AgyController extends ChangeNotifier {
 
   static const Duration quotaAutoRefreshInterval = Duration(minutes: 5);
 
-  static const int _quotaProbeConcurrency = 2;
-
-  static const Duration _quotaProbeStartTimeout = Duration(seconds: 25);
-
   AgyController({
     AgyCoreBackend? backend,
     File? geminiConfigFile,
@@ -334,7 +407,7 @@ class AgyController extends ChangeNotifier {
     _pollTimer?.cancel();
     _heartbeatTimer?.cancel();
     _cloudSyncTimer?.cancel();
-    _cancelQuotaRefreshTimer();
+    _quota.cancelQuotaRefreshTimer();
     _appUpdater.pauseAutoChecks();
     try {
       _backend.shutdown();
@@ -365,10 +438,6 @@ class AgyController extends ChangeNotifier {
 
   Timer? _followupTimer;
 
-  Timer? _modelsRetryTimer;
-
-  int _modelsRetryAttempts = 0;
-
   final _watches = <String, void Function()>{};
 
   final _streamGenerations = <String, int>{};
@@ -380,18 +449,6 @@ class AgyController extends ChangeNotifier {
   final _retryDelays = <String, int>{};
 
   Timer? _cloudSyncTimer;
-
-  Timer? _quotaRefreshTimer;
-
-  DateTime? _lastQuotaRefreshAt;
-
-  int _activeQuotaRefreshCount = 0;
-
-  Future<void>? _activeSleepingProbe;
-
-  final Set<String> _quotaProbeWorkers = <String>{};
-
-  final Map<String, Completer<ServerStatus>> _poolWorkerReadyWaiters = {};
 
   ({int context, int selection})? _activeSync;
 
@@ -433,8 +490,6 @@ class AgyController extends ChangeNotifier {
   >
   _pendingRpcs = {};
 
-  final Map<String, ({ServerStatus status, String? email})> _poolWorkers = {};
-
   final Map<
     String,
     ({
@@ -448,27 +503,7 @@ class AgyController extends ChangeNotifier {
     this,
   );
 
-  int _profileSwitchRequest = 0;
-
   final List<String> _logs = [];
-
-  AuthStatus _authStatus = const AuthStatus();
-
-  bool _authChecked = false;
-
-  String? _loginUrl;
-
-  bool _loginInProgress = false;
-
-  int _loginAttempt = 0;
-
-  String? _autoLoginProfileId;
-
-  String? _loginReturnProfileId;
-
-  List<ModelOption> _models = const [];
-
-  List<ModelModeOption> _modelModes = const [];
 
   final _draftProjects = <String, ProjectItem>{};
 
@@ -486,15 +521,6 @@ class AgyController extends ChangeNotifier {
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
 
   String? _localPermissionPreset;
-
-  Map<String, dynamic> _quotaRaw = const {};
-
-  List<QuotaSummaryGroup> _quotaGroups = const [];
-
-  final Map<QuotaKey, ({AccountQuotaSnapshot snapshot, bool retry})>
-  _accountQuotas = {};
-
-  final Map<QuotaKey, ({Object token, bool forced})> _quotaRequests = {};
 
   Map<String, dynamic> _permissionSettingsRaw = const {};
 
@@ -720,108 +746,25 @@ class AgyController extends ChangeNotifier {
 
   List<String> get logs => List.unmodifiable(_logs);
 
-  AuthStatus get authStatus => _authStatus;
+  AuthStatus get authStatus => _account.authStatus;
 
-  bool get authChecked => _authChecked;
+  bool get authChecked => _account.authChecked;
 
-  String? get loginUrl => _loginUrl;
+  String? get loginUrl => _account.loginUrl;
 
-  bool get loginInProgress => _loginInProgress;
+  bool get loginInProgress => _account.loginInProgress;
 
-  List<AccountProfile> get accounts {
-    AccountProfile? defaultProfile;
-    final rawIsolated = <AccountProfile>[];
-    final seenIds = <String>{};
+  List<AccountProfile> get accounts => _account.accounts;
 
-    for (final a in _session.settings.accounts) {
-      if (a.id == 'default' || !a.isolated) {
-        defaultProfile ??= AccountProfile(
-          id: 'default',
-          appDataDir: 'antigravity',
-          email: a.email,
-          userName: a.userName,
-          planName: a.planName,
-          isPro: a.isPro,
-          label: a.label.isNotEmpty ? a.label : 'Default',
-          isolated: false,
-        );
-      } else if (a.isolated && seenIds.add(a.id)) {
-        rawIsolated.add(a);
-      }
-    }
+  AccountProfile get activeAccount => _account.activeAccount;
 
-    defaultProfile ??= AccountProfile(
-      id: 'default',
-      appDataDir: 'antigravity',
-      email: _session.settings.activeAccountId == 'default'
-          ? _authStatus.userEmail
-          : '',
-      userName: _session.settings.activeAccountId == 'default'
-          ? _authStatus.userName
-          : '',
-      planName: _session.settings.activeAccountId == 'default'
-          ? _authStatus.planName
-          : '',
-      isPro: _session.settings.activeAccountId == 'default'
-          ? _authStatus.isPro
-          : false,
-      label: 'Default',
-      isolated: false,
-    );
+  List<AccountProfile> get sortedAccounts => _account.sortedAccounts;
 
-    // Deduplicate isolated profiles by email (preferring default or active profile)
-    // and drop stale empty non-active isolated profiles.
-    final seenEmails = <String>{};
-    if (defaultProfile.email.trim().isNotEmpty) {
-      seenEmails.add(defaultProfile.email.trim().toLowerCase());
-    }
+  List<AccountProfile> get proAccounts => _account.proAccounts;
 
-    final isolatedProfiles = <AccountProfile>[];
-    for (final a in rawIsolated) {
-      final emailKey = a.email.trim().toLowerCase();
-      if (a.id == _session.settings.activeAccountId) {
-        isolatedProfiles.add(a);
-        if (emailKey.isNotEmpty) seenEmails.add(emailKey);
-        continue;
-      }
-      if (emailKey.isEmpty || seenEmails.contains(emailKey)) {
-        continue;
-      }
-      seenEmails.add(emailKey);
-      isolatedProfiles.add(a);
-    }
+  List<ModelOption> get models => _account.models;
 
-    return [defaultProfile, ...isolatedProfiles];
-  }
-
-  AccountProfile get activeAccount {
-    final list = accounts;
-    for (final a in list) {
-      if (a.id == _session.settings.activeAccountId) return a;
-    }
-    return list.first;
-  }
-
-  List<AccountProfile> get sortedAccounts {
-    final copy = List<AccountProfile>.from(accounts);
-    final activeId = activeAccount.id;
-    copy.sort((a, b) {
-      if (a.isPro != b.isPro) return a.isPro ? -1 : 1;
-      if (a.id == activeId) return -1;
-      if (b.id == activeId) return 1;
-      return a.displayTitle.toLowerCase().compareTo(
-        b.displayTitle.toLowerCase(),
-      );
-    });
-    return copy;
-  }
-
-  List<AccountProfile> get proAccounts =>
-      accounts.where((a) => a.isPro).toList();
-
-  List<ModelOption> get models => _models;
-
-  List<ModelModeOption> get modelModes => _modelModes;
+  List<ModelModeOption> get modelModes => _account.modelModes;
 
   String get plannerMode => _session.settings.plannerMode;
 
@@ -876,18 +819,16 @@ class AgyController extends ChangeNotifier {
   String get effectivePermissionPreset =>
       _localPermissionPreset ?? _globalPermissionPreset;
 
-  Map<String, dynamic> get quotaRaw => _quotaRaw;
+  Map<String, dynamic> get quotaRaw => _quota.quotaRaw;
 
-  List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
+  List<QuotaSummaryGroup> get quotaGroups => _quota.quotaGroups;
 
-  bool get refreshingQuota =>
-      _quotaRequests.keys.any((key) => key.id == _session.serverProfileId);
+  bool get refreshingQuota => _quota.refreshingQuota;
 
-  bool get refreshingAccountQuotas =>
-      _activeQuotaRefreshCount > 0 || _quotaRequests.isNotEmpty;
+  bool get refreshingAccountQuotas => _quota.refreshingAccountQuotas;
 
   AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
-      _accountQuotas[(id: account.id, email: account.email)]?.snapshot;
+      _quota.quotaForAccount(account);
 
   Map<String, dynamic> get userSettingsRaw =>
       _settings.currentGeminiUserSettings.toJsonPatch();
@@ -1273,21 +1214,21 @@ class AgyController extends ChangeNotifier {
     _startHeartbeatTimer();
     if (_inTray) {
       _cloudSyncTimer?.cancel();
-      _cancelQuotaRefreshTimer();
+      _quota.cancelQuotaRefreshTimer();
       _appUpdater.pauseAutoChecks();
       releaseInactiveCaches(includeLiveImages: true);
     } else {
       if (activeIsCloud && _activeCascadeId != null) {
         _ensureCloudSyncTimer(_activeCascadeId!);
       }
-      final lastQuota = _lastQuotaRefreshAt;
-      if (_canScheduleQuotaAutoRefresh &&
-          !_quotaAutoRefreshBlocked &&
+      final lastQuota = _quota.lastQuotaRefreshAt;
+      if (_quota.canScheduleQuotaAutoRefresh &&
+          !_quota.quotaAutoRefreshBlocked &&
           lastQuota != null &&
           _quotaNow().difference(lastQuota) >= _quotaRefreshInterval) {
         unawaited(refreshAccountQuotas(force: true, probeSleeping: true));
       } else {
-        _scheduleQuotaRefreshTimer();
+        _quota.scheduleQuotaRefreshTimer();
       }
       if (_shouldRunAppAutoChecks) {
         _appUpdater.startAutoChecks();
@@ -1565,19 +1506,7 @@ class AgyController extends ChangeNotifier {
 
   bool get busy => _busy;
 
-  ModelOption? get selectedModelOption {
-    if (_models.isEmpty) return null;
-    final sel = _session.settings.selectedModel;
-    if (sel != null && sel.isNotEmpty) {
-      for (final m in _models) {
-        if (m.id == sel || m.label == sel) return m;
-      }
-    }
-    for (final m in _models) {
-      if (m.isRecommended && !m.disabled) return m;
-    }
-    return _models.firstWhere((m) => !m.disabled, orElse: () => _models.first);
-  }
+  ModelOption? get selectedModelOption => _account.selectedModelOption;
 
   Map<String, dynamic> readClipboardMediaSync() =>
       _desktop.readClipboardMediaSync();
@@ -1676,7 +1605,7 @@ class AgyController extends ChangeNotifier {
     unawaited(refreshWslDistros());
 
     _scheduleNextPoll();
-    _scheduleQuotaRefreshTimer();
+    _quota.scheduleQuotaRefreshTimer();
     if (_backend.isNativeLoaded) {
       _startHeartbeatTimer();
       for (final stop in _settings.stopSettingsWatches) {
@@ -1754,9 +1683,9 @@ class AgyController extends ChangeNotifier {
   void _clearTransientRunState() {
     _followupTimer?.cancel();
     _followupTimer = null;
-    _modelsRetryTimer?.cancel();
-    _modelsRetryTimer = null;
-    _modelsRetryAttempts = 0;
+    _account.modelsRetryTimer?.cancel();
+    _account.modelsRetryTimer = null;
+    _account.modelsRetryAttempts = 0;
     _cloudSyncTimer?.cancel();
     _cloudSyncTimer = null;
     _conversationRunStates.clear();
@@ -1769,7 +1698,7 @@ class AgyController extends ChangeNotifier {
         _session.serverProfileId ??
         _session.startingProfileId ??
         activeAccount.id;
-    _quotaRequests.removeWhere((key, _) => key.id == id);
+    _quota.quotaRequests.removeWhere((key, _) => key.id == id);
     _workspace.gitWorkingTreeOp++;
     _workspace.currentGitWorkingTreeBusy = false;
     for (final entry in _streamedSummaries.entries.toList()) {
@@ -1807,17 +1736,17 @@ class AgyController extends ChangeNotifier {
         isolated: active.isolated,
       );
       // The native service retires the worker when it becomes the primary.
-      _removePoolWorker(active.id);
+      _workers.removePoolWorker(active.id);
       _advanceServerContext();
       _clearWatches();
-      _loginAttempt++;
-      _loginInProgress = false;
-      _loginUrl = null;
-      _authChecked = false;
+      _account.loginAttempt++;
+      _account.currentLoginInProgress = false;
+      _account.currentLoginUrl = null;
+      _account.currentAuthChecked = false;
       _updates.invalidateBackendUpdateCheck();
       _session.startingProfileId = active.id;
       _session.serverProfileId = null;
-      if (profileSwitchRequest == _profileSwitchRequest) {
+      if (profileSwitchRequest == _account.profileSwitchRequest) {
         _session.switchingProfile = false;
       }
       _clearTransientRunState();
@@ -1847,10 +1776,10 @@ class AgyController extends ChangeNotifier {
       final status = _backend.stopServerAsync();
       _advanceServerContext();
       _clearWatches();
-      _loginAttempt++;
-      _loginInProgress = false;
-      _loginUrl = null;
-      _authChecked = false;
+      _account.loginAttempt++;
+      _account.currentLoginInProgress = false;
+      _account.currentLoginUrl = null;
+      _account.currentAuthChecked = false;
       _updates.invalidateBackendUpdateCheck();
       _session.startingProfileId = null;
       _session.serverProfileId = null;
@@ -1894,10 +1823,10 @@ class AgyController extends ChangeNotifier {
     final startupFailed = !status.isRunning && previous.isStarting;
     if (serverChanged || startupFailed) {
       _advanceServerContext();
-      _loginAttempt++;
-      _loginInProgress = false;
-      _loginUrl = null;
-      _authChecked = false;
+      _account.loginAttempt++;
+      _account.currentLoginInProgress = false;
+      _account.currentLoginUrl = null;
+      _account.currentAuthChecked = false;
       _clearWatches();
       _terminal.resetTerminals();
       _workspace.resetWorkspaceWatch();
@@ -1970,7 +1899,7 @@ class AgyController extends ChangeNotifier {
         previous.isRunning != status.isRunning ||
         previous.isStarting != status.isStarting) {
       _scheduleNextPoll();
-      _scheduleQuotaRefreshTimer();
+      _quota.scheduleQuotaRefreshTimer();
     }
     if (newlyRunning) unawaited(_bootstrapAfterConnect());
   }
@@ -2055,132 +1984,21 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  Map<String, ServerStatus> get poolWorkerStatuses => Map.unmodifiable(
-    _poolWorkers.map((id, worker) => MapEntry(id, worker.status)),
-  );
+  Map<String, ServerStatus> get poolWorkerStatuses =>
+      _workers.poolWorkerStatuses;
 
-  ServerStatus poolWorkerStatusFor(String profileId) {
-    final trimmed = profileId.trim();
-    if (trimmed.isEmpty || trimmed == _primaryProfileId) {
-      return _session.serverStatus;
-    }
-    return _poolWorkers[trimmed]?.status ?? const ServerStatus();
-  }
+  ServerStatus poolWorkerStatusFor(String profileId) =>
+      _workers.poolWorkerStatusFor(profileId);
 
   bool isQuotaProbeWorker(String profileId) =>
-      _quotaProbeWorkers.contains(profileId.trim());
+      _workers.isQuotaProbeWorker(profileId);
 
-  void _removePoolWorker(String id) {
-    _quotaProbeWorkers.remove(id);
-    final waiter = _poolWorkerReadyWaiters.remove(id);
-    if (waiter != null && !waiter.isCompleted) {
-      waiter.complete(const ServerStatus(state: 'stopped'));
-    }
-    if (_poolWorkers.remove(id) != null && id != _session.serverProfileId) {
-      _cancelWorkerQuota(id);
-    }
-    _clearPendingRpcs('Worker stopped', workerId: id);
-    _scheduleQuotaRefreshTimer();
-  }
+  ServerStatus startPoolWorker(String profileId) =>
+      _workers.startPoolWorker(profileId);
 
-  void _updatePoolWorker(
-    String id,
-    ServerStatus status, {
-    bool isProbe = false,
-  }) {
-    if (status.state == 'stopped') {
-      _removePoolWorker(id);
-      return;
-    }
-    // A profile may be signed in with a different email in another window.
-    // Keep the worker bound to the identity it was started with.
-    final previous = _poolWorkers[id];
-    final sameSession =
-        previous != null &&
-        (previous.status.isStarting ||
-            previous.status.sameRunningProcess(status));
-    if (!sameSession && previous != null) {
-      _removePoolWorker(id);
-      if (isProbe) _quotaProbeWorkers.add(id);
-    }
-    final email = sameSession
-        ? previous.email
-        : accounts.where((account) => account.id == id).firstOrNull?.email;
-    _poolWorkers[id] = (status: status, email: email);
-    if (!status.isStarting) {
-      final waiter = _poolWorkerReadyWaiters.remove(id);
-      if (waiter != null && !waiter.isCompleted) {
-        waiter.complete(status);
-      }
-    }
-    if (status.isRunning && !_quotaProbeWorkers.contains(id)) {
-      _scheduleQuotaRefreshTimer();
-    } else if (!_canScheduleQuotaAutoRefresh) {
-      _cancelQuotaRefreshTimer();
-    }
-  }
+  void stopPoolWorker(String profileId) => _workers.stopPoolWorker(profileId);
 
-  ServerStatus startPoolWorker(String profileId) {
-    if (_session.disposed) return const ServerStatus(state: 'stopped');
-    final trimmed = profileId.trim();
-    if (trimmed.isEmpty) {
-      return const ServerStatus(state: 'error', lastError: 'Empty profileId');
-    }
-    if (!accounts.any((account) => account.id == trimmed)) {
-      return const ServerStatus(
-        state: 'error',
-        lastError: 'Account profile is unavailable',
-      );
-    }
-    if (_session.switchingProfile && trimmed == activeAccount.id) {
-      return poolWorkerStatusFor(trimmed);
-    }
-    if (trimmed == _primaryProfileId) {
-      if (!_session.serverStatus.isRunning &&
-          !_session.serverStatus.isStarting) {
-        startServer();
-      }
-      return _session.serverStatus;
-    }
-    // Replace any sidecar-less ephemeral quota probe with a full worker so
-    // Cluster runs get sidecars and the probe's finally block cannot stop it.
-    if (_quotaProbeWorkers.remove(trimmed)) {
-      try {
-        _backend.poolStopWorker(trimmed);
-      } catch (e) {
-        _reportCaught('POOL_PROMOTE_PROBE', e);
-      }
-      _removePoolWorker(trimmed);
-    }
-    final status = _backend.poolStartWorkerAsync(
-      profileId: trimmed,
-      binaryPath: _session.settings.languageServerPath,
-      appDataDir: 'antigravity',
-      isolated: trimmed != 'default',
-    );
-    _updatePoolWorker(trimmed, status);
-    harness.onWorkerStatusChanged();
-    return status;
-  }
-
-  void stopPoolWorker(String profileId) {
-    final trimmed = profileId.trim();
-    if (_session.disposed || trimmed.isEmpty || trimmed == _primaryProfileId) {
-      return;
-    }
-    _backend.poolStopWorker(trimmed);
-    _removePoolWorker(trimmed);
-    harness.onWorkerStatusChanged();
-  }
-
-  void stopAllPoolWorkers() {
-    if (_session.disposed) return;
-    _backend.poolStopAll();
-    for (final id in _poolWorkers.keys.toList()) {
-      _removePoolWorker(id);
-    }
-    harness.onWorkerStatusChanged();
-  }
+  void stopAllPoolWorkers() => _workers.stopAllPoolWorkers();
 
   Future<Map<String, dynamic>> poolRpc(
     String profileId,
@@ -2249,7 +2067,7 @@ class AgyController extends ChangeNotifier {
       hasPendingRpcs: _pendingRpcs.isNotEmpty,
       isStarting:
           _session.serverStatus.isStarting ||
-          _poolWorkers.values.any((worker) => worker.status.isStarting),
+          _workers.poolWorkers.values.any((worker) => worker.status.isStarting),
       loadingConversation: _loadingConversation,
       hasTerminals: _terminal.currentTerminals.isNotEmpty,
       hasTerminalOutput: _session.receivedTerminalOutput,
@@ -2425,7 +2243,7 @@ class AgyController extends ChangeNotifier {
           if (profileId != _primaryProfileId &&
               accounts.any((account) => account.id == profileId)) {
             final next = ServerStatus.fromJson(rawStatus);
-            _updatePoolWorker(profileId, next);
+            _workers.updatePoolWorker(profileId, next);
             harness.onWorkerStatusChanged();
           }
 
@@ -2469,8 +2287,10 @@ class AgyController extends ChangeNotifier {
 
         case 'openExternalUrl':
           final url = ev.raw['url']?.toString() ?? '';
-          if (_loginInProgress && url.isNotEmpty && _loginUrl == null) {
-            _loginUrl = url;
+          if (_account.currentLoginInProgress &&
+              url.isNotEmpty &&
+              _account.currentLoginUrl == null) {
+            _account.currentLoginUrl = url;
             slices.add(ChangeSlice.server);
           }
 
@@ -2564,7 +2384,7 @@ class AgyController extends ChangeNotifier {
             context == _session.serverContext &&
             _session.serverStatus.isRunning) {
           unawaited(refreshAuthAndProfile());
-          if (_models.isEmpty) unawaited(refreshModels());
+          if (_account.currentModels.isEmpty) unawaited(refreshModels());
           unawaited(refreshConversations());
           unawaited(refreshMcpServers());
           unawaited(refreshCustomizations());
@@ -2603,109 +2423,17 @@ class AgyController extends ChangeNotifier {
   /// Fetches fresh model quota limits directly via `RetrieveUserQuotaSummary`.
   /// Passes `forceRefresh: true` so `language_server` bypasses its in-memory cache.
   Future<void> refreshQuota({bool forceRefresh = true}) =>
-      _fetchAccountQuota(activeAccount, forceRefresh: forceRefresh);
+      _quota.fetchAccountQuota(activeAccount, forceRefresh: forceRefresh);
 
-  AccountQuotaSnapshot? _cacheQuota(QuotaKey key, Map<String, dynamic> raw) {
-    final snapshot = AccountQuotaSnapshot.fromJson(raw, fetchedAt: _quotaNow());
-    if (!snapshot.groups.any((g) => g.buckets.isNotEmpty)) {
-      // An empty reply should neither erase a balance nor delay the next read.
-      final previous = _accountQuotas[key];
-      if (previous != null) {
-        _accountQuotas[key] = (snapshot: previous.snapshot, retry: true);
-      }
-      return null;
-    }
-    _accountQuotas[key] = (snapshot: snapshot, retry: false);
-    _lastQuotaRefreshAt = snapshot.fetchedAt;
-    return snapshot;
-  }
+  void _cancelQuotaRefreshTimer() => _quota.cancelQuotaRefreshTimer();
 
-  bool get _hasNonProbeRunningPoolWorker => _poolWorkers.entries.any(
-    (entry) =>
-        entry.value.status.isRunning && !_quotaProbeWorkers.contains(entry.key),
-  );
-
-  bool get _canScheduleQuotaAutoRefresh =>
-      !_session.disposed &&
-      !_inTray &&
-      _quotaRefreshInterval > Duration.zero &&
-      (_session.serverStatus.isRunning || _hasNonProbeRunningPoolWorker);
-
-  bool get _canProbeSleepingAccounts =>
-      !_session.disposed &&
-      _backend.isNativeLoaded &&
-      !_session.switchingProfile &&
-      !_loginInProgress &&
-      !harness.isRunning &&
-      !_inTray;
-
-  void _cancelQuotaRefreshTimer() {
-    _quotaRefreshTimer?.cancel();
-    _quotaRefreshTimer = null;
-  }
-
-  void _scheduleQuotaRefreshTimer({bool reset = false}) {
-    if (!_canScheduleQuotaAutoRefresh) {
-      _cancelQuotaRefreshTimer();
-      return;
-    }
-    if (!reset && _quotaRefreshTimer?.isActive == true) return;
-    _cancelQuotaRefreshTimer();
-    _quotaRefreshTimer = Timer(_quotaRefreshInterval, _onQuotaRefreshTimer);
-  }
-
-  bool get _quotaAutoRefreshBlocked =>
-      _session.switchingProfile ||
-      _loginInProgress ||
-      harness.isRunning ||
-      _activeQuotaRefreshCount > 0 ||
-      _activeSleepingProbe != null;
-
-  void _onQuotaRefreshTimer() {
-    _quotaRefreshTimer = null;
-    if (!_canScheduleQuotaAutoRefresh) return;
-    if (_quotaAutoRefreshBlocked) {
-      _scheduleQuotaRefreshTimer(reset: true);
-      return;
-    }
-    unawaited(refreshAccountQuotas(force: true, probeSleeping: true));
-  }
+  void _scheduleQuotaRefreshTimer({bool reset = false}) =>
+      _quota.scheduleQuotaRefreshTimer(reset: reset);
 
   /// Reuse the cluster's existing read even if the worker goes to sleep before
   /// the account menu opens. Preflight still gets the original RPC response.
-  Future<Map<String, dynamic>> readPreflightQuota(String id) async {
-    final worker = _poolWorkers[id];
-    final started = _quotaNow();
-    final raw = await poolRpc(
-      id,
-      'RetrieveUserQuotaSummary',
-      const {},
-      kLanguageServerService,
-      const Duration(seconds: 6),
-    );
-    final email = worker?.email;
-    final current = _poolWorkers[id];
-    if (_session.disposed ||
-        worker == null ||
-        email == null ||
-        current?.email != email ||
-        !worker.status.sameRunningProcess(current?.status) ||
-        id == activeAccount.id) {
-      return raw;
-    }
-
-    final key = (id: id, email: email);
-    if (!_quotaRequests.containsKey(key) &&
-        !(_accountQuotas[key]?.snapshot.fetchedAt.isAfter(started) ?? false) &&
-        accounts.any((a) => a.id == id && a.email == email)) {
-      try {
-        if (_cacheQuota(key, raw) != null) _notify({ChangeSlice.server});
-      } catch (e) {
-        _reportCaught('QUOTA', e);
-      }
-    }
-    return raw;
-  }
+  Future<Map<String, dynamic>> readPreflightQuota(String id) =>
+      _quota.readPreflightQuota(id);
 
   /// Refreshes account quotas.
   ///
@@ -2716,580 +2444,15 @@ class AgyController extends ChangeNotifier {
   Future<void> refreshAccountQuotas({
     bool force = false,
     bool probeSleeping = false,
-  }) async {
-    if (_session.disposed) return;
+  }) => _quota.refreshAccountQuotas(force: force, probeSleeping: probeSleeping);
 
-    // A primary restart can discard a worker's queued "running" event.
-    // Reconcile only workers that we already know are starting.
-    if (_poolWorkers.values.any((worker) => worker.status.isStarting)) {
-      try {
-        final statuses = _backend.poolStatuses();
-        final activeId = activeAccount.id;
-        var changed = false;
-        for (final entry in statuses.entries) {
-          if (entry.key == activeId ||
-              entry.value.isStarting ||
-              _poolWorkers[entry.key]?.status.isStarting != true) {
-            continue;
-          }
-          _updatePoolWorker(entry.key, entry.value);
-          changed = true;
-        }
-        if (changed) harness.onWorkerStatusChanged();
-      } catch (e) {
-        _reportCaught('QUOTA_WORKER_STATUS', e);
-      }
-    }
-
-    final now = _quotaNow();
-    bool needsUpdate(AccountProfile account) {
-      if (force) return true;
-      final cached = _accountQuotas[(id: account.id, email: account.email)];
-      if (cached == null || cached.retry) return true;
-      final snapshot = cached.snapshot;
-      if (now.difference(snapshot.fetchedAt) >= const Duration(minutes: 1)) {
-        return true;
-      }
-      return snapshot.groups.any(
-        (g) => g.buckets.any((bucket) {
-          final reset = bucket.resetTime;
-          return reset != null &&
-              reset.isAfter(snapshot.fetchedAt) &&
-              !reset.isAfter(now);
-        }),
-      );
-    }
-
-    final targets = [
-      for (final account in accounts)
-        if (needsUpdate(account)) account,
-    ];
-    final canProbeSleeping = probeSleeping && _canProbeSleepingAccounts;
-    final hasRunningTargets = targets.any((account) {
-      final id = account.id;
-      final active = id == activeAccount.id;
-      final server = poolWorkerStatusFor(id);
-      if (!server.isRunning) return false;
-      if (active) {
-        return _session.serverProfileId == id &&
-            _authStatus.hasValidAuth &&
-            (_authStatus.userEmail.isEmpty ||
-                _authStatus.userEmail == account.email);
-      }
-      return _poolWorkers[id]?.email == account.email;
-    });
-    final sleepingTargets = canProbeSleeping
-        ? targets.where(_isEligibleForSleepingProbe).toList()
-        : const <AccountProfile>[];
-    final hasWork =
-        hasRunningTargets ||
-        sleepingTargets.isNotEmpty ||
-        (canProbeSleeping && _activeSleepingProbe != null);
-
-    if (!hasWork) {
-      if (force || probeSleeping) {
-        _lastQuotaRefreshAt = _quotaNow();
-        _scheduleQuotaRefreshTimer(reset: true);
-      } else {
-        _scheduleQuotaRefreshTimer();
-      }
-      return;
-    }
-
-    _activeQuotaRefreshCount++;
-    if (_activeQuotaRefreshCount == 1) _notify({ChangeSlice.server});
-    try {
-      final runningWork = Future.wait([
-        for (final account in targets)
-          _fetchAccountQuota(account, forceRefresh: true),
-      ]);
-      final probeWork = canProbeSleeping
-          ? _probeSleepingAccounts(sleepingTargets)
-          : Future<void>.value();
-      await Future.wait([runningWork, probeWork]);
-    } finally {
-      _activeQuotaRefreshCount--;
-      _lastQuotaRefreshAt = _quotaNow();
-      _scheduleQuotaRefreshTimer(reset: true);
-      if (!_session.disposed && _activeQuotaRefreshCount == 0) {
-        _notify({ChangeSlice.server});
-      }
-    }
-  }
-
-  bool _isEligibleForSleepingProbe(AccountProfile account) {
-    final id = account.id;
-    if (id == activeAccount.id || id == _primaryProfileId) return false;
-    if (id != 'default' && account.email.trim().isEmpty) return false;
-    final status = poolWorkerStatusFor(id);
-    return !status.isRunning && !status.isStarting;
-  }
-
-  Future<void> _probeSleepingAccounts(List<AccountProfile> candidates) {
-    final existing = _activeSleepingProbe;
-    if (existing != null) return existing;
-    if (candidates.isEmpty) return Future<void>.value();
-    final future = _runSleepingAccountProbes(candidates);
-    _activeSleepingProbe = future;
-    return future.whenComplete(() {
-      if (identical(_activeSleepingProbe, future)) {
-        _activeSleepingProbe = null;
-      }
-    });
-  }
-
-  Future<void> _runSleepingAccountProbes(
-    List<AccountProfile> candidates,
-  ) async {
-    final queue = Queue<AccountProfile>.from(
-      candidates.where(_isEligibleForSleepingProbe),
-    );
-    if (queue.isEmpty) return;
-    final workerCount = min(_quotaProbeConcurrency, queue.length);
-    await Future.wait([
-      for (var i = 0; i < workerCount; i++)
-        () async {
-          while (queue.isNotEmpty) {
-            if (!_canProbeSleepingAccounts) break;
-            final account = queue.removeFirst();
-            await _probeSingleSleepingAccount(account);
-          }
-        }(),
-    ]);
-  }
-
-  Future<void> _probeSingleSleepingAccount(AccountProfile account) async {
-    final id = account.id;
-    if (!_canProbeSleepingAccounts || !_isEligibleForSleepingProbe(account)) {
-      return;
-    }
-    if (!accounts.any((a) => a.id == id && a.email == account.email)) return;
-
-    if (_poolWorkers.containsKey(id)) _removePoolWorker(id);
-    _quotaProbeWorkers.add(id);
-    try {
-      final initial = _backend.poolStartProbeWorkerAsync(
-        profileId: id,
-        binaryPath: _session.settings.languageServerPath,
-        appDataDir: 'antigravity',
-        isolated: id != 'default',
-      );
-      if (_session.disposed) return;
-      _updatePoolWorker(id, initial, isProbe: true);
-      harness.onWorkerStatusChanged();
-
-      var ready = initial;
-      if (initial.isStarting) {
-        _scheduleNextPoll(onlyIfFaster: true);
-        final previousWaiter = _poolWorkerReadyWaiters.remove(id);
-        if (previousWaiter != null && !previousWaiter.isCompleted) {
-          previousWaiter.complete(const ServerStatus(state: 'stopped'));
-        }
-        final waiter = _poolWorkerReadyWaiters[id] = Completer<ServerStatus>();
-        ready = await waiter.future.timeout(
-          _quotaProbeStartTimeout,
-          onTimeout: () {
-            if (identical(_poolWorkerReadyWaiters[id], waiter)) {
-              _poolWorkerReadyWaiters.remove(id);
-            }
-            return const ServerStatus(
-              state: 'error',
-              lastError: 'Quota probe worker startup timed out',
-            );
-          },
-        );
-      }
-
-      if (_session.disposed ||
-          !ready.isRunning ||
-          id == activeAccount.id ||
-          id == _primaryProfileId ||
-          !accounts.any((a) => a.id == id && a.email == account.email)) {
-        return;
-      }
-
-      final verified = await _verifyProbeWorkerIdentity(account, ready);
-      if (!verified || _session.disposed) return;
-
-      await _fetchAccountQuota(
-        account,
-        forceRefresh: true,
-        poolTimeout: const Duration(seconds: 15),
-      );
-    } catch (e) {
-      _reportCaught('QUOTA_PROBE', e);
-    } finally {
-      if (_quotaProbeWorkers.remove(id) &&
-          !_session.disposed &&
-          id != _primaryProfileId &&
-          id != activeAccount.id) {
-        try {
-          _backend.poolStopWorker(id);
-        } catch (e) {
-          _reportCaught('QUOTA_PROBE_STOP', e);
-        }
-        _removePoolWorker(id);
-        harness.onWorkerStatusChanged();
-      }
-    }
-  }
-
-  Future<bool> _verifyProbeWorkerIdentity(
-    AccountProfile account,
-    ServerStatus startedServer,
-  ) async {
-    final id = account.id;
-    try {
-      final authFuture = poolRpc(
-        id,
-        'GetAuthStatus',
-        const {},
-        kLanguageServerService,
-        const Duration(seconds: 8),
-      );
-      final userFuture =
-          poolRpc(
-            id,
-            'GetUserStatus',
-            const {},
-            kLanguageServerService,
-            const Duration(seconds: 8),
-          ).then<Map<String, dynamic>?>(
-            (v) => v,
-            onError: (Object e) {
-              _reportCaught('QUOTA_PROBE_USER', e, null, 'DEBUG');
-              return null;
-            },
-          );
-      final authResp = await authFuture;
-      final userResp = await userFuture;
-      if (_session.disposed ||
-          id == activeAccount.id ||
-          id == _primaryProfileId ||
-          !startedServer.sameRunningProcess(poolWorkerStatusFor(id))) {
-        return false;
-      }
-      final authRaw =
-          (authResp['authResult'] as Map<String, dynamic>?) ?? authResp;
-      if (authRaw['hasValidAuth'] != true) return false;
-      final expectedEmail = account.email.trim().toLowerCase();
-      if (expectedEmail.isNotEmpty) {
-        final userStatus = userResp?['userStatus'] as Map<String, dynamic>?;
-        final resolvedEmail =
-            userStatus?['email']?.toString().trim().toLowerCase() ?? '';
-        if (resolvedEmail != expectedEmail) return false;
-      }
-      return true;
-    } catch (e) {
-      _reportCaught('QUOTA_PROBE_AUTH', e);
-      return false;
-    }
-  }
-
-  Future<void> _fetchAccountQuota(
-    AccountProfile account, {
-    required bool forceRefresh,
-    Duration poolTimeout = const Duration(seconds: 6),
-  }) async {
-    final id = account.id;
-    final active = id == activeAccount.id;
-    final server = poolWorkerStatusFor(id);
-    final key = (id: id, email: account.email);
-    if (!active && _poolWorkers[id]?.email != account.email) return;
-    final pending = _quotaRequests[key];
-    // An explicit refresh can supersede an older read from the server cache.
-    if (!server.isRunning ||
-        (pending != null && (!forceRefresh || pending.forced))) {
-      return;
-    }
-    if (active &&
-        (_session.serverProfileId != id ||
-            !_authStatus.hasValidAuth ||
-            (_authStatus.userEmail.isNotEmpty &&
-                _authStatus.userEmail != account.email))) {
-      return;
-    }
-    final request = _quotaRequests[key] = (
-      token: Object(),
-      forced: forceRefresh,
-    );
-    if (active) _notify({ChangeSlice.server});
-    try {
-      final quota = await poolRpc(
-        id,
-        'RetrieveUserQuotaSummary',
-        {if (forceRefresh) 'forceRefresh': true},
-        kLanguageServerService,
-        active ? const Duration(seconds: 60) : poolTimeout,
-      );
-      if (_session.disposed || _quotaRequests[key] != request) return;
-      final current = poolWorkerStatusFor(id);
-      if (!server.sameRunningProcess(current) ||
-          (!active &&
-              (_poolWorkers[id]?.email != account.email ||
-                  id == activeAccount.id)) ||
-          !accounts.any((a) => a.id == id && a.email == account.email)) {
-        return;
-      }
-      final snapshot = _cacheQuota(key, quota);
-      if (snapshot != null &&
-          active &&
-          id == activeAccount.id &&
-          _session.serverProfileId == id) {
-        _quotaRaw = quota;
-        _quotaGroups = snapshot.groups;
-      }
-    } catch (e) {
-      if (_quotaRequests[key] == request) _reportCaught('QUOTA', e);
-    } finally {
-      if (_quotaRequests[key] == request) {
-        _quotaRequests.remove(key);
-        _notify({ChangeSlice.server});
-      }
-    }
-  }
-
-  void _forgetActiveQuota() {
-    final id = activeAccount.id;
-    _quotaRequests.removeWhere((key, _) => key.id == id);
-    _accountQuotas.removeWhere((key, _) => key.id == id);
-    _quotaRaw = const {};
-    _quotaGroups = const [];
-  }
-
-  Future<void> refreshAuthAndProfile() async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final profileId = _session.serverProfileId;
-    if (profileId == null) return;
-    try {
-      // Query auth and user status in parallel so the UI updates immediately without
-      // waiting for the slower network RetrieveUserQuotaSummary call.
-      final authFuture = rpc('GetAuthStatus');
-      final userFuture = rpc('GetUserStatus')
-          .then<Map<String, dynamic>?>((v) => v, onError: (_) => null);
-      final authResp = await authFuture;
-      final userResp = await userFuture;
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          profileId != _session.serverProfileId) {
-        return;
-      }
-      final authRaw =
-          (authResp['authResult'] as Map<String, dynamic>?) ?? authResp;
-      final authValid = authRaw['hasValidAuth'] == true;
-      String email = '';
-      String name = '';
-      String plan = '';
-      bool isPro = false;
-      bool gotUserStatus = false;
-      Map<String, dynamic>? embeddedModelConfig;
-      if (userResp != null) {
-        final us = userResp['userStatus'] as Map<String, dynamic>?;
-        gotUserStatus = us != null;
-        email = us?['email']?.toString() ?? '';
-        name = us?['name']?.toString() ?? '';
-        final planInfo =
-            (us?['planStatus']?['planInfo'] as Map<String, dynamic>?) ??
-            (us?['planInfo'] as Map<String, dynamic>?) ??
-            (userResp['planInfo'] as Map<String, dynamic>?);
-        final tier = us?['userTier'] as Map<String, dynamic>?;
-        final tierName = tier?['name']?.toString().trim() ?? '';
-        final tierId = tier?['id']?.toString().trim() ?? '';
-        final g1Tier = us?['g1Tier']?.toString().trim() ?? '';
-        final planInfoName = planInfo?['planName']?.toString().trim() ?? '';
-
-        // `planStatus.planInfo.planName` is often a static legacy "Pro" stub even on
-        // Ultra or unlicensed accounts; prefer the real `userTier` / `g1Tier` fields.
-        if (tierName.isNotEmpty) {
-          plan = tierName;
-          final tierLower =
-              '${tierName.toLowerCase()} ${tierId.toLowerCase()} ${g1Tier.toLowerCase()}';
-          isPro =
-              tierLower.contains('ultra') ||
-              tierLower.contains('pro') ||
-              tierLower.contains('enterprise') ||
-              tierLower.contains('team');
-        } else if (tierId.isNotEmpty || g1Tier.isNotEmpty) {
-          final hint = tierId.isNotEmpty ? tierId : g1Tier;
-          final lower = hint.toLowerCase();
-          if (lower.contains('ultra')) {
-            plan = 'Google AI Ultra';
-            isPro = true;
-          } else if (lower.contains('pro')) {
-            plan = 'Google AI Pro';
-            isPro = true;
-          } else if (lower.contains('enterprise')) {
-            plan = 'Enterprise';
-            isPro = true;
-          } else if (lower.contains('team')) {
-            plan = 'Team';
-            isPro = true;
-          }
-        } else if (authValid || us?['pro'] == true) {
-          plan = planInfoName;
-          final planLower = plan.toLowerCase();
-          isPro =
-              us?['pro'] == true ||
-              planLower.contains('ultra') ||
-              planLower.contains('pro') ||
-              planLower.contains('enterprise') ||
-              planLower.contains('team');
-        }
-        final rawModelCfg = us?['cascadeModelConfigData'];
-        if (rawModelCfg is Map<String, dynamic>) {
-          embeddedModelConfig = rawModelCfg;
-        }
-      }
-      if (!authValid || (email.isNotEmpty && email != activeAccount.email)) {
-        _forgetActiveQuota();
-      }
-      _authChecked = true;
-      _authStatus = AuthStatus.fromAuthResult(
-        authResp,
-        userEmail: email,
-        userName: name,
-        planName: plan,
-        isPro: isPro,
-      );
-      if (embeddedModelConfig != null && _models.isEmpty) {
-        if (_applyModelConfigData(embeddedModelConfig)) {
-          _modelsRetryTimer?.cancel();
-          _modelsRetryTimer = null;
-          _modelsRetryAttempts = 0;
-          _notify({ChangeSlice.settings});
-        }
-      }
-      _syncActiveAccountProfile(clearStalePlan: gotUserStatus);
-      _notify({ChangeSlice.server});
-
-      if (_autoLoginProfileId == activeAccount.id) {
-        _autoLoginProfileId = null;
-        if (!_authStatus.hasValidAuth && !_loginInProgress) {
-          unawaited(startLogin());
-        }
-      }
-
-      // Fetch quota summary asynchronously so network latency never stalls
-      // the account pill, plan badge, or bootstrap completion.
-      if (authValid) unawaited(refreshQuota(forceRefresh: false));
-    } catch (e) {
-      _reportCaught('AUTH_STATUS', e);
-    }
-  }
-
-  void _syncActiveAccountProfile({bool clearStalePlan = false}) {
-    if (!_authStatus.hasValidAuth && _authStatus.userEmail.isEmpty) return;
-    final activeId = _session.serverProfileId;
-    if (activeId == null || activeId != activeAccount.id) return;
-    final list = List<AccountProfile>.from(_session.settings.accounts);
-    final idx = list.indexWhere((a) => a.id == activeId);
-    final existing = idx < 0 ? activeAccount : list[idx];
-    final resolvedEmail = _authStatus.userEmail.isNotEmpty
-        ? _authStatus.userEmail
-        : existing.email;
-    final resolvedPlan = _authStatus.planName.isNotEmpty
-        ? _authStatus.planName
-        : (clearStalePlan && !_authStatus.isPro ? '' : existing.planName);
-    final updated = existing.copyWith(
-      email: resolvedEmail,
-      userName: _authStatus.userName.isNotEmpty
-          ? _authStatus.userName
-          : existing.userName,
-      planName: resolvedPlan,
-      isPro: _authStatus.isPro,
-    );
-    if (idx < 0) {
-      list.add(updated);
-    } else {
-      list[idx] = updated;
-    }
-
-    final changed =
-        idx < 0 ||
-        updated.email != existing.email ||
-        updated.userName != existing.userName ||
-        updated.planName != existing.planName ||
-        updated.isPro != existing.isPro;
-
-    if (changed) {
-      unawaited(
-        _settings.saveClientSettings(
-          _session.settings.copyWith(accounts: list),
-        ),
-      );
-    }
-  }
+  Future<void> refreshAuthAndProfile() => _account.refreshAuthAndProfile();
 
   /// Locally switches to a saved account profile without reopening the browser
   /// (each non-default profile stores its own isolated OAuth token file via
   /// `--gemini_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
-  Future<void> switchAccount(String accountId) async {
-    final target = accounts.where((a) => a.id == accountId).firstOrNull;
-    if (target == null) return;
-    if (!_session.switchingProfile &&
-        target.id == activeAccount.id &&
-        ((_session.serverStatus.isRunning &&
-                target.id == _session.serverProfileId) ||
-            (_session.serverStatus.isStarting &&
-                target.id == _session.startingProfileId))) {
-      return;
-    }
-    await _switchProfile(
-      _session.settings.copyWith(activeAccountId: target.id),
-    );
-  }
-
-  Future<void> _switchProfile(ClientSettings next, {String? loginFrom}) async {
-    if (_session.disposed) return;
-    final request = ++_profileSwitchRequest;
-    final previousActiveId = activeAccount.id;
-    _session.switchingProfile = true;
-    _advanceServerContext();
-    try {
-      _clearPendingRpcs('Switching account');
-      final saved = await _settings.saveClientSettings(next, notify: false);
-      if (_session.disposed || request != _profileSwitchRequest) return;
-      final selectedId = activeAccount.id;
-      final requestedProfileSaved =
-          saved && _session.settings.activeAccountId == next.activeAccountId;
-      final settingsError = requestedProfileSaved ? null : _session.lastError;
-      if (!requestedProfileSaved && _primaryProfileId == selectedId) {
-        _session.switchingProfile = false;
-        _notify({ChangeSlice.extensions});
-        if (_session.serverStatus.isRunning) unawaited(refreshConversations());
-        return;
-      }
-      final loginProfile = requestedProfileSaved ? loginFrom : null;
-      logDiag(
-        'INFO',
-        'PROFILE',
-        'switch to=$selectedId loginFrom=${loginProfile ?? ""}',
-      );
-      _recordBreadcrumb('switch_profile:$selectedId');
-      _loginReturnProfileId = loginProfile;
-      _autoLoginProfileId = loginProfile == null ? null : selectedId;
-
-      _resetProfileState(previousActiveId);
-      if (_session.disposed || request != _profileSwitchRequest) return;
-      _startServer(profileSwitchRequest: request);
-      if (_session.disposed || request != _profileSwitchRequest) return;
-      if (_primaryProfileId != activeAccount.id) stopServer();
-      if (_session.disposed || request != _profileSwitchRequest) return;
-      _session.lastError ??= settingsError;
-      _notifyDraftChanged();
-      _notify({
-        ChangeSlice.settings,
-        ChangeSlice.mainConversation,
-        ChangeSlice.splitConversation,
-        ChangeSlice.sidebar,
-        ChangeSlice.workspace,
-        ChangeSlice.extensions,
-      });
-    } finally {
-      if (request == _profileSwitchRequest) _session.switchingProfile = false;
-    }
-  }
+  Future<void> switchAccount(String accountId) =>
+      _account.switchAccount(accountId);
 
   void _advanceServerContext() {
     _session.serverContext++;
@@ -3299,9 +2462,9 @@ class AgyController extends ChangeNotifier {
   void _resetProfileState(String previousActiveId) {
     _followupTimer?.cancel();
     _followupTimer = null;
-    _modelsRetryTimer?.cancel();
-    _modelsRetryTimer = null;
-    _modelsRetryAttempts = 0;
+    _account.modelsRetryTimer?.cancel();
+    _account.modelsRetryTimer = null;
+    _account.modelsRetryAttempts = 0;
     _stopWatch('agent_state');
     _cloudSyncTimer?.cancel();
     _cloudSyncTimer = null;
@@ -3312,13 +2475,13 @@ class AgyController extends ChangeNotifier {
     _stopWatch('sidecars');
     _workspace.resetWorkspaceWatch();
 
-    _authStatus = const AuthStatus();
-    _authChecked = false;
-    _loginUrl = null;
-    _loginInProgress = false;
-    _models = const [];
-    _modelModes = const [];
-    _quotaRequests.removeWhere((key, _) => key.id == previousActiveId);
+    _account.currentAuthStatus = const AuthStatus();
+    _account.currentAuthChecked = false;
+    _account.currentLoginUrl = null;
+    _account.currentLoginInProgress = false;
+    _account.currentModels = const [];
+    _account.currentModelModes = const [];
+    _quota.quotaRequests.removeWhere((key, _) => key.id == previousActiveId);
     _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _localPermissionPreset = null;
     _permissionSettingsRaw = const {};
@@ -3333,320 +2496,26 @@ class AgyController extends ChangeNotifier {
 
   /// Creates a new isolated local account profile and opens Google OAuth once
   /// so future switches to/from this account happen locally in 1 click.
-  Future<void> addAccount({String label = ''}) async {
-    final id = 'profile_${DateTime.now().microsecondsSinceEpoch}_$pid';
-    final profile = AccountProfile(
-      id: id,
-      appDataDir: 'antigravity',
-      label: label.isNotEmpty ? label : 'Account ${accounts.length + 1}',
-      isolated: true,
-    );
-    final previous = activeAccount.id;
-    final nextList = [..._session.settings.accounts, profile];
-    await _switchProfile(
-      _session.settings.copyWith(activeAccountId: id, accounts: nextList),
-      loginFrom: previous,
-    );
-  }
+  Future<void> addAccount({String label = ''}) =>
+      _account.addAccount(label: label);
 
-  Future<void> switchToProAccount() async {
-    final otherPro = proAccounts
-        .where((a) => a.id != activeAccount.id)
-        .firstOrNull;
-    if (otherPro != null) {
-      await switchAccount(otherPro.id);
-    } else if (!activeAccount.isPro && !_authStatus.isPro) {
-      await addAccount(label: 'Pro');
-    }
-  }
+  Future<void> switchToProAccount() => _account.switchToProAccount();
 
-  Future<void> removeAccount(String accountId) async {
-    await _removeAccount(accountId);
-  }
+  Future<void> removeAccount(String accountId) =>
+      _account.removeAccount(accountId);
 
-  Future<void> _removeAccount(String accountId, {String? returnTo}) async {
-    if (_session.disposed || accountId == 'default') return;
-    if (_poolWorkers.containsKey(accountId)) stopPoolWorker(accountId);
-    final wasActive = activeAccount.id == accountId;
-    final nextList = _session.settings.accounts
-        .where((a) => a.id != accountId)
-        .toList();
-    final canReturn = accounts.any(
-      (a) => a.id != accountId && a.id == returnTo,
-    );
-    final nextActive = wasActive
-        ? (canReturn ? returnTo! : 'default')
-        : activeAccount.id;
-    final next = _session.settings.copyWith(
-      activeAccountId: nextActive,
-      accounts: nextList,
-    );
-    if (wasActive) {
-      await _switchProfile(next);
-    } else {
-      await _settings.saveClientSettings(next);
-    }
-    if (_session.disposed ||
-        _session.settings.accounts.any((account) => account.id == accountId)) {
-      return;
-    }
-    if (_poolWorkers.containsKey(accountId)) stopPoolWorker(accountId);
-    _removeAccountQueues(accountId);
-    _draftProjects.remove(accountId);
-    _draftTexts.removeWhere((key, _) => key.$1 == accountId);
-    _draftAttachments.removeWhere((key, _) => key.$1 == accountId);
-    _draftRevisions.removeWhere((key, _) => key.$1 == accountId);
-    _startingConversations.removeWhere((key) => key.$1 == accountId);
-  }
+  Future<void> startLogin({String? loginHintEmail}) =>
+      _account.startLogin(loginHintEmail: loginHintEmail);
 
-  Future<void> startLogin({String? loginHintEmail}) async {
-    if (!_session.serverStatus.isRunning) {
-      _session.lastError = 'Start language_server first before signing in.';
-      _notify({});
-      return;
-    }
-    final attempt = ++_loginAttempt;
-    final context = _session.serverContext;
-    bool isCurrent() =>
-        !_session.disposed &&
-        attempt == _loginAttempt &&
-        context == _session.serverContext;
-    if (_loginInProgress) {
-      try {
-        await rpc('CancelLogin');
-      } catch (e) {
-        _reportCaught('LOGIN', e, null, 'DEBUG');
-      }
-      if (!isCurrent()) return;
-    }
-    _loginInProgress = true;
-    _loginUrl = null;
-    _session.lastError = null;
-    _notify({ChangeSlice.server});
+  Future<void> reopenLoginUrl() => _account.reopenLoginUrl();
 
-    try {
-      unawaited(
-        rpc(
-              'Login',
-              const {},
-              kLanguageServerService,
-              const Duration(minutes: 10),
-            )
-            .then((resp) async {
-              if (!isCurrent()) return;
-              _authStatus = AuthStatus.fromAuthResult(resp);
-              _loginInProgress = false;
-              _loginUrl = null;
-              _notify({ChangeSlice.server});
-              await Future.wait([
-                refreshAuthAndProfile(),
-                refreshModels(),
-                refreshConversations(),
-              ]);
-            })
-            .catchError((Object e) {
-              if (!isCurrent()) return;
-              _loginInProgress = false;
-              _loginUrl = null;
-              final msg = e.toString();
-              if (!msg.toLowerCase().contains('cancel')) {
-                _session.lastError = msg;
-              }
-              unawaited(refreshAuthAndProfile());
-              _notify({ChangeSlice.server});
-            }),
-      );
+  Future<void> cancelLogin() => _account.cancelLogin();
 
-      // Poll GetLoginSession to store the loopback OAuth URL for manual reopen/copy.
-      // Standalone language_server already opens the system browser via `open_start`,
-      // so launching it again here would open a duplicate browser window.
-      for (var i = 0; i < 25; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-        if (!_loginInProgress || !isCurrent()) break;
-        try {
-          final sess = await rpc('GetLoginSession');
-          if (!_loginInProgress || !isCurrent()) break;
-          final rawUrl = sess['authUrl']?.toString() ?? '';
-          if (rawUrl.isNotEmpty) {
-            var finalUrl = rawUrl;
-            final parsed = Uri.tryParse(rawUrl);
-            if (parsed != null) {
-              final nextParams = Map<String, String>.from(
-                parsed.queryParameters,
-              );
-              if (loginHintEmail != null && loginHintEmail.trim().isNotEmpty) {
-                nextParams['login_hint'] = loginHintEmail.trim();
-              } else {
-                nextParams['prompt'] = 'select_account consent';
-              }
-              finalUrl = parsed.replace(queryParameters: nextParams).toString();
-            }
-            _loginUrl = finalUrl;
-            _notify({ChangeSlice.server});
-            break;
-          }
-        } catch (e) {
-          _reportCaught('LOGIN', e, null, 'DEBUG');
-        }
-      }
-    } catch (e) {
-      if (!isCurrent()) return;
-      _loginInProgress = false;
-      _session.lastError = e.toString();
-      _notify({ChangeSlice.server});
-    }
-  }
+  Future<void> submitAuthCode(String code) => _account.submitAuthCode(code);
 
-  Future<void> reopenLoginUrl() async {
-    final url = _loginUrl;
-    if (url != null && url.isNotEmpty) {
-      await _desktop.launchExternalUrl(url);
-    }
-  }
+  Future<void> logout() => _account.logout();
 
-  Future<void> cancelLogin() async {
-    final attempt = ++_loginAttempt;
-    final context = _session.serverContext;
-    final active = activeAccount;
-    final returnTo = _loginReturnProfileId;
-    _loginReturnProfileId = null;
-    _autoLoginProfileId = null;
-    _loginInProgress = false;
-    _loginUrl = null;
-    _notify({ChangeSlice.server});
-    if (_session.serverStatus.isRunning) {
-      try {
-        await rpc('CancelLogin');
-      } catch (e) {
-        _reportCaught('LOGIN', e, null, 'DEBUG');
-      }
-    }
-    if (_session.disposed ||
-        context != _session.serverContext ||
-        attempt != _loginAttempt ||
-        active.id != activeAccount.id) {
-      return;
-    }
-    if (active.isolated &&
-        activeAccount.email.isEmpty &&
-        !_authStatus.hasValidAuth) {
-      await _removeAccount(active.id, returnTo: returnTo);
-    }
-  }
-
-  Future<void> submitAuthCode(String code) async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      await rpc('SubmitLoginAuthCode', {'authCode': code.trim()});
-      if (_session.disposed || context != _session.serverContext) return;
-      await refreshAuthAndProfile();
-      if (_session.disposed || context != _session.serverContext) return;
-      await refreshModels();
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  Future<void> logout() async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      await rpc('AuthLogout');
-      if (_session.disposed || context != _session.serverContext) return;
-      _forgetActiveQuota();
-      _authStatus = const AuthStatus();
-      _notify({ChangeSlice.server});
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  bool _applyModelConfigData(Map<String, dynamic> payload) {
-    final list = payload['clientModelConfigs'] as List<dynamic>? ?? const [];
-    final parsed = list
-        .whereType<Map<String, dynamic>>()
-        .map(ModelOption.fromJson)
-        .toList();
-    if (parsed.isEmpty) return false;
-    _models = parsed;
-    final modes = payload['modelModes'] as List<dynamic>? ?? const [];
-    if (modes.isNotEmpty || _modelModes.isEmpty) {
-      _modelModes = modes
-          .whereType<Map<String, dynamic>>()
-          .map(ModelModeOption.fromJson)
-          .toList();
-    }
-    return true;
-  }
-
-  void _scheduleModelsRetry(int context) {
-    const delaysMs = [400, 1000, 2000, 4000];
-    if (_modelsRetryAttempts >= delaysMs.length) return;
-    if (_modelsRetryTimer?.isActive ?? false) return;
-    final delay = Duration(milliseconds: delaysMs[_modelsRetryAttempts++]);
-    _modelsRetryTimer = Timer(delay, () {
-      _modelsRetryTimer = null;
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          !_session.serverStatus.isRunning) {
-        return;
-      }
-      if (_models.isNotEmpty) return;
-      unawaited(refreshModels());
-    });
-  }
-
-  Future<void> refreshModels() async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    var loaded = false;
-    try {
-      final resp = await rpc('GetCascadeModelConfigData');
-      if (_session.disposed || context != _session.serverContext) return;
-      loaded = _applyModelConfigData(resp);
-      if (loaded) _notify({ChangeSlice.settings});
-    } catch (_) {
-      if (_session.disposed || context != _session.serverContext) return;
-      try {
-        final fallback = await rpc('GetCascadeModelConfigs');
-        if (_session.disposed || context != _session.serverContext) return;
-        loaded = _applyModelConfigData(fallback);
-        if (loaded) _notify({ChangeSlice.settings});
-      } catch (e) {
-        _reportCaught('MODELS', e);
-      }
-    }
-
-    if (!loaded && !_session.disposed && context == _session.serverContext) {
-      try {
-        final userResp = await rpc('GetUserStatus');
-        if (_session.disposed || context != _session.serverContext) return;
-        final us = userResp['userStatus'] as Map<String, dynamic>?;
-        final embedded = us?['cascadeModelConfigData'];
-        if (embedded is Map<String, dynamic>) {
-          loaded = _applyModelConfigData(embedded);
-          if (loaded) _notify({ChangeSlice.settings});
-        }
-      } catch (e) {
-        _reportCaught('MODELS', e);
-      }
-    }
-
-    if (_session.disposed || context != _session.serverContext) return;
-    if (loaded || _models.isNotEmpty) {
-      _modelsRetryTimer?.cancel();
-      _modelsRetryTimer = null;
-      _modelsRetryAttempts = 0;
-    } else if (_session.serverStatus.isRunning &&
-        _authStatus.failureSummary == null) {
-      _scheduleModelsRetry(context);
-    }
-  }
+  Future<void> refreshModels() => _account.refreshModels();
 
   void setPlannerMode(String mode) {
     if (mode != 'planning' && mode != 'fast') return;
@@ -7853,22 +6722,22 @@ class AgyController extends ChangeNotifier {
     }
     _settings.stopSettingsWatches.clear();
     _followupTimer?.cancel();
-    _modelsRetryTimer?.cancel();
+    _account.modelsRetryTimer?.cancel();
     _cloudSyncTimer?.cancel();
-    _cancelQuotaRefreshTimer();
+    _quota.cancelQuotaRefreshTimer();
     if (_ownsAppUpdater) {
       _appUpdater.dispose();
     } else {
       _appUpdater.pauseAutoChecks();
     }
     _desktop.noticeTimer?.cancel();
-    _quotaProbeWorkers.clear();
-    for (final waiter in _poolWorkerReadyWaiters.values) {
+    _workers.quotaProbeWorkers.clear();
+    for (final waiter in _workers.poolWorkerReadyWaiters.values) {
       if (!waiter.isCompleted) {
         waiter.complete(const ServerStatus(state: 'stopped'));
       }
     }
-    _poolWorkerReadyWaiters.clear();
+    _workers.poolWorkerReadyWaiters.clear();
     _draftChanges.dispose();
     _shellChanges.dispose();
     _trayMode.dispose();
@@ -8364,23 +7233,7 @@ class AgyController extends ChangeNotifier {
     _lastWaitingStepIndex = -1;
   }
 
-  void _syncQuotaProfiles(AccountProfile previous) {
-    if (_accountQuotas.isNotEmpty || _quotaRequests.isNotEmpty) {
-      final profiles = {for (final a in accounts) (id: a.id, email: a.email)};
-      _accountQuotas.removeWhere((key, _) => !profiles.contains(key));
-      _quotaRequests.removeWhere((key, _) => !profiles.contains(key));
-    }
-    final active = activeAccount;
-    if (previous.id != active.id || previous.email != active.email) {
-      _quotaRaw = const {};
-      _quotaGroups =
-          quotaForAccount(active)?.currentGroups(_quotaNow()) ?? const [];
-    }
-  }
-
-  void _cancelWorkerQuota(String id) {
-    _quotaRequests.removeWhere((key, _) => key.id == id);
-  }
+  void _cancelWorkerQuota(String id) => _quota.cancelWorkerQuota(id);
 
   void _notifyDraftChanged() {
     _draftChanges.notifyListeners();

@@ -12,6 +12,7 @@ import '../update_checker.dart';
 
 import '../session.dart';
 import '../updates/backend.dart';
+import '../services/quota.dart';
 
 class SettingsController {
   SettingsController({
@@ -24,7 +25,7 @@ class SettingsController {
     required this._updates,
     required this._readActiveAccount,
     required this._refreshAlphaGateState,
-    required this._syncQuotaProfiles,
+    required this._quota,
   });
 
   final File? _geminiConfigOverride;
@@ -36,7 +37,7 @@ class SettingsController {
   final BackendUpdates _updates;
   final AccountProfile Function() _readActiveAccount;
   final void Function() _refreshAlphaGateState;
-  final void Function(AccountProfile) _syncQuotaProfiles;
+  final QuotaService _quota;
 
   static Future<void> geminiSettingsWrite = Future.value();
 
@@ -558,7 +559,7 @@ class SettingsController {
         merged.languageServerPath != _session.settings.languageServerPath;
     final previous = _readActiveAccount();
     _session.settings = merged;
-    _syncQuotaProfiles(previous);
+    _quota.syncQuotaProfiles(previous);
     if (backendPathsChanged) {
       _updates.invalidateBackendUpdateCheck();
     }
