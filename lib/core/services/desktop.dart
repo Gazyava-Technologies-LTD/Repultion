@@ -7,9 +7,9 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../agy_ffi.dart';
-import '../models.dart';
 
 import '../session.dart';
+import '../controllers/settings.dart';
 
 final RegExp _kControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
 final RegExp _kSafeWslDistroRe = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
@@ -168,7 +168,7 @@ class DesktopService {
     required this._backend,
     required this._session,
     required this._notify,
-    required this._readGeminiUserSettings,
+    required this._settings,
     required this._reportCaught,
     required this._reportUserError,
   });
@@ -176,7 +176,7 @@ class DesktopService {
   final AgyCoreBackend _backend;
   final ServerSession _session;
   final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
-  final GeminiUserSettings Function() _readGeminiUserSettings;
+  final SettingsController _settings;
   final void Function(String, Object, [StackTrace?, String]) _reportCaught;
   final void Function(String, String, Object, [StackTrace?]) _reportUserError;
 
@@ -221,7 +221,7 @@ class DesktopService {
     if (!enabled) return;
 
     if (_session.settings.notifySound ||
-        _readGeminiUserSettings().enableSoundsForSpecialEvents) {
+        _settings.currentGeminiUserSettings.enableSoundsForSpecialEvents) {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
     _inAppNotice = message;
@@ -237,7 +237,7 @@ class DesktopService {
 
   void triggerTestNotification() {
     if (_session.settings.notifySound ||
-        _readGeminiUserSettings().enableSoundsForSpecialEvents) {
+        _settings.currentGeminiUserSettings.enableSoundsForSpecialEvents) {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
     _inAppNotice = 'Notifications are active';

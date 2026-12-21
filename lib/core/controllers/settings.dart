@@ -1,0 +1,586 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:path/path.dart' as p;
+
+import '../agy_ffi.dart';
+import '../models.dart';
+import '../update_checker.dart';
+
+import '../session.dart';
+
+class SettingsController {
+  SettingsController({
+    required this._geminiConfigOverride,
+    required this._session,
+    required this._reportCaught,
+    required this._notify,
+    required this._backend,
+    required this._readManagedBackendsOverrideDir,
+    required this._applyLocalBackends,
+    required this._applyAlphaGateState,
+    required this._readActiveAccount,
+    required this._invalidateBackendUpdateCheck,
+    required this._refreshLocalBackendsState,
+    required this._refreshAlphaGateState,
+    required this._syncQuotaProfiles,
+  });
+
+  final File? _geminiConfigOverride;
+  final ServerSession _session;
+  final void Function(String, Object, [StackTrace?, String]) _reportCaught;
+  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final AgyCoreBackend _backend;
+  final Directory? Function() _readManagedBackendsOverrideDir;
+  final void Function(String, List<InstalledBackendVersion>)
+  _applyLocalBackends;
+  final void Function(Map<String, dynamic>) _applyAlphaGateState;
+  final AccountProfile Function() _readActiveAccount;
+  final void Function() _invalidateBackendUpdateCheck;
+  final void Function() _refreshLocalBackendsState;
+  final void Function() _refreshAlphaGateState;
+  final void Function(AccountProfile) _syncQuotaProfiles;
+
+  static Future<void> geminiSettingsWrite = Future.value();
+
+  ({Map<String, dynamic> after, Set<String> edited, Completer<void> done})?
+  _queuedGeminiSettings;
+
+  ({ClientSettings next, Completer<bool> done, bool notify})?
+  _queuedClientSettings;
+
+  bool _writingClientSettings = false;
+
+  final stopSettingsWatches = <void Function()>[];
+
+  Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
+
+  Future<ClientSettings> Function(ClientSettings, ClientSettings)?
+  debugPersistClientSettings;
+
+  GeminiUserSettings currentGeminiUserSettings = const GeminiUserSettings();
+
+  GeminiUserSettings get geminiUserSettings => currentGeminiUserSettings;
+
+  File? geminiConfigFile() {
+    if (_geminiConfigOverride != null) return _geminiConfigOverride;
+    final home =
+        Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+    if (home == null || home.isEmpty) return null;
+    final sep = Platform.pathSeparator;
+    return File('$home$sep.gemini${sep}config${sep}config.json');
+  }
+
+  static Object sanitizeConfigError(Object error) => error is FormatException
+      ? FormatException(error.message, null, error.offset)
+      : error;
+
+  static Map<String, dynamic> _readGeminiConfig(File file) {
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Gemini config must be a JSON object');
+      }
+      if (decoded.containsKey('userSettings') &&
+          decoded['userSettings'] is! Map<String, dynamic>) {
+        throw const FormatException(
+          'Gemini userSettings must be a JSON object',
+        );
+      }
+      return decoded;
+    } on FormatException catch (e, stack) {
+      Error.throwWithStackTrace(sanitizeConfigError(e), stack);
+    } on PathNotFoundException {
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        rethrow;
+      }
+      return {};
+    }
+  }
+
+  Future<void> loadGeminiUserSettings() async {
+    try {
+      final file = geminiConfigFile();
+      if (file == null) return;
+      final config = await _loadGeminiConfig(file);
+      if (_session.disposed) return;
+      _adoptGeminiUserSettings(
+        GeminiUserSettings.fromJson(
+          config['userSettings'] as Map<String, dynamic>? ?? const {},
+        ),
+      );
+    } catch (e) {
+      _reportCaught('GEMINI_CONFIG', sanitizeConfigError(e));
+    }
+  }
+
+  static Future<Map<String, dynamic>> _loadGeminiConfig(File file) =>
+      Isolate.run(() => _readGeminiConfig(file));
+
+  void _adoptGeminiUserSettings(GeminiUserSettings settings) {
+    if (jsonEquals(
+      settings.toJsonPatch(),
+      currentGeminiUserSettings.toJsonPatch(),
+    )) {
+      return;
+    }
+    currentGeminiUserSettings = settings;
+    _notify({ChangeSlice.settings});
+  }
+
+  Future<void> updateGeminiUserSettings(GeminiUserSettings next) {
+    if (_session.disposed) return Future.value();
+    final previous = currentGeminiUserSettings.toJsonPatch();
+    final after = next.toJsonPatch();
+    final edited = {
+      ...previous.keys,
+      ...after.keys,
+    }.where((key) => !jsonEquals(previous[key], after[key])).toList();
+    if (edited.isEmpty) return Future.value();
+    final queued =
+        _queuedGeminiSettings ??
+        (
+          after: <String, dynamic>{},
+          edited: <String>{},
+          done: Completer<void>(),
+        );
+    for (final key in edited) {
+      queued.edited.add(key);
+      if (after.containsKey(key)) {
+        queued.after[key] = after[key];
+      } else {
+        queued.after.remove(key);
+      }
+    }
+    if (_queuedGeminiSettings == null) {
+      _queuedGeminiSettings = queued;
+      geminiSettingsWrite = geminiSettingsWrite.then((_) async {
+        _queuedGeminiSettings = null;
+        try {
+          await _writeGeminiUserSettings(queued.after, queued.edited.toList());
+        } finally {
+          queued.done.complete();
+        }
+      });
+    }
+    return queued.done.future;
+  }
+
+  Future<void> _writeGeminiUserSettings(
+    Map<String, dynamic> after,
+    List<String> edited,
+  ) async {
+    if (_session.disposed) return;
+    try {
+      final file = geminiConfigFile();
+      if (file == null) throw StateError('Gemini config path is unavailable');
+      final saved = await _persistGeminiConfig(file, after, edited);
+      if (!_session.disposed) _adoptGeminiUserSettings(saved);
+    } catch (e) {
+      final error = sanitizeConfigError(e);
+      _reportCaught('GEMINI_CONFIG', error);
+      if (_session.disposed) return;
+      _session.lastError =
+          'Failed to save ~/.gemini/config/config.json: $error';
+      _notify({});
+    }
+  }
+
+  static Future<GeminiUserSettings> _persistGeminiConfig(
+    File file,
+    Map<String, dynamic> after,
+    List<String> edited,
+  ) => Isolate.run(() => _saveGeminiConfig(file, after, edited));
+
+  static GeminiUserSettings _saveGeminiConfig(
+    File file,
+    Map<String, dynamic> after,
+    List<String> edited,
+  ) => editGeminiConfig(file, (root) {
+    final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
+    GeminiUserSettings.fromJson(userSettings);
+    for (final key in edited) {
+      if (after.containsKey(key)) {
+        userSettings[key] = after[key];
+      } else {
+        userSettings.remove(key);
+      }
+    }
+    final saved = GeminiUserSettings.fromJson(userSettings);
+    root['userSettings'] = userSettings;
+    return saved;
+  });
+
+  static T editGeminiConfig<T>(
+    File file,
+    T Function(Map<String, dynamic>) edit,
+  ) {
+    _assertNoSymlinkPath(file);
+    file.parent.createSync(recursive: true);
+    _assertNoSymlinkPath(file);
+    final temporary = file.parent.createTempSync('.agy-gemini-');
+    try {
+      final staged = File(p.join(temporary.path, 'config.json'))..createSync();
+      // Set permissions before writing data or taking the config lock.
+      if (!Platform.isWindows &&
+          Process.runSync('chmod', ['600', staged.path]).exitCode != 0) {
+        throw FileSystemException(
+          'Could not set Gemini config permissions',
+          staged.path,
+        );
+      }
+      _assertNoSymlinkPath(file);
+      final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
+      try {
+        lock.lockSync(FileLock.blockingExclusive);
+        _assertNoSymlinkPath(file);
+        final root = _readGeminiConfig(file);
+        final saved = edit(root);
+        staged.writeAsStringSync(
+          const JsonEncoder.withIndent('  ').convert(root),
+          flush: true,
+        );
+        _assertNoSymlinkPath(file);
+        staged.renameSync(file.path);
+        return saved;
+      } finally {
+        lock.closeSync();
+      }
+    } finally {
+      temporary.deleteSync(recursive: true);
+    }
+  }
+
+  static void _assertNoSymlinkPath(File file) {
+    void check(String path) {
+      if (FileSystemEntity.typeSync(path, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw FileSystemException(
+          'Refusing to operate through a symbolic link or junction',
+          path,
+        );
+      }
+    }
+
+    for (
+      var dir = file.parent.absolute;
+      dir.path != dir.parent.path;
+      dir = dir.parent
+    ) {
+      check(dir.path);
+    }
+    check(file.path);
+    check('${file.path}.lock');
+  }
+
+  void updateClientSettings(ClientSettings next) {
+    unawaited(saveClientSettings(next));
+  }
+
+  Future<bool> saveClientSettings(ClientSettings next, {bool notify = true}) {
+    if (_session.disposed) return Future.value(false);
+    final persist =
+        debugPersistClientSettings ??
+        (_backend is AgyCoreFfi ? _persistClientSettings : null);
+    if (persist != null) {
+      final previous = _session.settings;
+      final queued = _queuedClientSettings;
+      final done = queued?.done ?? Completer<bool>();
+      _queuedClientSettings = (
+        next: next,
+        done: done,
+        notify: notify || queued?.notify == true,
+      );
+      final startWriter = !_writingClientSettings;
+      _writingClientSettings = true;
+      _adoptClientSettings(
+        next,
+        localContext: next,
+        notify: notify,
+        refreshBackends: false,
+      );
+      if (startWriter) unawaited(_drainClientSettingsWrites(previous, persist));
+      return done.future;
+    }
+    try {
+      final saved = _backend.saveClientSettingsChanges(_session.settings, next);
+      _adoptClientSettings(saved, localContext: next, notify: notify);
+      return Future.value(true);
+    } catch (e) {
+      _session.lastError = e.toString();
+      _notify({});
+      return Future.value(false);
+    }
+  }
+
+  static Future<ClientSettings> _persistClientSettings(
+    ClientSettings before,
+    ClientSettings next,
+  ) => Isolate.run(() {
+    final backend = AgyCoreFfi.loadOrMock();
+    if (backend is! AgyCoreFfi) {
+      throw StateError(backend.loadError ?? 'Native core unavailable');
+    }
+    return backend.saveClientSettingsChanges(before, next);
+  });
+
+  Future<void> _drainClientSettingsWrites(
+    ClientSettings previous,
+    Future<ClientSettings> Function(ClientSettings, ClientSettings) persist,
+  ) async {
+    assert(_writingClientSettings);
+    var refreshBackends = false;
+    var persisted = previous;
+    final failedWrites = <Completer<bool>>[];
+    while (true) {
+      final queued = _queuedClientSettings;
+      if (queued == null) break;
+      _queuedClientSettings = null;
+      final next = queued.next;
+      try {
+        final saved = await persist(previous, next);
+        refreshBackends =
+            refreshBackends ||
+            persisted.managedBackendsDir != saved.managedBackendsDir ||
+            persisted.languageServerPath != saved.languageServerPath ||
+            persisted.alphaChannelOverride != saved.alphaChannelOverride;
+        previous = next;
+        persisted = saved;
+      } catch (e) {
+        failedWrites.add(queued.done);
+        if (!_session.disposed) {
+          _session.lastError = e.toString();
+          if (_queuedClientSettings == null) {
+            _adoptClientSettings(
+              persisted,
+              localContext: previous,
+              refreshBackends: false,
+            );
+          }
+          _notify({});
+        }
+        continue;
+      }
+      if (!_session.disposed && _queuedClientSettings == null) {
+        _adoptClientSettings(
+          persisted,
+          localContext: next,
+          notify: queued.notify,
+          refreshBackends: false,
+        );
+        if (refreshBackends) {
+          try {
+            await _refreshBackendsAfterSettingsWrite(queued.notify);
+          } catch (e) {
+            _reportCaught('UPDATE_LOCAL_BACKENDS', e);
+          }
+          if (_queuedClientSettings == null) refreshBackends = false;
+        }
+      }
+      queued.done.complete(true);
+    }
+    _writingClientSettings = false;
+    // A failed switch must see the settled local selection, even with more writes queued.
+    for (final done in failedWrites) {
+      done.complete(false);
+    }
+  }
+
+  static Future<
+    ({
+      String? discovered,
+      String version,
+      List<InstalledBackendVersion> installed,
+      Map<String, dynamic> alpha,
+    })
+  >
+  _readNativeBackends(
+    String? runningPath,
+    String? configuredPath,
+    bool serverError,
+    Directory? managedRoot,
+  ) => Isolate.run(() {
+    final backend = AgyCoreFfi.loadOrMock();
+    if (backend is! AgyCoreFfi) {
+      throw StateError(backend.loadError ?? 'Native core unavailable');
+    }
+    final discovered = backend.discoverBinary();
+    final activePath = runningPath ?? configuredPath ?? discovered;
+    return (
+      discovered: discovered,
+      version: serverError ? '' : detectInstalledAntigravityVersion(activePath),
+      installed: scanInstalledBackends(
+        activeBinaryPath: activePath,
+        discoveredBinaryPath: discovered,
+        managedRootOverride: managedRoot,
+      ),
+      alpha: backend.getAlphaGateState(),
+    );
+  });
+
+  Future<void> _refreshBackendsAfterSettingsWrite(bool notify) async {
+    final status = _session.serverStatus;
+    final local = await _readNativeBackends(
+      status.binaryPath,
+      _session.settings.languageServerPath,
+      status.isError,
+      _readManagedBackendsOverrideDir(),
+    );
+    if (_session.disposed || _queuedClientSettings != null) return;
+    _session.discoveredBinaryPath = local.discovered;
+    if (status.binaryPath == _session.serverStatus.binaryPath &&
+        status.isError == _session.serverStatus.isError) {
+      _applyLocalBackends(local.version, local.installed);
+      _applyAlphaGateState(local.alpha);
+    }
+    if (notify) _notify({ChangeSlice.settings, ChangeSlice.server});
+  }
+
+  File clientSettingsFile(String? dataDir) {
+    // Match ProjectDirs in rust/src/config.rs.
+    final env = Platform.environment;
+    final home = env[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+    final roaming = env['APPDATA'];
+    final xdg = env['XDG_CONFIG_HOME'];
+    final override = dataDir?.trim() ?? '';
+    final directory = override.isNotEmpty
+        ? override
+        : switch (Platform.operatingSystem) {
+            'windows' when roaming != null && roaming.isNotEmpty => p.join(
+              roaming,
+              'gitveu',
+              'AgyClient',
+              'config',
+            ),
+            'macos' when home != null && home.isNotEmpty => p.join(
+              home,
+              'Library',
+              'Application Support',
+              'dev.gitveu.AgyClient',
+            ),
+            'linux' when home != null && home.isNotEmpty => p.join(
+              xdg != null && p.isAbsolute(xdg) ? xdg : p.join(home, '.config'),
+              'agyclient',
+            ),
+            _ => p.join(home ?? '', '.agy_client'),
+          };
+    return File(p.join(directory, 'client_settings.json'));
+  }
+
+  void watchSettingsFile(File file, void Function() reload) {
+    final target = p.normalize(file.absolute.path);
+    final parent = Directory(p.dirname(target));
+    StreamSubscription<FileSystemEvent>? subscription;
+    Timer? debounce;
+    Timer? polling;
+    var stopped = false;
+
+    void fallback() {
+      if (stopped || polling != null) return;
+      unawaited(subscription?.cancel());
+      debounce?.cancel();
+      polling = Timer.periodic(const Duration(seconds: 5), (_) => reload());
+    }
+
+    stopSettingsWatches.add(() {
+      stopped = true;
+      unawaited(subscription?.cancel());
+      debounce?.cancel();
+      polling?.cancel();
+    });
+    try {
+      final stream = debugSettingsWatcher?.call(parent) ?? parent.watch();
+      subscription = stream.listen(
+        (event) {
+          if (stopped || polling != null) return;
+          if (p.equals(event.path, parent.path) &&
+              (event is FileSystemDeleteEvent ||
+                  event is FileSystemMoveEvent)) {
+            fallback();
+            return;
+          }
+          if (!p.equals(event.path, target) &&
+              !(event is FileSystemMoveEvent &&
+                  event.destination != null &&
+                  p.equals(event.destination!, target))) {
+            return;
+          }
+          debounce?.cancel();
+          debounce = Timer(const Duration(milliseconds: 250), reload);
+        },
+        onError: (Object _) => fallback(),
+        onDone: fallback,
+      );
+    } catch (_) {
+      fallback();
+    }
+  }
+
+  void reloadClientSettings() {
+    if (_session.disposed || _writingClientSettings) return;
+    try {
+      _adoptClientSettings(
+        _backend.getClientSettings(),
+        localContext: _session.settings,
+      );
+    } catch (e) {
+      final error = 'Could not load client settings: $e';
+      if (_session.lastError == error) return;
+      _session.lastError = error;
+      _notify({});
+    }
+  }
+
+  void _adoptClientSettings(
+    ClientSettings saved, {
+    required ClientSettings localContext,
+    bool notify = true,
+    bool refreshBackends = true,
+  }) {
+    final selectedId = localContext.activeAccountId;
+    final knownSelected = localContext.accounts
+        .where((profile) => profile.id == selectedId)
+        .firstOrNull;
+    final merged = saved.copyWith(
+      activeAccountId: selectedId,
+      activeWorkspaceUri: localContext.activeWorkspaceUri,
+      clearActiveWorkspaceUri: localContext.activeWorkspaceUri == null,
+      executionMode: localContext.executionMode,
+      plannerMode: localContext.plannerMode,
+      accounts: [
+        ...saved.accounts,
+        if (knownSelected != null &&
+            !saved.accounts.any((profile) => profile.id == selectedId))
+          knownSelected,
+      ],
+    );
+    if (jsonEquals(merged.toJson(), _session.settings.toJson())) return;
+    final backendPathsChanged =
+        merged.managedBackendsDir != _session.settings.managedBackendsDir ||
+        merged.languageServerPath != _session.settings.languageServerPath;
+    final previous = _readActiveAccount();
+    _session.settings = merged;
+    _syncQuotaProfiles(previous);
+    if (backendPathsChanged) {
+      _invalidateBackendUpdateCheck();
+    }
+    if (refreshBackends) {
+      _session.discoveredBinaryPath = _backend.discoverBinary();
+      if (backendPathsChanged) {
+        _refreshLocalBackendsState();
+      } else {
+        _refreshAlphaGateState();
+      }
+    }
+    if (notify) {
+      _notify({
+        ChangeSlice.settings,
+        if (backendPathsChanged) ChangeSlice.server,
+      });
+    }
+  }
+}
