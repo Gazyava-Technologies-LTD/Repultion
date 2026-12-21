@@ -1,0 +1,183 @@
+class ModelOption {
+  const ModelOption({
+    required this.label,
+    required this.id,
+    this.modelEnum,
+    this.alias,
+    this.provider = '',
+    this.description = '',
+    this.tagTitle = '',
+    this.isRecommended = false,
+    this.isBeta = false,
+    this.isPremium = false,
+    this.disabled = false,
+    this.supportsImages = false,
+    this.quotaRemainingFraction,
+    this.quotaResetTime,
+  });
+
+  final String label;
+  final String id;
+  final Object? modelEnum;
+  final Object? alias;
+  final String provider;
+  final String description;
+  final String tagTitle;
+  final bool isRecommended;
+  final bool isBeta;
+  final bool isPremium;
+  final bool disabled;
+  final bool supportsImages;
+  final double? quotaRemainingFraction;
+  final String? quotaResetTime;
+
+  /// Splits e.g. `"Gemini 4 Neon (High)"` into `("Gemini 4 Neon", "High")`.
+  (String family, String variant) get familyAndVariant {
+    final m = RegExp(r'^(.+?)\s*\(([^)]+)\)\s*$').firstMatch(label.trim());
+    if (m != null) {
+      return (m.group(1)!.trim(), m.group(2)!.trim());
+    }
+    return (label.trim(), '');
+  }
+
+  String get familyName => familyAndVariant.$1;
+  String get variantLabel => familyAndVariant.$2;
+
+  Map<String, dynamic> toModelOrAliasJson() {
+    if (modelEnum != null) {
+      return {'model': modelEnum};
+    }
+    if (alias != null) {
+      return {'alias': alias};
+    }
+    return {'model': id};
+  }
+
+  factory ModelOption.fromJson(Map<String, dynamic> json) {
+    final moa = json['modelOrAlias'] as Map<String, dynamic>?;
+    final modelEnum = moa?['model'];
+    final alias = moa?['alias'];
+    final modelId = (json['modelId'] as String?)?.isNotEmpty == true
+        ? json['modelId'] as String
+        : (modelEnum?.toString() ?? alias?.toString() ?? json['label']?.toString() ?? '');
+    final quota = json['quotaInfo'] as Map<String, dynamic>?;
+    return ModelOption(
+      label: json['label']?.toString() ?? modelId,
+      id: modelId,
+      modelEnum: modelEnum,
+      alias: alias,
+      provider: json['provider']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      tagTitle: json['tagTitle']?.toString() ?? '',
+      isRecommended: json['isRecommended'] == true,
+      isBeta: json['isBeta'] == true,
+      isPremium: json['isPremium'] == true,
+      disabled: json['disabled'] == true,
+      supportsImages: json['supportsImages'] == true,
+      quotaRemainingFraction: (quota?['remainingFraction'] as num?)?.toDouble(),
+      quotaResetTime: quota?['resetTime']?.toString(),
+    );
+  }
+}
+
+class ModelFamilyGroup {
+  const ModelFamilyGroup({
+    required this.familyName,
+    required this.provider,
+    required this.variants,
+    this.tagTitle = '',
+    this.description = '',
+    this.quotaRemainingFraction,
+    this.quotaResetTime,
+  });
+
+  final String familyName;
+  final String provider;
+  final List<ModelOption> variants;
+  final String tagTitle;
+  final String description;
+  final double? quotaRemainingFraction;
+  final String? quotaResetTime;
+
+  ModelOption get defaultVariant {
+    for (final v in variants) {
+      if (v.isRecommended && !v.disabled) return v;
+    }
+    for (final v in variants) {
+      if (v.variantLabel.toLowerCase() == 'medium' && !v.disabled) return v;
+    }
+    for (final v in variants) {
+      if (v.variantLabel.toLowerCase() == 'high' && !v.disabled) return v;
+    }
+    return variants.first;
+  }
+
+  static List<ModelFamilyGroup> fromModels(List<ModelOption> models) {
+    final map = <String, List<ModelOption>>{};
+    final order = <String>[];
+    for (final m in models) {
+      final fam = m.familyName;
+      if (!map.containsKey(fam)) {
+        order.add(fam);
+        map[fam] = [];
+      }
+      map[fam]!.add(m);
+    }
+
+    const tierRank = {'low': 0, 'medium': 1, 'high': 2, 'xhigh': 3};
+    return [
+      for (final fam in order)
+        () {
+          final list = List<ModelOption>.from(map[fam]!);
+          list.sort((a, b) {
+            final ra = tierRank[a.variantLabel.toLowerCase()] ?? 99;
+            final rb = tierRank[b.variantLabel.toLowerCase()] ?? 99;
+            return ra.compareTo(rb);
+          });
+          final first = list.first;
+          final tag = list
+              .map((v) => v.tagTitle)
+              .firstWhere((t) => t.isNotEmpty, orElse: () => '');
+          final desc = list
+              .map((v) => v.description)
+              .firstWhere((d) => d.isNotEmpty, orElse: () => '');
+          final quota = list
+              .map((v) => v.quotaRemainingFraction)
+              .firstWhere((q) => q != null, orElse: () => null);
+          final reset = list
+              .map((v) => v.quotaResetTime)
+              .firstWhere((r) => r != null && r.isNotEmpty, orElse: () => null);
+          return ModelFamilyGroup(
+            familyName: fam,
+            provider: first.provider,
+            variants: list,
+            tagTitle: tag,
+            description: desc,
+            quotaRemainingFraction: quota,
+            quotaResetTime: reset,
+          );
+        }(),
+    ];
+  }
+}
+
+class ModelModeOption {
+  const ModelModeOption({
+    required this.id,
+    required this.displayName,
+    this.description = '',
+    this.defaultModelId = '',
+  });
+
+  final String id;
+  final String displayName;
+  final String description;
+  final String defaultModelId;
+
+  factory ModelModeOption.fromJson(Map<String, dynamic> json) => ModelModeOption(
+        id: json['id']?.toString() ?? '',
+        displayName: json['displayName']?.toString() ?? json['id']?.toString() ?? '',
+        description: json['description']?.toString() ?? '',
+        defaultModelId: json['defaultModelId']?.toString() ?? '',
+      );
+}
