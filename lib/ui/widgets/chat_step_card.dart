@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
 import 'file_icon.dart';
 import 'markdown_view.dart';
+import 'plugin_chat_widgets.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) step renderer implementing 1:1
 /// Antigravity 2.0 features: live `Thinking for Ns…` / `Thought for Ns` timer,
@@ -22,10 +24,16 @@ class ChatStepCard extends StatefulWidget {
     required this.showThinking,
     required this.codeFontSize,
     this.showActionBar = true,
+    this.controller,
+    this.cascadeId,
     this.tokenUsage,
     this.turnFooter,
     this.onOpenFile,
     this.onAddToChat,
+    this.onOpenCustomization,
+    this.onOpenSidecar,
+    this.onOpenConversation,
+    this.onOpenMcpAppInSidePane,
     this.onApproveInteraction,
     this.onRejectInteraction,
     this.onSubmitAskQuestion,
@@ -38,10 +46,16 @@ class ChatStepCard extends StatefulWidget {
   final bool showThinking;
   final double codeFontSize;
   final bool showActionBar;
+  final AgyController? controller;
+  final String? cascadeId;
   final StepTokenUsage? tokenUsage;
   final Widget? turnFooter;
   final ValueChanged<String>? onOpenFile;
   final ValueChanged<String>? onAddToChat;
+  final ValueChanged<String>? onOpenCustomization;
+  final void Function(String sidecarId, String viewPath)? onOpenSidecar;
+  final ValueChanged<String>? onOpenConversation;
+  final OpenMcpAppCallback? onOpenMcpAppInSidePane;
   final VoidCallback? onApproveInteraction;
   final VoidCallback? onRejectInteraction;
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled})?
@@ -423,8 +437,12 @@ class _ChatStepCardState extends State<ChatStepCard> {
               data: step.text,
               isStreaming: step.isRunning,
               codeFontSize: widget.codeFontSize,
+              controller: widget.controller,
               onOpenFile: widget.onOpenFile,
               onAddToChat: widget.onAddToChat,
+              onOpenCustomization: widget.onOpenCustomization,
+              onOpenSidecar: widget.onOpenSidecar,
+              onOpenConversation: widget.onOpenConversation,
             ),
           ),
           if (widget.turnFooter != null)
@@ -812,7 +830,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
               data: step.text,
               isStreaming: step.isRunning,
               codeFontSize: widget.codeFontSize,
+              controller: widget.controller,
               onOpenFile: widget.onOpenFile,
+              onOpenCustomization: widget.onOpenCustomization,
+              onOpenSidecar: widget.onOpenSidecar,
+              onOpenConversation: widget.onOpenConversation,
             ),
           ],
           if (step.fileUri != null && widget.onOpenFile != null) ...[
@@ -919,52 +941,151 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final scheme = Theme.of(context).colorScheme;
     final hasBody = step.codeOrOutput.trim().isNotEmpty ||
         (step.kind == ChatStepKind.runCommand && step.text.isNotEmpty);
+    final owningPlugin = step.kind == ChatStepKind.mcpTool &&
+            widget.controller != null &&
+            step.mcpServerName.isNotEmpty
+        ? widget.controller!.findPluginForMcpServer(step.mcpServerName)
+        : null;
+    final hasProgress = step.kind == ChatStepKind.mcpTool &&
+        step.mcpProgressTotal != null &&
+        step.mcpProgressTotal! > 0;
 
-    return Material(
-      color: step.waitingForInteraction
-          ? scheme.primaryContainer.withValues(alpha: 0.45)
-          : scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(10),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            onTap: hasBody
-                ? () => setState(() => _detailsExpanded = !_detailsExpanded)
-                : (step.fileUri != null && widget.onOpenFile != null
-                    ? () => widget.onOpenFile!(step.fileUri!)
-                    : null),
-            child: _ToolPillHeader(
-              step: step,
-              expanded: _detailsExpanded,
-              hasBody: hasBody,
-            ),
-          ),
-          if (_detailsExpanded && hasBody)
-            Container(
-              color: scheme.surfaceContainer,
-              constraints: const BoxConstraints(maxHeight: 240),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(12),
-                child: SelectableText(
-                  step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
-                  style: TextStyle(
-                    fontFamily: kCodeFontFamily,
-                    fontSize: widget.codeFontSize - 0.5,
-                    height: 1.45,
-                    color: scheme.onSurface,
-                  ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Material(
+          color: step.waitingForInteraction
+              ? scheme.primaryContainer.withValues(alpha: 0.45)
+              : scheme.surfaceContainerLow,
+          borderRadius: ExpressiveShape.radius(10),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                onTap: hasBody
+                    ? () => setState(() => _detailsExpanded = !_detailsExpanded)
+                    : (step.fileUri != null && widget.onOpenFile != null
+                        ? () => widget.onOpenFile!(step.fileUri!)
+                        : null),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _ToolPillHeader(
+                      step: step,
+                      expanded: _detailsExpanded,
+                      hasBody: hasBody,
+                    ),
+                    if (owningPlugin != null ||
+                        step.mcpProgressMessage.isNotEmpty ||
+                        hasProgress)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (owningPlugin != null)
+                                  InlineCustomizationPill(
+                                    label: owningPlugin.effectiveDisplayName,
+                                    dirName: owningPlugin.effectiveDirName,
+                                    controller: widget.controller,
+                                    onTap: widget.onOpenCustomization == null
+                                        ? null
+                                        : () => widget.onOpenCustomization!(
+                                              owningPlugin.effectiveDirName,
+                                            ),
+                                  ),
+                                if (step.mcpProgressMessage.isNotEmpty)
+                                  Text(
+                                    step.mcpProgressMessage,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                              ],
+                            ),
+                            if (hasProgress) ...[
+                              const SizedBox(height: 6),
+                              LinearProgressIndicator(
+                                value: ((step.mcpProgress ?? 0) /
+                                        step.mcpProgressTotal!)
+                                    .clamp(0.0, 1.0),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
               ),
-            ),
-          if (step.waitingForInteraction)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-              child: _buildInteractionSection(context, step),
-            ),
-        ],
-      ),
+              if (step.kind == ChatStepKind.mcpTool &&
+                  step.mediaBase64.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final att in step.mediaBase64)
+                        if (att.isImage)
+                          _buildImageThumb(context, att, size: 160),
+                    ],
+                  ),
+                ),
+              if (_detailsExpanded && hasBody)
+                Container(
+                  color: scheme.surfaceContainer,
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: SelectableText(
+                      step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
+                      style: TextStyle(
+                        fontFamily: kCodeFontFamily,
+                        fontSize: widget.codeFontSize - 0.5,
+                        height: 1.45,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              if (step.waitingForInteraction)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  child: _buildInteractionSection(context, step),
+                ),
+            ],
+          ),
+        ),
+        if (step.mcpAppView != null)
+          McpAppInlineCard(
+            appView: step.mcpAppView!,
+            serverName: step.mcpServerName,
+            toolName: step.mcpToolName,
+            toolArgsJson: step.mcpToolArgsJson,
+            cascadeId: widget.cascadeId,
+            pluginName: owningPlugin?.effectiveDisplayName,
+            controller: widget.controller,
+            onOpenInSidePane: widget.onOpenMcpAppInSidePane == null
+                ? null
+                : () => widget.onOpenMcpAppInSidePane!(
+                      step.mcpAppView!,
+                      step.mcpServerName,
+                      step.mcpToolName,
+                      toolArgsJson: step.mcpToolArgsJson,
+                      cascadeId: widget.cascadeId,
+                    ),
+          ),
+      ],
     );
   }
 

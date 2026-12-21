@@ -2688,7 +2688,7 @@ class _AppearanceSettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.settingsChanges,
+    listenable: Listenable.merge([ctrl.settingsChanges, ctrl.extensionsChanges]),
     builder: (context, _) => _buildContent(context),
   );
 
@@ -2707,8 +2707,22 @@ class _AppearanceSettings extends StatelessWidget {
 
   List<Widget> _buildTheme(BuildContext context) {
     final settings = ctrl.settings;
+    final activePluginTheme = ctrl.activePluginTheme;
     return [
       const _SettingsHeading('Theme'),
+      if (activePluginTheme != null) ...[
+        ExpressiveNotice(
+          color: Theme.of(context).colorScheme.primary,
+          icon: Icons.palette_outlined,
+          text:
+              'Plugin theme active: ${activePluginTheme.label.isNotEmpty ? activePluginTheme.label : activePluginTheme.id}',
+          action: FilledButton.tonal(
+            onPressed: () => ctrl.setActivePluginTheme(null),
+            child: const Text('Reset'),
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
       _SettingsGroup(
         children: [
           _settingTile(
@@ -2724,7 +2738,10 @@ class _AppearanceSettings extends StatelessWidget {
               ],
               selected: settings.themeMode,
               onSelected: (v) => ctrl.updateClientSettings(
-                settings.copyWith(themeMode: v),
+                settings.copyWith(
+                  themeMode: v,
+                  clearActivePluginThemeId: true,
+                ),
               ),
             ),
           ),
@@ -2745,7 +2762,10 @@ class _AppearanceSettings extends StatelessWidget {
                     Switch(
                       value: settings.useDynamicColor,
                       onChanged: (v) => ctrl.updateClientSettings(
-                        settings.copyWith(useDynamicColor: v),
+                        settings.copyWith(
+                          useDynamicColor: v,
+                          clearActivePluginThemeId: true,
+                        ),
                       ),
                     ),
                   ],
@@ -2759,9 +2779,16 @@ class _AppearanceSettings extends StatelessWidget {
                       _ColorOption(
                         label: label,
                         color: Color(argb),
-                        selected: settings.seedColorArgb == argb && !settings.useDynamicColor,
+                        selected:
+                            activePluginTheme == null &&
+                            settings.seedColorArgb == argb &&
+                            !settings.useDynamicColor,
                         onTap: () => ctrl.updateClientSettings(
-                          settings.copyWith(seedColorArgb: argb, useDynamicColor: false),
+                          settings.copyWith(
+                            seedColorArgb: argb,
+                            useDynamicColor: false,
+                            clearActivePluginThemeId: true,
+                          ),
                         ),
                       ),
                   ],

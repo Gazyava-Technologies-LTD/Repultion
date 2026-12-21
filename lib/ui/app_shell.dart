@@ -21,6 +21,7 @@ import 'widgets/command_palette_dialog.dart';
 import 'widgets/conversation_delete_dialog.dart';
 import 'widgets/create_project_dialog.dart';
 import 'widgets/dialog_lifecycle.dart';
+import 'widgets/plugin_chat_widgets.dart';
 import 'widgets/split_chat_pane.dart';
 
 enum _ShellSection { chat, tools }
@@ -72,6 +73,14 @@ class _AgyAppShellState extends State<AgyAppShell> {
   FocusNode? _focusBeforeSidebarSearch;
   _ShellSection _section = _ShellSection.chat;
   int _extensionsTab = 1; // 1 = Plugins, 3 = Automations
+  String? _focusedPluginId;
+  String? _focusedSidecarId;
+  String? _focusedSidecarViewPath;
+  FocusedMcpApp? _focusedMcpApp;
+  bool _clearingFocusedMcpApp = false;
+
+  String _mcpAppSessionKey(AgyController ctrl) =>
+      '${ctrl.activeAccount.id}|${ctrl.serverStatus.baseUrl ?? ''}|${ctrl.serverStatus.port}|${ctrl.serverStatus.pid ?? ''}';
   bool _settingsOpen = false;
   // Null follows the available space until the user chooses a layout.
   bool? _sidebarCollapsedPreference;
@@ -317,6 +326,67 @@ class _AgyAppShellState extends State<AgyAppShell> {
     widget.controller.refreshActiveDiffs();
   }
 
+  void _openCustomization(String dirOrId) {
+    setState(() {
+      _section = _ShellSection.tools;
+      _extensionsTab = 1;
+      _focusedPluginId = dirOrId;
+    });
+  }
+
+  void _openSidecarPanel(String sidecarId, String viewPath) {
+    setState(() {
+      _section = _ShellSection.chat;
+      _inspectorOpen = true;
+      _inspectorTab = InspectorTab.sidecars;
+      _inspectorPreferredSplitId = widget.controller.splitCascadeId;
+      _focusedSidecarId = sidecarId;
+      _focusedSidecarViewPath = viewPath;
+      _focusedMcpApp = null;
+    });
+  }
+
+  void _openMcpAppInSidePane(
+    McpAppViewInfo view,
+    String serverName,
+    String toolName, {
+    String toolArgsJson = '{}',
+    String? cascadeId,
+  }) {
+    final sessionKey = _mcpAppSessionKey(widget.controller);
+    setState(() {
+      _section = _ShellSection.chat;
+      _inspectorOpen = true;
+      _inspectorTab = InspectorTab.sidecars;
+      _inspectorPreferredSplitId = widget.controller.splitCascadeId;
+      _focusedMcpApp = (
+        view: view,
+        serverName: serverName,
+        toolName: toolName,
+        toolArgsJson: toolArgsJson,
+        cascadeId: cascadeId,
+        sessionKey: sessionKey,
+      );
+      _focusedSidecarId = null;
+      _focusedSidecarViewPath = null;
+    });
+  }
+
+  void _runSuggestedPrompt(String prompt) {
+    final ctrl = widget.controller;
+    ctrl.appendToChatDraft(prompt);
+    setState(() {
+      _section = _ShellSection.chat;
+    });
+  }
+
+  void _openConversationById(String id) {
+    setState(() {
+      _section = _ShellSection.chat;
+    });
+    widget.controller.selectConversation(id);
+  }
+
   void _openSplitConversation(
     AgyController ctrl,
     String id, {
@@ -344,6 +414,20 @@ class _AgyAppShellState extends State<AgyAppShell> {
   Widget _buildShell(BuildContext context, AgyController ctrl) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final currentSessionKey = _mcpAppSessionKey(ctrl);
+    if (_focusedMcpApp != null &&
+        _focusedMcpApp!.sessionKey != currentSessionKey &&
+        !_clearingFocusedMcpApp) {
+      _clearingFocusedMcpApp = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _clearingFocusedMcpApp = false;
+        if (!mounted) return;
+        final activeKey = _mcpAppSessionKey(widget.controller);
+        if (_focusedMcpApp != null && _focusedMcpApp!.sessionKey != activeKey) {
+          setState(() => _focusedMcpApp = null);
+        }
+      });
+    }
 
     return CallbackShortcuts(
       bindings: {
@@ -555,6 +639,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
                             _openInspectorTab(InspectorTab.files);
                           }
                         },
+                        onOpenCustomization: _openCustomization,
+                        onOpenSidecar: _openSidecarPanel,
+                        onOpenConversation: _openConversationById,
+                        onOpenMcpAppInSidePane: _openMcpAppInSidePane,
                       ),
                     ),
                   ),
@@ -1244,7 +1332,12 @@ class _MainWorkspace extends StatelessWidget {
                   onOpenPlugins: () => shell._updateShell(() {
                     shell._section = _ShellSection.tools;
                     shell._extensionsTab = 1;
+                    shell._focusedPluginId = null;
                   }),
+                  onOpenCustomization: shell._openCustomization,
+                  onOpenSidecar: shell._openSidecarPanel,
+                  onOpenConversation: shell._openConversationById,
+                  onOpenMcpAppInSidePane: shell._openMcpAppInSidePane,
                 ),
               ),
             ),
@@ -1256,8 +1349,24 @@ class _MainWorkspace extends StatelessWidget {
                   controller: ctrl,
                   sidebarCollapsed: showSidebarExpand,
                   initialTab: shell._extensionsTab,
-                  onTabChanged: (tab) =>
-                      shell._updateShell(() => shell._extensionsTab = tab),
+                  initialPluginId: shell._focusedPluginId,
+                  onPluginSelected: (id) =>
+                      shell._updateShell(() => shell._focusedPluginId = id),
+                  onTabChanged: (tab) => shell._updateShell(() {
+                    shell._extensionsTab = tab;
+                    if (tab != 1) shell._focusedPluginId = null;
+                  }),
+                  onOpenFile: (uri) {
+                    ctrl.openFile(uri);
+                    shell._updateShell(() {
+                      shell._section = _ShellSection.chat;
+                      shell._inspectorOpen = true;
+                      shell._inspectorPreferredSplitId = ctrl.splitCascadeId;
+                      shell._inspectorTab = InspectorTab.files;
+                    });
+                  },
+                  onOpenSidecar: shell._openSidecarPanel,
+                  onRunSuggestedPrompt: shell._runSuggestedPrompt,
                   onToggleSidebar: shell._toggleSidebar,
                   onBackToChat: () => shell._updateShell(
                     () => shell._section = _ShellSection.chat,
@@ -1345,6 +1454,13 @@ class _InspectorWorkspace extends StatelessWidget {
               activeTab: shell._inspectorTab,
               isTerminalVisible: shell._isTerminalVisible,
               focusDiffUri: shell._focusDiffUri,
+              focusedSidecarId: shell._focusedSidecarId,
+              focusedViewPath: shell._focusedSidecarViewPath,
+              focusedMcpApp:
+                  shell._focusedMcpApp?.sessionKey ==
+                          shell._mcpAppSessionKey(ctrl)
+                      ? shell._focusedMcpApp
+                      : null,
               isExpandedWidth: shell._inspectorExpanded,
               onToggleExpandWidth: () => shell._updateShell(
                 () => shell._inspectorExpanded = !shell._inspectorExpanded,
@@ -1354,7 +1470,9 @@ class _InspectorWorkspace extends StatelessWidget {
               onOpenPlugins: () => shell._updateShell(() {
                 shell._section = _ShellSection.tools;
                 shell._extensionsTab = 1;
+                shell._focusedPluginId = null;
               }),
+              onOpenPlugin: shell._openCustomization,
               onOpenSideQuestion: (cascadeId) => shell._openSplitConversation(
                 ctrl,
                 cascadeId,

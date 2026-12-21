@@ -1,6 +1,8 @@
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/models.dart' show PluginThemeInfo;
+
 const kCodeFontFamily = 'Roboto Mono';
 
 const int kAgyDefaultSeedArgb = 0xFF1A73E8;
@@ -56,6 +58,7 @@ ThemeData buildAgyTheme({
   ColorScheme? dynamicScheme,
   required Color seedColor,
   IconShape iconShape = IconShape.square,
+  PluginThemeInfo? pluginTheme,
 }) {
   final effectiveSeed = dynamicScheme?.primary ?? seedColor;
   final raw = ColorScheme.fromSeed(
@@ -63,7 +66,10 @@ ThemeData buildAgyTheme({
     brightness: brightness,
     dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
   );
-  final scheme = _refineSurfaceHierarchy(raw, brightness);
+  final refined = _refineSurfaceHierarchy(raw, brightness);
+  final scheme = pluginTheme != null
+      ? _applyPluginTheme(refined, pluginTheme, brightness)
+      : refined;
 
   final baseText = buildExpressiveTextTheme(brightness)
       .apply(fontFamily: 'Google Sans');
@@ -193,4 +199,61 @@ ColorScheme _refineSurfaceHierarchy(ColorScheme s, Brightness brightness) {
     );
   }
   return s.copyWith(surface: const Color(0xFFFFFFFF));
+}
+
+ColorScheme _applyPluginTheme(
+  ColorScheme base,
+  PluginThemeInfo theme,
+  Brightness brightness,
+) {
+  final mode = theme.mode.trim().toLowerCase();
+  final expected = brightness == Brightness.dark ? 'dark' : 'light';
+  if (mode.isNotEmpty && mode != expected) return base;
+
+  final bgArgb = theme.backgroundArgb;
+  final sidebarArgb = theme.sidebarArgb;
+  final cardArgb = theme.cardArgb;
+  final fgArgb = theme.foregroundArgb;
+  final primaryArgb = theme.primaryArgb;
+  final primaryFgArgb = theme.primaryForegroundArgb;
+  final errArgb = theme.errorArgb;
+
+  final onSurface = fgArgb != null ? Color(fgArgb) : base.onSurface;
+  final surface = bgArgb != null ? Color(bgArgb) : base.surface;
+  final surfaceLowest = bgArgb != null
+      ? (brightness == Brightness.dark
+            ? Color.lerp(surface, Colors.black, 0.18)!
+            : surface)
+      : base.surfaceContainerLowest;
+  final surfaceLow = sidebarArgb != null
+      ? Color(sidebarArgb)
+      : (bgArgb != null
+            ? Color.alphaBlend(onSurface.withValues(alpha: 0.04), surface)
+            : base.surfaceContainerLow);
+  final surfaceContainer = cardArgb != null
+      ? Color(cardArgb)
+      : (bgArgb != null
+            ? Color.alphaBlend(onSurface.withValues(alpha: 0.07), surface)
+            : base.surfaceContainer);
+  final surfaceHigh = cardArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.05), surfaceContainer)
+      : (bgArgb != null
+            ? Color.alphaBlend(onSurface.withValues(alpha: 0.11), surface)
+            : base.surfaceContainerHigh);
+
+  return base.copyWith(
+    surface: surface,
+    surfaceContainerLowest: surfaceLowest,
+    surfaceContainerLow: surfaceLow,
+    surfaceContainer: surfaceContainer,
+    surfaceContainerHigh: surfaceHigh,
+    onSurface: onSurface,
+    onSurfaceVariant: fgArgb != null
+        ? onSurface.withValues(alpha: 0.72)
+        : base.onSurfaceVariant,
+    onPrimary: primaryArgb != null && primaryFgArgb != null
+        ? Color(primaryFgArgb)
+        : base.onPrimary,
+    error: errArgb != null ? Color(errArgb) : base.error,
+  );
 }

@@ -23,6 +23,7 @@ import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
+import '../widgets/plugin_chat_widgets.dart';
 import '../widgets/account_harness_panel.dart';
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
@@ -57,9 +58,13 @@ class InspectorPanel extends StatefulWidget {
     required this.onTabChanged,
     required this.onClose,
     this.focusDiffUri,
+    this.focusedSidecarId,
+    this.focusedViewPath,
+    this.focusedMcpApp,
     this.isExpandedWidth = false,
     this.onToggleExpandWidth,
     this.onOpenPlugins,
+    this.onOpenPlugin,
     this.onOpenSideQuestion,
     this.onNewSideQuestion,
     this.isTerminalVisible,
@@ -71,9 +76,13 @@ class InspectorPanel extends StatefulWidget {
   final ValueChanged<InspectorTab> onTabChanged;
   final VoidCallback onClose;
   final String? focusDiffUri;
+  final String? focusedSidecarId;
+  final String? focusedViewPath;
+  final FocusedMcpApp? focusedMcpApp;
   final bool isExpandedWidth;
   final VoidCallback? onToggleExpandWidth;
   final VoidCallback? onOpenPlugins;
+  final ValueChanged<String>? onOpenPlugin;
   final ValueChanged<String>? onOpenSideQuestion;
   final VoidCallback? onNewSideQuestion;
   final bool Function()? isTerminalVisible;
@@ -1077,6 +1086,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   ),
                   InspectorTab.sidecars => NativeSidecarsPanel(
                     controller: ctrl,
+                    focusedSidecarId: widget.focusedSidecarId,
+                    focusedViewPath: widget.focusedViewPath,
+                    focusedMcpApp: widget.focusedMcpApp,
+                    onOpenPlugin: widget.onOpenPlugin,
                   ),
                 },
               ),

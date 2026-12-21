@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'core/agy_controller.dart';
 import 'core/diag_reporter.dart';
+import 'core/models.dart' show PluginThemeInfo;
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/code_syntax.dart';
@@ -86,11 +87,18 @@ class _AgyClientAppState extends State<AgyClientApp>
   late String _themeMode;
   late int _seedColorArgb;
   late bool _useDynamicColor;
+  String? _activePluginThemeId;
+  PluginThemeInfo? _activePluginTheme;
+  String _pluginThemeSig = '';
 
   String? _cachedLightKey;
   ThemeData? _cachedLightTheme;
   String? _cachedDarkKey;
   ThemeData? _cachedDarkTheme;
+
+  static String _themeSignature(PluginThemeInfo? pt) => pt == null
+      ? ''
+      : '${pt.id}|${pt.mode}|${pt.primaryHex}|${pt.backgroundHex}|${pt.foregroundHex}|${pt.sidebarHex}|${pt.cardHex}|${pt.primaryForegroundHex}|${pt.errorHex}';
 
   @override
   void initState() {
@@ -100,6 +108,10 @@ class _AgyClientAppState extends State<AgyClientApp>
     _themeMode = s.themeMode;
     _seedColorArgb = s.seedColorArgb;
     _useDynamicColor = s.useDynamicColor;
+    _activePluginThemeId = s.activePluginThemeId;
+    final pt = widget.controller.activePluginTheme;
+    _activePluginTheme = pt;
+    _pluginThemeSig = _themeSignature(pt);
     widget.controller.addListener(_onControllerChanged);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
   }
@@ -125,27 +137,37 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   void _onControllerChanged() {
     final s = widget.controller.settings;
+    final pt = widget.controller.activePluginTheme;
+    final nextSig = _themeSignature(pt);
     if (s.themeMode != _themeMode ||
         s.seedColorArgb != _seedColorArgb ||
-        s.useDynamicColor != _useDynamicColor) {
+        s.useDynamicColor != _useDynamicColor ||
+        s.activePluginThemeId != _activePluginThemeId ||
+        nextSig != _pluginThemeSig) {
       setState(() {
         _themeMode = s.themeMode;
         _seedColorArgb = s.seedColorArgb;
         _useDynamicColor = s.useDynamicColor;
+        _activePluginThemeId = s.activePluginThemeId;
+        _activePluginTheme = pt;
+        _pluginThemeSig = nextSig;
       });
     }
   }
 
   ThemeData _getCachedTheme(Brightness brightness, ColorScheme? dynamicScheme) {
-    final effDynamic = _useDynamicColor ? dynamicScheme : null;
-    final key = '$_seedColorArgb|$_useDynamicColor|${effDynamic?.primary.toARGB32()}';
+    final usePluginSeed = _activePluginTheme?.primaryArgb != null;
+    final effDynamic = (_useDynamicColor && !usePluginSeed) ? dynamicScheme : null;
+    final effSeed = _activePluginTheme?.primaryArgb ?? _seedColorArgb;
+    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}|$_pluginThemeSig';
     if (brightness == Brightness.light) {
       if (_cachedLightKey != key || _cachedLightTheme == null) {
         _cachedLightKey = key;
         _cachedLightTheme = buildAgyTheme(
           brightness: Brightness.light,
           dynamicScheme: effDynamic,
-          seedColor: Color(_seedColorArgb),
+          seedColor: Color(effSeed),
+          pluginTheme: _activePluginTheme,
         );
       }
       return _cachedLightTheme!;
@@ -155,7 +177,8 @@ class _AgyClientAppState extends State<AgyClientApp>
         _cachedDarkTheme = buildAgyTheme(
           brightness: Brightness.dark,
           dynamicScheme: effDynamic,
-          seedColor: Color(_seedColorArgb),
+          seedColor: Color(effSeed),
+          pluginTheme: _activePluginTheme,
         );
       }
       return _cachedDarkTheme!;
@@ -173,7 +196,11 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   @override
   Widget build(BuildContext context) {
-    final mode = switch (_themeMode) {
+    final pluginMode = _activePluginTheme?.mode.trim().toLowerCase();
+    final effectiveMode = (pluginMode == 'light' || pluginMode == 'dark')
+        ? pluginMode!
+        : _themeMode;
+    final mode = switch (effectiveMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,

@@ -513,6 +513,31 @@ class AgyController extends ChangeNotifier {
   List<PluginItem> _plugins = const [];
   List<Map<String, dynamic>> _triggers = const [];
   List<Map<String, dynamic>> _sidecars = const [];
+  List<SidecarStatusItem> _sidecarItems = const [];
+  List<MarketplaceFeaturedCard> _marketplaceFeaturedCards = const [];
+  List<MarketplaceItem> _marketplaceItems = const [];
+  List<MarketplaceShelfGroup> _marketplaceShelves = const [];
+  List<MarketplaceBundleInfo> _marketplaceBundles = const [];
+  bool _marketplaceLoading = false;
+  String? _marketplaceError;
+  int _marketplaceRequestSeq = 0;
+  ({String query, String groupId, String sort})? _marketplaceRequest;
+  int _pluginRefreshSeq = 0;
+  int _sidecarRefreshSeq = 0;
+  int _pluginUpdatesRequestSeq = 0;
+  List<MarketplacePluginUpdateInfo> _pluginUpdates = const [];
+  final Set<String> _installingCatalogIds = {};
+  final LinkedHashMap<
+    String,
+    ({MarketplaceItem? item, PluginItem? previewPlugin})
+  >
+  _marketplaceItemCache = LinkedHashMap();
+  final Map<String, List<PluginAuthProviderInfo>> _pluginAuthProviders = {};
+  final Map<String, List<PluginPermissionGrantInfo>> _pluginPermissionGrants =
+      {};
+  final Map<String, int> _authProviderSeq = {};
+  final Map<String, int> _permissionGrantSeq = {};
+  final Map<String, Timer> _authPollTimers = {};
 
   // UI feedback
   String? _lastError;
@@ -980,6 +1005,7 @@ class AgyController extends ChangeNotifier {
   void releaseInactiveCaches({bool includeLiveImages = false}) {
     if (_disposed) return;
     clearBase64DecodeCache();
+    _marketplaceItemCache.clear();
     try {
       final imageCache = PaintingBinding.instance.imageCache;
       imageCache.clear();
@@ -1270,6 +1296,27 @@ class AgyController extends ChangeNotifier {
   List<PluginItem> get plugins => _plugins;
   List<Map<String, dynamic>> get triggers => _triggers;
   List<Map<String, dynamic>> get sidecars => _sidecars;
+  List<SidecarStatusItem> get sidecarItems => _sidecarItems;
+  List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
+      _marketplaceFeaturedCards;
+  List<MarketplaceItem> get marketplaceItems => _marketplaceItems;
+  List<MarketplaceShelfGroup> get marketplaceShelves => _marketplaceShelves;
+  List<MarketplaceBundleInfo> get marketplaceBundles => _marketplaceBundles;
+  bool get marketplaceLoading => _marketplaceLoading;
+  String? get marketplaceError => _marketplaceError;
+  List<MarketplacePluginUpdateInfo> get pluginUpdates => _pluginUpdates;
+  Set<String> get installingCatalogIds =>
+      Set.unmodifiable(_installingCatalogIds);
+
+  bool isInstallingCatalogId(String catalogId) =>
+      _installingCatalogIds.contains(catalogId.trim().toLowerCase());
+
+  List<PluginAuthProviderInfo> pluginAuthProvidersFor(String pluginName) =>
+      _pluginAuthProviders[pluginName] ?? const [];
+
+  List<PluginPermissionGrantInfo> pluginPermissionGrantsFor(
+    String pluginName,
+  ) => _pluginPermissionGrants[pluginName] ?? const [];
   String? get lastError => _lastError;
   bool get busy => _busy;
 
@@ -1575,6 +1622,10 @@ class AgyController extends ChangeNotifier {
     return File('$home$sep.gemini${sep}config${sep}config.json');
   }
 
+  static Object _sanitizeConfigError(Object error) => error is FormatException
+      ? FormatException(error.message, null, error.offset)
+      : error;
+
   static Map<String, dynamic> _readGeminiConfig(File file) {
     try {
       final decoded = jsonDecode(file.readAsStringSync());
@@ -1585,6 +1636,8 @@ class AgyController extends ChangeNotifier {
         throw const FormatException('Gemini userSettings must be a JSON object');
       }
       return decoded;
+    } on FormatException catch (e, stack) {
+      Error.throwWithStackTrace(_sanitizeConfigError(e), stack);
     } on PathNotFoundException {
       if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.notFound) {
         rethrow;
@@ -1603,7 +1656,7 @@ class AgyController extends ChangeNotifier {
         config['userSettings'] as Map<String, dynamic>? ?? const {},
       ));
     } catch (e) {
-      _reportCaught('GEMINI_CONFIG', e);
+      _reportCaught('GEMINI_CONFIG', _sanitizeConfigError(e));
     }
   }
 
@@ -1663,8 +1716,10 @@ class AgyController extends ChangeNotifier {
       final saved = await _persistGeminiConfig(file, after, edited);
       if (!_disposed) _adoptGeminiUserSettings(saved);
     } catch (e) {
+      final error = _sanitizeConfigError(e);
+      _reportCaught('GEMINI_CONFIG', error);
       if (_disposed) return;
-      _lastError = 'Failed to save ~/.gemini/config/config.json: $e';
+      _lastError = 'Failed to save ~/.gemini/config/config.json: $error';
       _notify({});
     }
   }
@@ -1679,8 +1734,28 @@ class AgyController extends ChangeNotifier {
     File file,
     Map<String, dynamic> after,
     List<String> edited,
+  ) => _editGeminiConfig(file, (root) {
+    final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
+    GeminiUserSettings.fromJson(userSettings);
+    for (final key in edited) {
+      if (after.containsKey(key)) {
+        userSettings[key] = after[key];
+      } else {
+        userSettings.remove(key);
+      }
+    }
+    final saved = GeminiUserSettings.fromJson(userSettings);
+    root['userSettings'] = userSettings;
+    return saved;
+  });
+
+  static T _editGeminiConfig<T>(
+    File file,
+    T Function(Map<String, dynamic>) edit,
   ) {
+    _assertNoSymlinkPath(file);
     file.parent.createSync(recursive: true);
+    _assertNoSymlinkPath(file);
     final temporary = file.parent.createTempSync('.agy-gemini-');
     try {
       final staged = File(p.join(temporary.path, 'config.json'))..createSync();
@@ -1689,25 +1764,18 @@ class AgyController extends ChangeNotifier {
           Process.runSync('chmod', ['600', staged.path]).exitCode != 0) {
         throw FileSystemException('Could not set Gemini config permissions', staged.path);
       }
+      _assertNoSymlinkPath(file);
       final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
       try {
         lock.lockSync(FileLock.blockingExclusive);
+        _assertNoSymlinkPath(file);
         final root = _readGeminiConfig(file);
-        if (FileSystemEntity.isLinkSync(file.path)) {
-          throw const FileSystemException('Cannot replace a Gemini config symlink');
-        }
-        final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
-        GeminiUserSettings.fromJson(userSettings);
-        for (final key in edited) {
-          if (after.containsKey(key)) {
-            userSettings[key] = after[key];
-          } else {
-            userSettings.remove(key);
-          }
-        }
-        final saved = GeminiUserSettings.fromJson(userSettings);
-        root['userSettings'] = userSettings;
-        staged.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(root), flush: true);
+        final saved = edit(root);
+        staged.writeAsStringSync(
+          const JsonEncoder.withIndent('  ').convert(root),
+          flush: true,
+        );
+        _assertNoSymlinkPath(file);
         staged.renameSync(file.path);
         return saved;
       } finally {
@@ -1716,6 +1784,28 @@ class AgyController extends ChangeNotifier {
     } finally {
       temporary.deleteSync(recursive: true);
     }
+  }
+
+  static void _assertNoSymlinkPath(File file) {
+    void check(String path) {
+      if (FileSystemEntity.typeSync(path, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw FileSystemException(
+          'Refusing to operate through a symbolic link or junction',
+          path,
+        );
+      }
+    }
+
+    for (
+      var dir = file.parent.absolute;
+      dir.path != dir.parent.path;
+      dir = dir.parent
+    ) {
+      check(dir.path);
+    }
+    check(file.path);
+    check('${file.path}.lock');
   }
 
   Future<void> refreshWslDistros() async {
@@ -1948,7 +2038,7 @@ class AgyController extends ChangeNotifier {
       );
       // The native service retires the worker when it becomes the primary.
       _removePoolWorker(active.id);
-      _serverContext++;
+      _advanceServerContext();
       _clearWatches();
       _loginAttempt++;
       _loginInProgress = false;
@@ -1969,6 +2059,7 @@ class AgyController extends ChangeNotifier {
         _Slice.sidebar,
         _Slice.workspace,
         _Slice.terminal,
+        _Slice.extensions,
       });
       _applyServerStatus(_backend.getServerStatus(), slices);
       _scheduleNextPoll();
@@ -1984,7 +2075,7 @@ class AgyController extends ChangeNotifier {
     final slices = {_Slice.server};
     try {
       final status = _backend.stopServerAsync();
-      _serverContext++;
+      _advanceServerContext();
       _clearWatches();
       _loginAttempt++;
       _loginInProgress = false;
@@ -2002,6 +2093,7 @@ class AgyController extends ChangeNotifier {
         _Slice.sidebar,
         _Slice.workspace,
         _Slice.terminal,
+        _Slice.extensions,
       });
       _applyServerStatus(status, slices);
       _scheduleNextPoll();
@@ -2028,7 +2120,7 @@ class AgyController extends ChangeNotifier {
         (!status.isRunning || previous.pid != status.pid || previous.port != status.port);
     final startupFailed = !status.isRunning && previous.isStarting;
     if (serverChanged || startupFailed) {
-      _serverContext++;
+      _advanceServerContext();
       _loginAttempt++;
       _loginInProgress = false;
       _loginUrl = null;
@@ -2043,6 +2135,7 @@ class AgyController extends ChangeNotifier {
         _Slice.sidebar,
         _Slice.workspace,
         _Slice.terminal,
+        _Slice.extensions,
       });
       _clearPendingRpcs(
         status.lastError?.isNotEmpty == true
@@ -2867,17 +2960,24 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> _launchExternalUrl(String rawUrl) async {
+    if (_disposed) return;
+    final context = _serverContext;
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) return;
     final uri = Uri.tryParse(trimmed);
     if (uri == null || !isSafeExternalUri(uri)) return;
     if (await launchSafeExternalUri(uri)) return;
+    if (_disposed || context != _serverContext) return;
     if (debugExternalUriLauncher != null) return;
     final fallback = buildExternalUrlFallbackCommand(uri);
     if (fallback == null) return;
     try {
       await Process.start(fallback.executable, fallback.arguments);
     } catch (e) {
+      if (_disposed || context != _serverContext) {
+        _reportCaught('OPEN_URL', e);
+        return;
+      }
       _reportUserError('OPEN_URL', 'Could not open link', e);
     }
   }
@@ -2888,6 +2988,7 @@ class AgyController extends ChangeNotifier {
     _busy = true;
     _notify({_Slice.server});
     try {
+      unawaited(refreshPluginUpdates());
       await Future.wait([
         refreshAuthAndProfile(),
         refreshModels(),
@@ -2930,7 +3031,13 @@ class AgyController extends ChangeNotifier {
         const {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
       );
       _watch('mcp_states', kLanguageServerService, 'SubscribeToMcpServerStates', {});
-      _watch('plugins', kLanguageServerService, 'SubscribeToPlugins', {});
+      _watchPlugins();
+      _watch(
+        'sidecars',
+        kLanguageServerService,
+        'SubscribeToSidecars',
+        const {},
+      );
 
       if (_disposed) return;
       // Follow-up refresh after cold-start background hydration in language_server.
@@ -2960,9 +3067,10 @@ class AgyController extends ChangeNotifier {
         unawaited(openWorkspace(ws));
       }
     } catch (e) {
-      if (context == _serverContext) _lastError = e.toString();
+      _reportCaught('BOOTSTRAP', e);
+      if (!_disposed && context == _serverContext) _lastError = e.toString();
     } finally {
-      if (context == _serverContext) {
+      if (!_disposed && context == _serverContext) {
         _busy = false;
         _notify({_Slice.server});
       }
@@ -3574,7 +3682,7 @@ class AgyController extends ChangeNotifier {
     final request = ++_profileSwitchRequest;
     final previousActiveId = activeAccount.id;
     _switchingProfile = true;
-    _serverContext++;
+    _advanceServerContext();
     try {
       _clearPendingRpcs('Switching account');
       final saved = await _saveClientSettings(next, notify: false);
@@ -3585,6 +3693,7 @@ class AgyController extends ChangeNotifier {
       final settingsError = requestedProfileSaved ? null : _lastError;
       if (!requestedProfileSaved && _primaryProfileId == selectedId) {
         _switchingProfile = false;
+        _notify({_Slice.extensions});
         if (_serverStatus.isRunning) unawaited(refreshConversations());
         return;
       }
@@ -3615,6 +3724,27 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  void _advanceServerContext() {
+    _serverContext++;
+    _sidecars = const [];
+    _sidecarItems = const [];
+    _marketplaceFeaturedCards = const [];
+    _marketplaceItems = const [];
+    _marketplaceShelves = const [];
+    _marketplaceBundles = const [];
+    _marketplaceLoading = false;
+    _marketplaceError = null;
+    _marketplaceRequest = null;
+    _pluginUpdates = const [];
+    _installingCatalogIds.clear();
+    _pluginAuthProviders.clear();
+    _pluginPermissionGrants.clear();
+    _authProviderSeq.clear();
+    _permissionGrantSeq.clear();
+    _cancelAuthPollTimers();
+    _marketplaceItemCache.clear();
+  }
+
   void _resetProfileState(String previousActiveId) {
     _followupTimer?.cancel();
     _followupTimer = null;
@@ -3628,6 +3758,7 @@ class AgyController extends ChangeNotifier {
     _stopWatch('summaries_cloud');
     _stopWatch('mcp_states');
     _stopWatch('plugins');
+    _stopWatch('sidecars');
     _resetWorkspaceWatch();
 
     _authStatus = const AuthStatus();
@@ -3683,7 +3814,6 @@ class AgyController extends ChangeNotifier {
     _customizationTokenBase = const CustomizationTokenBase();
     _plugins = const [];
     _triggers = const [];
-    _sidecars = const [];
   }
 
   /// Creates a new isolated local account profile and opens Google OAuth once
@@ -6639,23 +6769,29 @@ class AgyController extends ChangeNotifier {
       }
       _trackedWorkspaces = uris;
 
-      try {
-        final cmds = await rpc('GetSlashCommands');
-        if (_disposed || context != _serverContext) return;
-        final rawCmds = cmds['commands'] as List<dynamic>? ?? const [];
-        _slashCommands = rawCmds
-            .whereType<Map<String, dynamic>>()
-            .map(SlashCommandItem.fromJson)
-            .where((c) => c.name.length > 1)
-            .toList();
-      } catch (e) {
-        _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
-      }
+      await refreshSlashCommands();
       if (_disposed || context != _serverContext) return;
-      _notify({_Slice.workspace, _Slice.mainConversation});
+      _notify({_Slice.workspace});
     } catch (e) {
       _reportCaught('WORKSPACES', e);
     }
+  }
+
+  Future<void> refreshSlashCommands() async {
+    if (_disposed || !_serverStatus.isRunning) return;
+    final context = _serverContext;
+    try {
+      final cmds = await rpc('GetSlashCommands');
+      if (_disposed || context != _serverContext) return;
+      _slashCommands = _rpcItems(
+        cmds['commands'],
+        SlashCommandItem.fromJson,
+      ).where((command) => command.name.length > 1).toList();
+    } catch (e) {
+      _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
+    }
+    if (_disposed || context != _serverContext) return;
+    _notify({_Slice.mainConversation});
   }
 
   void _resetWorkspaceWatch() {
@@ -6672,12 +6808,14 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> openWorkspace(String fsPathOrUri) async {
+    if (_disposed) return;
     final uri = pathToFileUri(fsPathOrUri);
+    final workspaceChanged = _settings.activeWorkspaceUri != uri;
     _resetWorkspaceWatch();
     final context = _serverContext;
     final generation = _workspaceGeneration;
     _directoryRequest++;
-    if (_settings.activeWorkspaceUri != uri) _openRequest++;
+    if (workspaceChanged) _openRequest++;
     _currentDirUri = uri;
     _dirEntries = const [];
     _fileSearchRequestId++;
@@ -6703,6 +6841,10 @@ class AgyController extends ChangeNotifier {
           return <String, dynamic>{};
         }),
       );
+      if (workspaceChanged) {
+        _watchPlugins();
+        unawaited(refreshPlugins());
+      }
       await loadDirectory(uri);
       if (_disposed ||
           context != _serverContext ||
@@ -7929,24 +8071,102 @@ class AgyController extends ChangeNotifier {
     _notify({_Slice.extensions});
   }
 
+  static List<T> _rpcItems<T>(
+    Object? value,
+    T Function(Map<String, dynamic>) fromJson,
+  ) => List.unmodifiable(
+    (value is List ? value : const []).whereType<Map>().map(
+      (item) => fromJson(item.cast<String, dynamic>()),
+    ),
+  );
+
+  static Map<String, dynamic> _rpcResponse(Map<String, dynamic> response) =>
+      response['response'] is Map
+      ? (response['response'] as Map).cast<String, dynamic>()
+      : response;
+
+  static void _checkExtensionResponse(
+    Map<String, dynamic> response,
+    String failureMessage,
+  ) {
+    if (response['success'] == false) {
+      final message = response['message']?.toString() ?? '';
+      throw StateError(message.isEmpty ? failureMessage : message);
+    }
+  }
+
+  List<String> get _activePluginWorkspaceUris {
+    final workspace = _settings.activeWorkspaceUri?.trim() ?? '';
+    return workspace.isNotEmpty ? [workspace] : const [];
+  }
+
+  void _watchPlugins() {
+    _watch('plugins', kLanguageServerService, 'SubscribeToPlugins', {
+      'workspaceUris': _activePluginWorkspaceUris,
+    });
+  }
+
+  void _replacePlugins(List<PluginItem> plugins, Set<_Slice> slices) {
+    final previousTheme = activePluginTheme;
+    _pluginRefreshSeq++;
+    _plugins = plugins;
+    slices.add(_Slice.extensions);
+    final theme = activePluginTheme;
+    if (theme != previousTheme) {
+      slices.addAll({_Slice.settings, _Slice.mainConversation});
+    }
+    if (_disposed || previousTheme == null || theme != null || plugins.isEmpty) {
+      return;
+    }
+    // The previous active theme was owned by an installed plugin.
+    final themeId = previousTheme.id;
+    final owners = plugins.where(
+      (plugin) => plugin.themes.any((theme) => theme.id == themeId),
+    );
+    if (owners.isEmpty ||
+        owners.any((plugin) => !plugin.enabled || plugin.forceDisabled)) {
+      final context = _serverContext;
+      scheduleMicrotask(() {
+        if (!_disposed &&
+            context == _serverContext &&
+            _settings.activePluginThemeId == themeId &&
+            activePluginTheme == null) {
+          unawaited(setActivePluginTheme(null));
+        }
+      });
+    }
+  }
+
   Future<void> refreshPlugins() async {
-    if (!_serverStatus.isRunning) return;
+    if (_disposed || !_serverStatus.isRunning) return;
     final context = _serverContext;
+    final workspace = _activePluginWorkspaceUris;
+    final request = ++_pluginRefreshSeq;
     try {
-      final resp = await rpc('GetAllPlugins');
-      if (_disposed || context != _serverContext) return;
-      _plugins = (resp['plugins'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(PluginItem.fromJson)
-          .toList();
-      _notify({_Slice.extensions});
+      final resp = await rpc('GetAllPlugins', {'workspaceUris': workspace});
+      if (_disposed ||
+          context != _serverContext ||
+          request != _pluginRefreshSeq ||
+          !listEquals(workspace, _activePluginWorkspaceUris)) {
+        return;
+      }
+      final slices = <_Slice>{};
+      _replacePlugins(_rpcItems(resp['plugins'], PluginItem.fromJson), slices);
+      _notify(slices);
     } catch (e) {
       _reportCaught('PLUGINS', e);
     }
   }
 
+  void _replaceSidecars(List<dynamic> sidecars) {
+    final raw = _rpcItems(sidecars, (item) => item);
+    _sidecarItems = List.unmodifiable(raw.map(SidecarStatusItem.fromJson));
+    _sidecars = raw;
+    _sidecarRefreshSeq++;
+  }
+
   Future<void> refreshTriggersAndSidecars() async {
-    if (!_serverStatus.isRunning) return;
+    if (_disposed || !_serverStatus.isRunning) return;
     final context = _serverContext;
     try {
       final tResp = await rpc('ListTriggers');
@@ -7958,18 +8178,1088 @@ class AgyController extends ChangeNotifier {
       _reportCaught('TRIGGERS', e, null, 'DEBUG');
     }
     if (_disposed || context != _serverContext) return;
+    final request = ++_sidecarRefreshSeq;
     try {
       final sResp = await rpc('GetSidecars');
       if (_disposed || context != _serverContext) return;
-      _sidecars = (sResp['sidecars'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
+      if (request == _sidecarRefreshSeq) {
+        _replaceSidecars(sResp['sidecars'] as List<dynamic>? ?? const []);
+      }
     } catch (e) {
       _reportCaught('SIDECARS', e, null, 'DEBUG');
     }
     if (_disposed || context != _serverContext) return;
     _notify({_Slice.extensions});
   }
+
+  static void _setExtensionConfigValue(
+    Map<String, dynamic> config,
+    List<String> path,
+    Object value,
+  ) {
+    assert(path.length >= 3);
+    var entry = config;
+    for (final key in path.take(path.length - 1)) {
+      final child =
+          (entry[key] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      entry[key] = child;
+      entry = child;
+    }
+    entry[path.last] = value;
+  }
+
+  static Future<void> _patchGeminiExtensionConfig(
+    File file,
+    List<String> path,
+    Object value,
+  ) => Isolate.run(
+    () => _editGeminiConfig(
+      file,
+      (root) => _setExtensionConfigValue(root, path, value),
+    ),
+  );
+
+  Future<bool> _writeExtensionConfig(
+    List<String> path,
+    Object value,
+    int context,
+  ) {
+    final write = _geminiSettingsWrite.then((_) async {
+      if (_disposed || context != _serverContext) return false;
+      if (_serverStatus.isRunning) {
+        const readMethod = 'JetboxReadUserConfig';
+        var operation = readMethod;
+        try {
+          final response = await rpc(readMethod);
+          if (_disposed || context != _serverContext) return false;
+          _checkExtensionResponse(response, 'Could not read Gemini user config');
+          operation = 'Decode Gemini user config';
+          final rawConfig =
+              response['userConfig'] ??
+              (const [
+                    'plugins',
+                    'sidecars',
+                    'userSettings',
+                  ].any(response.containsKey)
+                  ? response
+                  : null);
+          if (rawConfig is! Map) {
+            throw const FormatException('Gemini user config must be an object');
+          }
+          final config =
+              jsonDecode(jsonEncode(rawConfig)) as Map<String, dynamic>;
+          _setExtensionConfigValue(config, path, value);
+          operation = 'JetboxWriteState';
+          final written = await rpc(operation, {'userConfig': config});
+          if (_disposed || context != _serverContext) return false;
+          if (written['success'] == false) {
+            throw StateError('Could not write Gemini user config');
+          }
+          return true;
+        } catch (e, stack) {
+          final error = _sanitizeConfigError(e);
+          if (operation != readMethod ||
+              error is FormatException ||
+              error is TimeoutException ||
+              !_isUnimplementedRpcError(error)) {
+            final failure = error is FormatException
+                ? error
+                : StateError('$operation failed (${error.runtimeType})');
+            _reportCaught('PLUGIN_CONFIG', failure, null, 'DEBUG');
+            Error.throwWithStackTrace(failure, stack);
+          }
+          _reportCaught(
+            'PLUGIN_CONFIG',
+            '$readMethod is unimplemented',
+            null,
+            'DEBUG',
+          );
+          if (_disposed || context != _serverContext) return false;
+        }
+      }
+      final file = _geminiConfigFile();
+      if (file == null) throw StateError('Gemini config path is unavailable');
+      await _patchGeminiExtensionConfig(file, path, value);
+      return !_disposed && context == _serverContext;
+    });
+    _geminiSettingsWrite = write.then<void>(
+      (_) {},
+      onError: (Object error) {
+        _reportCaught('PLUGIN_CONFIG', _sanitizeConfigError(error));
+      },
+    );
+    return write;
+  }
+
+  Future<void> _refreshPluginDependents({bool includeUpdates = false}) async {
+    await Future.wait([
+      refreshPlugins(),
+      refreshMcpServers(),
+      refreshCustomizations(),
+      refreshTriggersAndSidecars(),
+      refreshSlashCommands(),
+      if (includeUpdates) refreshPluginUpdates(),
+    ]);
+  }
+
+  Future<bool> togglePluginEnabled(PluginItem plugin, bool enabled) async {
+    if (_disposed) return false;
+    if (plugin.forceDisabled) {
+      _setInAppNotice(
+        plugin.disabledReason.isNotEmpty
+            ? plugin.disabledReason
+            : 'This plugin is disabled by policy.',
+      );
+      return false;
+    }
+    final context = _serverContext;
+    final dirKey = plugin.effectiveDirName;
+    try {
+      final saved = await _writeExtensionConfig(
+        ['plugins', dirKey, 'enabled'],
+        enabled,
+        context,
+      );
+      if (_disposed || context != _serverContext || !saved) return false;
+      final slices = <_Slice>{};
+      final clearTheme =
+          !enabled &&
+          [plugin, ..._plugins.where((item) => item.effectiveDirName == dirKey)]
+              .expand((item) => item.themes)
+              .any((theme) => theme.id == _settings.activePluginThemeId);
+      _replacePlugins(
+        List.unmodifiable([
+          for (final item in _plugins)
+            item.effectiveDirName == dirKey
+                ? item.copyWith(enabled: enabled)
+                : item,
+        ]),
+        slices,
+      );
+      if (clearTheme) {
+        await setActivePluginTheme(null);
+        if (_disposed || context != _serverContext) return false;
+      }
+      _notify(slices);
+      if (!_disposed && context == _serverContext && _serverStatus.isRunning) {
+        unawaited(_refreshPluginDependents());
+      }
+      return true;
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+      if (_disposed || context != _serverContext) return false;
+      _lastError = 'Failed to update plugin ${plugin.effectiveDisplayName}: $e';
+      _notify({_Slice.extensions}, shellVisible: true);
+      return false;
+    }
+  }
+
+  Future<bool> savePluginMcpVariables(
+    PluginItem plugin,
+    String serverName,
+    Map<String, String> variables, {
+    String? liveServerName,
+  }) async {
+    final context = _serverContext;
+    try {
+      final saved = await _writeExtensionConfig(
+        ['plugins', plugin.effectiveDirName, 'mcp', serverName, 'variables'],
+        Map.of(variables),
+        context,
+      );
+      if (_disposed || context != _serverContext || !saved) return false;
+      if (_serverStatus.isRunning) {
+        final liveName = liveServerName?.trim() ?? '';
+        final refreshName = liveName.isNotEmpty
+            ? liveName
+            : [plugin.name, plugin.effectiveDirName].any(
+                (name) => name.isNotEmpty && serverName.startsWith('${name}_'),
+              )
+            ? serverName
+            : '${plugin.name}_$serverName';
+        try {
+          await rpc('RefreshMcpServers', {'serverName': refreshName});
+        } catch (e) {
+          _reportCaught('MCP', e, null, 'DEBUG');
+          if (_disposed || context != _serverContext) return false;
+          await rpc('RefreshMcpServers');
+        }
+        if (_disposed || context != _serverContext) return false;
+        await refreshMcpServers();
+      }
+      return !_disposed && context == _serverContext;
+    } catch (e) {
+      _reportCaught('MCP', e);
+      return false;
+    }
+  }
+
+  Future<bool> uninstallPlugin(PluginItem plugin) async {
+    if (_disposed) return false;
+    if (plugin.isBuiltin) {
+      _setInAppNotice(
+        'Built-in plugins cannot be uninstalled; disable it instead.',
+      );
+      return false;
+    }
+    if (!_serverStatus.isRunning) {
+      _setInAppNotice('Connect to language_server to uninstall plugins.');
+      return false;
+    }
+    final context = _serverContext;
+    final dirKey = plugin.effectiveDirName;
+    try {
+      final resp = await rpc('DeletePlugin', {'pluginId': dirKey});
+      if (_disposed || context != _serverContext) return false;
+      _checkExtensionResponse(resp, 'Could not uninstall plugin.');
+      final slices = <_Slice>{};
+      final installed = _plugins.where((item) => item.effectiveDirName == dirKey);
+      final clearTheme = [plugin, ...installed]
+          .expand((item) => item.themes)
+          .any((theme) => theme.id == _settings.activePluginThemeId);
+      _marketplaceItemCache.remove(plugin.catalogId.trim().toLowerCase());
+      _replacePlugins(
+        List.unmodifiable(
+          _plugins.where((item) => item.effectiveDirName != dirKey),
+        ),
+        slices,
+      );
+      if (clearTheme) {
+        await setActivePluginTheme(null);
+        if (_disposed || context != _serverContext) return false;
+      }
+      _notify(slices);
+      if (_disposed || context != _serverContext) return false;
+      await _refreshPluginDependents(includeUpdates: true);
+      if (_disposed || context != _serverContext) return false;
+      _setInAppNotice('Uninstalled ${plugin.effectiveDisplayName}.');
+      return true;
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+      if (_disposed || context != _serverContext) return false;
+      _setInAppNotice('Failed to uninstall ${plugin.effectiveDisplayName}: $e');
+      return false;
+    }
+  }
+
+  Future<PluginItem?> fetchPluginDetails(String pluginId) async {
+    final context = _serverContext;
+    try {
+      final resp = await _extensionRpc('GetPlugin', {'pluginId': pluginId});
+      if (_disposed || context != _serverContext) return null;
+      final plugin = resp?['plugin'];
+      return plugin is Map
+          ? PluginItem.fromJson(plugin.cast<String, dynamic>())
+          : null;
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>?> _extensionRpc(
+    String method,
+    Map<String, dynamic> body,
+  ) async {
+    if (_disposed || !_serverStatus.isRunning) return null;
+    final context = _serverContext;
+    try {
+      final resp = await rpc(method, body);
+      if (_disposed || context != _serverContext) return null;
+      return _rpcResponse(resp);
+    } catch (e) {
+      _reportCaught(method, e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<void> refreshPluginUpdates() async {
+    if (_disposed || !_serverStatus.isRunning) return;
+    final context = _serverContext;
+    final request = ++_pluginUpdatesRequestSeq;
+    try {
+      final resp = _rpcResponse(await rpc('GetMarketplacePluginUpdates'));
+      if (_disposed ||
+          context != _serverContext ||
+          request != _pluginUpdatesRequestSeq) {
+        return;
+      }
+      _pluginUpdates = _rpcItems(
+        resp['updates'],
+        MarketplacePluginUpdateInfo.fromJson,
+      );
+      _notify({_Slice.extensions});
+    } catch (e) {
+      _reportCaught('PLUGIN_UPDATES', e, null, 'DEBUG');
+    }
+  }
+
+  Future<void> dismissPluginUpdates(List<String> ids) async {
+    if (_disposed || ids.isEmpty || !_serverStatus.isRunning) return;
+    final context = _serverContext;
+    final dismissed = ids.toSet();
+    try {
+      final resp = await rpc('DismissMarketplacePluginUpdates', {
+        'ids': dismissed.toList(),
+      });
+      if (_disposed || context != _serverContext) return;
+      _checkExtensionResponse(
+        _rpcResponse(resp),
+        'Could not dismiss plugin updates.',
+      );
+      _pluginUpdatesRequestSeq++;
+      _pluginUpdates = List.unmodifiable(
+        _pluginUpdates.where(
+          (update) =>
+              !dismissed.contains(update.pluginId) &&
+              !dismissed.contains(update.customization?.id),
+        ),
+      );
+      _notify({_Slice.extensions});
+    } catch (e) {
+      _reportCaught('PLUGIN_UPDATES', e, null, 'DEBUG');
+    }
+  }
+
+  void _cacheMarketplaceItem(
+    String key,
+    ({MarketplaceItem? item, PluginItem? previewPlugin}) entry,
+  ) {
+    if (key.isEmpty || (entry.item == null && entry.previewPlugin == null)) {
+      return;
+    }
+    final previous = _marketplaceItemCache.remove(key);
+    _marketplaceItemCache[key] = (
+      item: entry.item ?? previous?.item,
+      previewPlugin: entry.previewPlugin ?? previous?.previewPlugin,
+    );
+    if (_marketplaceItemCache.length > 128) {
+      _marketplaceItemCache.remove(_marketplaceItemCache.keys.first);
+    }
+    assert(_marketplaceItemCache.length <= 128);
+  }
+
+  void _adoptMarketplaceResults(
+    Map<String, dynamic> response, {
+    Map<String, dynamic> featured = const {},
+    String filterQuery = '',
+  }) {
+    final items = <String, MarketplaceItem>{};
+    for (final source in [
+      response['customizations'] ?? response['items'],
+      response['plugins'],
+      featured['customizations'] ?? featured['items'],
+    ]) {
+      for (final item in _rpcItems(source, MarketplaceItem.fromJson)) {
+        final key = item.id.trim().toLowerCase();
+        if (key.isNotEmpty) items.putIfAbsent(key, () => item);
+      }
+    }
+    _marketplaceItems = List.unmodifiable(
+      items.values.where(
+        (item) =>
+            filterQuery.isEmpty ||
+            [
+              item.id,
+              item.displayName,
+              item.description,
+            ].any((text) => text.toLowerCase().contains(filterQuery)),
+      ),
+    );
+    _marketplaceShelves = _rpcItems(
+      response['shelves'] ??
+          response['shelfGroups'] ??
+          response['groups'] ??
+          featured['shelves'] ??
+          featured['shelfGroups'],
+      MarketplaceShelfGroup.fromJson,
+    );
+    _marketplaceBundles = _rpcItems(
+      response['bundles'] ?? featured['bundles'],
+      MarketplaceBundleInfo.fromJson,
+    );
+    _marketplaceFeaturedCards = _rpcItems(
+      featured['featuredCards'] ??
+          featured['cards'] ??
+          response['featuredCards'],
+      MarketplaceFeaturedCard.fromJson,
+    );
+    for (final item in items.entries) {
+      _cacheMarketplaceItem(item.key, (item: item.value, previewPlugin: null));
+    }
+  }
+
+  Future<void> loadMarketplace({
+    String query = '',
+    String groupId = '',
+    String sort = 'MARKETPLACE_SORT_MOST_INSTALLED',
+    bool force = false,
+  }) async {
+    final request = (query: query, groupId: groupId, sort: sort);
+    if (_disposed ||
+        (!force && _marketplaceLoading && _marketplaceRequest == request)) {
+      return;
+    }
+    final context = _serverContext;
+    final requestSeq = ++_marketplaceRequestSeq;
+    bool isCurrent() =>
+        !_disposed &&
+        context == _serverContext &&
+        requestSeq == _marketplaceRequestSeq;
+    if (_marketplaceRequest != request) {
+      _marketplaceItems = const [];
+      if (_marketplaceRequest?.query != query ||
+          _marketplaceRequest?.groupId != groupId) {
+        _marketplaceShelves = const [];
+        _marketplaceFeaturedCards = const [];
+      }
+    }
+    _marketplaceRequest = request;
+    _marketplaceLoading = true;
+    _marketplaceError = null;
+    _notify({_Slice.extensions});
+    HttpClient? client;
+    try {
+      if (!isCurrent()) return;
+      if (_serverStatus.isRunning) {
+        try {
+          final response = _rpcResponse(
+            await rpc('SearchMarketplace', {
+              'query': query,
+              'groupId': groupId,
+              'sort': sort,
+            }),
+          );
+          if (!isCurrent()) return;
+          _checkExtensionResponse(response, 'Marketplace search failed.');
+          var featured = const <String, dynamic>{};
+          if (query.trim().isEmpty && groupId.trim().isEmpty) {
+            try {
+              featured = _rpcResponse(await rpc('GetMarketplaceFeatured'));
+            } catch (e) {
+              _reportCaught('MARKETPLACE_FEATURED', e, null, 'DEBUG');
+            }
+            if (!isCurrent()) return;
+          }
+          _adoptMarketplaceResults(response, featured: featured);
+          return;
+        } catch (e) {
+          _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+          if (!isCurrent()) return;
+        }
+      }
+      const timeout = Duration(seconds: 12);
+      client = HttpClient();
+      client.connectionTimeout = timeout;
+      final req = await client
+          .getUrl(Uri.parse('https://antigravity.google/api/marketplace'))
+          .timeout(timeout);
+      if (!isCurrent()) return;
+      req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
+      final resp = await req.close().timeout(timeout);
+      if (!isCurrent()) return;
+      if (resp.statusCode != HttpStatus.ok) {
+        throw HttpException('HTTP ${resp.statusCode}');
+      }
+      final body = await resp.transform(utf8.decoder).join().timeout(timeout);
+      if (!isCurrent()) return;
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      _adoptMarketplaceResults(
+        decoded,
+        filterQuery: query.trim().toLowerCase(),
+      );
+    } catch (e) {
+      _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+      if (isCurrent()) {
+        _marketplaceError = e.toString();
+      }
+    } finally {
+      try {
+        client?.close(force: true);
+      } catch (e) {
+        _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+      }
+      if (isCurrent()) {
+        _marketplaceLoading = false;
+        _notify({_Slice.extensions});
+      }
+    }
+  }
+
+  Future<({MarketplaceItem? item, PluginItem? previewPlugin})>
+  lookupMarketplaceCustomization(
+    String catalogId, {
+    bool includePreview = false,
+  }) async {
+    catalogId = catalogId.trim();
+    const empty = (item: null, previewPlugin: null);
+    if (_disposed || catalogId.isEmpty) return empty;
+    final key = catalogId.toLowerCase();
+    final hit = _marketplaceItemCache.remove(key);
+    if (hit != null) {
+      _marketplaceItemCache[key] = hit;
+      if (!includePreview || hit.previewPlugin != null) return hit;
+    }
+    final context = _serverContext;
+    try {
+      final resp = await _extensionRpc('GetMarketplaceCustomization', {
+        'id': catalogId,
+        'includePreview': includePreview,
+      });
+      if (_disposed || context != _serverContext) return empty;
+      final customization = resp?['customization'];
+      final plugin = resp?['plugin'];
+      final item = customization is Map && customization.isNotEmpty
+          ? MarketplaceItem.fromJson(customization.cast<String, dynamic>())
+          : null;
+      final preview = plugin is Map && plugin.isNotEmpty
+          ? PluginItem.fromJson(plugin.cast<String, dynamic>())
+          : null;
+      if (item != null || preview != null) {
+        _cacheMarketplaceItem(key, (item: item, previewPlugin: preview));
+        return _marketplaceItemCache[key]!;
+      }
+    } catch (e) {
+      _reportCaught('MARKETPLACE', e, null, 'DEBUG');
+    }
+    if (_disposed || context != _serverContext) return empty;
+    return (
+      item:
+          hit?.item ??
+          _marketplaceItems
+              .where((item) => item.id.trim().toLowerCase() == key)
+              .firstOrNull,
+      previewPlugin: installedPluginForCatalogId(catalogId),
+    );
+  }
+
+  Future<bool> installMarketplaceCustomization(
+    String catalogId, {
+    String? bundleId,
+    bool isUpgrade = false,
+  }) async {
+    catalogId = catalogId.trim();
+    final key = catalogId.toLowerCase();
+    if (_disposed || catalogId.isEmpty || _installingCatalogIds.contains(key)) {
+      return false;
+    }
+    if (!_serverStatus.isRunning) {
+      _setInAppNotice('Connect to language_server to install plugins.');
+      return false;
+    }
+    final context = _serverContext;
+    _installingCatalogIds.add(key);
+    _notify({_Slice.extensions});
+    try {
+      if (_disposed || context != _serverContext) return false;
+      final bundle = bundleId?.trim() ?? '';
+      final resp = _rpcResponse(
+        await rpc('InstallCustomization', {
+          'id': catalogId,
+          if (bundle.isNotEmpty) 'bundleId': bundle,
+          if (isUpgrade) 'isUpgrade': true,
+        }),
+      );
+      if (_disposed || context != _serverContext) return false;
+      _checkExtensionResponse(resp, 'Could not install plugin.');
+      _marketplaceItemCache.remove(key);
+      await _refreshPluginDependents(includeUpdates: true);
+      if (_disposed || context != _serverContext) return false;
+      _setInAppNotice(isUpgrade ? 'Updated plugin.' : 'Installed plugin.');
+      return true;
+    } catch (e) {
+      _reportCaught('MARKETPLACE', e);
+      if (_disposed || context != _serverContext) return false;
+      _setInAppNotice('Failed to install plugin: $e');
+      return false;
+    } finally {
+      if (!_disposed && context == _serverContext) {
+        _installingCatalogIds.remove(key);
+        _notify({_Slice.extensions});
+      }
+    }
+  }
+
+  Future<List<PluginAuthProviderInfo>> refreshPluginAuthProviders(
+    String pluginName,
+  ) async {
+    final context = _serverContext;
+    final seq = (_authProviderSeq[pluginName] ?? 0) + 1;
+    _authProviderSeq[pluginName] = seq;
+    try {
+      final resp = await _extensionRpc('ListPluginAuthProviders', {
+        'plugin': pluginName,
+        'syncRemoteSignIns': true,
+      });
+      if (_disposed ||
+          context != _serverContext ||
+          seq != _authProviderSeq[pluginName] ||
+          resp == null) {
+        return pluginAuthProvidersFor(pluginName);
+      }
+      _checkExtensionResponse(resp, 'Could not list plugin auth providers.');
+      final providers = _rpcItems(
+        resp['providers'] ?? resp['authProviders'],
+        PluginAuthProviderInfo.fromJson,
+      );
+      _pluginAuthProviders[pluginName] = providers;
+      _notify({_Slice.extensions});
+      return providers;
+    } catch (e) {
+      _reportCaught('PLUGIN_AUTH', e, null, 'DEBUG');
+      return pluginAuthProvidersFor(pluginName);
+    }
+  }
+
+  void _cancelAuthPollTimers() {
+    for (final timer in _authPollTimers.values) {
+      timer.cancel();
+    }
+    _authPollTimers.clear();
+  }
+
+  void _syncAuthPendingPoll(
+    String pluginName,
+    int context,
+    List<PluginAuthProviderInfo> providers,
+  ) {
+    _authPollTimers.remove(pluginName)?.cancel();
+    if (_disposed ||
+        context != _serverContext ||
+        !_serverStatus.isRunning ||
+        !providers.any((provider) => provider.signInPending)) {
+      return;
+    }
+
+    const maxAttempts = 10;
+    var refreshing = false;
+    void poll(Timer timer) {
+      void stop() {
+        timer.cancel();
+        if (identical(_authPollTimers[pluginName], timer)) {
+          _authPollTimers.remove(pluginName);
+        }
+      }
+
+      if (_disposed ||
+          context != _serverContext ||
+          !_serverStatus.isRunning ||
+          timer.tick > maxAttempts) {
+        stop();
+        return;
+      }
+      if (timer.tick == maxAttempts) stop();
+      if (refreshing) return;
+      refreshing = true;
+      unawaited(() async {
+        try {
+          final current = await refreshPluginAuthProviders(pluginName);
+          if (!current.any((provider) => provider.signInPending)) stop();
+        } catch (e) {
+          _reportCaught('PLUGIN_AUTH', e, null, 'DEBUG');
+        } finally {
+          refreshing = false;
+        }
+      }());
+    }
+
+    _authPollTimers[pluginName] = Timer.periodic(const Duration(seconds: 3), poll);
+  }
+
+  Future<String?> startPluginAuthSignIn({
+    required String plugin,
+    required String provider,
+    String? accountId,
+    bool addAccount = false,
+  }) async {
+    final context = _serverContext;
+    try {
+      final resp = await _extensionRpc('StartPluginAuthSignIn', {
+        'plugin': plugin,
+        'provider': provider,
+        'accountId': ?accountId,
+        if (addAccount) 'addAccount': true,
+      });
+      if (_disposed || context != _serverContext || resp == null) return null;
+      _checkExtensionResponse(resp, 'Could not start plugin sign-in.');
+      final url = resp['authUrl']?.toString().trim() ?? '';
+      if (url.isNotEmpty) {
+        await _launchExternalUrl(url);
+        if (_disposed || context != _serverContext) return null;
+      }
+      final providers = await refreshPluginAuthProviders(plugin);
+      if (_disposed || context != _serverContext) return null;
+      _syncAuthPendingPoll(plugin, context, providers);
+      return url.isEmpty ? null : url;
+    } catch (e) {
+      _reportCaught('PLUGIN_AUTH', e);
+      return null;
+    }
+  }
+
+  Future<bool> signInPluginAuthWithSecret({
+    required String plugin,
+    required String provider,
+    required String secret,
+    String? accountId,
+    bool addAccount = false,
+  }) async {
+    if (_disposed || !_serverStatus.isRunning) return false;
+    final context = _serverContext;
+    try {
+      final resp = _rpcResponse(
+        await rpc('SignInPluginAuthProvider', {
+          'plugin': plugin,
+          'provider': provider,
+          'secret': secret,
+          'accountId': ?accountId,
+          if (addAccount) 'addAccount': true,
+        }),
+      );
+      if (_disposed || context != _serverContext) return false;
+      _checkExtensionResponse(resp, 'Could not sign in to plugin.');
+      await Future.wait([
+        refreshPluginAuthProviders(plugin),
+        refreshMcpServers(),
+      ]);
+      return !_disposed &&
+          context == _serverContext &&
+          resp['connected'] == true;
+    } catch (e) {
+      _reportCaught(
+        'PLUGIN_AUTH',
+        'SignInPluginAuthProvider failed (${e.runtimeType})',
+      );
+      return false;
+    }
+  }
+
+  Future<bool> signOutPluginAuthProvider({
+    required String plugin,
+    required String provider,
+    required String accountId,
+  }) => _updatePluginAuthAccount(
+    'SignOutPluginAuthProvider',
+    plugin,
+    provider,
+    accountId,
+  );
+
+  Future<bool> setDefaultPluginAuthAccount({
+    required String plugin,
+    required String provider,
+    required String accountId,
+  }) => _updatePluginAuthAccount(
+    'SetDefaultPluginAuthAccount',
+    plugin,
+    provider,
+    accountId,
+  );
+
+  Future<bool> setPluginAuthAccountLabel({
+    required String plugin,
+    required String provider,
+    required String accountId,
+    required String label,
+  }) => _updatePluginAuthAccount(
+    'SetPluginAuthAccountLabel',
+    plugin,
+    provider,
+    accountId,
+    label: label,
+  );
+
+  Future<bool> _updatePluginAuthAccount(
+    String method,
+    String plugin,
+    String provider,
+    String accountId, {
+    String? label,
+  }) async {
+    final context = _serverContext;
+    final resp = await _extensionRpc(method, {
+      'plugin': plugin,
+      'provider': provider,
+      'accountId': accountId,
+      'label': ?label,
+    });
+    if (_disposed || context != _serverContext || resp == null) return false;
+    if (resp['success'] == false) {
+      _reportCaught(method, resp['message'] ?? 'Plugin account update failed.');
+      return false;
+    }
+    await refreshPluginAuthProviders(plugin);
+    return !_disposed && context == _serverContext;
+  }
+
+  Future<List<PluginPermissionGrantInfo>> refreshPluginPermissionGrants(
+    String pluginName,
+  ) async {
+    final context = _serverContext;
+    final seq = (_permissionGrantSeq[pluginName] ?? 0) + 1;
+    _permissionGrantSeq[pluginName] = seq;
+    try {
+      final resp = await _extensionRpc('ListPluginPermissionGrants', {
+        'plugin': pluginName,
+      });
+      if (_disposed ||
+          context != _serverContext ||
+          seq != _permissionGrantSeq[pluginName] ||
+          resp == null) {
+        return pluginPermissionGrantsFor(pluginName);
+      }
+      _checkExtensionResponse(resp, 'Could not list plugin permission grants.');
+      final grants = _rpcItems(
+        resp['grants'],
+        PluginPermissionGrantInfo.fromJson,
+      );
+      _pluginPermissionGrants[pluginName] = grants;
+      _notify({_Slice.extensions});
+      return grants;
+    } catch (e) {
+      _reportCaught('PLUGIN_PERMISSIONS', e, null, 'DEBUG');
+      return pluginPermissionGrantsFor(pluginName);
+    }
+  }
+
+  Future<bool> revokePluginPermissionGrant(
+    PluginPermissionGrantInfo grant,
+  ) async {
+    final context = _serverContext;
+    final resp = await _extensionRpc('RevokePluginPermissionGrant', {
+      'grant': grant.grant,
+      'scope': grant.scope,
+      if (grant.projectId.isNotEmpty) 'projectId': grant.projectId,
+    });
+    if (_disposed || context != _serverContext || resp == null) return false;
+    if (resp['success'] == false) {
+      _reportCaught(
+        'PLUGIN_PERMISSIONS',
+        resp['message'] ?? 'Could not revoke grant.',
+      );
+      return false;
+    }
+    await refreshPluginPermissionGrants(
+      grant.plugin.isNotEmpty ? grant.plugin : grant.pluginId,
+    );
+    return !_disposed && context == _serverContext;
+  }
+
+  static bool _isUnimplementedRpcError(Object error) => const [
+    'unimplemented',
+    'not implemented',
+    'unknown method',
+    'unknown rpc',
+    'unknown service',
+    'method not found',
+    'rpc error (404)',
+    'rpc error (unknown)',
+  ].any(error.toString().toLowerCase().contains);
+
+  Future<bool> manageSidecar(String sidecarId, String action) async {
+    if (_disposed) return false;
+    const prefix = 'SIDECAR_ACTION_';
+    final upper = action.trim().toUpperCase();
+    final normalizedAction = upper.startsWith(prefix) ? upper : '$prefix$upper';
+    final enabled = switch (normalizedAction) {
+      'SIDECAR_ACTION_ENABLE' => true,
+      'SIDECAR_ACTION_DISABLE' => false,
+      _ => null,
+    };
+    final context = _serverContext;
+    try {
+      var managed = false;
+      if (_serverStatus.isRunning) {
+        try {
+          final resp = await rpc('ManageSidecar', {
+            'sidecarId': sidecarId,
+            'action': normalizedAction,
+          });
+          if (_disposed || context != _serverContext) return false;
+          _checkExtensionResponse(
+            _rpcResponse(resp),
+            'Could not manage sidecar.',
+          );
+          managed = true;
+        } catch (e) {
+          if (enabled == null || !_isUnimplementedRpcError(e)) {
+            rethrow;
+          }
+          _reportCaught('SIDECARS', e, null, 'DEBUG');
+          if (_disposed || context != _serverContext) return false;
+        }
+      }
+      if (!managed) {
+        if (enabled == null) return false;
+        final saved = await _writeExtensionConfig(
+          ['sidecars', sidecarId, 'enabled'],
+          enabled,
+          context,
+        );
+        if (_disposed || context != _serverContext || !saved) return false;
+      }
+      await refreshTriggersAndSidecars();
+      return !_disposed && context == _serverContext;
+    } catch (e) {
+      _reportCaught('SIDECARS', e);
+      return false;
+    }
+  }
+
+  Future<String> fetchSidecarLogs(
+    String sidecarId, {
+    int tailLines = 200,
+  }) async {
+    final context = _serverContext;
+    final resp = await _extensionRpc('GetSidecarLogs', {
+      'sidecarId': sidecarId,
+      'tailLines': tailLines,
+    });
+    if (_disposed || context != _serverContext) return '';
+    return resp?['logs']?.toString() ?? '';
+  }
+
+  Future<({String html, String mimeType, String metaJson})?>
+  fetchMcpAppResource(String serverName, String uri) async {
+    final context = _serverContext;
+    final resp = await _extensionRpc('GetMcpAppResource', {
+      'serverName': serverName,
+      'uri': uri,
+    });
+    if (_disposed || context != _serverContext || resp == null) return null;
+    return (
+      html: resp['html']?.toString() ?? '',
+      mimeType: resp['mimeType']?.toString() ?? '',
+      metaJson: resp['metaJson']?.toString() ?? '',
+    );
+  }
+
+  Future<Map<String, dynamic>?> launchMcpApp(
+    String serverName,
+    String toolName, {
+    String argumentsJson = '{}',
+    String? cascadeId,
+  }) => _extensionRpc('LaunchMcpApp', {
+    'serverName': serverName,
+    'toolName': toolName,
+    'argumentsJson': argumentsJson,
+    'cascadeId': ?cascadeId,
+  });
+
+  Future<Map<String, dynamic>?> callMcpAppTool(
+    String serverName,
+    String toolName,
+    String argumentsJson, {
+    String? appResourceUri,
+    String? cascadeId,
+  }) => _extensionRpc('CallMcpAppTool', {
+    'serverName': serverName,
+    'toolName': toolName,
+    'argumentsJson': argumentsJson,
+    'appResourceUri': ?appResourceUri,
+    'cascadeId': ?cascadeId,
+  });
+
+  PluginItem? _findPlugin(
+    String key,
+    List<List<String> Function(PluginItem)> keyTiers,
+  ) {
+    final normalized = key.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    for (final keysFor in keyTiers) {
+      final match =
+          _plugins
+              .where((plugin) => keysFor(plugin).contains(key))
+              .firstOrNull ??
+          _plugins
+              .where(
+                (plugin) => keysFor(plugin)
+                    .any((value) => value.trim().toLowerCase() == normalized),
+              )
+              .firstOrNull;
+      if (match != null) return match;
+    }
+    return null;
+  }
+
+  PluginItem? findPluginByKey(String key) => _findPlugin(key, [
+    (plugin) => [plugin.effectiveDirName],
+    (plugin) => [
+      plugin.catalogId,
+      plugin.id,
+      plugin.name,
+      plugin.effectiveDisplayName,
+    ],
+  ]);
+
+  PluginItem? installedPluginForCatalogId(String catalogId) =>
+      _findPlugin(catalogId, [
+        (plugin) => [plugin.catalogId],
+        (plugin) => [plugin.effectiveDirName],
+        (plugin) => [plugin.id],
+      ]);
+
+  MarketplacePluginUpdateInfo? pluginUpdateFor(PluginItem plugin) =>
+      _pluginUpdates
+          .where(
+            (update) =>
+                [
+                  plugin.effectiveDirName,
+                  plugin.id,
+                  plugin.name,
+                ].any((id) => id.isNotEmpty && id == update.pluginId) ||
+                (plugin.catalogId.isNotEmpty &&
+                    update.customization?.id == plugin.catalogId),
+          )
+          .firstOrNull;
+
+  PluginItem? findPluginForMcpServer(String serverName) {
+    if (serverName.isEmpty) return null;
+    return _plugins
+            .where(
+              (plugin) => plugin.mcpServers.any(
+                (server) =>
+                    server.effectiveName == serverName ||
+                    server.originalServerName == serverName,
+              ),
+            )
+            .firstOrNull ??
+        _plugins
+            .where(
+              (plugin) => [plugin.name, plugin.effectiveDirName].any(
+                (name) => name.isNotEmpty && serverName.startsWith('${name}_'),
+              ),
+            )
+            .firstOrNull;
+  }
+
+  PluginThemeInfo? get activePluginTheme {
+    final id = _settings.activePluginThemeId;
+    if (id == null || id.isEmpty) return null;
+    return _plugins
+        .where((plugin) => plugin.enabled && !plugin.forceDisabled)
+        .expand((plugin) => plugin.themes)
+        .where((theme) => theme.id == id)
+        .firstOrNull;
+  }
+
+  Future<void> setActivePluginTheme(String? themeId) async {
+    if (_disposed) return;
+    final id = themeId == null || themeId.isEmpty ? null : themeId;
+    if (id == _settings.activePluginThemeId) return;
+    final context = _serverContext;
+    updateClientSettings(
+      _settings.copyWith(
+        activePluginThemeId: id,
+        clearActivePluginThemeId: id == null,
+      ),
+    );
+    if (!_disposed && context == _serverContext) {
+      _notify({_Slice.mainConversation});
+    }
+  }
+
+  Future<void> openExternalPluginUrl(String url) => _launchExternalUrl(url);
 
   Future<void> refreshCloudEnvironments() async {
     if (!_serverStatus.isRunning) return;
@@ -8396,12 +9686,15 @@ class AgyController extends ChangeNotifier {
     }
 
     if (streamId == 'plugins') {
-      final list = payload['plugins'] as List<dynamic>?;
-      if (list != null) {
-        _plugins = list
-            .whereType<Map<String, dynamic>>()
-            .map(PluginItem.fromJson)
-            .toList();
+      if (payload['plugins'] case final List<dynamic> plugins) {
+        _replacePlugins(_rpcItems(plugins, PluginItem.fromJson), slices);
+      }
+      return;
+    }
+
+    if (streamId == 'sidecars') {
+      if (payload['sidecars'] case final List<dynamic> sidecars) {
+        _replaceSidecars(sidecars);
         slices.add(_Slice.extensions);
       }
       return;
@@ -8577,6 +9870,7 @@ class AgyController extends ChangeNotifier {
     _clearWatches();
     _pollTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _cancelAuthPollTimers();
     for (final stop in _stopSettingsWatches) {
       stop();
     }

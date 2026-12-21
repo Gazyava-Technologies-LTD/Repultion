@@ -5,11 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/agy_controller.dart' show launchSafeExternalUri;
+import '../../core/agy_controller.dart' show AgyController, launchSafeExternalUri;
 import '../../core/models.dart' show boundedImageCachePxForDpr;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'file_icon.dart';
+import 'plugin_chat_widgets.dart';
 import 'rich_renderers.dart';
 
 final _mdBlockCache = <String, ({List<_MdBlock> blocks, int bytes})>{};
@@ -21,6 +22,7 @@ void clearMarkdownBlockCache() {
   _mdBlockCache.clear();
   _mdBlockCacheBytes = 0;
   clearRichRendererCaches();
+  clearPluginLogoCache();
 }
 
 @visibleForTesting
@@ -75,15 +77,23 @@ class AgyMarkdownView extends StatelessWidget {
     required this.data,
     this.isStreaming = false,
     this.codeFontSize = 12.5,
+    this.controller,
     this.onOpenFile,
     this.onAddToChat,
+    this.onOpenCustomization,
+    this.onOpenSidecar,
+    this.onOpenConversation,
   });
 
   final String data;
   final bool isStreaming;
   final double codeFontSize;
+  final AgyController? controller;
   final ValueChanged<String>? onOpenFile;
   final ValueChanged<String>? onAddToChat;
+  final ValueChanged<String>? onOpenCustomization;
+  final void Function(String sidecarId, String viewPath)? onOpenSidecar;
+  final ValueChanged<String>? onOpenConversation;
 
   @override
   Widget build(BuildContext context) {
@@ -259,6 +269,13 @@ class AgyMarkdownView extends StatelessWidget {
           onOpenFile: onOpenFile,
         );
 
+      case _MdKind.pluginCard:
+        return InlinePluginMarketplaceCard(
+          catalogId: block.text,
+          controller: controller,
+          onOpenPlugin: onOpenCustomization,
+        );
+
       case _MdKind.table:
         return _buildTable(context, block.tableRows);
 
@@ -428,6 +445,68 @@ class AgyMarkdownView extends StatelessWidget {
     String target,
     TextStyle? base,
   ) {
+    if (target.startsWith('customization://')) {
+      final dir = parseCustomizationDir(target);
+      if (dir != null) {
+        return WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+            child: InlineCustomizationPill(
+              label: label,
+              dirName: dir,
+              controller: controller,
+              onTap: onOpenCustomization == null
+                  ? null
+                  : () => onOpenCustomization!(dir),
+            ),
+          ),
+        );
+      }
+    }
+    if (target.startsWith('sidecar://')) {
+      final parsed = parseSidecarUri(
+        target,
+        knownSidecarIds:
+            controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
+      );
+      if (parsed != null) {
+        return WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+            child: InlineSidecarPill(
+              label: label,
+              sidecarId: parsed.sidecarId,
+              viewPath: parsed.viewPath,
+              controller: controller,
+              onTap: onOpenSidecar == null
+                  ? null
+                  : () => onOpenSidecar!(parsed.sidecarId, parsed.viewPath),
+            ),
+          ),
+        );
+      }
+    }
+    if (target.startsWith('conversation://')) {
+      final convId = parseConversationId(target);
+      if (convId != null) {
+        return WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+            child: InlineConversationPill(
+              label: label,
+              conversationId: convId,
+              onTap: onOpenConversation == null
+                  ? null
+                  : () => onOpenConversation!(convId),
+            ),
+          ),
+        );
+      }
+    }
+
     final scheme = Theme.of(context).colorScheme;
     final isFile = target.startsWith('file://');
 
@@ -475,12 +554,38 @@ class AgyMarkdownView extends StatelessWidget {
     );
   }
 
-  Future<void> _handleLinkTap(String target) =>
-      launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
+  Future<void> _handleLinkTap(String target) {
+    if (target.startsWith('customization://')) {
+      final dir = parseCustomizationDir(target);
+      if (dir != null && onOpenCustomization != null) {
+        onOpenCustomization!(dir);
+        return Future.value();
+      }
+    }
+    if (target.startsWith('sidecar://')) {
+      final parsed = parseSidecarUri(
+        target,
+        knownSidecarIds:
+            controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
+      );
+      if (parsed != null && onOpenSidecar != null) {
+        onOpenSidecar!(parsed.sidecarId, parsed.viewPath);
+        return Future.value();
+      }
+    }
+    if (target.startsWith('conversation://')) {
+      final convId = parseConversationId(target);
+      if (convId != null && onOpenConversation != null) {
+        onOpenConversation!(convId);
+        return Future.value();
+      }
+    }
+    return launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
+  }
 
 }
 
-enum _MdKind { paragraph, heading, code, math, image, listItem, quote, divider, table }
+enum _MdKind { paragraph, heading, code, math, image, pluginCard, listItem, quote, divider, table }
 
 class _MdBlock {
   const _MdBlock({
@@ -604,6 +709,23 @@ List<_MdBlock> _parseBlocks(String input) {
         idx++;
       }
       blocks.add(_MdBlock(kind: _MdKind.table, tableRows: tableRows));
+      continue;
+    }
+
+    final standalonePluginCards = RegExp(
+      r'''^(?:<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)\s*)+$''',
+    ).hasMatch(trimmed);
+    if (standalonePluginCards) {
+      final pluginCardMatch = RegExp(
+        r'''<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)''',
+      ).allMatches(trimmed);
+      flushParagraph();
+      for (final m in pluginCardMatch) {
+        final cid = m.group(1)?.trim() ?? '';
+        if (cid.isNotEmpty) {
+          blocks.add(_MdBlock(kind: _MdKind.pluginCard, text: cid));
+        }
+      }
       continue;
     }
 
