@@ -1,0 +1,398 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:path/path.dart' as p;
+
+import '../diag_reporter.dart';
+import '../git_discard.dart';
+import '../models.dart';
+
+import '../session.dart';
+import '../controllers/workspace.dart';
+import 'git.dart';
+
+class ReviewService {
+  ReviewService({
+    required this._git,
+    required this._readActiveConversationSummary,
+    required this._workspace,
+    required this._session,
+    required this._readActiveDiffs,
+    required this._isFileDirty,
+    required this._notify,
+    required this._refreshActiveDiffs,
+  });
+
+  final GitService _git;
+  final ConversationSummary? Function() _readActiveConversationSummary;
+  final WorkspaceController _workspace;
+  final ServerSession _session;
+  final List<FileDiffItem> Function() _readActiveDiffs;
+  final bool Function(String) _isFileDirty;
+  final void Function(Set<ChangeSlice>, {bool shellVisible}) _notify;
+  final Future<void> Function() _refreshActiveDiffs;
+
+  Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) {
+    final content = patched ?? diff.originalContent;
+    return _applyReviewChange(
+      diff,
+      expected: utf8.encode(diff.modifiedContent),
+      replacement:
+          patched == null && diff.isNewFile && diff.originalContent.isEmpty
+          ? null
+          : utf8.encode(content),
+      text: content,
+    );
+  }
+
+  List<String> _reviewWorkspaceRoots() {
+    final roots = <String>[];
+    final activeWs = _git.activeRepoFsPath;
+    if (activeWs != null && activeWs.isNotEmpty) {
+      roots.add(activeWs);
+    } else {
+      final conv = _readActiveConversationSummary();
+      if (conv != null) {
+        for (final uri in conv.workspaceUris) {
+          final fs = fileUriToPath(uri);
+          if (fs.isNotEmpty) roots.add(fs);
+        }
+      }
+    }
+    return roots;
+  }
+
+  static File _validateReviewTargetFile(String uri, List<String> roots) {
+    final rawPath = fileUriToPath(uri);
+    if (rawPath.isEmpty) {
+      throw StateError('Invalid file path');
+    }
+    final filePath = p.normalize(p.absolute(rawPath));
+    if (roots.isEmpty) {
+      throw StateError('No active workspace for review revert');
+    }
+
+    String? matchedRoot;
+    for (final rawRoot in roots) {
+      final normRoot = p.normalize(p.absolute(rawRoot));
+      final rootType = FileSystemEntity.typeSync(normRoot, followLinks: false);
+      if (rootType == FileSystemEntityType.link ||
+          FileSystemEntity.isLinkSync(normRoot)) {
+        continue;
+      }
+      if (p.isWithin(normRoot, filePath)) {
+        matchedRoot = normRoot;
+        break;
+      }
+      try {
+        final resolvedRoot = p.normalize(
+          Directory(normRoot).resolveSymbolicLinksSync(),
+        );
+        if (p.isWithin(resolvedRoot, filePath)) {
+          matchedRoot = resolvedRoot;
+          break;
+        }
+      } on FileSystemException {
+        continue;
+      }
+    }
+    if (matchedRoot == null) {
+      throw StateError('Refusing to revert outside the active workspace');
+    }
+
+    var dir = p.dirname(filePath);
+    while (!p.equals(dir, matchedRoot)) {
+      if (!p.isWithin(matchedRoot, dir)) {
+        throw StateError('Refusing to revert outside the active workspace');
+      }
+      final dirType = FileSystemEntity.typeSync(dir, followLinks: false);
+      if (dirType == FileSystemEntityType.link ||
+          FileSystemEntity.isLinkSync(dir)) {
+        throw StateError('Refusing to traverse symlinked directory: $dir');
+      }
+      if (dirType != FileSystemEntityType.directory &&
+          dirType != FileSystemEntityType.notFound) {
+        throw StateError('Expected directory inside workspace: $dir');
+      }
+      dir = p.dirname(dir);
+    }
+
+    final targetType = FileSystemEntity.typeSync(filePath, followLinks: false);
+    if (targetType == FileSystemEntityType.link ||
+        FileSystemEntity.isLinkSync(filePath)) {
+      throw StateError('Refusing to follow symlink target: $filePath');
+    }
+    if (targetType != FileSystemEntityType.file &&
+        targetType != FileSystemEntityType.notFound) {
+      throw StateError('Only regular files can be reverted');
+    }
+    return File(filePath);
+  }
+
+  static void _checkReviewBase(File file, File? pin, List<int> expected) {
+    final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+    if (pin == null &&
+        type == FileSystemEntityType.notFound &&
+        expected.isEmpty) {
+      return;
+    }
+    if (pin != null &&
+        type == FileSystemEntityType.file &&
+        FileSystemEntity.identicalSync(file.path, pin.path)) {
+      final input = file.openSync();
+      try {
+        if (input.lengthSync() == expected.length) {
+          var offset = 0;
+          while (offset < expected.length) {
+            final part = input.readSync(
+              min(64 * 1024, expected.length - offset),
+            );
+            if (part.isEmpty) break;
+            for (final byte in part) {
+              if (byte != expected[offset]) {
+                throw StateError('File changed on disk. Refresh Review first.');
+              }
+              offset++;
+            }
+          }
+          if (offset == expected.length &&
+              input.readByteSync() == -1 &&
+              FileSystemEntity.identicalSync(file.path, pin.path)) {
+            return;
+          }
+        }
+      } finally {
+        input.closeSync();
+      }
+    }
+    throw StateError('File changed on disk. Refresh Review first.');
+  }
+
+  static Future<void> _cleanReviewFiles(List<File?> files) async {
+    for (final file in files.nonNulls) {
+      try {
+        await file.delete();
+      } on PathNotFoundException {
+        continue;
+      } catch (e) {
+        reportCaughtError('REVIEW_CLEANUP', e);
+      }
+    }
+  }
+
+  static Future<({File? pin, File? staged})> _prepareReviewChange(
+    String uri,
+    List<String> roots,
+    List<int> expected,
+    List<int>? replacement,
+  ) => Isolate.run(() async {
+    final file = _validateReviewTargetFile(uri, roots);
+    final exists =
+        FileSystemEntity.typeSync(file.path, followLinks: false) ==
+        FileSystemEntityType.file;
+    final id = Random.secure().nextInt(1 << 32).toRadixString(16);
+    final prefix = p.join(file.parent.path, '.agy-review-$pid-$id');
+    File? pin;
+    File? staged;
+    try {
+      if (exists) {
+        final original = File('$prefix.original');
+        linkFileExclusive(file, original);
+        pin = original;
+      }
+      _checkReviewBase(file, pin, expected);
+      if (replacement != null) {
+        file.parent.createSync(recursive: true);
+        _validateReviewTargetFile(uri, roots);
+        staged = File('$prefix.tmp')..createSync(exclusive: true);
+        final output = staged.openSync(mode: FileMode.write);
+        try {
+          if (exists && !Platform.isWindows) {
+            final mode = file.statSync().mode & 0x1ff;
+            final permissions = await Process.run('chmod', [
+              mode.toRadixString(8),
+              staged.path,
+            ]);
+            if (permissions.exitCode != 0) {
+              throw FileSystemException(
+                'Cannot preserve file permissions',
+                file.path,
+              );
+            }
+          }
+          output.writeFromSync(replacement);
+          output.flushSync();
+        } finally {
+          output.closeSync();
+        }
+      }
+      return (pin: pin, staged: staged);
+    } catch (_) {
+      await _cleanReviewFiles([staged, pin]);
+      rethrow;
+    }
+  });
+
+  static Future<void> _commitReviewChange(
+    String uri,
+    List<String> roots,
+    List<int> expected,
+    ({File? pin, File? staged}) change,
+  ) => Isolate.run(() => commitReviewChangeSync(uri, roots, expected, change));
+
+  static void commitReviewChangeSync(
+    String uri,
+    List<String> roots,
+    List<int> expected,
+    ({File? pin, File? staged}) change,
+  ) {
+    final file = _validateReviewTargetFile(uri, roots);
+    final (:pin, :staged) = change;
+    final before = stampDiscardFile(file.path);
+    _checkReviewBase(file, pin, expected);
+    _validateReviewTargetFile(uri, roots);
+    if (stampDiscardFile(file.path) != before ||
+        (pin != null && !FileSystemEntity.identicalSync(file.path, pin.path))) {
+      throw StateError('File was changed during review revert');
+    }
+    if (pin == null) {
+      if (staged != null) linkFileExclusive(staged, file);
+      return;
+    }
+
+    final backup = File('${pin.path}.backup')..createSync(exclusive: true);
+    try {
+      file.renameSync(backup.path);
+    } catch (e) {
+      backup.deleteSync();
+      rethrow;
+    }
+    try {
+      _checkReviewBase(backup, pin, expected);
+      _validateReviewTargetFile(uri, roots);
+      if (staged != null) {
+        linkFileExclusive(staged, file);
+      } else if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw StateError('A file appeared during review revert');
+      }
+    } catch (error) {
+      try {
+        _validateReviewTargetFile(uri, roots);
+        if (FileSystemEntity.typeSync(backup.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          throw StateError('Backup is not a regular file');
+        }
+        linkFileExclusive(backup, file);
+        backup.deleteSync();
+      } catch (_) {
+        throw StateError(
+          'Review revert conflict: $error. File retained at ${backup.path}',
+        );
+      }
+      throw StateError('Review revert conflict: $error');
+    }
+    backup.deleteSync();
+  }
+
+  Future<bool> _applyReviewChange(
+    FileDiffItem diff, {
+    required List<int> expected,
+    required List<int>? replacement,
+    String? text,
+  }) async {
+    final uri = diff.uri;
+    final target = WorkspaceController.fileKey(uri);
+    final generation = _workspace.workspaceGeneration;
+    final serverContext = _session.serverContext;
+    ({File? pin, File? staged})? prepared;
+    var reserved = false;
+    void checkReview() {
+      if (_session.disposed ||
+          generation != _workspace.workspaceGeneration ||
+          serverContext != _session.serverContext ||
+          _workspace.gitWorkingTreeBusy ||
+          !_readActiveDiffs().contains(diff) ||
+          WorkspaceController.classifyFilePreviewKind(uri) ==
+              FilePreviewKind.image ||
+          _isFileDirty(uri) ||
+          _workspace.savingFiles.contains(target) ||
+          (!reserved && _workspace.savingTargets.contains(target)) ||
+          _workspace.fileEdits.values.any((edit) => edit.target == target)) {
+        throw StateError(
+          'File or review changed. Save edits and refresh Review first.',
+        );
+      }
+    }
+
+    try {
+      if (_session.disposed || _workspace.gitWorkingTreeBusy) {
+        throw StateError(
+          _workspace.gitWorkingTreeBusy
+              ? 'Wait for the current Git operation to finish before reverting.'
+              : 'Controller is disposed.',
+        );
+      }
+      checkReview();
+      _workspace.savingTargets.add(target);
+      reserved = true;
+      final roots = _reviewWorkspaceRoots();
+      final change = await _prepareReviewChange(
+        uri,
+        roots,
+        expected,
+        replacement,
+      );
+      prepared = change;
+      checkReview();
+      await _commitReviewChange(uri, roots, expected, change);
+      if (_session.disposed ||
+          generation != _workspace.workspaceGeneration ||
+          serverContext != _session.serverContext) {
+        return true;
+      }
+      if (_workspace.lastOpenKey == target) {
+        _workspace.currentWorkingTreeRevision++;
+      }
+      if (_workspace.openedFileUri != null &&
+          WorkspaceController.fileKey(_workspace.openedFileUri!) == target &&
+          !_workspace.fileEdits.containsKey(target)) {
+        if (replacement == null) {
+          _workspace.openedFileUri = null;
+          _workspace.openedFileContent = '';
+          _workspace.openedFileBase = null;
+          _workspace.openedFileTarget = null;
+          _workspace.openedFileRemote = false;
+          _workspace.openedFileSizeBytes = null;
+        } else if (text != null) {
+          _workspace.openedFileContent = text;
+          _workspace.openedFileBase = replacement;
+          _workspace.openedFileTarget = target;
+          _workspace.openedFileRemote = false;
+          _workspace.openedFileSizeBytes = replacement.length;
+        }
+      }
+      _notify({ChangeSlice.workspace});
+      await _refreshActiveDiffs();
+      return true;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'Failed to revert ${diff.displayName}: $e';
+        _notify({});
+      }
+      return false;
+    } finally {
+      if (prepared case final change?) {
+        await _cleanReviewFiles([change.staged, change.pin]);
+      }
+      if (reserved) {
+        _workspace.savingTargets.remove(target);
+        if (!_session.disposed) _notify({ChangeSlice.workspace});
+      }
+    }
+  }
+}
