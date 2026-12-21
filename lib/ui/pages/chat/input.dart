@@ -1,0 +1,1119 @@
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
+import '../../widgets/chat_composer_shortcuts.dart';
+import '../../widgets/composer_popovers.dart';
+import '../../widgets/create_project_dialog.dart';
+import '../../widgets/model_picker_popover.dart';
+import '../../widgets/permission_picker_popover.dart';
+import 'attachments.dart';
+import 'candidates.dart';
+import 'composer.dart';
+import 'mcp.dart';
+import 'queued_message.dart';
+import 'suggestions.dart';
+
+class ChatComposer extends StatefulWidget {
+  const ChatComposer({
+    super.key,
+    required this.controller,
+    required this.isEmptyDraft,
+    required this.onOpenPlugins,
+    required this.onSend,
+  });
+
+  final AgyController controller;
+  final bool isEmptyDraft;
+  final VoidCallback onOpenPlugins;
+  final Future<void> Function(String, List<PendingAttachment>) onSend;
+
+  @override
+  ChatComposerState createState() => ChatComposerState();
+}
+
+class ChatComposerState extends State<ChatComposer> {
+  late final ComposerTextEditingController _inputCtrl =
+      ComposerTextEditingController(
+        resolveCommandIcon: _resolveInlineCommandIcon,
+      );
+  late final FocusNode _inputFocusNode;
+  final _composerStatusScrollCtrl = ScrollController(keepScrollOffset: false);
+  final _mentionScrollCtrl = ScrollController(keepScrollOffset: false);
+  final _slashScrollCtrl = ScrollController(keepScrollOffset: false);
+  final List<PendingAttachment> _attachments = [];
+  String _slashQuery = '';
+  int _slashStartOffset = -1;
+  int _slashSelectedIndex = 0;
+  bool _slashDismissed = false;
+  String? _mentionQuery; // non-null when typing @...
+  int _mentionStartOffset = -1;
+  int _mentionSelectedIndex = 0;
+  bool _mentionDismissed = false;
+  bool _hasInput = false;
+  String? _lastCascadeId;
+  late int _lastNewDraftRevision;
+  bool _syncingDraft = false;
+  static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
+
+  @override
+  void initState() {
+    super.initState();
+    final ctrl = widget.controller;
+    _lastCascadeId = ctrl.activeCascadeId;
+    _lastNewDraftRevision = ctrl.newDraftRevision;
+    final savedText = ctrl.getDraftText(_lastCascadeId);
+    _inputCtrl.value = TextEditingValue(
+      text: savedText,
+      selection: TextSelection.collapsed(offset: savedText.length),
+    );
+    _hasInput = savedText.trim().isNotEmpty;
+    _attachments.addAll(ctrl.getDraftAttachments(_lastCascadeId));
+    _inputCtrl.addListener(_onInputChanged);
+
+    _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
+    ctrl.mainConversationChanges.addListener(_syncDraft);
+    ctrl.draftChanges.addListener(_syncDraft);
+    _dropChannel.setMethodCallHandler(_handleNativeDrop);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    oldWidget.controller.mainConversationChanges.removeListener(_syncDraft);
+    oldWidget.controller.draftChanges.removeListener(_syncDraft);
+    widget.controller.mainConversationChanges.addListener(_syncDraft);
+    widget.controller.draftChanges.addListener(_syncDraft);
+    _syncDraft();
+  }
+
+  void _syncDraft() {
+    final ctrl = widget.controller;
+    final id = ctrl.activeCascadeId;
+    final revision = ctrl.newDraftRevision;
+    final changedConversation =
+        id != _lastCascadeId ||
+        (id == null && revision != _lastNewDraftRevision);
+    _lastCascadeId = id;
+    _lastNewDraftRevision = revision;
+    final text = ctrl.getDraftText(id);
+    if (text != _inputCtrl.text) {
+      final selection = _inputCtrl.selection;
+      final keepSelection =
+          !changedConversation &&
+          text.startsWith(_inputCtrl.text) &&
+          selection.isValid &&
+          selection.end <= text.length;
+      _syncingDraft = true;
+      try {
+        _inputCtrl.value = TextEditingValue(
+          text: text,
+          selection: keepSelection
+              ? selection
+              : TextSelection.collapsed(offset: text.length),
+        );
+      } finally {
+        _syncingDraft = false;
+      }
+    }
+    final attachments = ctrl.getDraftAttachments(id);
+    if (!listEquals(_attachments, attachments)) {
+      setState(() {
+        _attachments
+          ..clear()
+          ..addAll(attachments);
+      });
+    }
+  }
+
+  Future<void> _handleNativeDrop(MethodCall call) async {
+    if (call.method != 'onFilesDropped') return;
+    final raw = call.arguments;
+    if (raw is! List) return;
+    final ctrl = widget.controller;
+    final draft = ctrl.captureChatDraft();
+    final cascadeId = ctrl.activeCascadeId;
+    final filePaths = <String>[];
+    final folderMentions = StringBuffer();
+    for (final item in raw) {
+      final path = item?.toString().trim() ?? '';
+      if (path.isEmpty) continue;
+      final type = await FileSystemEntity.type(path);
+      if (!mounted || !identical(widget.controller, ctrl)) return;
+      if (type == FileSystemEntityType.directory) {
+        folderMentions.write('@$path ');
+      } else if (type == FileSystemEntityType.file) {
+        filePaths.add(path);
+      }
+    }
+    if (folderMentions.isNotEmpty &&
+        ctrl.appendToChatDraft(folderMentions.toString(), target: draft) &&
+        ctrl.activeCascadeId == cascadeId) {
+      _inputFocusNode.requestFocus();
+    }
+    if (filePaths.isNotEmpty) {
+      final attachments = await readPendingAttachmentsFromPaths(filePaths);
+      if (!mounted || !identical(widget.controller, ctrl)) return;
+      ctrl.addChatDraftAttachments(draft, attachments);
+    }
+  }
+
+  KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    final isKeyDown = event is KeyDownEvent;
+    final isEnterKey =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    final keyboard = HardwareKeyboard.instance;
+    final isCtrlOrMeta = keyboard.isControlPressed || keyboard.isMetaPressed;
+    final isPlainEnter =
+        isKeyDown && isEnterKey && !isCtrlOrMeta && !keyboard.isShiftPressed;
+
+    // Native Ctrl+V / Cmd+V paste for screenshots (CF_DIB / PNG) & Explorer files (CF_HDROP).
+    if (isKeyDown &&
+        isCtrlOrMeta &&
+        event.logicalKey == LogicalKeyboardKey.keyV) {
+      final clip = widget.controller.readClipboardMediaSync();
+      final kind = clip['kind']?.toString() ?? 'none';
+      if (kind == 'image') {
+        final b64 = clip['base64Data']?.toString() ?? '';
+        final mime = clip['mimeType']?.toString() ?? 'image/png';
+        if (b64.isNotEmpty) {
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          setState(() {
+            _attachments.add(
+              PendingAttachment(
+                name: 'pasted_image_$ts.png',
+                mimeType: mime,
+                base64Data: b64,
+              ),
+            );
+          });
+          widget.controller.setDraftAttachments(
+            widget.controller.activeCascadeId,
+            _attachments,
+          );
+          return KeyEventResult.handled;
+        }
+      } else if (kind == 'files') {
+        final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
+        final paths = rawPaths
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList();
+        if (paths.isNotEmpty) {
+          _attachFilePaths(paths);
+          return KeyEventResult.handled;
+        }
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (isImeComposing(_inputCtrl.value)) {
+      return KeyEventResult.ignored;
+    }
+
+    // Keyboard navigation when the @ mention popover is open.
+    final mentionMatches = matchingMentions(
+      widget.controller,
+      _mentionDismissed ? null : _mentionQuery,
+    );
+    if (mentionMatches.isNotEmpty) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+          event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        final direction = event.logicalKey == LogicalKeyboardKey.arrowDown
+            ? 1
+            : -1;
+        setState(() {
+          _mentionSelectedIndex =
+              (_mentionSelectedIndex + direction) % mentionMatches.length;
+        });
+        _revealSuggestion(_mentionScrollCtrl, _mentionSelectedIndex);
+        return KeyEventResult.handled;
+      }
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(() => _mentionDismissed = true);
+        return KeyEventResult.handled;
+      }
+      if (isKeyDown &&
+          (event.logicalKey == LogicalKeyboardKey.tab || isPlainEnter)) {
+        final chosen =
+            mentionMatches[_mentionSelectedIndex.clamp(
+              0,
+              mentionMatches.length - 1,
+            )];
+        _applyMention(chosen);
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Keyboard navigation when the slash command pool popover is open.
+    final slashMatches = matchingSlashCommands(
+      widget.controller,
+      _slashDismissed ? '' : _slashQuery,
+    );
+    if (slashMatches.isNotEmpty) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+          event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        final direction = event.logicalKey == LogicalKeyboardKey.arrowDown
+            ? 1
+            : -1;
+        setState(() {
+          _slashSelectedIndex =
+              (_slashSelectedIndex + direction) % slashMatches.length;
+        });
+        _revealSuggestion(_slashScrollCtrl, _slashSelectedIndex);
+        return KeyEventResult.handled;
+      }
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(() => _slashDismissed = true);
+        return KeyEventResult.handled;
+      }
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.tab) {
+        final chosen =
+            slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
+        _applySlashCommand(chosen);
+        return KeyEventResult.handled;
+      }
+      if (isPlainEnter) {
+        final chosen =
+            slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
+        final text = _inputCtrl.text;
+        final cursor = _inputCtrl.selection.baseOffset.clamp(0, text.length);
+        final start = _slashStartOffset >= 0 && _slashStartOffset <= cursor
+            ? _slashStartOffset
+            : 0;
+        final activeToken = text.substring(start, cursor).trim().toLowerCase();
+        if (activeToken != chosen.name.toLowerCase() ||
+            !isChatSendKey(
+              event,
+              widget.controller.settings.sendKeyMode,
+              value: _inputCtrl.value,
+            )) {
+          _applySlashCommand(chosen);
+          return KeyEventResult.handled;
+        }
+      }
+    }
+
+    if (isChatSendKey(
+      event,
+      widget.controller.settings.sendKeyMode,
+      value: _inputCtrl.value,
+    )) {
+      _submit();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _revealSuggestion(ScrollController controller, int index) {
+    _scrollToComposerSuggestions();
+    if (!controller.hasClients || !controller.position.hasContentDimensions) {
+      return;
+    }
+    final position = controller.position;
+    final rowHeight = suggestionRowHeight(context);
+    final top = suggestionListPadding + index * rowHeight;
+    final bottom = top + rowHeight;
+    final target =
+        top < position.pixels || rowHeight >= position.viewportDimension
+        ? top
+        : math.max(position.pixels, bottom - position.viewportDimension);
+    final offset = target.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (offset != position.pixels) controller.jumpTo(offset.toDouble());
+  }
+
+  void _scrollToComposerSuggestions() {
+    if (_composerStatusScrollCtrl.hasClients &&
+        _composerStatusScrollCtrl.offset != 0) {
+      _composerStatusScrollCtrl.jumpTo(0);
+    }
+  }
+
+  Future<void> _attachFilePaths(
+    List<String> paths, {
+    ChatDraftTarget? target,
+    AgyController? controller,
+  }) async {
+    final ctrl = controller ?? widget.controller;
+    final draft = target ?? ctrl.captureChatDraft();
+    final added = await readPendingAttachmentsFromPaths(paths);
+    ctrl.addChatDraftAttachments(draft, added);
+  }
+
+  void _applySlashCommand(SlashCommandItem cmd) {
+    final text = _inputCtrl.text;
+    final cursor = _inputCtrl.selection.baseOffset.clamp(0, text.length);
+    final start = _slashStartOffset >= 0 && _slashStartOffset <= cursor
+        ? _slashStartOffset
+        : 0;
+    final replacement = '${cmd.name} ';
+    final next = text.replaceRange(start, cursor, replacement);
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + replacement.length),
+    );
+    setState(() {
+      _slashQuery = '';
+      _slashStartOffset = -1;
+      _slashSelectedIndex = 0;
+      _slashDismissed = false;
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _applyMention(MentionCandidate item) {
+    final text = _inputCtrl.text;
+    final cursor = _inputCtrl.selection.baseOffset.clamp(0, text.length);
+    final start = _mentionStartOffset >= 0 && _mentionStartOffset <= cursor
+        ? _mentionStartOffset
+        : cursor;
+    final replacement = '${item.insertText} ';
+    final next = text.replaceRange(start, cursor, replacement);
+    _inputCtrl.text = next;
+    _inputCtrl.selection = TextSelection.collapsed(
+      offset: start + replacement.length,
+    );
+    setState(() {
+      _mentionQuery = null;
+      _mentionStartOffset = -1;
+      _mentionSelectedIndex = 0;
+      _mentionDismissed = false;
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _onInputChanged() {
+    final text = _inputCtrl.text;
+    if (!_syncingDraft) widget.controller.setDraftText(_lastCascadeId, text);
+    final nextHasInput = text.trim().isNotEmpty;
+    final rawCursor = _inputCtrl.selection.baseOffset;
+    final cursor = rawCursor >= 0
+        ? rawCursor.clamp(0, text.length)
+        : text.length;
+
+    // Detect active /command token at cursor anywhere in the input
+    // (preceded by start-of-string or whitespace).
+    var next = '';
+    var nextSlashStart = -1;
+    if (cursor >= 1 && cursor <= text.length) {
+      final before = text.substring(0, cursor);
+      final sm = RegExp(r'(?:^|\s)/([^\s/]*)$').firstMatch(before);
+      if (sm != null) {
+        next = '/${(sm.group(1) ?? '').toLowerCase()}';
+        nextSlashStart = before.lastIndexOf('/');
+      }
+    }
+
+    // Detect active @mention token at cursor (preceded by start-of-string or whitespace).
+    String? nextMention;
+    int nextMentionStart = -1;
+    if (cursor >= 1 && cursor <= text.length) {
+      final before = text.substring(0, cursor);
+      final m = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(before);
+      if (m != null) {
+        nextMention = (m.group(1) ?? '').toLowerCase();
+        nextMentionStart = before.lastIndexOf('@');
+      }
+    }
+
+    if (next != _slashQuery ||
+        nextSlashStart != _slashStartOffset ||
+        nextMention != _mentionQuery ||
+        nextMentionStart != _mentionStartOffset ||
+        nextHasInput != _hasInput) {
+      if (next != _slashQuery ||
+          nextSlashStart != _slashStartOffset ||
+          nextMention != _mentionQuery ||
+          nextMentionStart != _mentionStartOffset) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _scrollToComposerSuggestions();
+        });
+      }
+      setState(() {
+        if (next != _slashQuery || nextSlashStart != _slashStartOffset) {
+          _slashQuery = next;
+          _slashStartOffset = nextSlashStart;
+          _slashSelectedIndex = 0;
+          _slashDismissed = false;
+        }
+        if (nextMention != _mentionQuery ||
+            nextMentionStart != _mentionStartOffset) {
+          _mentionQuery = nextMention;
+          _mentionStartOffset = nextMentionStart;
+          _mentionSelectedIndex = 0;
+          _mentionDismissed = false;
+        }
+        _hasInput = nextHasInput;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _dropChannel.setMethodCallHandler(null);
+    widget.controller.mainConversationChanges.removeListener(_syncDraft);
+    widget.controller.draftChanges.removeListener(_syncDraft);
+    _inputCtrl.removeListener(_onInputChanged);
+    _inputCtrl.dispose();
+    _inputFocusNode.dispose();
+    _composerStatusScrollCtrl.dispose();
+    _mentionScrollCtrl.dispose();
+    _slashScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final ctrl = widget.controller;
+    if (!ctrl.serverStatus.isRunning ||
+        ctrl.creatingConversation ||
+        ctrl.activeCascadeId != _lastCascadeId ||
+        isImeComposing(_inputCtrl.value)) {
+      return;
+    }
+    final text = _inputCtrl.text.trim();
+    final staged = List<PendingAttachment>.from(_attachments);
+    if (text.isEmpty && staged.isEmpty) return;
+    ctrl.clearDraft(_lastCascadeId);
+    if (staged.isEmpty &&
+        RegExp(
+          r'^/btw(?:\s+.*)?$',
+          caseSensitive: false,
+          dotAll: true,
+        ).hasMatch(text)) {
+      final question = text.replaceFirst(
+        RegExp(r'^/btw(?:\s+)?', caseSensitive: false),
+        '',
+      );
+      final target = ctrl.captureChatDraft();
+      if (!await ctrl.askSideQuestion(question)) {
+        ctrl.appendToChatDraft(text, target: target);
+      }
+      return;
+    }
+    await widget.onSend(text, staged);
+  }
+
+  Future<void> _pickFolderContext() async {
+    final ctrl = widget.controller;
+    final target = ctrl.captureChatDraft();
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: 'Add folder to context',
+    );
+    if (uri != null) {
+      final fsPath = fileUriToPath(uri.toString());
+      ctrl.appendToChatDraft('@$fsPath ', target: target);
+    }
+  }
+
+  void insertInputPrefix(String snippet) {
+    final cur = _inputCtrl.text;
+    final next = cur.isEmpty || cur.endsWith(' ') || cur.endsWith('\n')
+        ? '$cur$snippet'
+        : '$cur $snippet';
+    _inputCtrl.text = next;
+    _inputCtrl.selection = TextSelection.collapsed(offset: next.length);
+    _inputFocusNode.requestFocus();
+  }
+
+  Future<void> _pickAttachment() async {
+    final ctrl = widget.controller;
+    final target = ctrl.captureChatDraft();
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Attach image or file',
+    );
+    final paths = files
+        .map((file) => file.path)
+        .nonNulls
+        .where((path) => path.isNotEmpty);
+    await _attachFilePaths(paths.toList(), target: target, controller: ctrl);
+  }
+
+  void _removeAttachment(int index) {
+    if (widget.controller.activeCascadeId != _lastCascadeId ||
+        index >= _attachments.length) {
+      return;
+    }
+    widget.controller.setDraftAttachments(
+      _lastCascadeId,
+      List.of(_attachments)..removeAt(index),
+    );
+  }
+
+  IconData? _resolveInlineCommandIcon(String slashTokenLower) {
+    final cmd = allSlashCommands(widget.controller)[slashTokenLower];
+    if (cmd == null) return null;
+    return slashCommandIcon(cmd);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final isEmptyDraft = widget.isEmptyDraft;
+    final slashMatches = matchingSlashCommands(
+      ctrl,
+      _slashDismissed ? '' : _slashQuery,
+    );
+    final mentionMatches = matchingMentions(
+      ctrl,
+      _mentionDismissed ? null : _mentionQuery,
+    );
+    final hasSuggestions = slashMatches.isNotEmpty || mentionMatches.isNotEmpty;
+    final hasStatus =
+        (!isEmptyDraft && ctrl.showOpenElsewhereBanner) ||
+        ctrl.activeIsRunning ||
+        ctrl.queuedMessages.isNotEmpty ||
+        ctrl.mcpServersNeedingAuth.isNotEmpty;
+    final composerShare = hasSuggestions ? 0.6 : (hasStatus ? 0.82 : 1.0);
+
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: LayoutBuilder(
+              builder: (context, statusConstraints) => SingleChildScrollView(
+                controller: _composerStatusScrollCtrl,
+                primary: false,
+                reverse: true,
+                child: _buildComposerStatus(
+                  context,
+                  ctrl,
+                  isEmptyDraft: isEmptyDraft,
+                  slashMatches: slashMatches,
+                  mentionMatches: mentionMatches,
+                  maxSuggestionsHeight: (statusConstraints.maxHeight - 8)
+                      .clamp(0, 260)
+                      .toDouble(),
+                ),
+              ),
+            ),
+          ),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: constraints.maxHeight * composerShare,
+            ),
+            child: SingleChildScrollView(
+              primary: false,
+              reverse: true,
+              child: _buildComposerCard(
+                context,
+                ctrl,
+                isEmptyDraft: isEmptyDraft,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComposerStatus(
+    BuildContext context,
+    AgyController ctrl, {
+    required bool isEmptyDraft,
+    required List<SlashCommandItem> slashMatches,
+    required List<MentionCandidate> mentionMatches,
+    required double maxSuggestionsHeight,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (ctrl.showOpenElsewhereBanner && !isEmptyDraft)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: scheme.surfaceContainerHigh,
+              shape: RoundedRectangleBorder(
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                side: BorderSide(
+                  color: scheme.tertiary.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: scheme.tertiary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'This conversation is open in another app. Sending messages here may cause conflicts.',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurface),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => ctrl.reloadActiveConversation(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        child: Text(
+                          'Reload',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: ctrl.dismissOpenElsewhereBanner,
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        McpSignInPrompts(controller: ctrl),
+        for (final message in ctrl.queuedMessages)
+          buildQueuedMessage(context, ctrl, message),
+        if (ctrl.activeIsRunning)
+          Padding(
+            padding: const EdgeInsets.only(left: 14, bottom: 8),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: MediaQuery.disableAnimationsOf(context)
+                      ? Icon(
+                          Icons.sync_rounded,
+                          size: 13,
+                          color: scheme.primary,
+                        )
+                      : CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: scheme.primary,
+                        ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    ctrl.activeExecutionStatus.isNotEmpty
+                        ? ctrl.activeExecutionStatus
+                        : (!ctrl.activeGenerating &&
+                              ctrl.activeBackgroundTaskCount > 0)
+                        ? '${ctrl.activeBackgroundTaskCount} ${ctrl.activeBackgroundTaskCount == 1 ? 'task' : 'tasks'} running'
+                        : (!ctrl.activeGenerating &&
+                              ctrl.activeHasRunningSubagents)
+                        ? 'Subagent running…'
+                        : 'Working…',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelMedium
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (mentionMatches.isNotEmpty)
+          MentionSuggestions(
+            key: ValueKey((_mentionQuery, _mentionStartOffset)),
+            items: mentionMatches,
+            selectedIndex: _mentionSelectedIndex,
+            maxHeight: maxSuggestionsHeight,
+            scrollController: _mentionScrollCtrl,
+            onSelected: _applyMention,
+            onHoverIndex: (index) {
+              if (_mentionSelectedIndex != index) {
+                setState(() => _mentionSelectedIndex = index);
+              }
+            },
+          ),
+        if (slashMatches.isNotEmpty)
+          SlashSuggestions(
+            key: ValueKey((_slashQuery, _slashStartOffset)),
+            items: slashMatches,
+            selectedIndex: _slashSelectedIndex,
+            maxHeight: maxSuggestionsHeight,
+            scrollController: _slashScrollCtrl,
+            onSelected: _applySlashCommand,
+            onHoverIndex: (index) {
+              if (_slashSelectedIndex != index) {
+                setState(() => _slashSelectedIndex = index);
+              }
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildComposerCard(
+    BuildContext context,
+    AgyController ctrl, {
+    required bool isEmptyDraft,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final selectedModel = ctrl.selectedModelOption;
+
+    return ListenableBuilder(
+      listenable: _inputFocusNode,
+      builder: (context, child) => Material(
+        color: scheme.surfaceContainerLow,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.all(Radius.circular(10)),
+          side: BorderSide(
+            color: _inputFocusNode.hasFocus
+                ? scheme.primary
+                : scheme.outlineVariant.withValues(alpha: 0.6),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (isEmptyDraft) ...[
+              _buildDraftTargetBar(context, ctrl),
+              Divider(
+                height: 12,
+                color: scheme.outlineVariant.withValues(alpha: 0.55),
+              ),
+            ],
+            if (_attachments.isNotEmpty) ...[
+              ComposerAttachments(
+                attachments: _attachments,
+                onRemove: _removeAttachment,
+                onPreview: _openAttachmentImagePreview,
+              ),
+              const SizedBox(height: 10),
+            ],
+            ComposerInput(
+              controller: _inputCtrl,
+              focusNode: _inputFocusNode,
+              enabled: ctrl.serverStatus.isRunning,
+            ),
+            const SizedBox(height: 8),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final labelWidth =
+                    MediaQuery.textScalerOf(context).scale(12) / 12;
+                final compact = constraints.maxWidth < 460 + 90 * labelWidth;
+                final isFast = ctrl.plannerMode == 'fast';
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          AddContextButton(
+                            enabled: ctrl.serverStatus.isRunning,
+                            onPickFiles: _pickAttachment,
+                            onPickFolder: _pickFolderContext,
+                            onInsertMention: () => insertInputPrefix('@'),
+                            onInsertAction: () => insertInputPrefix('/'),
+                            onInsertBrowser: () =>
+                                insertInputPrefix('/browser '),
+                            onSetupDrive: () => widget.onOpenPlugins(),
+                          ),
+                          ModelPickerButton(
+                            compact: compact,
+                            models: ctrl.models,
+                            selected: selectedModel,
+                            quotaGroups: ctrl.quotaGroups,
+                            planName: ctrl.authStatus.planName,
+                            refreshingQuota: ctrl.refreshingQuota,
+                            emptyLabel:
+                                (ctrl.serverStatus.isRunning &&
+                                    ctrl.authChecked &&
+                                    !ctrl.authStatus.hasValidAuth &&
+                                    !ctrl.loginInProgress)
+                                ? 'Sign in to load models'
+                                : 'Loading models…',
+                            onEmptyTap:
+                                (ctrl.serverStatus.isRunning &&
+                                    ctrl.authChecked &&
+                                    !ctrl.authStatus.hasValidAuth &&
+                                    !ctrl.loginInProgress)
+                                ? () => ctrl.startLogin(
+                                    loginHintEmail:
+                                        ctrl.activeAccount.email.isNotEmpty
+                                        ? ctrl.activeAccount.email
+                                        : null,
+                                  )
+                                : null,
+                            onSelected: ctrl.selectModel,
+                            onRefreshQuota: () {
+                              ctrl.refreshQuota(forceRefresh: true);
+                              ctrl.refreshModels();
+                            },
+                          ),
+                          Tooltip(
+                            message: isFast
+                                ? 'Fast mode (click to switch to Planning)'
+                                : 'Planning mode (click to switch to Fast)',
+                            child: InkWell(
+                              borderRadius: ExpressiveShape.radius(
+                                ExpressiveShape.small,
+                              ),
+                              onTap: () => ctrl.setPlannerMode(
+                                isFast ? 'planning' : 'fast',
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 5,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      isFast
+                                          ? Icons.bolt_rounded
+                                          : Icons.architecture_rounded,
+                                      size: 16,
+                                      color: isFast
+                                          ? scheme.primary
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                    if (!compact) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        isFast ? 'Fast' : 'Planning',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelMedium
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          PermissionPickerButton(
+                            compact: compact,
+                            effectivePreset: ctrl.effectivePermissionPreset,
+                            globalPreset: ctrl.globalPermissionPreset,
+                            onSelected: ctrl.setPermissionPreset,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ComposerSendButton(
+                      generating: ctrl.activeGenerating,
+                      hasContent: _hasInput || _attachments.isNotEmpty,
+                      sendImmediately:
+                          ctrl.settings.queuedMessageDelivery == 'immediate',
+                      useCtrlEnter: ctrl.settings.sendKeyMode == 'ctrl_enter',
+                      onCancel: ctrl.cancelActiveCascade,
+                      onSubmit:
+                          ctrl.serverStatus.isRunning &&
+                              !ctrl.creatingConversation
+                          ? () => _submit()
+                          : null,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDraftTargetBar(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final draftProj = ctrl.draftProject;
+    final branch = ctrl.vcsState.currentRef;
+
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        EnvironmentPickerButton(
+          isCloud: ctrl.isCloudMode,
+          cloudAvailable: ctrl.cloudAvailable,
+          cloudUnavailableReason: ctrl.cloudUnavailableReason,
+          onSelected: ctrl.setExecutionMode,
+        ),
+        ProjectPickerButton(
+          projects: ctrl.visibleProjects,
+          selected: draftProj,
+          onSelected: ctrl.setDraftProject,
+          onCreateNewProject: _createProjectFromPicker,
+        ),
+        if (draftProj != null && branch.isNotEmpty) ...[
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.account_tree_outlined,
+                size: 13.5,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 144),
+                  child: Tooltip(
+                    message: branch,
+                    child: Text(
+                      branch,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _createProjectFromPicker() async {
+    final ctrl = widget.controller;
+    final outcome = await showCreateProjectDialog(
+      context: context,
+      controller: ctrl,
+      initialRemote: ctrl.isCloudMode,
+    );
+    if (!mounted || outcome == null) return;
+    if (outcome.skipped) {
+      ctrl.setDraftProject(null);
+    }
+  }
+
+  Future<void> _openAttachmentImagePreview(
+    BuildContext context,
+    PendingAttachment att,
+  ) async {
+    final bytes = decodeBase64Cached(att.base64Data);
+    if (bytes == null || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.82),
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (dialogCtx) {
+        final scheme = Theme.of(dialogCtx).colorScheme;
+        return Dialog(
+          backgroundColor: scheme.surfaceContainerLow,
+          insetPadding: const EdgeInsets.all(24),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 780),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 10, 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.image_outlined,
+                        size: 16,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          att.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(dialogCtx).textTheme.labelLarge
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => Navigator.of(dialogCtx).pop(),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: Container(
+                    color: scheme.surfaceContainerLowest,
+                    padding: const EdgeInsets.all(12),
+                    child: InteractiveViewer(
+                      minScale: 0.5,
+                      maxScale: 6.0,
+                      child: Center(
+                        child: Image.memory(
+                          bytes,
+                          fit: BoxFit.contain,
+                          cacheWidth: boundedImageCachePxForDpr(
+                            1920,
+                            MediaQuery.devicePixelRatioOf(dialogCtx),
+                            maxPx: 2560,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
