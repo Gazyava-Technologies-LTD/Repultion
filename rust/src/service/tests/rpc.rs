@@ -54,12 +54,7 @@ fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
         .await
         .unwrap();
     });
-    until(|| {
-        lock_or_recover(&service.rpcs)
-            .pending
-            .is_empty()
-            .then_some(())
-    });
+    until(|| lock_or_recover(&service.rpcs).is_empty().then_some(()));
     assert!(matches!(
         service.poll_events().as_slice(),
         [CoreEvent::RpcResult { request_id, ok: false, error: Some(error), .. }]
@@ -117,12 +112,7 @@ fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
 
     enqueue("owner-stop").unwrap();
     service.stop_server_async();
-    until(|| {
-        lock_or_recover(&service.rpcs)
-            .pending
-            .is_empty()
-            .then_some(())
-    });
+    until(|| lock_or_recover(&service.rpcs).is_empty().then_some(()));
     assert!(service.poll_events().iter().any(|event| matches!(event,
         CoreEvent::RpcResult { request_id, ok: false, error: Some(error), .. }
             if request_id == "owner-stop" && error.contains("cancelled")

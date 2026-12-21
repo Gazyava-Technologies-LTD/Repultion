@@ -1,7 +1,15 @@
-use super::*;
+use super::events::{json_bytes, EventOwner, EventQueue, QueuedEvent, WakeupCallback};
+use super::{AgyService, CoreEvent, ServerState, RPC_RESULT_RESERVE};
+use crate::error::{CoreError, CoreResult};
+use crate::lock_or_recover;
+use futures_util::future::{AbortHandle as RpcAbortHandle, Abortable};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
-pub(super) enum RpcKey {
+enum RpcKey {
     Request(String),
     Unary(u64),
 }
@@ -11,19 +19,31 @@ pub(super) enum RpcDestination {
     Unary(oneshot::Sender<CoreResult<Value>>),
 }
 
-pub(super) struct PendingRpc {
+struct PendingRpc {
     owner: EventOwner,
-    pub(super) abort: RpcAbortHandle,
+    abort: RpcAbortHandle,
     task: tokio::task::Id,
 }
 
 #[derive(Default)]
 pub(super) struct RpcRegistry {
-    pub(super) pending: HashMap<RpcKey, PendingRpc>,
-    pub(super) shutting_down: bool,
+    pending: HashMap<RpcKey, PendingRpc>,
+    shutting_down: bool,
 }
 
 impl RpcRegistry {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub(super) fn shut_down(&mut self) {
+        self.shutting_down = true;
+        for rpc in self.pending.values() {
+            rpc.abort.abort();
+        }
+    }
+
     pub(super) fn cancel_owner(&self, owner: &EventOwner) {
         for rpc in self.pending.values().filter(|rpc| &rpc.owner == owner) {
             rpc.abort.abort();

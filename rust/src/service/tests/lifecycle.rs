@@ -160,6 +160,7 @@ fn lifecycle_async_stop_returns_before_reaping_the_backend() {
         });
         assert_eq!(ready.as_deref(), Some("ready"));
         let handle = running.child.raw_handle().unwrap();
+        // SAFETY: running.child owns the handle until the duplicate has been created.
         unsafe { BorrowedHandle::borrow_raw(handle) }
             .try_clone_to_owned()
             .unwrap()
@@ -193,6 +194,7 @@ fn lifecycle_async_stop_returns_before_reaping_the_backend() {
         }
 
         const WAIT_OBJECT_0: u32 = 0;
+        // SAFETY: process owns this handle for the duration of the wait.
         let result = unsafe { WaitForSingleObject(process.as_raw_handle(), 10_000) };
         assert_eq!(result, WAIT_OBJECT_0, "backend process did not exit");
     }

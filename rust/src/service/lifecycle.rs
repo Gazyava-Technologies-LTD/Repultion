@@ -1,4 +1,20 @@
-use super::*;
+use super::events::{EventOwner, EventQueue, WakeupCallback};
+use super::rpc::RpcRegistry;
+use super::{AgyService, CoreEvent, PendingStart, ServerState, StartServerOptions};
+use crate::config::{apply_prevent_sleep, discover_language_server_binary_in, profile_gemini_dir};
+use crate::error::{CoreError, CoreResult};
+use crate::lock_or_recover;
+use crate::server::{append_log, spawn_language_server_cancellable, ServerEvent, ServerStatus};
+use std::collections::HashMap;
+use std::future::poll_fn;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::task::Poll;
+use tokio::runtime::Handle;
+use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
+use tokio::task::JoinHandle;
 
 pub(super) struct StartupCompletion {
     pub(super) server: Arc<Mutex<ServerState>>,
@@ -8,7 +24,7 @@ pub(super) struct StartupCompletion {
 }
 
 impl StartupCompletion {
-    pub(super) fn fail(&self, message: impl Into<String>) {
+    fn fail(&self, message: impl Into<String>) {
         let wakeup = {
             let mut current = lock_or_recover(&self.server);
             if current.generation != self.generation || current.status.state != "starting" {
@@ -73,7 +89,7 @@ impl ServerState {
                 .is_some_and(|done| !*done.borrow() && done.has_changed().is_ok())
     }
 
-    pub(super) fn set_status(
+    fn set_status(
         &mut self,
         events: &Mutex<EventQueue>,
         next: ServerStatus,
@@ -108,7 +124,7 @@ impl ServerState {
         }
     }
 
-    pub(super) fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
+    fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
         drop(self.stop_monitor.take());
         if let Some(starting) = self.starting.take() {
             let _ = starting.cancel.send(true);
@@ -130,7 +146,7 @@ impl ServerState {
 }
 
 impl AgyService {
-    pub(super) fn resolve_profile_isolation(
+    fn resolve_profile_isolation(
         &self,
         profile_id: Option<&str>,
         isolated: bool,
@@ -477,13 +493,7 @@ impl AgyService {
         apply_prevent_sleep(false);
         let waiters = {
             let _lifecycle = lock_or_recover(&self.lifecycle);
-            {
-                let mut rpcs = lock_or_recover(&self.rpcs);
-                rpcs.shutting_down = true;
-                for rpc in rpcs.pending.values() {
-                    rpc.abort.abort();
-                }
-            }
+            lock_or_recover(&self.rpcs).shut_down();
             let mut waiters = self.stop_pool();
             waiters.extend(self.stop_state(&self.server).1);
             waiters
