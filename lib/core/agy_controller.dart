@@ -29,6 +29,8 @@ import 'controllers/plugin.dart';
 import 'chat/state.dart';
 import 'chat/drafts.dart';
 import 'chat/queue.dart';
+import 'chat/history.dart';
+import 'chat/trajectory.dart';
 export 'controllers/workspace.dart' show FilePreviewKind;
 export 'chat/drafts.dart' show ChatDraftTarget;
 export 'chat/queue.dart' show QueuedChatMessage;
@@ -44,6 +46,30 @@ export 'services/desktop.dart'
         buildWslTerminalCommand;
 
 class AgyController extends ChangeNotifier implements ClusterHost {
+  late final TrajectoryController _trajectory = TrajectoryController(
+    session: _session,
+    readInTray: () => _inTray,
+    state: _state,
+    readActiveIsCloud: () => activeIsCloud,
+    readActiveIsRunning: () => activeIsRunning,
+    rpc: rpc,
+    queue: _queue,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    desktop: _desktop,
+    refreshConversations: refreshConversations,
+  );
+
+  late final ConversationHistory _history = ConversationHistory(
+    session: _session,
+    state: _state,
+    rpc: rpc,
+    queue: _queue,
+    reportCaught: _reportCaught,
+    readActiveConversationSummary: () => activeConversationSummary,
+    notify: _notify,
+  );
+
   late final MessageQueue _queue = MessageQueue(
     readActiveAccount: () => activeAccount,
     session: _session,
@@ -334,7 +360,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     );
     _pollTimer?.cancel();
     _heartbeatTimer?.cancel();
-    _cloudSyncTimer?.cancel();
+    _trajectory.cloudSyncTimer?.cancel();
     _quota.cancelQuotaRefreshTimer();
     _appUpdater.pauseAutoChecks();
     try {
@@ -375,10 +401,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
   final _reconnectTimers = <String, Timer>{};
 
   final _retryDelays = <String, int>{};
-
-  Timer? _cloudSyncTimer;
-
-  ({int context, int selection})? _activeSync;
 
   @visibleForTesting
   Stream<FileSystemEvent> Function(Directory)? get debugSettingsWatcher =>
@@ -822,13 +844,13 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _lastBreadcrumb = inTray ? 'in_tray' : 'restored_from_tray';
     _startHeartbeatTimer();
     if (_inTray) {
-      _cloudSyncTimer?.cancel();
+      _trajectory.cloudSyncTimer?.cancel();
       _quota.cancelQuotaRefreshTimer();
       _appUpdater.pauseAutoChecks();
       releaseInactiveCaches(includeLiveImages: true);
     } else {
       if (activeIsCloud && _state.currentActiveCascadeId != null) {
-        _ensureCloudSyncTimer(_state.currentActiveCascadeId!);
+        _trajectory.ensureCloudSyncTimer(_state.currentActiveCascadeId!);
       }
       final lastQuota = _quota.lastQuotaRefreshAt;
       if (_quota.canScheduleQuotaAutoRefresh &&
@@ -1214,8 +1236,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _account.modelsRetryTimer?.cancel();
     _account.modelsRetryTimer = null;
     _account.modelsRetryAttempts = 0;
-    _cloudSyncTimer?.cancel();
-    _cloudSyncTimer = null;
+    _trajectory.cloudSyncTimer?.cancel();
+    _trajectory.cloudSyncTimer = null;
     _state.conversationRunStates.clear();
     _state.currentActiveExecutionStatus = '';
     _state.currentActiveOpenElsewhere = false;
@@ -1701,11 +1723,11 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         subscribe();
         final cid = _state.currentActiveCascadeId;
         if (id == 'agent_state' && cid != null) {
-          unawaited(_syncActiveTrajectory(cid));
+          unawaited(_trajectory.syncActiveTrajectory(cid));
         }
         final splitId = _state.currentSplitCascadeId;
         if (id == 'agent_state_split' && splitId != null) {
-          unawaited(_syncSplitTrajectory(splitId));
+          unawaited(_trajectory.syncSplitTrajectory(splitId));
         }
       } catch (error) {
         _appendLog('[stream] $id reconnect failed: $error');
@@ -1880,13 +1902,13 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       final active = _state.currentActiveCascadeId;
       if (active != null && !_watches.containsKey('agent_state')) {
         _watchConversation(active);
-        unawaited(_syncActiveTrajectory(active));
-        if (activeIsCloud) _ensureCloudSyncTimer(active);
+        unawaited(_trajectory.syncActiveTrajectory(active));
+        if (activeIsCloud) _trajectory.ensureCloudSyncTimer(active);
       }
       final split = _state.currentSplitCascadeId;
       if (split != null && !_watches.containsKey('agent_state_split')) {
         _watchConversation(split, split: true);
-        unawaited(_syncSplitTrajectory(split));
+        unawaited(_trajectory.syncSplitTrajectory(split));
       }
 
       // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
@@ -2007,8 +2029,8 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _account.modelsRetryTimer = null;
     _account.modelsRetryAttempts = 0;
     _stopWatch('agent_state');
-    _cloudSyncTimer?.cancel();
-    _cloudSyncTimer = null;
+    _trajectory.cloudSyncTimer?.cancel();
+    _trajectory.cloudSyncTimer = null;
     _stopWatch('summaries_local');
     _stopWatch('summaries_cloud');
     _stopWatch('mcp_states');
@@ -2331,667 +2353,10 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     updateClientSettings(_session.settings.copyWith(selectedModel: option.id));
   }
 
-  Future<void> refreshConversations() async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final request = ++_state.conversationRefreshRequest;
-    bool current() =>
-        !_session.disposed &&
-        context == _session.serverContext &&
-        request == _state.conversationRefreshRequest;
-    try {
-      final resp = await rpc('GetAllCascadeTrajectories', {
-        'excludeSubtrajectories': true,
-      });
-      if (!current()) return;
-      final summaries = resp['trajectorySummaries'];
-      final byId = <String, ConversationSummary>{
-        for (final entry in _state.streamedSummaries.entries)
-          if (!entry.value.isHiddenFromSidebar) entry.key: entry.value,
-      };
-      final summaryUpdates =
-          <
-            String,
-            ({
-              ConversationSummary summary,
-              ({String status, bool idle})? state,
-              int prevStepCount,
-            })
-          >{};
-      if (summaries is Map<String, dynamic>) {
-        summaries.forEach((id, val) {
-          if (val is Map<String, dynamic>) {
-            final parsed = ConversationSummary.fromMapEntry(id, val);
-            if (parsed.isCloud) _state.sessionCloudConversations.remove(id);
-            if (parsed.isHiddenFromSidebar) {
-              byId.remove(id);
-              return;
-            }
-            if (_queue.messageQueues.containsKey(id)) {
-              final notIdle = val['notFullyIdle'];
-              final state = ConversationState.runState(
-                val.containsKey('status') ? parsed.status : null,
-                notIdle is bool ? !notIdle : null,
-              );
-              summaryUpdates[id] = (
-                summary: parsed,
-                state: state,
-                prevStepCount: _state.summaryFor(id)?.stepCount ?? 0,
-              );
-            }
-            final prev = byId[id];
-            byId[id] = prev != null && prev.isCloud && !parsed.isCloud
-                ? ConversationSummary(
-                    cascadeId: parsed.cascadeId,
-                    trajectoryId: parsed.trajectoryId,
-                    title: parsed.title,
-                    snippet: parsed.snippet,
-                    workspaceName: parsed.workspaceName,
-                    stepCount: parsed.stepCount,
-                    status: parsed.status,
-                    lastModifiedTime: parsed.lastModifiedTime,
-                    createdTime: parsed.createdTime,
-                    workspaceUris: parsed.workspaceUris,
-                    notFullyIdle: parsed.notFullyIdle,
-                    waitingStepCount: parsed.waitingStepCount,
-                    backgroundTaskCount: parsed.backgroundTaskCount,
-                    hasRunningSubagents: parsed.hasRunningSubagents,
-                    pinned: parsed.pinned,
-                    starred: parsed.starred,
-                    archived: parsed.archived,
-                    isCloud: true,
-                    projectId: parsed.projectId.isNotEmpty
-                        ? parsed.projectId
-                        : prev.projectId,
-                  )
-                : parsed;
-          }
-        });
-      }
+  Future<void> refreshConversations() => _history.refreshConversations();
 
-      // Load full conversation index (all historical on-disk conversations + workspaceName).
-      try {
-        final searchResp = await rpc('SearchConversations', {
-          'query': '',
-          'limit': 200,
-        });
-        if (!current()) return;
-        final results = searchResp['results'] as List<dynamic>? ?? const [];
-        for (final r in results.whereType<Map<String, dynamic>>()) {
-          final item = ConversationSummary.fromSearchResult(r);
-          if (item.cascadeId.isEmpty) continue;
-          final existing = byId[item.cascadeId];
-          if (existing == null) {
-            byId[item.cascadeId] = item;
-          } else if ((!existing.isCloud && item.isCloud) ||
-              (existing.workspaceName.isEmpty &&
-                  item.workspaceName.isNotEmpty)) {
-            byId[item.cascadeId] = ConversationSummary(
-              cascadeId: existing.cascadeId,
-              trajectoryId: existing.trajectoryId,
-              title: existing.title != 'New Conversation'
-                  ? existing.title
-                  : item.title,
-              snippet: item.snippet.isNotEmpty
-                  ? item.snippet
-                  : existing.snippet,
-              workspaceName: existing.workspaceName.isNotEmpty
-                  ? existing.workspaceName
-                  : item.workspaceName,
-              stepCount: existing.stepCount,
-              status: existing.status,
-              lastModifiedTime:
-                  existing.lastModifiedTime ?? item.lastModifiedTime,
-              createdTime: existing.createdTime,
-              workspaceUris: existing.workspaceUris,
-              notFullyIdle: existing.notFullyIdle,
-              waitingStepCount: existing.waitingStepCount,
-              backgroundTaskCount: existing.backgroundTaskCount,
-              hasRunningSubagents: existing.hasRunningSubagents,
-              pinned: existing.pinned,
-              starred: existing.starred,
-              archived: existing.archived,
-              isCloud: existing.isCloud || item.isCloud,
-              projectId: existing.projectId.isNotEmpty
-                  ? existing.projectId
-                  : item.projectId,
-              parentConversationId: existing.parentConversationId,
-              isSubagent: existing.isSubagent,
-              trajectoryType: existing.trajectoryType,
-            );
-          }
-        }
-      } catch (e) {
-        _reportCaught('CLOUD_SUMMARIES', e, null, 'DEBUG');
-      }
-
-      // Also load projects from Antigravity 2.0 Hub (both local and Cloud)
-      // and link conversations by project ID or exact workspace.
-      if (!current()) return;
-      try {
-        final localIds = <String>{};
-        final cloudIds = <String>{};
-        var localListed = false;
-        var cloudListed = false;
-        try {
-          final listResp = await rpc('ListProjects');
-          if (!current()) return;
-          for (final e
-              in (listResp['projectIds'] as List<dynamic>? ?? const [])) {
-            final s = e.toString();
-            if (s.isNotEmpty) localIds.add(s);
-          }
-          localListed = true;
-        } catch (e) {
-          _reportCaught('PROJECTS', e);
-        }
-        try {
-          final cloudListResp = await rpc(
-            'ListProjects',
-            {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
-            kLanguageServerService,
-            const Duration(seconds: 8),
-          );
-          if (!current()) return;
-          for (final e
-              in (cloudListResp['projectIds'] as List<dynamic>? ?? const [])) {
-            final s = e.toString();
-            if (s.isNotEmpty) cloudIds.add(s);
-          }
-          cloudListed = true;
-        } catch (e) {
-          _reportCaught('CLOUD_PROJECTS', e, null, 'DEBUG');
-        }
-
-        final ids = {...localIds, ...cloudIds}.toList();
-        if (!current()) return;
-        if (localListed || cloudListed) {
-          final readResp = ids.isEmpty
-              ? const <String, dynamic>{}
-              : await rpc('ReadProjects', {'ids': ids});
-          if (!current()) return;
-          final rawProjects =
-              readResp['projects'] as List<dynamic>? ?? const [];
-          final fetched = rawProjects
-              .whereType<Map<String, dynamic>>()
-              .map(ProjectItem.fromJson)
-              .where((project) => ids.contains(project.id))
-              .toList();
-          final parsedProjects = [
-            for (final project in _state.currentProjects)
-              if (!ids.contains(project.id) &&
-                  (project.isCloud ? !cloudListed : !localListed))
-                project,
-          ];
-          bool isCloud(ProjectItem project) =>
-              project.isCloud ||
-              (cloudIds.contains(project.id) && !localIds.contains(project.id));
-          final projectNames = <String, Set<String>>{};
-          for (final project in [...fetched, ...parsedProjects]) {
-            if (isCloud(project) || project.archived) continue;
-            final keys = {
-              project.name.toLowerCase(),
-              for (final uri in project.workspaceUris)
-                p.basename(p.normalize(fileUriToPath(uri))).toLowerCase(),
-            };
-            for (final key in keys) {
-              if (key.isNotEmpty) (projectNames[key] ??= {}).add(project.id);
-            }
-          }
-          for (final proj in fetched) {
-            final isCloudProj = isCloud(proj);
-            if (isCloudProj) {
-              for (final cid in proj.conversationIds) {
-                if (cid.isEmpty) continue;
-                final ex = byId[cid];
-                if (ex == null) {
-                  byId[cid] = ConversationSummary(
-                    cascadeId: cid,
-                    trajectoryId: cid,
-                    title: 'Cloud Conversation',
-                    lastModifiedTime: proj.updatedAt,
-                    isCloud: true,
-                    projectId: proj.id,
-                  );
-                } else if (!ex.isCloud || ex.projectId.isEmpty) {
-                  byId[cid] = ConversationSummary(
-                    cascadeId: ex.cascadeId,
-                    trajectoryId: ex.trajectoryId,
-                    title: ex.title,
-                    snippet: ex.snippet,
-                    workspaceName: ex.workspaceName,
-                    stepCount: ex.stepCount,
-                    status: ex.status,
-                    lastModifiedTime: ex.lastModifiedTime,
-                    createdTime: ex.createdTime,
-                    workspaceUris: ex.workspaceUris,
-                    notFullyIdle: ex.notFullyIdle,
-                    waitingStepCount: ex.waitingStepCount,
-                    backgroundTaskCount: ex.backgroundTaskCount,
-                    hasRunningSubagents: ex.hasRunningSubagents,
-                    pinned: ex.pinned,
-                    starred: ex.starred,
-                    archived: ex.archived,
-                    isCloud: true,
-                    projectId: ex.projectId.isNotEmpty ? ex.projectId : proj.id,
-                  );
-                }
-              }
-            }
-            if (proj.archived) continue;
-            final matchedIds = <String>[...proj.conversationIds];
-            for (final conv in byId.values) {
-              final matchesByProject =
-                  conv.projectId.isNotEmpty && conv.projectId == proj.id;
-              final matchesByWorkspace =
-                  conv.projectId.isEmpty &&
-                  !isCloudProj &&
-                  (conv.workspaceUris.any(
-                        (uri) => proj.workspaceUris.any(
-                          (workspace) => _state.sameWorkspace(uri, workspace),
-                        ),
-                      ) ||
-                      (conv.workspaceUris.isEmpty &&
-                          projectNames[conv.workspaceName.toLowerCase()]
-                                  ?.singleOrNull ==
-                              proj.id));
-              if ((matchesByProject || matchesByWorkspace) &&
-                  !matchedIds.contains(conv.cascadeId)) {
-                matchedIds.add(conv.cascadeId);
-              }
-            }
-            // Sort conversations within each project by recency.
-            matchedIds.sort((a, b) {
-              final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
-              final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
-              return tb.compareTo(ta);
-            });
-            parsedProjects.add(
-              ProjectItem(
-                id: proj.id,
-                name: proj.name,
-                conversationIds: matchedIds,
-                workspaceUris: proj.workspaceUris,
-                archived: proj.archived,
-                isCloud: isCloudProj,
-                updatedAt: matchedIds.isNotEmpty
-                    ? (byId[matchedIds.first]?.lastModifiedTime ??
-                          proj.updatedAt)
-                    : proj.updatedAt,
-              ),
-            );
-          }
-          parsedProjects.sort((a, b) {
-            final ta = a.updatedAt ?? DateTime(1970);
-            final tb = b.updatedAt ?? DateTime(1970);
-            return tb.compareTo(ta);
-          });
-          _state.currentProjects = parsedProjects;
-        }
-      } catch (e) {
-        _reportCaught('PROJECTS', e);
-      }
-      if (!current()) return;
-
-      // Keep cloud conversations created in this session visible with the cloud badge
-      // even if the remote backend has not indexed them yet or ended in an error.
-      _state.sessionCloudConversations.removeWhere(
-        (id, _) => byId[id]?.isCloud == true,
-      );
-      for (final entry in _state.sessionCloudConversations.entries) {
-        final existing = byId[entry.key];
-        if (existing == null) {
-          byId[entry.key] = entry.value;
-        } else if (!existing.isCloud) {
-          byId[entry.key] = ConversationSummary(
-            cascadeId: existing.cascadeId,
-            trajectoryId: existing.trajectoryId,
-            title: existing.title != 'New Conversation'
-                ? existing.title
-                : entry.value.title,
-            snippet: existing.snippet,
-            workspaceName: existing.workspaceName,
-            stepCount: existing.stepCount,
-            status: existing.status,
-            lastModifiedTime:
-                existing.lastModifiedTime ?? entry.value.lastModifiedTime,
-            createdTime: existing.createdTime ?? entry.value.createdTime,
-            workspaceUris: existing.workspaceUris,
-            notFullyIdle: existing.notFullyIdle,
-            waitingStepCount: existing.waitingStepCount,
-            backgroundTaskCount: existing.backgroundTaskCount,
-            hasRunningSubagents: existing.hasRunningSubagents,
-            pinned: existing.pinned,
-            starred: existing.starred,
-            archived: existing.archived,
-            isCloud: true,
-          );
-        }
-      }
-
-      final parsed = byId.values.toList()
-        ..sort((a, b) {
-          final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
-          final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
-          return tb.compareTo(ta);
-        });
-      final previousActive = activeConversationSummary;
-      final previousListedActive = _state.listedSummary(
-        _state.currentActiveCascadeId,
-      );
-      final previousSplit = _state.splitSummaryState;
-      _state.currentConversations = parsed;
-      for (final entry in summaryUpdates.entries) {
-        final id = entry.key;
-        if (id == _state.currentActiveCascadeId ||
-            id == _state.currentSplitCascadeId) {
-          continue;
-        }
-        final queue = _queue.messageQueues[id];
-        if (queue == null) continue;
-        final info = entry.value;
-        final streamedStepCount = _state.streamedSummaries[id]?.stepCount ?? 0;
-        final knownStepCount = _queue.knownSteps[id]?.stepCount ?? 0;
-        final minFreshStepCount = streamedStepCount > knownStepCount
-            ? streamedStepCount
-            : knownStepCount;
-        if (info.summary.stepCount < minFreshStepCount) continue;
-        final newStep = queue.pendingTurns.isNotEmpty
-            ? _queue.hasObservedSummaryStepCount(id, info.summary.stepCount)
-            : info.summary.stepCount > info.prevStepCount;
-        final state = info.state;
-        if (state != null || newStep) {
-          if (state != null) _state.conversationRunStates[id] = state;
-          _queue.updateQueueReadiness(
-            id,
-            ready: state?.idle == true,
-            turnObserved: state?.idle == false || newStep,
-          );
-        }
-      }
-      _notify({
-        ChangeSlice.sidebar,
-        ChangeSlice.conversation,
-        ..._state.summaryPaneChanges(
-          previousActive,
-          previousListedActive,
-          previousSplit,
-        ),
-      });
-    } catch (e) {
-      if (!current()) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  void _ensureCloudSyncTimer(String cascadeId) {
-    if (_session.disposed ||
-        _inTray ||
-        !_session.serverStatus.isRunning ||
-        _state.currentActiveCascadeId != cascadeId ||
-        _cloudSyncTimer?.isActive == true) {
-      return;
-    }
-    final context = _session.serverContext;
-    _cloudSyncTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
-      if (_session.disposed ||
-          _inTray ||
-          context != _session.serverContext ||
-          _state.currentActiveCascadeId != cascadeId ||
-          !_session.serverStatus.isRunning) {
-        timer.cancel();
-        return;
-      }
-      if (!activeIsCloud) {
-        timer.cancel();
-        return;
-      }
-      if (_activeSync != null || !activeIsRunning) return;
-      unawaited(_syncActiveTrajectory(cascadeId));
-    });
-  }
-
-  Future<void> _syncActiveTrajectory(String cascadeId) async {
-    if (_session.disposed ||
-        !_session.serverStatus.isRunning ||
-        _state.currentActiveCascadeId != cascadeId) {
-      return;
-    }
-    final context = _session.serverContext;
-    final revision = _state.activeSelectionRevision;
-    final sync = (context: context, selection: revision);
-    if (_activeSync == sync) return;
-    _activeSync = sync;
-    final previous = Map<int, ChatStep>.of(_state.currentActiveSteps);
-    try {
-      final stepsResp = await rpc(
-        'GetCascadeTrajectorySteps',
-        {'cascadeId': cascadeId},
-        kLanguageServerService,
-        const Duration(seconds: 15),
-      );
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeSelectionRevision != revision) {
-        return;
-      }
-      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
-      var stepsChanged = false;
-      var newUserStep = false;
-      for (var i = 0; i < rawSteps.length; i++) {
-        final item = rawSteps[i];
-        if (item is Map<String, dynamic> &&
-            identical(_state.currentActiveSteps[i], previous[i]) &&
-            !jsonEquals(previous[i]?.raw, item)) {
-          var step = ChatStep.fromJson(i, item);
-          if (step.kind == ChatStepKind.userInput &&
-              _state.currentActiveSteps[i]?.kind != ChatStepKind.userInput) {
-            newUserStep = true;
-            step = _queue.confirmUserStep(step);
-          }
-          _state.currentActiveSteps[i] = step;
-          stepsChanged = true;
-        }
-      }
-      if (stepsChanged) {
-        _state.invalidateSteps(split: false);
-      }
-      if (stepsChanged ||
-          (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
-        _queue.recordKnownSteps(cascadeId, _state.currentActiveSteps);
-      }
-      final previousRun = _state.stateFor(cascadeId);
-      final previousExecutionStatus = _state.currentActiveExecutionStatus;
-      final hadPendingTurns =
-          _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
-      final turnObserved =
-          _queue.hasObservedPendingTurn(
-            cascadeId,
-            _state.currentActiveSteps.values,
-          ) ||
-          (newUserStep && previous.isNotEmpty);
-      // Reconcile stuck running/resuming state against streamed summary metadata.
-      final summary =
-          _state.streamedSummaries[cascadeId] ??
-          _state.currentConversations
-              .where((c) => c.cascadeId == cascadeId)
-              .firstOrNull;
-      final lastStep = _state.currentActiveSteps.isNotEmpty
-          ? _state.currentActiveSteps[_state.currentActiveSteps.keys.reduce(
-              (a, b) => a > b ? a : b,
-            )]
-          : null;
-      final summaryCoversLastStep =
-          lastStep?.kind != ChatStepKind.userInput ||
-          (summary != null &&
-              summary.stepCount >= _state.currentActiveSteps.length);
-      if (summary != null &&
-          !summary.notFullyIdle &&
-          !summary.isRunning &&
-          !summary.isWaitingForUser &&
-          summaryCoversLastStep &&
-          (activeIsRunning ||
-              _queue.messageQueues[cascadeId]?.ready == false) &&
-          lastStep?.isRunning != true &&
-          lastStep?.waitingForInteraction != true) {
-        _state.conversationRunStates[cascadeId] = (
-          status: summary.status,
-          idle: true,
-        );
-        _state.currentActiveExecutionStatus = '';
-        _queue.updateQueueReadiness(
-          cascadeId,
-          ready: true,
-          turnObserved: turnObserved,
-        );
-      } else if (turnObserved) {
-        _queue.updateQueueReadiness(
-          cascadeId,
-          ready: false,
-          turnObserved: true,
-        );
-      }
-      final statusChanged =
-          previousRun != _state.stateFor(cascadeId) ||
-          hadPendingTurns !=
-              (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty ==
-                  true);
-      if (stepsChanged ||
-          statusChanged ||
-          previousExecutionStatus != _state.currentActiveExecutionStatus) {
-        _notify({
-          ChangeSlice.mainConversation,
-          if (statusChanged && _state.currentSplitCascadeId == cascadeId)
-            ChangeSlice.splitConversation,
-        });
-      }
-      if (stepsChanged) {
-        await _loadGeneratorMetadata(cascadeId);
-      }
-    } catch (e) {
-      _reportCaught('SYNC_TRAJECTORY', e);
-    } finally {
-      if (_activeSync == sync) _activeSync = null;
-    }
-  }
-
-  Future<void> _syncSplitTrajectory(String cascadeId) async {
-    if (_session.disposed ||
-        !_session.serverStatus.isRunning ||
-        _state.currentSplitCascadeId != cascadeId) {
-      return;
-    }
-    final context = _session.serverContext;
-    final revision = _state.splitSelectionRevision;
-    final previous = Map<int, ChatStep>.of(_state.currentSplitSteps);
-    try {
-      final stepsResp = await rpc(
-        'GetCascadeTrajectorySteps',
-        {'cascadeId': cascadeId},
-        kLanguageServerService,
-        const Duration(seconds: 15),
-      );
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.splitSelectionRevision != revision) {
-        return;
-      }
-      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
-      var changed = false;
-      var newUserStep = false;
-      for (var i = 0; i < rawSteps.length; i++) {
-        final item = rawSteps[i];
-        if (item is Map<String, dynamic> &&
-            identical(_state.currentSplitSteps[i], previous[i]) &&
-            !jsonEquals(previous[i]?.raw, item)) {
-          var step = ChatStep.fromJson(i, item);
-          if (step.kind == ChatStepKind.userInput &&
-              _state.currentSplitSteps[i]?.kind != ChatStepKind.userInput) {
-            newUserStep = true;
-            step = _queue.confirmUserStep(step, split: true);
-          }
-          _state.currentSplitSteps[i] = step;
-          changed = true;
-        }
-      }
-      if (changed) {
-        _state.invalidateSteps(split: true);
-      }
-      if (changed ||
-          (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
-        _queue.recordKnownSteps(cascadeId, _state.currentSplitSteps);
-      }
-      final hadPendingTurns =
-          _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
-      final turnObserved =
-          _queue.hasObservedPendingTurn(
-            cascadeId,
-            _state.currentSplitSteps.values,
-          ) ||
-          (newUserStep && previous.isNotEmpty);
-      if (_state.currentActiveCascadeId != cascadeId) {
-        final summary =
-            _state.streamedSummaries[cascadeId] ??
-            _state.currentConversations
-                .where((c) => c.cascadeId == cascadeId)
-                .firstOrNull;
-        final lastStep = _state.currentSplitSteps.isNotEmpty
-            ? _state.currentSplitSteps[_state.currentSplitSteps.keys.reduce(
-                (a, b) => a > b ? a : b,
-              )]
-            : null;
-        final summaryCoversLastStep =
-            lastStep?.kind != ChatStepKind.userInput ||
-            (summary != null &&
-                summary.stepCount >= _state.currentSplitSteps.length);
-        if (summary != null &&
-            !summary.notFullyIdle &&
-            !summary.isRunning &&
-            !summary.isWaitingForUser &&
-            summaryCoversLastStep &&
-            (_queue.isConversationGenerating(cascadeId) ||
-                _queue.messageQueues[cascadeId]?.ready == false) &&
-            lastStep?.isRunning != true &&
-            lastStep?.waitingForInteraction != true) {
-          _state.conversationRunStates[cascadeId] = (
-            status: summary.status,
-            idle: true,
-          );
-          _queue.updateQueueReadiness(
-            cascadeId,
-            ready: true,
-            turnObserved: turnObserved,
-          );
-          changed = true;
-        } else if (turnObserved) {
-          _queue.updateQueueReadiness(
-            cascadeId,
-            ready: false,
-            turnObserved: true,
-          );
-        }
-      } else if (turnObserved) {
-        _queue.updateQueueReadiness(
-          cascadeId,
-          ready: false,
-          turnObserved: true,
-        );
-      }
-      final pendingChanged =
-          hadPendingTurns !=
-          (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
-      if (changed || pendingChanged) {
-        _notify({
-          ChangeSlice.splitConversation,
-          if (pendingChanged && _state.currentActiveCascadeId == cascadeId)
-            ChangeSlice.mainConversation,
-        });
-      }
-    } catch (e) {
-      _reportCaught('SYNC_SPLIT', e);
-    }
-  }
+  void _ensureCloudSyncTimer(String cascadeId) =>
+      _trajectory.ensureCloudSyncTimer(cascadeId);
 
   Future<void> openSplitConversation(
     String cascadeId, {
@@ -3013,7 +2378,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _watchConversation(cascadeId, split: true);
 
     try {
-      final rawSteps = await _readTrajectoryHistory(
+      final rawSteps = await _history.readTrajectoryHistory(
         cascadeId,
         isCurrent: () =>
             !_session.disposed &&
@@ -3025,7 +2390,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
           _state.splitSelectionRevision != revision) {
         return;
       }
-      final observedTurn = _mergeTrajectoryHistory(
+      final observedTurn = _history.mergeTrajectoryHistory(
         _state.currentSplitSteps,
         rawSteps,
         cascadeId: cascadeId,
@@ -3178,54 +2543,10 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     }
   }
 
-  Future<List<dynamic>> _readTrajectoryHistory(
-    String cascadeId, {
-    required bool Function() isCurrent,
-  }) async {
-    final params = {'cascadeId': cascadeId};
-    var response = await rpc('GetCascadeTrajectorySteps', params);
-    var steps = response['steps'] as List<dynamic>? ?? const [];
-    if (steps.isEmpty && isCurrent()) {
-      try {
-        await rpc('LoadTrajectory', params);
-        if (!isCurrent()) return const [];
-        response = await rpc('GetCascadeTrajectorySteps', params);
-        steps = response['steps'] as List<dynamic>? ?? const [];
-      } catch (e) {
-        _reportCaught('LOAD_TRAJECTORY', e);
-      }
-    }
-    return steps;
-  }
-
-  bool _mergeTrajectoryHistory(
-    SplayTreeMap<int, ChatStep> steps,
-    List<dynamic> rawSteps, {
-    String? cascadeId,
-  }) {
-    assert(
-      identical(steps, _state.currentActiveSteps) ||
-          identical(steps, _state.currentSplitSteps),
-    );
-    final previousLength = steps.length;
-    for (var index = 0; index < rawSteps.length; index++) {
-      final item = rawSteps[index];
-      if (item is Map<String, dynamic>) {
-        steps.putIfAbsent(index, () => ChatStep.fromJson(index, item));
-      }
-    }
-    if (steps.length != previousLength) {
-      _state.invalidateSteps(split: identical(steps, _state.currentSplitSteps));
-    }
-    if (cascadeId == null) return false;
-    _queue.recordKnownSteps(cascadeId, steps);
-    return _queue.hasObservedPendingTurn(cascadeId, steps.values);
-  }
-
   Future<void> selectConversation(String cascadeId) async {
     if (!_session.serverStatus.isRunning) return;
     _recordBreadcrumb('select_conversation:$cascadeId');
-    _cloudSyncTimer?.cancel();
+    _trajectory.cloudSyncTimer?.cancel();
     final revision = ++_state.activeSelectionRevision;
     final switching = _state.currentActiveCascadeId != cascadeId;
     _state.currentActiveCascadeId = cascadeId;
@@ -3257,12 +2578,12 @@ class AgyController extends ChangeNotifier implements ClusterHost {
         _state.activeSelectionRevision == revision;
     var observedTurn = false;
     try {
-      final rawSteps = await _readTrajectoryHistory(
+      final rawSteps = await _history.readTrajectoryHistory(
         cascadeId,
         isCurrent: isCurrent,
       );
       if (!isCurrent()) return;
-      observedTurn = _mergeTrajectoryHistory(
+      observedTurn = _history.mergeTrajectoryHistory(
         _state.currentActiveSteps,
         rawSteps,
         cascadeId: cascadeId,
@@ -3290,80 +2611,15 @@ class AgyController extends ChangeNotifier implements ClusterHost {
       );
     }
     unawaited(refreshActiveDiffs());
-    unawaited(_loadGeneratorMetadata(cascadeId));
+    unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
     if (activeIsCloud) {
-      _ensureCloudSyncTimer(cascadeId);
+      _trajectory.ensureCloudSyncTimer(cascadeId);
     }
     _notify({
       ChangeSlice.mainConversation,
       if (observedTurn && _state.currentSplitCascadeId == cascadeId)
         ChangeSlice.splitConversation,
     });
-  }
-
-  Future<void> _loadGeneratorMetadata(String cascadeId) async {
-    if (_session.disposed ||
-        !_session.serverStatus.isRunning ||
-        _state.currentActiveCascadeId != cascadeId) {
-      return;
-    }
-    final context = _session.serverContext;
-    final revision = _state.activeSelectionRevision;
-    try {
-      final resp = await rpc(
-        'GetCascadeTrajectoryGeneratorMetadata',
-        {'cascadeId': cascadeId},
-        kLanguageServerService,
-        const Duration(seconds: 15),
-      );
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeSelectionRevision != revision) {
-        return;
-      }
-      final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
-      _ingestGeneratorMetadatas(list);
-      _notify({ChangeSlice.mainConversation});
-    } catch (e) {
-      _reportCaught('GEN_METADATA', e, null, 'DEBUG');
-    }
-  }
-
-  void _ingestGeneratorMetadatas(List<dynamic> list) {
-    final fallbackMaxStep = _state.currentActiveSteps.isNotEmpty
-        ? _state.currentActiveSteps.keys.reduce((a, b) => a > b ? a : b)
-        : -1;
-    for (var i = 0; i < list.length; i++) {
-      final item = list[i];
-      if (item is! Map<String, dynamic>) continue;
-      final chatModel = item['chatModel'] as Map<String, dynamic>?;
-      final usageMap = chatModel?['usage'] as Map<String, dynamic>?;
-      if (usageMap == null) continue;
-      final usage = StepTokenUsage.fromUsageJson(usageMap);
-      if (!usage.hasData) continue;
-      final indices = item['stepIndices'] as List<dynamic>? ?? const [];
-      var maxIdx = -1;
-      for (final rawIdx in indices) {
-        final idx = rawIdx is num
-            ? rawIdx.toInt()
-            : int.tryParse(rawIdx.toString());
-        if (idx != null) {
-          _state.stepTokenUsage[idx] = usage;
-          if (idx > maxIdx) maxIdx = idx;
-        }
-      }
-      if (maxIdx < 0) {
-        maxIdx = fallbackMaxStep;
-      }
-      if (maxIdx >= 0) {
-        final execId = item['executionId']?.toString() ?? '';
-        final msgId = usageMap['messageId']?.toString() ?? '';
-        final key = execId.isNotEmpty
-            ? execId
-            : (msgId.isNotEmpty ? msgId : 'call_${i}_step_$maxIdx');
-        _state.genCallUsage[key] = (maxStep: maxIdx, usage: usage);
-      }
-    }
   }
 
   void dismissQueuedMessage(QueuedChatMessage message) =>
@@ -3386,7 +2642,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
 
   void startNewDraft({ProjectItem? project, bool preserveDraft = false}) {
     _stopWatch('agent_state');
-    _cloudSyncTimer?.cancel();
+    _trajectory.cloudSyncTimer?.cancel();
     final currentKey = _drafts.draftKey(null);
     final hasUnsentDraft =
         _drafts.draftTexts.containsKey(currentKey) ||
@@ -4211,103 +3467,17 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     Set<ChangeSlice> slices,
   ) {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
-    _applySplitEvent(streamId, payload, slices);
+    _trajectory.applySplitEvent(streamId, payload, slices);
 
-    _applyMainEvent(streamId, payload, slices);
+    _trajectory.applyMainEvent(streamId, payload, slices);
 
-    _applySummaries(streamId, payload, slices);
+    _history.applySummaries(streamId, payload, slices);
 
     _workspace.applyVcsEvent(streamId, payload, slices);
 
     _plugin.applyPluginEvent(streamId, payload, slices);
 
     _terminal.applyTerminalEvent(streamId, payload, slices);
-  }
-
-  void _mergeStreamedSummariesIntoState(Set<String> removedIds) {
-    final byId = <String, ConversationSummary>{
-      for (final c in _state.currentConversations)
-        if (!removedIds.contains(c.cascadeId)) c.cascadeId: c,
-    };
-    for (final entry in _state.streamedSummaries.entries) {
-      final prev = byId[entry.key];
-      final next = entry.value;
-      if (prev != null &&
-          prev.workspaceName.isNotEmpty &&
-          next.workspaceName.isEmpty) {
-        byId[entry.key] = ConversationSummary(
-          cascadeId: next.cascadeId,
-          trajectoryId: next.trajectoryId,
-          title: next.title != 'New Conversation' ? next.title : prev.title,
-          snippet: next.snippet.isNotEmpty ? next.snippet : prev.snippet,
-          workspaceName: prev.workspaceName,
-          stepCount: next.stepCount,
-          status: next.status,
-          lastModifiedTime: next.lastModifiedTime ?? prev.lastModifiedTime,
-          createdTime: next.createdTime ?? prev.createdTime,
-          workspaceUris: next.workspaceUris.isNotEmpty
-              ? next.workspaceUris
-              : prev.workspaceUris,
-          notFullyIdle: next.notFullyIdle,
-          waitingStepCount: next.waitingStepCount,
-          backgroundTaskCount: next.backgroundTaskCount,
-          hasRunningSubagents: next.hasRunningSubagents,
-          pinned: next.pinned,
-          starred: next.starred,
-          archived: next.archived,
-          isCloud: next.isCloud || prev.isCloud,
-          projectId: next.projectId.isNotEmpty
-              ? next.projectId
-              : prev.projectId,
-        );
-      } else {
-        byId[entry.key] = next;
-      }
-    }
-
-    // Re-link newly arrived cloud/local conversations into existing projects by projectId.
-    if (_state.currentProjects.isNotEmpty) {
-      final updatedProjects = <ProjectItem>[];
-      for (final proj in _state.currentProjects) {
-        final matched = [
-          for (final id in proj.conversationIds)
-            if (!removedIds.contains(id)) id,
-        ];
-        for (final conv in byId.values) {
-          if (conv.projectId.isNotEmpty &&
-              conv.projectId == proj.id &&
-              !matched.contains(conv.cascadeId)) {
-            matched.add(conv.cascadeId);
-          }
-        }
-        matched.sort((a, b) {
-          final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
-          final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
-          return tb.compareTo(ta);
-        });
-        updatedProjects.add(
-          ProjectItem(
-            id: proj.id,
-            name: proj.name,
-            conversationIds: matched,
-            workspaceUris: proj.workspaceUris,
-            archived: proj.archived,
-            isCloud: proj.isCloud,
-            updatedAt: matched.isNotEmpty
-                ? (byId[matched.first]?.lastModifiedTime ?? proj.updatedAt)
-                : proj.updatedAt,
-          ),
-        );
-      }
-      _state.currentProjects = updatedProjects;
-    }
-
-    _state.currentConversations = byId.values.toList()
-      ..sort((a, b) {
-        final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
-        final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
-        return tb.compareTo(ta);
-      });
   }
 
   void _clearPendingRpcs(String reason, {String? workerId}) {
@@ -4345,7 +3515,7 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     _settings.stopSettingsWatches.clear();
     _followupTimer?.cancel();
     _account.modelsRetryTimer?.cancel();
-    _cloudSyncTimer?.cancel();
+    _trajectory.cloudSyncTimer?.cancel();
     _quota.cancelQuotaRefreshTimer();
     if (_ownsAppUpdater) {
       _appUpdater.dispose();
@@ -4373,389 +3543,6 @@ class AgyController extends ChangeNotifier implements ClusterHost {
     unregisterDiagLogSink(_diagSink);
     _backend.shutdown();
     super.dispose();
-  }
-
-  void _applySplitEvent(
-    String streamId,
-    Map<String, dynamic> payload,
-    Set<ChangeSlice> slices,
-  ) {
-    if (streamId == 'agent_state_split') {
-      final update = payload['update'] as Map<String, dynamic>?;
-      final splitId = _state.currentSplitCascadeId;
-      if (update == null || splitId == null) return;
-      final cid = update['conversationId']?.toString();
-      if (cid != null && cid != splitId) return;
-      final previousRun = _state.stateFor(splitId);
-      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
-      final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
-      final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
-      final stepsUpd = mainUpd?['stepsUpdate'] as Map<String, dynamic>?;
-      var newUserStep = false;
-      var waitingStep = false;
-      if (stepsUpd != null) {
-        final indices = stepsUpd['indices'] as List<dynamic>? ?? const [];
-        final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
-        for (var i = 0; i < steps.length; i++) {
-          final stepMap = steps[i];
-          if (stepMap is! Map<String, dynamic>) continue;
-          final stepIdx = i < indices.length ? (indices[i] as num).toInt() : i;
-          final previousStep = _state.currentSplitSteps[stepIdx];
-          if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
-            waitingStep |= previousStep.waitingForInteraction;
-            continue;
-          }
-          var step = ChatStep.fromJson(stepIdx, stepMap);
-          final alreadyKnownUser =
-              _queue.knownSteps[splitId]?.userInputs[stepIdx] ==
-              step.text.trim();
-          if (step.kind == ChatStepKind.userInput &&
-              _state.currentSplitSteps[stepIdx]?.kind !=
-                  ChatStepKind.userInput) {
-            if (!alreadyKnownUser) newUserStep = true;
-            step = _queue.confirmUserStep(step, split: true);
-          }
-          _state.currentSplitSteps[stepIdx] = step;
-          _state.invalidateSteps(split: true);
-          _queue.recordKnownStepUpdate(splitId, stepIdx, step);
-          waitingStep |= step.waitingForInteraction;
-        }
-      }
-      final state = ConversationState.runState(
-        runStatus,
-        fullyIdle,
-        waitingStep: waitingStep,
-      );
-      if (state != null) _queue.bumpAgentStateEpoch(splitId);
-      if (_state.currentActiveCascadeId != splitId &&
-          (state != null || newUserStep)) {
-        if (state != null) _state.conversationRunStates[splitId] = state;
-        _queue.updateQueueReadiness(
-          splitId,
-          ready: state?.idle == true,
-          turnObserved:
-              newUserStep ||
-              state?.idle == false ||
-              _queue.hasObservedPendingTurn(
-                splitId,
-                _state.currentSplitSteps.values,
-              ),
-        );
-      }
-      slices.add(ChangeSlice.splitConversation);
-      if (previousRun != _state.stateFor(splitId)) {
-        slices.add(ChangeSlice.sidebar);
-      }
-      return;
-    }
-  }
-
-  void _applyMainEvent(
-    String streamId,
-    Map<String, dynamic> payload,
-    Set<ChangeSlice> slices,
-  ) {
-    if (streamId == 'agent_state') {
-      final update = payload['update'] as Map<String, dynamic>?;
-      if (update == null) return;
-      final cid = update['conversationId']?.toString();
-      final activeId = _state.currentActiveCascadeId;
-      if (activeId == null || (cid != null && cid != activeId)) {
-        return;
-      }
-      final previousRun = _state.stateFor(activeId);
-      final hadPendingTurns =
-          _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
-      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
-      final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
-      final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
-      final nextOpenElsewhere = ConversationState.parseOpenElsewhereUpdate(
-        update,
-        current: _state.currentActiveOpenElsewhere,
-      );
-      if (nextOpenElsewhere != _state.currentActiveOpenElsewhere) {
-        _state.currentActiveOpenElsewhere = nextOpenElsewhere;
-        if (!nextOpenElsewhere) {
-          _state.openElsewhereDismissed = false;
-        }
-      }
-      if (update['contextWindowUsage'] is Map<String, dynamic>) {
-        _state.currentActiveContextUsage = ContextUsage.fromJson(
-          update['contextWindowUsage'] as Map<String, dynamic>,
-        );
-      }
-      if (update['executionStatus'] is Map<String, dynamic>) {
-        final es = update['executionStatus'] as Map<String, dynamic>;
-        final initText = es['initialization']?.toString().trim() ?? '';
-        if (initText.isNotEmpty) {
-          _state.currentActiveExecutionStatus = initText;
-        } else if (es['modelRequest'] != null) {
-          _state.currentActiveExecutionStatus = 'Generating response…';
-        } else if (es['toolExecution'] != null) {
-          _state.currentActiveExecutionStatus = 'Running tool…';
-        } else {
-          _state.currentActiveExecutionStatus = '';
-        }
-      } else if (_state.activeFullyIdle) {
-        _state.currentActiveExecutionStatus = '';
-      }
-
-      var newUserStep = false;
-      var waitingStep = false;
-      if (mainUpd != null) {
-        final stepsUpd = mainUpd['stepsUpdate'] as Map<String, dynamic>?;
-        if (stepsUpd != null) {
-          final indices = (stepsUpd['indices'] as List<dynamic>? ?? const [])
-              .map((e) => (e as num).toInt())
-              .toList();
-          final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
-          for (var i = 0; i < steps.length; i++) {
-            final stepMap = steps[i];
-            if (stepMap is Map<String, dynamic>) {
-              final stepIdx = i < indices.length ? indices[i] : i;
-              final previousStep = _state.currentActiveSteps[stepIdx];
-              if (previousStep != null &&
-                  jsonEquals(previousStep.raw, stepMap)) {
-                waitingStep |= previousStep.waitingForInteraction;
-                continue;
-              }
-              var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
-              final alreadyKnownUser =
-                  _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
-                  parsedStep.text.trim();
-              if (parsedStep.kind == ChatStepKind.userInput &&
-                  _state.currentActiveSteps[stepIdx]?.kind !=
-                      ChatStepKind.userInput) {
-                if (!alreadyKnownUser) newUserStep = true;
-                parsedStep = _queue.confirmUserStep(parsedStep);
-              }
-              _state.currentActiveSteps[stepIdx] = parsedStep;
-              _state.invalidateSteps(split: false);
-              _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
-              waitingStep |= parsedStep.waitingForInteraction;
-              if (_state.currentLoadingConversation) {
-                _state.currentLoadingConversation = false;
-              }
-              if (_state.currentActiveExecutionStatus.toLowerCase().contains(
-                    'resuming',
-                  ) &&
-                  parsedStep.kind != ChatStepKind.userInput) {
-                _state.currentActiveExecutionStatus = '';
-              }
-              if (parsedStep.waitingForInteraction &&
-                  stepIdx > _state.lastWaitingStepIndex) {
-                _state.lastWaitingStepIndex = stepIdx;
-                _desktop.triggerNotification(
-                  isPermission: true,
-                  message: 'Agent is waiting for your confirmation',
-                );
-              }
-            }
-          }
-        }
-        final genUpd =
-            mainUpd['generatorMetadatasUpdate'] as Map<String, dynamic>?;
-        if (genUpd != null && genUpd['generatorMetadatas'] is List) {
-          _ingestGeneratorMetadatas(
-            genUpd['generatorMetadatas'] as List<dynamic>,
-          );
-        }
-      }
-
-      final diffsUpd =
-          update['trajectoryFileDiffsUpdate'] as Map<String, dynamic>?;
-      if (_state.currentActiveCascadeId != null &&
-          diffsUpd != null &&
-          diffsUpd['diffs'] is List) {
-        _state.diffRequest++;
-        _state.currentActiveDiffs = (diffsUpd['diffs'] as List<dynamic>)
-            .whereType<Map<String, dynamic>>()
-            .map(FileDiffItem.fromJson)
-            .where((d) => !d.isNoop)
-            .toList();
-      }
-      final state = ConversationState.runState(
-        runStatus,
-        fullyIdle,
-        waitingStep: waitingStep,
-      );
-      if (state != null) {
-        _queue.bumpAgentStateEpoch(activeId);
-        final wasBusy =
-            !_state.activeFullyIdle ||
-            _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
-        _state.conversationRunStates[activeId] = state;
-        if (state.idle) {
-          _state.currentActiveExecutionStatus = '';
-          if (wasBusy &&
-              !(_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
-                  true)) {
-            unawaited(refreshConversations());
-            _desktop.triggerNotification(
-              isPermission: false,
-              message: 'Agent completed response',
-            );
-          }
-        }
-      }
-      if (state != null || newUserStep) {
-        _queue.updateQueueReadiness(
-          activeId,
-          ready: state?.idle == true,
-          turnObserved:
-              newUserStep ||
-              state?.idle == false ||
-              _queue.hasObservedPendingTurn(
-                activeId,
-                _state.currentActiveSteps.values,
-              ),
-        );
-      }
-      slices.add(ChangeSlice.mainConversation);
-      final runChanged = previousRun != _state.stateFor(activeId);
-      if (runChanged) slices.add(ChangeSlice.sidebar);
-      if (activeId == _state.currentSplitCascadeId &&
-          (runChanged ||
-              hadPendingTurns !=
-                  (_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
-                      true))) {
-        slices.add(ChangeSlice.splitConversation);
-      }
-      return;
-    }
-  }
-
-  void _applySummaries(
-    String streamId,
-    Map<String, dynamic> payload,
-    Set<ChangeSlice> slices,
-  ) {
-    if (streamId == 'summaries_local' || streamId == 'summaries_cloud') {
-      final isCloudStream = streamId == 'summaries_cloud';
-      final updates = payload['updates'];
-      final deletes = payload['deletes'] as List<dynamic>? ?? const [];
-      final previousActive = activeConversationSummary;
-      final previousListedActive = _state.listedSummary(
-        _state.currentActiveCascadeId,
-      );
-      final previousSplit = _state.splitSummaryState;
-      final removedIds = <String>{};
-      var changed = false;
-
-      if (updates is Map<String, dynamic>) {
-        updates.forEach((id, val) {
-          if (val is Map<String, dynamic>) {
-            final parsed = ConversationSummary.fromMapEntry(id, val);
-            if (isCloudStream || parsed.isCloud) {
-              if (_state.sessionCloudConversations.remove(id) != null &&
-                  id == _state.currentActiveCascadeId) {
-                slices.add(ChangeSlice.mainConversation);
-              }
-            }
-            if (id != _state.currentActiveCascadeId &&
-                id != _state.currentSplitCascadeId) {
-              final notIdle = val['notFullyIdle'];
-              final state = ConversationState.runState(
-                val.containsKey('status') ? parsed.status : null,
-                notIdle is bool ? !notIdle : null,
-              );
-              if (state != null) _state.conversationRunStates[id] = state;
-              final queue = _queue.messageQueues[id];
-              final newStep = queue != null && queue.pendingTurns.isNotEmpty
-                  ? _queue.hasObservedSummaryStepCount(id, parsed.stepCount)
-                  : parsed.stepCount > (_state.summaryFor(id)?.stepCount ?? 0);
-              if (state != null || newStep) {
-                _queue.updateQueueReadiness(
-                  id,
-                  ready: state?.idle == true,
-                  turnObserved: state?.idle == false || newStep,
-                );
-              }
-            }
-            if (parsed.isHiddenFromSidebar) {
-              if (_state.streamedSummaries.remove(id) != null ||
-                  _state.listedSummary(id) != null) {
-                removedIds.add(id);
-              }
-              return;
-            }
-            final next = isCloudStream && !parsed.isCloud
-                ? ConversationSummary(
-                    cascadeId: parsed.cascadeId,
-                    trajectoryId: parsed.trajectoryId,
-                    title: parsed.title,
-                    snippet: parsed.snippet,
-                    workspaceName: parsed.workspaceName,
-                    stepCount: parsed.stepCount,
-                    status: parsed.status,
-                    lastModifiedTime: parsed.lastModifiedTime,
-                    createdTime: parsed.createdTime,
-                    workspaceUris: parsed.workspaceUris,
-                    notFullyIdle: parsed.notFullyIdle,
-                    waitingStepCount: parsed.waitingStepCount,
-                    backgroundTaskCount: parsed.backgroundTaskCount,
-                    hasRunningSubagents: parsed.hasRunningSubagents,
-                    pinned: parsed.pinned,
-                    starred: parsed.starred,
-                    archived: parsed.archived,
-                    isCloud: true,
-                    projectId: parsed.projectId,
-                  )
-                : parsed;
-            if (!sameSummary(_state.streamedSummaries[id], next)) {
-              _state.streamedSummaries[id] = next;
-              changed = true;
-            }
-          }
-        });
-      }
-
-      for (final d in deletes) {
-        final id = d.toString();
-        if (_state.streamedSummaries.remove(id) != null ||
-            _state.listedSummary(id) != null) {
-          removedIds.add(id);
-        }
-        if (_state.sessionCloudConversations.remove(id) != null &&
-            id == _state.currentActiveCascadeId) {
-          slices.add(ChangeSlice.mainConversation);
-        }
-      }
-
-      if (changed || removedIds.isNotEmpty) {
-        final previousConversations = _state.currentConversations;
-        final previousProjects = _state.currentProjects;
-        _mergeStreamedSummariesIntoState(removedIds);
-        final sidebarChanged =
-            previousConversations.length !=
-                _state.currentConversations.length ||
-            Iterable<int>.generate(_state.currentConversations.length).any(
-              (i) => !sameSidebarSummary(
-                previousConversations[i],
-                _state.currentConversations[i],
-              ),
-            ) ||
-            Iterable<int>.generate(_state.currentProjects.length).any(
-              (i) =>
-                  previousProjects[i].updatedAt !=
-                      _state.currentProjects[i].updatedAt ||
-                  !listEquals(
-                    previousProjects[i].conversationIds,
-                    _state.currentProjects[i].conversationIds,
-                  ),
-            );
-        if (sidebarChanged) slices.add(ChangeSlice.sidebar);
-        slices.add(ChangeSlice.conversation);
-        slices.addAll(
-          _state.summaryPaneChanges(
-            previousActive,
-            previousListedActive,
-            previousSplit,
-          ),
-        );
-      }
-      return;
-    }
   }
 
   void _completeRpc(CoreEvent ev) {
