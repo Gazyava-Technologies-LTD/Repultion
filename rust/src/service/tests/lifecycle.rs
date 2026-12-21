@@ -1,0 +1,388 @@
+use super::*;
+
+#[tokio::test]
+async fn startup_panic_and_task_abort_publish_error_for_the_current_owner() {
+    for pool_profile in [None, Some("worker".to_owned())] {
+        let server = Arc::new(Mutex::new(ServerState {
+            generation: 1,
+            pool_profile: pool_profile.clone(),
+            status: ServerStatus {
+                state: "starting".to_owned(),
+                ..ServerStatus::default()
+            },
+            ..ServerState::default()
+        }));
+        let events = Arc::new(Mutex::new(EventQueue::default()));
+        let (done, _) = watch::channel(false);
+        let completion = StartupCompletion {
+            server: Arc::clone(&server),
+            events: Arc::clone(&events),
+            generation: 1,
+            _done: done,
+        };
+        let task = tokio::spawn(async move {
+            let _completion = completion;
+            if pool_profile.is_none() {
+                panic!("startup panic");
+            }
+            std::future::pending::<()>().await;
+        });
+        if lock_or_recover(&server).pool_profile.is_some() {
+            task.abort();
+        }
+        assert!(task.await.is_err());
+        let current = lock_or_recover(&server);
+        assert_eq!(current.status.state, "error");
+        assert!(current.status.last_error.is_some());
+        assert!(current.starting.is_none());
+        let events = lock_or_recover(&events).drain_batch();
+        match (&current.pool_profile, events.as_slice()) {
+            (None, [CoreEvent::ServerStatus { status }]) => assert_eq!(status.state, "error"),
+            (Some(expected), [CoreEvent::PoolWorkerStatus { profile_id, status }]) => {
+                assert_eq!(profile_id, expected);
+                assert_eq!(status.state, "error");
+            }
+            _ => panic!("unexpected startup events: {events:?}"),
+        }
+    }
+}
+
+#[test]
+fn primary_and_pool_publish_async_spawn_failure() {
+    let service = AgyService::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    *lock_or_recover(&service.data_dir) = Some(dir.path().to_path_buf());
+    *lock_or_recover(&service.settings) = ClientSettings::default();
+    let executable = dir.path().join(if cfg!(windows) {
+        "invalid.exe"
+    } else {
+        "invalid"
+    });
+    std::fs::write(&executable, b"invalid executable").unwrap();
+    let options = StartServerOptions {
+        binary_path: Some(executable.display().to_string()),
+        ..StartServerOptions::default()
+    };
+    service.start_server_async(options.clone());
+    service
+        .pool_start_worker_async(StartServerOptions {
+            profile_id: Some("worker".to_owned()),
+            ..options
+        })
+        .unwrap();
+
+    service.rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let primary = service.get_status();
+                let pool = service.pool_statuses();
+                if let Some(worker) = pool.get("worker") {
+                    if primary.state == "error" && worker.state == "error" {
+                        assert!(primary.last_error.is_some());
+                        assert!(worker.last_error.is_some());
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn service_recovers_poisoned_server_mutex() {
+    let service = AgyService::new().unwrap();
+    let server = Arc::clone(&service.server);
+    assert!(std::thread::spawn(move || {
+        let mut server = lock_or_recover(&server);
+        server.status.state = "starting".to_string();
+        panic!("poison server state");
+    })
+    .join()
+    .is_err());
+    assert!(service.server.is_poisoned());
+    assert_eq!(service.get_status().state, "starting");
+    assert_eq!(service.stop_server_async(), ServerStatus::default());
+    assert_eq!(service.get_status(), ServerStatus::default());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn lifecycle_async_stop_returns_before_reaping_the_backend() {
+    let service = AgyService::new().unwrap();
+    #[cfg(unix)]
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let (path, _) = stalled_backend(&dir, "async-stop");
+
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .args(["-c", "trap '' TERM; exec \"$1\"", "sh"])
+            .arg(&path);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = tokio::process::Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Write-Output ready; Start-Sleep -Seconds 60",
+        ]);
+        command
+    };
+
+    command.stdout(std::process::Stdio::piped());
+    let mut running = service
+        .rt
+        .block_on(async { RunningServer::spawn_test(command) });
+    #[cfg(unix)]
+    let pid = child_pid(&service, &path);
+    #[cfg(unix)]
+    assert_eq!(running.pid, Some(pid));
+    #[cfg(windows)]
+    let process = {
+        use std::os::windows::io::BorrowedHandle;
+        use tokio::io::AsyncBufReadExt;
+
+        let stdout = running.child.stdout.take().unwrap();
+        let ready = service.rt.block_on(async {
+            let mut lines = tokio::io::BufReader::new(stdout).lines();
+            tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(ready.as_deref(), Some("ready"));
+        let handle = running.child.raw_handle().unwrap();
+        unsafe { BorrowedHandle::borrow_raw(handle) }
+            .try_clone_to_owned()
+            .unwrap()
+    };
+    assert!(running.child.try_wait().unwrap().is_none());
+    {
+        let mut server = lock_or_recover(&service.server);
+        server.status.state = "running".to_string();
+        server.running = Some(running);
+    }
+
+    let start = std::time::Instant::now();
+    let status = service.stop_server_async();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "async stop took {elapsed:?}"
+    );
+    assert_eq!(status, ServerStatus::default());
+    assert_eq!(service.get_status(), status);
+
+    #[cfg(unix)]
+    assert_child_gone(pid);
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn WaitForSingleObject(handle: std::os::windows::io::RawHandle, timeout: u32) -> u32;
+        }
+
+        const WAIT_OBJECT_0: u32 = 0;
+        let result = unsafe { WaitForSingleObject(process.as_raw_handle(), 10_000) };
+        assert_eq!(result, WAIT_OBJECT_0, "backend process did not exit");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn lifecycle_stop_during_startup_reaps_the_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new().unwrap();
+    let (path, options) = stalled_backend(&dir, "stopped");
+    service.start_server_async(options);
+    let pid = child_pid(&service, &path);
+    assert_eq!(service.get_status().state, "starting");
+
+    assert_eq!(service.stop_server().unwrap().state, "stopped");
+    assert_child_gone(pid);
+}
+
+#[cfg(unix)]
+#[test]
+fn lifecycle_stop_discards_queued_and_late_auth_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new().unwrap();
+    let (path, options) = stalled_backend(&dir, "stopped");
+    service.start_server_async(options);
+    until(|| {
+        let status = service.get_status();
+        assert_ne!(status.state, "error", "{status:?}");
+        service
+            .get_logs()
+            .iter()
+            .any(|line| line.ends_with("/stopped/queued"))
+            .then_some(())
+    });
+    service
+        .rpc_async(
+            "request".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+        .unwrap();
+
+    service.stop_server().unwrap();
+    std::fs::write(path.with_extension("emit"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let events = service.poll_events();
+    let stale_events: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(event,
+                CoreEvent::ServerStatus { status } if status.state != "stopped"
+            ) || matches!(
+                event,
+                CoreEvent::OpenExternalUrl { .. } | CoreEvent::LogLine { .. }
+            )
+        })
+        .collect();
+    assert!(
+        stale_events.is_empty(),
+        "old events escaped: {stale_events:?}"
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [CoreEvent::RpcResult { request_id, ok: false, .. }, CoreEvent::ServerStatus { status }]
+            if request_id == "request" && status.state == "stopped"
+    ));
+    assert!(!service
+        .get_logs()
+        .iter()
+        .any(|line| line.ends_with("/stopped/late")));
+}
+
+#[cfg(unix)]
+#[test]
+fn lifecycle_rapid_restart_reaps_superseded_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new().unwrap();
+    let (old_path, old_options) = stalled_backend(&dir, "old");
+    let (new_path, new_options) = stalled_backend(&dir, "new");
+    service.start_server_async(old_options);
+    let old_pid = child_pid(&service, &old_path);
+    service.start_server_async(new_options);
+    let new_pid = child_pid(&service, &new_path);
+
+    assert_ne!(old_pid, new_pid);
+    assert_child_gone(old_pid);
+    let urls: Vec<_> = service
+        .poll_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            CoreEvent::OpenExternalUrl { url } => Some(url),
+            _ => None,
+        })
+        .collect();
+    assert!(!urls.iter().any(|url| url.contains("/old/")), "{urls:?}");
+    assert_eq!(
+        service.get_status().binary_path.as_deref(),
+        new_path.to_str()
+    );
+    service.stop_server().unwrap();
+    assert_child_gone(new_pid);
+}
+
+#[test]
+fn explicit_missing_backend_does_not_fall_back_to_discovered_binary() {
+    let directory = tempfile::tempdir().unwrap();
+    let available = directory.path().join("available");
+    let missing = directory.path().join("missing");
+    std::fs::write(&available, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&available, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let service = AgyService::new().unwrap();
+    lock_or_recover(&service.settings).language_server_path =
+        Some(available.to_string_lossy().into_owned());
+    assert_eq!(service.discover_binary().as_deref(), available.to_str());
+    let error = service
+        .start_server(StartServerOptions {
+            binary_path: Some(missing.to_string_lossy().into_owned()),
+            ..StartServerOptions::default()
+        })
+        .unwrap_err();
+    assert!(matches!(error, CoreError::BinaryNotFound(path) if path == missing.to_string_lossy()));
+    assert_eq!(service.get_status().state, "error");
+}
+
+#[cfg(unix)]
+#[test]
+fn child_exit_clears_the_current_server_and_notifies_clients() {
+    let service = AgyService::new().unwrap();
+    service.rt.block_on(async {
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", "exit 7"]);
+        let running = RunningServer::spawn_test(command);
+        {
+            let mut server = lock_or_recover(&service.server);
+            server.generation = 1;
+            server.status = ServerStatus {
+                state: "running".to_string(),
+                pid: running.pid,
+                port: running.port,
+                base_url: Some(running.client.base_url().to_string()),
+                ..ServerStatus::default()
+            };
+            server.running = Some(running);
+        }
+        AgyService::monitor_server(
+            Arc::clone(&service.server),
+            Arc::clone(&service.events),
+            Arc::clone(&service.rpcs),
+            Arc::clone(&service.next_generation),
+            0,
+        )
+        .await;
+        assert!(lock_or_recover(&service.server).running.is_some());
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            AgyService::monitor_server(
+                Arc::clone(&service.server),
+                Arc::clone(&service.events),
+                Arc::clone(&service.rpcs),
+                Arc::clone(&service.next_generation),
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        let status = service.get_status();
+        assert_eq!(status.state, "error");
+        assert_eq!(status.pid, None);
+        assert_eq!(status.port, 0);
+        assert!(status.last_error.as_deref().unwrap().contains('7'));
+        assert!(lock_or_recover(&service.server).running.is_none());
+        assert!(matches!(
+            service.poll_events().as_slice(),
+            [CoreEvent::ServerStatus { status: event_status }] if event_status == &status
+        ));
+    });
+}
+
+#[test]
+fn start_server_options_parses_disable_sidecars_flag() {
+    let default_opts: StartServerOptions = serde_json::from_str(r#"{"profileId":"p1"}"#).unwrap();
+    assert!(!default_opts.disable_sidecars);
+
+    let probe_opts: StartServerOptions =
+        serde_json::from_str(r#"{"profileId":"p1","disableSidecars":true}"#).unwrap();
+    assert!(probe_opts.disable_sidecars);
+}
