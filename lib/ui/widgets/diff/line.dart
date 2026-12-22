@@ -321,10 +321,10 @@ class _DiffLineRowState extends State<DiffLineRow> {
           const SizedBox(width: 4),
           Expanded(
             child: ClipRect(
-              child: OverflowBox(
+              child: UnconstrainedBox(
                 alignment: Alignment.centerLeft,
-                minWidth: 0,
-                maxWidth: double.infinity,
+                constrainedAxis: Axis.vertical,
+                clipBehavior: Clip.hardEdge,
                 child: widget.hScrollOffset == null
                     ? codeWidget
                     : ValueListenableBuilder<double>(

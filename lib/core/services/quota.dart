@@ -226,7 +226,9 @@ class QuotaService {
         file.writeAsStringSync(payload, flush: true);
         try {
           if (tmp.existsSync()) tmp.deleteSync();
-        } catch (_) {}
+        } catch (cleanupError) {
+          _reportCaught('QUOTA_CACHE_TMP_CLEANUP', cleanupError, null, 'DEBUG');
+        }
       }
     } catch (e) {
       _reportCaught('QUOTA_CACHE_SAVE', e, null, 'DEBUG');

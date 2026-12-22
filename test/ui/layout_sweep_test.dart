@@ -1,6 +1,7 @@
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
+import 'package:agy_client/ui/pages/inspector/overview.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/theme.dart';
@@ -277,6 +278,10 @@ void _registerSweep() {
               await visit('Inspector / ${entry.key}', () async {
                 tester.widget<ChatPage>(chat).onOpenInspectorTab(entry.value);
                 await _pump(tester);
+                if (entry.value == InspectorTab.overview) {
+                  expect(find.byType(OverviewFloatingOverlay), findsOneWidget);
+                  return;
+                }
                 expect(
                   tester.widget<InspectorPanel>(inspector).activeTab,
                   entry.value,
