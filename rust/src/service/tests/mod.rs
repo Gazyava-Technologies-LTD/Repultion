@@ -21,6 +21,7 @@ use crate::lock_or_recover;
 use crate::server::{append_log, RunningServer, ServerStatus};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
