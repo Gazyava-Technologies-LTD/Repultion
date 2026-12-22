@@ -58,8 +58,11 @@ final _windowsDeviceName = RegExp(
   caseSensitive: false,
 );
 
-bool _hasUnsafePathPrefix(String path) =>
-    _networkPathPrefix.hasMatch(path.trimLeft()) || path.contains('\u0000');
+bool _hasNetworkPathPrefix(String path) =>
+    _networkPathPrefix.hasMatch(path.trimLeft());
+
+bool _hasUnsafePath(String path) =>
+    _hasNetworkPathPrefix(path) || path.contains('\u0000');
 
 bool _isWindowsDevicePath(String path) {
   final name = path.split(RegExp(r'[/\\]')).last;
@@ -71,21 +74,26 @@ bool _isWindowsDevicePath(String path) {
 /// Returns an empty string when the URI cannot be used as a local file path.
 String fileUriToPath(String uri, {bool? windows}) {
   final useWindows = windows ?? Platform.isWindows;
-  if (_hasUnsafePathPrefix(safeDecodeUri(uri))) return '';
+  if (_hasUnsafePath(uri)) return '';
   if (!_fileScheme.hasMatch(uri)) {
-    return useWindows && _isWindowsDevicePath(uri) ? '' : uri;
+    // A native path can contain literal escapes such as `%00`. Inspect a
+    // decoded copy only for a network prefix and keep the original file name.
+    if (_hasNetworkPathPrefix(safeDecodeUri(uri)) ||
+        (useWindows && _isWindowsDevicePath(uri))) {
+      return '';
+    }
+    return uri;
   }
   final parsed = Uri.tryParse(uri);
   if (parsed == null ||
       (parsed.authority.isNotEmpty && parsed.authority != 'localhost') ||
-      _hasUnsafePathPrefix(safeDecodeUri(parsed.path))) {
+      _hasUnsafePath(safeDecodeUri(parsed.path))) {
     return '';
   }
   final localUri = parsed.host.isEmpty ? parsed : parsed.replace(host: '');
   try {
     final path = localUri.toFilePath(windows: useWindows);
-    return _hasUnsafePathPrefix(path) ||
-            (useWindows && _isWindowsDevicePath(path))
+    return _hasUnsafePath(path) || (useWindows && _isWindowsDevicePath(path))
         ? ''
         : path;
   } on UnsupportedError {

@@ -976,8 +976,10 @@ String? resolveMarkdownImagePath(String raw) {
 
 const int kMaxMarkdownLocalImageBytes = 15 * 1024 * 1024;
 
-Future<File?> checkLocalImageFile(String path) async {
-  final localPath = fileUriToPath(path);
+Future<File?> checkLocalImageFile(String target) =>
+    _statLocalImageFile(fileUriToPath(target));
+
+Future<File?> _statLocalImageFile(String localPath) async {
   if (!p.isAbsolute(localPath)) return null;
   try {
     final file = File(localPath);
@@ -1005,6 +1007,7 @@ class CheckedLocalImage extends StatefulWidget {
     required this.buildImage,
   });
 
+  /// A native path already checked by [fileUriToPath].
   final String path;
   final Widget placeholder;
   final Widget Function(File) buildImage;
@@ -1019,13 +1022,13 @@ class _CheckedLocalImageState extends State<CheckedLocalImage> {
   @override
   void initState() {
     super.initState();
-    _file = checkLocalImageFile(widget.path);
+    _file = _statLocalImageFile(widget.path);
   }
 
   @override
   void didUpdateWidget(covariant CheckedLocalImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path) _file = checkLocalImageFile(widget.path);
+    if (oldWidget.path != widget.path) _file = _statLocalImageFile(widget.path);
   }
 
   @override
@@ -1100,7 +1103,7 @@ class _MarkdownImageCard extends StatelessWidget {
                 ? () async {
                     final file = localPath == null
                         ? null
-                        : await checkLocalImageFile(localPath);
+                        : await _statLocalImageFile(localPath);
                     if (!isRemote && file == null) return;
                     if (!context.mounted) return;
                     await showDialog<void>(

@@ -686,7 +686,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     } else if (path != null) {
       const placeholder = Icon(Icons.broken_image_outlined);
       img = CheckedLocalImage(
-        path: path,
+        path: fileUriToPath(path),
         placeholder: SizedBox.square(dimension: size, child: placeholder),
         buildImage: (file) => Image.file(
           file,

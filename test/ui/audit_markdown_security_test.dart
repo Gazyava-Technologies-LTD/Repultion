@@ -52,13 +52,16 @@ const _unsafePaths = [
   'file:///%5chost.invalid/share/b.png',
   'file:///%2Fhost.invalid/share/b.png',
   'file://localhost/%2fhost.invalid/share/b.png',
+  '/tmp/a\u0000.png',
+  'file:///C:/a\u0000.png',
+  'file:///C:/a%00.png',
   r'\\?\C:\photo.png',
 ];
 
-File _temporaryImage(int size) {
+File _temporaryImage(int size, {String name = 'preview.png'}) {
   final directory = Directory.systemTemp.createTempSync('agy-md-image-');
   addTearDown(() => directory.deleteSync(recursive: true));
-  final file = File(p.join(directory.path, 'preview.png'));
+  final file = File(p.join(directory.path, name));
   final handle = file.openSync(mode: FileMode.write);
   try {
     handle.truncateSync(size);
@@ -206,6 +209,53 @@ void main() {
       expect(await checkLocalImageFile(file.parent.path), isNull);
     },
   );
+
+  test('native file path and file URI preserve a literal %00', () async {
+    final file = _temporaryImage(1, name: 'literal%00.png');
+    final controller = createHermeticController();
+    addTearDown(controller.dispose);
+    final uri = file.uri.toString();
+
+    for (final source in [file.path, uri]) {
+      expect(fileUriToPath(source), file.path, reason: source);
+      expect(resolveMarkdownImagePath(source), file.path, reason: source);
+      expect(
+        (await checkLocalImageFile(source))?.path,
+        file.path,
+        reason: source,
+      );
+      await controller.openFile(source);
+      expect(controller.openedFileUri, uri, reason: source);
+      expect(controller.openedFileSizeBytes, 1, reason: source);
+    }
+  });
+
+  testWidgets('Markdown previews a file with a literal %00 in its name', (
+    t,
+  ) async {
+    final file = _temporaryImage(1, name: 'literal%00.png');
+    final stat = file.statSync();
+
+    for (final source in [file.uri.toString(), file.path]) {
+      final observed = _ObservedImageFile(file);
+      await IOOverrides.runZoned(
+        () async {
+          await t.pumpWidget(
+            _wrap(AgyMarkdownView(data: '![Preview]($source)')),
+          );
+          expect(observed.statCalls, 1, reason: source);
+          observed.pendingStat.complete(stat);
+          await t.pump();
+          expect(find.byType(Image), findsOneWidget, reason: source);
+          await t.pumpWidget(const SizedBox.shrink());
+        },
+        createFile: (path) {
+          expect(path, file.path);
+          return observed;
+        },
+      );
+    }
+  });
 
   testWidgets('oversized attachment cannot load in thumbnail or lightbox', (
     t,
