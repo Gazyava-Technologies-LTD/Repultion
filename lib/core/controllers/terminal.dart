@@ -104,12 +104,12 @@ class TerminalController {
       return;
     }
     try {
-      _backend.startStream(
-        'term_$id',
+      const method = 'StreamTerminalOutput';
+      final service = _session.resolveServiceForRpc(
         kLanguageServerService,
-        'StreamTerminalOutput',
-        {'terminalId': id},
+        method,
       );
+      _backend.startStream('term_$id', service, method, {'terminalId': id});
     } catch (e) {
       _terminalStreams.remove(id);
       _session.lastError = e.toString();

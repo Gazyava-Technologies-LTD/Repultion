@@ -78,12 +78,16 @@ class ServerSession {
   String? lastError;
 
   static const Set<String> _localOnlyLanguageServerMethods = {
+    'GetAuthStatus',
     'GetUserStatus',
     'RetrieveUserQuotaSummary',
     'Login',
-    'Logout',
-    'GetAvailableModels',
-    'GetModelConfigs',
+    'AuthLogout',
+    'CancelLogin',
+    'GetLoginSession',
+    'SubmitLoginAuthCode',
+    'GetCascadeModelConfigData',
+    'GetCascadeModelConfigs',
     'GetRemoteControlInfo',
   };
 

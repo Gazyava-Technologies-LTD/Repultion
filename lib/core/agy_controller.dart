@@ -972,6 +972,7 @@ class AgyController extends ControllerNotifications
     _streams.stopProfileWatches();
     workspaceController.resetWorkspaceWatch();
     chatController.resetConversationState();
+    terminalController.resetTerminals();
     _streams.restoreSubscriptions(
       activeIsCloud: () => activeIsCloud,
       watchPlugins: pluginController.watchPlugins,
