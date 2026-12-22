@@ -287,4 +287,55 @@ void main() {
     expect(ctrl.findPluginForMcpServer(explicitOwner)?.id, 'ghp-dir');
     expect(ctrl.findPluginForMcpServer(mismatchedOwner)?.id, 'other-dir');
   });
+
+  test('unqualified plugin serverName without LS plugin source leaves user server toggleable', () async {
+    final ctrl = await _startedController(
+      plugins: [
+        {
+          'id': 'ghp-dir',
+          'name': 'ghp',
+          'displayName': 'GitHub Plugin',
+          'path': '/plugins/ghp-dir',
+          'enabled': true,
+          'mcpServers': [
+            {'serverName': 'github', 'originalServerName': 'github'},
+            {'serverName': 'slack', 'originalServerName': ''},
+            {'serverName': 'other_foo', 'originalServerName': 'foo'},
+            {'serverName': 'ghp_api', 'originalServerName': 'api'},
+          ],
+        },
+      ],
+      mcpStates: [
+        {
+          'spec': {'serverName': 'github', 'disabled': false},
+          'status': 'CONNECTED',
+        },
+        {
+          'spec': {'serverName': 'slack', 'disabled': false},
+          'status': 'CONNECTED',
+        },
+        {
+          'spec': {'serverName': 'other_foo', 'disabled': false},
+          'status': 'CONNECTED',
+        },
+        {
+          'spec': {'serverName': 'ghp_api', 'disabled': false},
+          'status': 'CONNECTED',
+        },
+      ],
+    );
+
+    expect(ctrl.isPluginMcpServer('github'), isFalse);
+    expect(ctrl.isPluginMcpServer('slack'), isFalse);
+    expect(ctrl.isPluginMcpServer('other_foo'), isFalse);
+    expect(ctrl.isPluginMcpServer('ghp_api'), isTrue);
+    expect(ctrl.userMcpServers.map((s) => s.name), ['github', 'slack', 'other_foo']);
+    expect(ctrl.pluginMcpServers.map((s) => s.name), ['ghp_api']);
+
+    await ctrl.toggleMcpServer('github', false);
+    expect(
+      ctrl.calls.where((c) => c.$1 == 'ToggleMcpServer').single.$2,
+      {'serverName': 'github', 'enable': false},
+    );
+  });
 }

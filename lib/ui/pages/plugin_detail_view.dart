@@ -57,6 +57,8 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   final Map<String, TextEditingController> _varControllers = {};
   final Set<String> _dirtyVars = {};
   final Map<String, String> _lastSyncedVarValues = {};
+  final Map<String, ({String value, String baseServerValue})> _savedOverrides =
+      {};
   final Set<String> _revealedSecrets = {};
   int _loadSeq = 0;
 
@@ -76,6 +78,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       _disposeVarControllers();
       _dirtyVars.clear();
       _lastSyncedVarValues.clear();
+      _savedOverrides.clear();
       _revealedSecrets.clear();
       _loadExtras();
     }
@@ -94,6 +97,57 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     _varControllers.clear();
   }
 
+  static Map<String, dynamic> _mergeMcpUserConfig(
+    Map<dynamic, dynamic> detailedMcp,
+    Map<dynamic, dynamic> liveMcp,
+  ) {
+    final merged = <String, dynamic>{
+      for (final entry in detailedMcp.entries)
+        entry.key.toString(): entry.value is Map
+            ? Map<String, dynamic>.from(entry.value as Map)
+            : entry.value,
+    };
+    for (final entry in liveMcp.entries) {
+      final serverKey = entry.key.toString();
+      final liveServer = entry.value;
+      final detailedServer = merged[serverKey];
+      if (detailedServer is Map && liveServer is Map) {
+        final detailedVars = detailedServer['variables'];
+        final liveVars = liveServer['variables'];
+        merged[serverKey] = <String, dynamic>{
+          ...detailedServer.cast<String, dynamic>(),
+          ...liveServer.cast<String, dynamic>(),
+          if (detailedVars is Map && liveVars is Map)
+            'variables': <String, dynamic>{
+              ...detailedVars.cast<String, dynamic>(),
+              ...liveVars.cast<String, dynamic>(),
+            },
+        };
+      } else {
+        merged[serverKey] = liveServer is Map
+            ? Map<String, dynamic>.from(liveServer)
+            : liveServer;
+      }
+    }
+    return merged;
+  }
+
+  static bool _hasMissingMcpVarsConfig(PluginItem plugin) {
+    final serversWithVars = plugin.mcpServers.where(
+      (s) => s.variables.isNotEmpty,
+    );
+    if (serversWithVars.isEmpty) return false;
+    final mcp = plugin.userConfig['mcp'];
+    if (mcp is! Map) return true;
+    for (final srv in serversWithVars) {
+      final serverCfg = mcp[srv.effectiveName];
+      if (serverCfg is! Map || serverCfg['variables'] is! Map) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   PluginItem _mergePluginDetails(PluginItem live, PluginItem detailed) {
     final detailedMcp = detailed.userConfig['mcp'];
     final liveMcp = live.userConfig['mcp'];
@@ -101,10 +155,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       ...detailed.userConfig,
       ...live.userConfig,
       if (detailedMcp is Map && liveMcp is Map)
-        'mcp': <String, dynamic>{
-          ...detailedMcp.cast<String, dynamic>(),
-          ...liveMcp.cast<String, dynamic>(),
-        },
+        'mcp': _mergeMcpUserConfig(detailedMcp, liveMcp),
     };
     final mergedAccounts = live.accounts.isNotEmpty
         ? live.accounts
@@ -191,7 +242,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     return live ?? fetched;
   }
 
-  String _savedVarValue(PluginItem plugin, String serverName, String varName) {
+  String _rawSavedVarValue(
+    PluginItem plugin,
+    String serverName,
+    String varName,
+  ) {
     final mcpMap = plugin.userConfig['mcp'];
     if (mcpMap is Map) {
       final serverCfg = mcpMap[serverName];
@@ -203,6 +258,19 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       }
     }
     return '';
+  }
+
+  String _savedVarValue(PluginItem plugin, String serverName, String varName) {
+    final serverValue = _rawSavedVarValue(plugin, serverName, varName);
+    final key = varKey(serverName, varName);
+    final override = _savedOverrides[key];
+    if (override != null) {
+      if (serverValue == override.baseServerValue) {
+        return override.value;
+      }
+      _savedOverrides.remove(key);
+    }
+    return serverValue;
   }
 
   void _markVarDirty(String serverName, String varName) {
@@ -248,9 +316,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final seq = ++_loadSeq;
     var plugin = ctrl.findPluginByKey(widget.pluginKey);
     final missingMcpVarsConfig =
-        plugin != null &&
-        plugin.mcpServers.any((s) => s.variables.isNotEmpty) &&
-        plugin.userConfig['mcp'] is! Map;
+        plugin != null && _hasMissingMcpVarsConfig(plugin);
     final needsDetailFetch =
         plugin == null ||
         plugin.readme.isEmpty ||
@@ -265,6 +331,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         if (!mounted || seq != _loadSeq) return;
         if (fetched != null) {
           _fetchedPlugin = fetched;
+          if (force) _savedOverrides.clear();
           final resolved = _resolvePlugin() ?? fetched;
           _syncVarControllers(resolved);
           plugin = resolved;
@@ -503,7 +570,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   ) async {
     if (_loadingDetails || _busyAction) return;
     final changed = <String, String>{};
-    final savedKeys = <String>[];
+    final savedEntries = <(String key, String varName, String baseValue)>[];
     for (final v in srv.variables) {
       final key = varKey(srv.effectiveName, v.name);
       final current = _controllerForVar(
@@ -514,7 +581,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       final saved = _savedVarValue(plugin, srv.effectiveName, v.name);
       if (_dirtyVars.contains(key) && current != saved) {
         changed[v.name] = current;
-        savedKeys.add(key);
+        savedEntries.add((
+          key,
+          v.name,
+          _rawSavedVarValue(plugin, srv.effectiveName, v.name),
+        ));
       }
     }
     if (changed.isEmpty) return;
@@ -528,7 +599,12 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         liveServerName: live?.name,
       );
       if (ok && mounted) {
-        _dirtyVars.removeAll(savedKeys);
+        for (final (key, varName, baseValue) in savedEntries) {
+          final nextValue = changed[varName]!;
+          _savedOverrides[key] = (value: nextValue, baseServerValue: baseValue);
+          _lastSyncedVarValues[key] = nextValue;
+          _dirtyVars.remove(key);
+        }
       }
     } finally {
       if (mounted) setState(() => _busyAction = false);

@@ -746,6 +746,26 @@ class PluginController {
             .firstOrNull;
   }
 
+  static bool _isQualifiedPluginServerName(
+    PluginItem plugin,
+    PluginMcpServerInfo entry,
+    String serverName,
+  ) {
+    if (entry.serverName.isEmpty ||
+        entry.serverName != serverName ||
+        entry.originalServerName.isEmpty ||
+        entry.serverName == entry.originalServerName) {
+      return false;
+    }
+    return (plugin.name.isNotEmpty &&
+            entry.serverName == '${plugin.name}_${entry.originalServerName}') ||
+        (plugin.effectiveDirName.isNotEmpty &&
+            entry.serverName ==
+                '${plugin.effectiveDirName}_${entry.originalServerName}') ||
+        (plugin.id.isNotEmpty &&
+            entry.serverName == '${plugin.id}_${entry.originalServerName}');
+  }
+
   PluginItem? findPluginForMcpServer(McpServerItem server) {
     final source = server.pluginName.trim();
     if (source.isNotEmpty) {
@@ -755,8 +775,7 @@ class PluginController {
     return _plugins
         .where(
           (plugin) => plugin.mcpServers.any(
-            (entry) =>
-                entry.serverName.isNotEmpty && entry.serverName == server.name,
+            (entry) => _isQualifiedPluginServerName(plugin, entry, server.name),
           ),
         )
         .firstOrNull;
