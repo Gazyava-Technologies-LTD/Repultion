@@ -29,6 +29,14 @@ class _WorkspacePageState extends State<WorkspacePage> {
   bool _gitActionPending = false;
 
   @override
+  void didUpdateWidget(covariant WorkspacePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      _lastSyncedFileUri = null;
+    }
+  }
+
+  @override
   void dispose() {
     _editorCtrl.dispose();
     _searchCtrl.dispose();

@@ -177,6 +177,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     }
     _syncScopes();
     if (widget.controller != oldWidget.controller) {
+      _lastSyncedFileUri = null;
+      _editorSyncedUri = null;
       _syncOpenedFileIntoEditor(notify: false);
     }
     if (widget.activeTab != oldWidget.activeTab &&
@@ -270,6 +272,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (uri == null) openFileTabs.remove(_lastSyncedFileUri);
     if (editMode || uri == null) {
       ensureEditorSynced(ctrl, preserveDirty: ctrl.openedFileDirty);
+    } else {
+      _editorSyncedUri = null;
     }
     _lastSyncedFileUri = uri;
     if (uri != null && uri.isNotEmpty && !openFileTabs.contains(uri)) {
@@ -978,7 +982,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   @override
   void replaceInFile({required bool all}) {
     if (widget.controller.openedFileReadOnlyEncoding) return;
-    ensureEditorSynced(widget.controller);
+    ensureEditorSynced(
+      widget.controller,
+      preserveDirty: editMode && widget.controller.openedFileDirty,
+    );
     final find = editorCtrl.searchPattern;
     if (find == null) return;
     final rep = replaceCtrl.text;

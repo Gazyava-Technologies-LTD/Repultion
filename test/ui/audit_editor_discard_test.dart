@@ -6,6 +6,7 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
+import 'package:agy_client/ui/pages/workspace_page.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -518,6 +519,144 @@ void main() {
       await tester.pump();
       expect(editor.text, 'hello');
       expect(editor.selection, const TextSelection.collapsed(offset: -1));
+    },
+  );
+
+  testWidgets(
+    'InspectorPanel Replace preserves dirty edits after same-file refresh',
+    (tester) async {
+      file.writeAsStringSync('initial');
+      await tester.runAsync(() => ctrl.openFile(file.uri.toString()));
+      await pumpPanel(tester, InspectorTab.files);
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+
+      await tester.enterText(codeEditor(), 'unsaved edit');
+      final editor = tester.widget<TextField>(codeEditor()).controller!;
+      expect(ctrl.openedFileDirty, isTrue);
+
+      (ctrl as _Controller).refreshOpenedFile('another refresh');
+      await tester.pump();
+      expect(editor.text, 'unsaved edit');
+
+      await tester.tap(find.byTooltip('Find & Replace in file'));
+      await tester.pump();
+      await tester.enterText(
+        find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == 'Find in file…',
+        ),
+        'edit',
+      );
+      await tester.enterText(
+        find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == 'Replace with…',
+        ),
+        'patch',
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Replace'));
+      await tester.pump();
+      expect(editor.text, 'unsaved patch');
+      expect(ctrl.openedFileContent, 'unsaved patch');
+    },
+  );
+
+  testWidgets(
+    'InspectorPanel View cycle A -> B -> A -> Edit does not shift BOM offset',
+    (tester) async {
+      file.writeAsStringSync('initial');
+      final other = File.fromUri(workspace.uri.resolve('other.txt'))
+        ..writeAsStringSync('other');
+      await tester.runAsync(() => ctrl.openFile(file.uri.toString()));
+      await pumpPanel(tester, InspectorTab.files);
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+
+      await tester.enterText(codeEditor(), '\uFEFFhello');
+      final editor = tester.widget<TextField>(codeEditor()).controller!;
+      editor.selection = const TextSelection.collapsed(offset: 3);
+
+      await tester.tap(find.text('View'));
+      await tester.pump();
+
+      await tester.runAsync(() => ctrl.openFile(other.uri.toString()));
+      await tester.pump();
+
+      await tester.runAsync(() => ctrl.openFile(file.uri.toString()));
+      (ctrl as _Controller).refreshOpenedFile('hello');
+      await tester.pump();
+
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+      expect(editor.text, 'hello');
+      expect(editor.selection, const TextSelection.collapsed(offset: -1));
+    },
+  );
+
+  testWidgets(
+    'switching controllers with the same openedFileUri resets editor sync state',
+    (tester) async {
+      file.writeAsStringSync('initial');
+      final backend2 = _Backend(workspace);
+      final ctrl2 = _Controller(backend2);
+      addTearDown(ctrl2.dispose);
+      await tester.runAsync(() async {
+        await ctrl2.initialize();
+        await ctrl2.openWorkspace(workspace.path);
+        await ctrl.openFile(file.uri.toString());
+        await ctrl2.openFile(file.uri.toString());
+      });
+      ctrl.updateOpenedFileContent('\uFEFFhello');
+      ctrl2.updateOpenedFileContent('hello');
+
+      Widget wrapPanel(AgyController controller) => MaterialApp(
+        home: Scaffold(
+          body: InspectorPanel(
+            controller: controller,
+            activeTab: InspectorTab.files,
+            onTabChanged: (_) {},
+            onClose: () {},
+            onToggleExpandWidth: () {},
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(wrapPanel(ctrl));
+      await tester.pump();
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+      final panelEditor = tester.widget<TextField>(codeEditor()).controller!;
+      panelEditor.selection = const TextSelection.collapsed(offset: 3);
+
+      await tester.pumpWidget(wrapPanel(ctrl2));
+      await tester.pump();
+      expect(panelEditor.text, 'hello');
+      expect(panelEditor.selection, const TextSelection.collapsed(offset: -1));
+
+      await tester.pumpWidget(wrapPanel(ctrl));
+      await tester.pump();
+      expect(panelEditor.text, '\uFEFFhello');
+
+      Widget wrapWorkspace(AgyController controller) => MaterialApp(
+        home: Scaffold(body: WorkspacePage(controller: controller)),
+      );
+
+      await tester.pumpWidget(wrapWorkspace(ctrl));
+      await tester.pump();
+      final wsEditor = tester
+          .widget<TextField>(find.widgetWithText(TextField, '\uFEFFhello'))
+          .controller!;
+      wsEditor.selection = const TextSelection.collapsed(offset: 3);
+
+      await tester.pumpWidget(wrapWorkspace(ctrl2));
+      await tester.pump();
+      expect(wsEditor.text, 'hello');
+      expect(wsEditor.selection, const TextSelection.collapsed(offset: -1));
+
+      await tester.pumpWidget(wrapWorkspace(ctrl));
+      await tester.pump();
+      expect(wsEditor.text, '\uFEFFhello');
     },
   );
 }
