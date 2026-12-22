@@ -1037,6 +1037,14 @@ mod linux {
         Unavailable(String),
     }
 
+    unsafe fn c_str_or_code(ptr: *const c_char, code: c_int) -> String {
+        if ptr.is_null() {
+            format!("code {code}")
+        } else {
+            CStr::from_ptr(ptr).to_string_lossy().into_owned()
+        }
+    }
+
     fn try_capture_pulse(
         device: Option<&str>,
         stop: &AtomicBool,
@@ -1109,11 +1117,7 @@ mod linux {
         };
         if handle.is_null() {
             let detail = pa_strerror
-                .map(|f| {
-                    unsafe { CStr::from_ptr(f(pa_err)) }
-                        .to_string_lossy()
-                        .into_owned()
-                })
+                .map(|f| unsafe { c_str_or_code(f(pa_err), pa_err) })
                 .unwrap_or_else(|| format!("code {pa_err}"));
             return PulseOrAlsa::Unavailable(format!("PulseAudio: {detail}"));
         }
@@ -1153,11 +1157,7 @@ mod linux {
             };
             if rc < 0 {
                 let detail = pa_strerror
-                    .map(|f| {
-                        unsafe { CStr::from_ptr(f(read_err)) }
-                            .to_string_lossy()
-                            .into_owned()
-                    })
+                    .map(|f| unsafe { c_str_or_code(f(read_err), read_err) })
                     .unwrap_or_else(|| format!("code {read_err}"));
                 return PulseOrAlsa::Done(Err(CoreError::Io(std::io::Error::other(format!(
                     "Microphone read failed: {detail}"
@@ -1255,11 +1255,7 @@ mod linux {
         };
         if rc < 0 || pcm.is_null() {
             let detail = snd_strerror
-                .map(|f| {
-                    unsafe { CStr::from_ptr(f(rc)) }
-                        .to_string_lossy()
-                        .into_owned()
-                })
+                .map(|f| unsafe { c_str_or_code(f(rc), rc) })
                 .unwrap_or_else(|| format!("code {rc}"));
             return PulseOrAlsa::Unavailable(format!("ALSA: {detail}"));
         }
@@ -1293,11 +1289,7 @@ mod linux {
         };
         if set_rc < 0 {
             let detail = snd_strerror
-                .map(|f| {
-                    unsafe { CStr::from_ptr(f(set_rc)) }
-                        .to_string_lossy()
-                        .into_owned()
-                })
+                .map(|f| unsafe { c_str_or_code(f(set_rc), set_rc) })
                 .unwrap_or_else(|| format!("code {set_rc}"));
             return PulseOrAlsa::Unavailable(format!("ALSA params: {detail}"));
         }
@@ -1324,11 +1316,7 @@ mod linux {
                 let recovered = unsafe { pcm_recover(pcm, read as c_int, 1) };
                 if recovered < 0 {
                     let detail = snd_strerror
-                        .map(|f| {
-                            unsafe { CStr::from_ptr(f(recovered)) }
-                                .to_string_lossy()
-                                .into_owned()
-                        })
+                        .map(|f| unsafe { c_str_or_code(f(recovered), recovered) })
                         .unwrap_or_else(|| format!("code {recovered}"));
                     return PulseOrAlsa::Done(Err(CoreError::Io(std::io::Error::other(format!(
                         "ALSA read failed: {detail}"
@@ -1498,6 +1486,15 @@ mod linux {
             }
 
             kill_child_group(&mut child);
+            if !cancel.load(Ordering::Acquire)
+                && !header_checked
+                && !header_buf.is_empty()
+                && !(header_buf.len() >= 12
+                    && header_buf.starts_with(b"RIFF")
+                    && &header_buf[8..12] == b"WAVE")
+            {
+                decode_pcm16_le_bytes(&header_buf, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
+            }
             if cancel.load(Ordering::Acquire) {
                 samples.clear();
             }

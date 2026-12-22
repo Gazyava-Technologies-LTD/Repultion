@@ -791,6 +791,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     final ready = status.runtimeInstalled && modelInstalled;
 
     if (state.isInstalling) {
+      final reduceMotion = MediaQuery.disableAnimationsOf(context);
       final progress = state.progress > 0 && state.progress <= 1.0
           ? state.progress
           : null;
@@ -815,7 +816,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             ClipRRect(
               borderRadius: BorderRadius.circular(4),
               child: LinearProgressIndicator(
-                value: progress,
+                value: progress ?? (reduceMotion ? 0.35 : null),
                 minHeight: 5,
                 backgroundColor: scheme.surfaceContainerHighest,
               ),

@@ -3,6 +3,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/pages/chat/voice_controls.dart';
 import 'package:agy_client/ui/pages/settings/general.dart';
+import 'package:agy_client/ui/shell/navigation.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/split_chat_pane.dart';
 import 'package:flutter/services.dart';
@@ -26,6 +27,10 @@ class _VoiceUiController extends AgyController {
 
   @override
   List<ChatStep> splitVisibleSteps = const [];
+
+  void emitVoiceState(Map<String, dynamic> event) {
+    voiceController.handleVoiceStateEvent(event);
+  }
 
   void emitVoiceTranscript(Map<String, dynamic> event) {
     voiceController.handleVoiceTranscriptEvent(event);
@@ -292,4 +297,115 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'ComposerVoiceStrip handles installing/transcribing/error/setup prompt at narrow 2x scale with reduced motion',
+    (tester) async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: _voiceStatus(
+          runtimeInstalled: false,
+          modelInstalled: false,
+        ),
+      );
+      final ctrl = _VoiceUiController(backend);
+      addTearDown(ctrl.dispose);
+
+      var settingsOpened = 0;
+      await tester.pumpWidget(
+        _wrap(
+          _FakeShellHost(
+            onOpenSettings: () => settingsOpened++,
+            child: SizedBox(
+              width: 340,
+              child: ComposerVoiceStrip(controller: ctrl, targetKey: 'main'),
+            ),
+          ),
+          textScale: 2.0,
+          disableAnimations: true,
+        ),
+      );
+
+      // Indeterminate installing state has 0 repeating animations under reduced motion.
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': const VoiceState(
+          phase: VoicePhase.installing,
+          progress: 0.0,
+          statusMessage: 'Downloading speech engine…',
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(find.textContaining('Downloading speech engine'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      expect(backend.cancelVoiceCalls, 1);
+
+      // Transcribing state uses static icon under reduced motion.
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': const VoiceState(
+          phase: VoicePhase.transcribing,
+          targetKey: 'main',
+          statusMessage: 'Transcribing speech…',
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(find.text('Transcribing speech…'), findsOneWidget);
+
+      // Error state renders and dismiss clears it.
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': const VoiceState(
+          phase: VoicePhase.idle,
+          error: 'Microphone access denied.',
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(find.text('Microphone access denied.'), findsOneWidget);
+      await tester.tap(find.byTooltip('Dismiss error'));
+      await tester.pump();
+      expect(ctrl.voiceError, isNull);
+      expect(find.text('Microphone access denied.'), findsNothing);
+
+      // Setup prompt resolves ancestor ShellNavigation.openSettings().
+      await ctrl.toggleVoiceInput(targetKey: 'main');
+      await tester.pump();
+      expect(ctrl.voiceNeedsLocalSetupPrompt, isTrue);
+      expect(find.text('Settings'), findsOneWidget);
+      await tester.tap(find.text('Settings'));
+      await tester.pump();
+      expect(settingsOpened, 1);
+      expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _FakeShellHost extends StatefulWidget {
+  const _FakeShellHost({required this.onOpenSettings, required this.child});
+
+  final VoidCallback onOpenSettings;
+  final Widget child;
+
+  @override
+  State<_FakeShellHost> createState() => _FakeShellHostState();
+}
+
+class _FakeShellHostState extends State<_FakeShellHost> with ShellNavigation {
+  @override
+  Future<void> openSettings({bool openAccount = false}) async {
+    widget.onOpenSettings();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

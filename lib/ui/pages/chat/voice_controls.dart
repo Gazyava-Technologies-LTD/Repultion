@@ -405,6 +405,7 @@ class ComposerVoiceStrip extends StatelessWidget {
   Widget _buildInstalling(BuildContext context, VoiceState state) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final progress = state.progress > 0 && state.progress <= 1.0
         ? state.progress
         : null;
@@ -461,7 +462,7 @@ class ComposerVoiceStrip extends StatelessWidget {
           ClipRRect(
             borderRadius: BorderRadius.circular(4),
             child: LinearProgressIndicator(
-              value: progress,
+              value: progress ?? (reduceMotion ? 0.35 : null),
               minHeight: 4,
               backgroundColor: scheme.surfaceContainerHighest,
             ),

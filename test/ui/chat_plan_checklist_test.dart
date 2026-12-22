@@ -5,6 +5,7 @@ import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/split_chat_pane.dart';
+import 'package:agy_client/ui/widgets/work_steps_group.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -509,5 +510,89 @@ void main() {
     expect(entries.any((e) => e.step?.waitingForInteraction == true), isTrue);
     expect(entries.any((e) => e.step?.text == 'Turn 1 summary'), isTrue);
     expect(entries.last.step?.checklistItems.first.title, 'T2 step');
+  });
+
+  testWidgets(
+    'WorkStepsGroupCard hides chevron for live focus-only row and shows chevron for expandable tools',
+    (tester) async {
+      final focusOnly = [
+        const ChatStep(
+          index: 1,
+          kind: ChatStepKind.updateFocus,
+          rawType: 'UPDATE_FOCUS',
+          status: 'DONE',
+          text: 'Analyzing code',
+        ),
+      ];
+      await tester.pumpWidget(
+        _wrap(
+          WorkStepsGroupCard(
+            steps: focusOnly,
+            focusTitle: 'Analyzing code',
+            isActiveTurn: true,
+            showThinking: false,
+            codeFontSize: 13,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('Analyzing code'), findsOneWidget);
+      expect(find.byIcon(Icons.keyboard_arrow_right_rounded), findsNothing);
+
+      final withTool = [
+        ...focusOnly,
+        const ChatStep(
+          index: 2,
+          kind: ChatStepKind.runCommand,
+          rawType: 'RUN_COMMAND',
+          status: 'DONE',
+          title: 'Run tests',
+        ),
+      ];
+      await tester.pumpWidget(
+        _wrap(
+          WorkStepsGroupCard(
+            steps: withTool,
+            focusTitle: 'Analyzing code',
+            isActiveTurn: true,
+            showThinking: false,
+            codeFontSize: 13,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byIcon(Icons.keyboard_arrow_right_rounded), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test('TimelineIndex search matches checklist item titles', () {
+    const steps = [
+      ChatStep(
+        index: 0,
+        kind: ChatStepKind.updateSteps,
+        rawType: 'UPDATE_STEPS',
+        status: 'DONE',
+        checklistItems: [
+          AgentChecklistItem(
+            title: 'Configure PipeWire backend',
+            status: 'done',
+          ),
+          AgentChecklistItem(title: 'Verify SHA-256 digest', status: 'pending'),
+        ],
+      ),
+      ChatStep(
+        index: 1,
+        kind: ChatStepKind.plannerResponse,
+        rawType: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        text: 'All set.',
+      ),
+    ];
+    final index = TimelineIndex();
+    final matched = index.entries(steps, steps, 'pipewire');
+    expect(matched.length, 1);
+    expect(matched.first.step?.kind, ChatStepKind.updateSteps);
+    expect(index.entries(steps, steps, 'nonexistent'), isEmpty);
   });
 }

@@ -237,6 +237,9 @@ fn is_local_or_private_host(host: Host<&str>) -> bool {
             ip.is_loopback()
                 || (ip.segments()[0] & 0xfe00) == 0xfc00
                 || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_local_or_private_host(Host::Ipv4(v4)))
         }
     }
 }
@@ -250,6 +253,12 @@ pub fn validate_api_url(raw: &str) -> CoreResult<Url> {
     }
     let url = Url::parse(trimmed)
         .map_err(|_| CoreError::InvalidInput("Transcription API URL is invalid.".to_string()))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(CoreError::InvalidInput(
+            "Transcription API URL must not embed credentials; use the API key field instead."
+                .to_string(),
+        ));
+    }
     match url.scheme() {
         "https" => {}
         "http" => {
@@ -517,6 +526,12 @@ not json diagnostic line
         assert!(validate_api_url("file:///etc/passwd").is_err());
         assert!(validate_api_url("ftp://localhost/audio").is_err());
         assert!(validate_api_url("").is_err());
+        assert!(
+            validate_api_url("https://user:pass@api.openai.com/v1/audio/transcriptions").is_err()
+        );
+        assert!(validate_api_url("http://user@127.0.0.1:8000/v1/audio/transcriptions").is_err());
+        assert!(validate_api_url("http://[::ffff:127.0.0.1]:8000/v1/audio/transcriptions").is_ok());
+        assert!(validate_api_url("http://[::ffff:8.8.8.8]:8000/v1/audio/transcriptions").is_err());
     }
 
     #[test]
