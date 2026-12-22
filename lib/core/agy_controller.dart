@@ -583,6 +583,7 @@ class AgyController extends ControllerNotifications
     clearTransientRunState: _clearTransientRunState,
     clearPendingRpcs: _rpc.clearPendingRpcs,
     terminal: terminalController,
+    remote: remoteController,
     scheduleNextPoll: _events.scheduleNextPoll,
     notify: _notify,
     logDiag: logDiag,
@@ -953,6 +954,10 @@ class AgyController extends ControllerNotifications
     reportUserError: _reportUserError,
   );
 
+  @protected
+  String? get sshConfigHome =>
+      Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+
   @override
   @protected
   late final RemoteController remoteController = RemoteController(
@@ -961,6 +966,7 @@ class AgyController extends ControllerNotifications
     startPoolStream: startPoolStream,
     stopPoolStream: stopPoolStream,
     readPrimaryProfileId: () => _rpc.primaryProfileId,
+    readSshConfigHome: () => sshConfigHome,
     notify: _notify,
     reportCaught: _reportCaught,
     onRemoteChanged: _onRemoteHostChanged,
@@ -969,6 +975,9 @@ class AgyController extends ControllerNotifications
 
   Future<void> _onRemoteHostChanged() async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    _advanceServerContext();
+    _rpc.clearPendingRpcs('Remote host changed');
+    _clearTransientRunState();
     _streams.stopProfileWatches();
     workspaceController.resetWorkspaceWatch();
     chatController.resetConversationState();
@@ -977,10 +986,16 @@ class AgyController extends ControllerNotifications
       activeIsCloud: () => activeIsCloud,
       watchPlugins: pluginController.watchPlugins,
     );
+    if (!accountController.authChecked) unawaited(refreshAuthAndProfile());
+    if (accountController.models.isEmpty) unawaited(refreshModels());
+    unawaited(refreshQuota(forceRefresh: false));
     await Future.wait([
       refreshConversations(),
       refreshWorkspaces(),
       refreshTerminals(),
+      refreshSlashCommands(),
+      refreshPlugins(),
+      refreshMcpServers(),
     ]);
   }
 

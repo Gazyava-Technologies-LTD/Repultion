@@ -12,6 +12,7 @@ import '../services/stream.dart';
 import '../session.dart';
 import '../updates/backend.dart';
 import 'account.dart';
+import 'remote.dart';
 import 'terminal.dart';
 import 'workspace.dart';
 
@@ -28,6 +29,7 @@ class ServerController {
     required this._clearTransientRunState,
     required this._clearPendingRpcs,
     required this._terminal,
+    required this._remote,
     required this._scheduleNextPoll,
     required this._notify,
     required this._logDiag,
@@ -56,6 +58,7 @@ class ServerController {
   final void Function() _clearTransientRunState;
   final void Function(String, {String? workerId}) _clearPendingRpcs;
   final TerminalController _terminal;
+  final RemoteController _remote;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final NotifyChanges _notify;
   final void Function(String, String, String) _logDiag;
@@ -153,6 +156,7 @@ class ServerController {
       // The native service retires the worker when it becomes the primary.
       _workers.removePoolWorker(active.id);
       _advanceServerContext();
+      _remote.resetState();
       _streams.clearWatches();
       _account.invalidateLogin();
       _updates.invalidateBackendUpdateCheck();
@@ -187,6 +191,7 @@ class ServerController {
     try {
       final status = _backend.stopServerAsync();
       _advanceServerContext();
+      _remote.resetState();
       _streams.clearWatches();
       _account.invalidateLogin();
       _updates.invalidateBackendUpdateCheck();
@@ -247,10 +252,13 @@ class ServerController {
         previous.isRunning &&
         (!status.isRunning ||
             previous.pid != status.pid ||
-            previous.port != status.port);
-    final startupFailed = !status.isRunning && previous.isStarting;
+            previous.port != status.port ||
+            previous.binaryPath != status.binaryPath);
+    final startupFailed =
+        previous.isStarting && !status.isRunning && !status.isStarting;
     if (serverChanged || startupFailed) {
       _advanceServerContext();
+      _remote.resetState();
       _account.invalidateLogin();
       _streams.clearWatches();
       _terminal.resetTerminals();
@@ -282,8 +290,7 @@ class ServerController {
         status.isRunning &&
         (!previous.isRunning ||
             serverChanged ||
-            _session.serverProfileId == null ||
-            previous.binaryPath != status.binaryPath);
+            _session.serverProfileId == null);
     _session.serverStatus = status;
     if (status.isRunning) {
       _session.serverProfileId =
