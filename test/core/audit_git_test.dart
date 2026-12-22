@@ -210,6 +210,29 @@ void main() {
     expect(branches, [(name: 'фича', isCurrent: true)]);
   });
 
+  test('a tag with the same name does not hide a local branch', () async {
+    await prepareRepo();
+    await git(['branch', 'collision']);
+    await git(['-c', 'tag.gpgSign=false', 'tag', 'collision']);
+
+    final branches = await ctrl.gitListBranches();
+    final branch = branches.singleWhere(
+      (branch) => branch.name.endsWith('collision'),
+    );
+    final selected = await ctrl.gitCheckoutBranch(branch.name);
+    expect(
+      (branch.name, selected.ok),
+      ('collision', true),
+      reason: selected.output,
+    );
+    expect(
+      (await ctrl.gitListBranches())
+          .singleWhere((branch) => branch.isCurrent)
+          .name,
+      'collision',
+    );
+  });
+
   test('git never waits for a terminal prompt', () async {
     final launches =
         <({List<String> args, Map<String, String>? environment})>[];
@@ -342,6 +365,41 @@ void main() {
     expect(process.errors.hasListener, isFalse);
   });
 
+  testWidgets('the Git deadline includes delayed startup', (tester) async {
+    final process = _HangingProcess();
+    addTearDown(process.output.close);
+    addTearDown(process.errors.close);
+    const timeout = Duration(seconds: 10);
+    final startup = Completer<Process>();
+    GitResult? completed;
+    final running = withGitProcessStarter(
+      () => runGitProcess(
+        ['status'],
+        workingDirectory: repo.path,
+        timeout: timeout,
+        environment: ctrl.gitEnvironment,
+      ),
+      (executable, args, {workingDirectory, environment}) => startup.future,
+    ).then((result) => completed = result);
+
+    await tester.pump(timeout);
+    final atDeadline = completed;
+    startup.complete(process);
+    await tester.pump();
+    final afterStartup = (
+      process.killedWith,
+      process.output.hasListener,
+      process.errors.hasListener,
+    );
+
+    // Complete the prior implementation's execution timer before asserting.
+    if (atDeadline == null) await tester.pump(timeout);
+    await running;
+
+    expect((atDeadline?.exitCode, atDeadline?.stderr), (-1, 'git timed out'));
+    expect(afterStartup, (ProcessSignal.sigkill, false, false));
+  });
+
   test(
     'branch switching puts branch names after the option separator',
     () async {
@@ -393,6 +451,95 @@ void main() {
     }
   });
 
+  InspectorGitActions makeWorktreeActions() {
+    ctrl.testVcsState = VcsState(
+      repoPath: repo.uri.toString(),
+      currentRef: 'main',
+    );
+    final actions = InspectorGitActions(
+      readController: () => ctrl,
+      isMounted: () => true,
+      updatePanel: (update) => update(),
+    )..syncScope(ctrl);
+    addTearDown(actions.dispose);
+    return actions;
+  }
+
+  test('inspector preserves every character of worktree paths', () async {
+    final actions = makeWorktreeActions();
+    const windowsPath = r'C:/Репозитории/Проект с пробелами';
+    const posixPath = '/tmp/рабочая\nкопия ';
+    await withGitProcessStarter(
+      () => actions.loadGitWorktrees(actions.gitScope!, ctrl.vcsState.repoPath),
+      (executable, args, {workingDirectory, environment}) async {
+        final separator = args.contains('-z') ? '\x00' : '\n';
+        return _FakeProcess(
+          out: [
+            'worktree $windowsPath',
+            'HEAD 123',
+            'branch refs/heads/ветка',
+            '',
+            'worktree $posixPath',
+            'HEAD 123',
+            'detached',
+            'locked for testing',
+            '',
+            'worktree /tmp/bare',
+            'bare',
+            '',
+            '',
+          ].join(separator),
+        );
+      },
+    );
+
+    expect(actions.worktrees, [
+      (path: windowsPath, branch: 'ветка'),
+      (path: posixPath, branch: 'detached HEAD'),
+      (path: '/tmp/bare', branch: ''),
+    ]);
+  });
+
+  test(
+    'inspector worktree paths point to the local directories Git lists',
+    () async {
+      await prepareRepo();
+      final names = Platform.isWindows
+          ? ['рабочая папка']
+          : ['путь\nстрока', 'путь пробел '];
+      final paths = [for (final name in names) p.join(repo.parent.path, name)];
+      for (final (index, path) in paths.indexed) {
+        await git(['worktree', 'add', '--quiet', '-b', 'tree-$index', path]);
+      }
+      final actions = makeWorktreeActions();
+      await withGitProcessStarter(
+        () =>
+            actions.loadGitWorktrees(actions.gitScope!, ctrl.vcsState.repoPath),
+        (executable, args, {workingDirectory, environment}) => Process.start(
+          executable,
+          args,
+          workingDirectory: workingDirectory,
+          environment: {...ctrl.gitEnvironment, ...?environment},
+        ),
+      );
+
+      for (final (index, expected) in paths.indexed) {
+        final worktree = actions.worktrees.singleWhere(
+          (worktree) => worktree.branch == 'tree-$index',
+        );
+        expect(
+          await Directory(worktree.path).exists(),
+          isTrue,
+          reason: 'Git listed "${worktree.path}" for "$expected"',
+        );
+        expect(
+          await Directory(worktree.path).resolveSymbolicLinks(),
+          await Directory(expected).resolveSymbolicLinks(),
+        );
+      }
+    },
+  );
+
   testWidgets('opening the branch menu reloads the branch list', (
     tester,
   ) async {
@@ -433,7 +580,7 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
       (executable, args, {workingDirectory, environment}) async {
-        expect(args.skip(4), ['worktree', 'list', '--porcelain']);
+        expect(args.skip(4), ['worktree', 'list', '--porcelain', '-z']);
         return _FakeProcess();
       },
     );

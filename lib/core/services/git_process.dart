@@ -50,9 +50,12 @@ Future<GitResult> runGitProcess(
   bool network = false,
   Map<String, String>? environment,
 }) async {
-  final clock = Stopwatch()..start();
+  const timeoutResult = GitResult(-1, '', 'git timed out');
+  var expired = false;
+  void Function()? stopProcess;
 
   Future<GitResult> run(List<String> command) async {
+    if (expired) return timeoutResult;
     final process = await startGitProcess(
       command,
       workingDirectory: workingDirectory,
@@ -61,34 +64,53 @@ Future<GitResult> runGitProcess(
     const decoder = Utf8Decoder(allowMalformed: true);
     final stdout = StreamIterator(process.stdout.transform(decoder));
     final stderr = StreamIterator(process.stderr.transform(decoder));
-    try {
-      final (code, out, err) = await (
-        process.exitCode,
-        _readOutput(stdout),
-        _readOutput(stderr),
-      ).wait.timeout(timeout - clock.elapsed);
-      return GitResult(code, out, err);
-    } on TimeoutException {
+    final result = (
+      process.exitCode,
+      _readOutput(stdout),
+      _readOutput(stderr),
+    ).wait;
+
+    void stop() {
       process.kill(ProcessSignal.sigkill);
       // A child process may still hold the pipes open after Git exits.
       unawaited(stdout.cancel());
       unawaited(stderr.cancel());
-      return const GitResult(-1, '', 'git timed out');
+    }
+
+    stopProcess = stop;
+    // Process.start cannot be cancelled. Clean up if it resolves after timeout.
+    if (expired) stop();
+    try {
+      final (code, out, err) = await result;
+      return GitResult(code, out, err);
+    } finally {
+      stopProcess = null;
     }
   }
 
-  if (network &&
-      (environment?['GIT_SSH_COMMAND'] ??
-              Platform.environment['GIT_SSH_COMMAND']) ==
-          null &&
-      (environment?['GIT_SSH'] ?? Platform.environment['GIT_SSH']) == null) {
-    final config = await run(['config', '--get', 'core.sshCommand']);
-    if (config.exitCode == 1) {
-      return run(['-c', 'core.sshCommand=ssh -o BatchMode=yes', ...args]);
+  Future<GitResult> execute() async {
+    if (network &&
+        (environment?['GIT_SSH_COMMAND'] ??
+                Platform.environment['GIT_SSH_COMMAND']) ==
+            null &&
+        (environment?['GIT_SSH'] ?? Platform.environment['GIT_SSH']) == null) {
+      final config = await run(['config', '--get', 'core.sshCommand']);
+      if (config.exitCode == 1) {
+        return run(['-c', 'core.sshCommand=ssh -o BatchMode=yes', ...args]);
+      }
+      if (!config.ok) return config;
     }
-    if (!config.ok) return config;
+    return run(args);
   }
-  return run(args);
+
+  return execute().timeout(
+    timeout,
+    onTimeout: () {
+      expired = true;
+      stopProcess?.call();
+      return timeoutResult;
+    },
+  );
 }
 
 Future<String> _readOutput(StreamIterator<String> chunks) async {

@@ -273,6 +273,7 @@ class InspectorGitActions {
         'worktree',
         'list',
         '--porcelain',
+        '-z',
       ], workingDirectory: root);
       if (!res.ok ||
           !isGitScopeCurrent(scope) ||
@@ -281,27 +282,22 @@ class InspectorGitActions {
         return;
       }
       final parsed = <({String path, String branch})>[];
-      String? curPath;
-      String curBranch = '';
-      for (final raw in const LineSplitter().convert(res.stdout)) {
-        final line = raw.trim();
-        if (line.startsWith('worktree ')) {
-          if (curPath != null) {
-            parsed.add((path: curPath, branch: curBranch));
-          }
-          curPath = line.substring('worktree '.length).trim();
-          curBranch = '';
-        } else if (line.startsWith('branch ')) {
-          curBranch = line
-              .substring('branch '.length)
-              .replaceFirst('refs/heads/', '')
-              .trim();
-        } else if (line == 'detached') {
-          curBranch = 'detached HEAD';
+      const pathPrefix = 'worktree ';
+      const branchPrefix = 'branch refs/heads/';
+      String? path;
+      var branch = '';
+      for (final field in res.stdout.split('\x00')) {
+        if (field.startsWith(pathPrefix)) {
+          path = field.substring(pathPrefix.length);
+          branch = '';
+        } else if (field.startsWith(branchPrefix)) {
+          branch = field.substring(branchPrefix.length);
+        } else if (field == 'detached') {
+          branch = 'detached HEAD';
+        } else if (field.isEmpty && path != null) {
+          parsed.add((path: path, branch: branch));
+          path = null;
         }
-      }
-      if (curPath != null) {
-        parsed.add((path: curPath, branch: curBranch));
       }
       updatePanel(() => worktrees = parsed);
     } catch (e) {

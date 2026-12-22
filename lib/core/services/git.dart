@@ -313,7 +313,10 @@ class GitService {
       _runGitAction(['push'], network: true);
 
   Future<List<({String name, bool isCurrent})>> gitListBranches() async {
-    final res = await _runGit(['branch', '--format=%(HEAD)|%(refname:short)']);
+    final res = await _runGit([
+      'branch',
+      '--format=%(HEAD)|%(refname:lstrip=2)',
+    ]);
     if (!res.ok) return const [];
     final branches = <({String name, bool isCurrent})>[];
     for (final line in const LineSplitter().convert(res.stdout)) {
