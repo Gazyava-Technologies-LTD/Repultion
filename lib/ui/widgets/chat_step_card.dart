@@ -977,7 +977,12 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final owningPlugin = step.kind == ChatStepKind.mcpTool &&
             widget.controller != null &&
             step.mcpServerName.isNotEmpty
-        ? widget.controller!.findPluginForMcpServer(step.mcpServerName)
+        ? widget.controller!.findPluginForMcpServer(
+            widget.controller!.mcpServers
+                .where((m) => m.name == step.mcpServerName)
+                .firstOrNull ??
+            McpServerItem(name: step.mcpServerName, status: ''),
+          )
         : null;
     final hasProgress = step.kind == ChatStepKind.mcpTool &&
         step.mcpProgressTotal != null &&

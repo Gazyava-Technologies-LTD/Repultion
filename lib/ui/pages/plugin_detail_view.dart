@@ -55,6 +55,8 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   bool _busyAction = false;
   String? _lastLoadedPluginName;
   final Map<String, TextEditingController> _varControllers = {};
+  final Set<String> _dirtyVars = {};
+  final Map<String, String> _lastSyncedVarValues = {};
   final Set<String> _revealedSecrets = {};
   int _loadSeq = 0;
 
@@ -72,6 +74,8 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       _fetchedPlugin = null;
       _lastLoadedPluginName = null;
       _disposeVarControllers();
+      _dirtyVars.clear();
+      _lastSyncedVarValues.clear();
       _revealedSecrets.clear();
       _loadExtras();
     }
@@ -91,9 +95,16 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   }
 
   PluginItem _mergePluginDetails(PluginItem live, PluginItem detailed) {
+    final detailedMcp = detailed.userConfig['mcp'];
+    final liveMcp = live.userConfig['mcp'];
     final mergedConfig = <String, dynamic>{
       ...detailed.userConfig,
       ...live.userConfig,
+      if (detailedMcp is Map && liveMcp is Map)
+        'mcp': <String, dynamic>{
+          ...detailedMcp.cast<String, dynamic>(),
+          ...liveMcp.cast<String, dynamic>(),
+        },
     };
     final mergedAccounts = live.accounts.isNotEmpty
         ? live.accounts
@@ -180,37 +191,70 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     return live ?? fetched;
   }
 
+  String _savedVarValue(PluginItem plugin, String serverName, String varName) {
+    final mcpMap = plugin.userConfig['mcp'];
+    if (mcpMap is Map) {
+      final serverCfg = mcpMap[serverName];
+      if (serverCfg is Map) {
+        final vars = serverCfg['variables'];
+        if (vars is Map && vars[varName] != null) {
+          return vars[varName].toString();
+        }
+      }
+    }
+    return '';
+  }
+
+  void _markVarDirty(String serverName, String varName) {
+    _dirtyVars.add(varKey(serverName, varName));
+  }
+
+  void _syncVarControllers(PluginItem plugin) {
+    for (final srv in plugin.mcpServers) {
+      for (final v in srv.variables) {
+        _controllerForVar(plugin, srv.effectiveName, v.name);
+      }
+    }
+  }
+
   TextEditingController _controllerForVar(
     PluginItem plugin,
     String serverName,
     String varName,
   ) {
     final key = varKey(serverName, varName);
-    return _varControllers.putIfAbsent(key, () {
-      String initial = '';
-      final mcpMap = plugin.userConfig['mcp'];
-      if (mcpMap is Map) {
-        final serverCfg = mcpMap[serverName];
-        if (serverCfg is Map) {
-          final vars = serverCfg['variables'];
-          if (vars is Map && vars[varName] != null) {
-            initial = vars[varName].toString();
-          }
+    final saved = _savedVarValue(plugin, serverName, varName);
+    final existing = _varControllers[key];
+    if (existing != null) {
+      if (!_dirtyVars.contains(key) && _lastSyncedVarValues[key] != saved) {
+        _lastSyncedVarValues[key] = saved;
+        if (existing.text != saved) {
+          existing.value = TextEditingValue(
+            text: saved,
+            selection: TextSelection.collapsed(offset: saved.length),
+          );
         }
       }
-      return TextEditingController(text: initial);
-    });
+      return existing;
+    }
+    final ctrl = TextEditingController(text: saved);
+    _lastSyncedVarValues[key] = saved;
+    _varControllers[key] = ctrl;
+    return ctrl;
   }
 
   Future<void> _loadExtras({bool force = false}) async {
     final ctrl = widget.controller;
     final seq = ++_loadSeq;
     var plugin = ctrl.findPluginByKey(widget.pluginKey);
+    final missingMcpVarsConfig =
+        plugin != null &&
+        plugin.mcpServers.any((s) => s.variables.isNotEmpty) &&
+        plugin.userConfig['mcp'] is! Map;
     final needsDetailFetch =
         plugin == null ||
         plugin.readme.isEmpty ||
-        (plugin.userConfig.isEmpty &&
-            plugin.mcpServers.any((s) => s.variables.isNotEmpty)) ||
+        missingMcpVarsConfig ||
         force;
     if (ctrl.serverStatus.isRunning && needsDetailFetch) {
       if (mounted) setState(() => _loadingDetails = true);
@@ -221,7 +265,9 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         if (!mounted || seq != _loadSeq) return;
         if (fetched != null) {
           _fetchedPlugin = fetched;
-          plugin = fetched;
+          final resolved = _resolvePlugin() ?? fetched;
+          _syncVarControllers(resolved);
+          plugin = resolved;
         }
       } catch (e, st) {
         reportCaughtError('PLUGIN_DETAIL_FETCH', e, st, 'DEBUG');
@@ -455,30 +501,35 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     PluginItem plugin,
     PluginMcpServerInfo srv,
   ) async {
-    final values = <String, String>{};
+    if (_loadingDetails || _busyAction) return;
+    final changed = <String, String>{};
+    final savedKeys = <String>[];
     for (final v in srv.variables) {
-      values[v.name] = _controllerForVar(
+      final key = varKey(srv.effectiveName, v.name);
+      final current = _controllerForVar(
         plugin,
         srv.effectiveName,
         v.name,
       ).text.trim();
+      final saved = _savedVarValue(plugin, srv.effectiveName, v.name);
+      if (_dirtyVars.contains(key) && current != saved) {
+        changed[v.name] = current;
+        savedKeys.add(key);
+      }
     }
-    final live = widget.controller.mcpServers
-        .where(
-          (m) =>
-              m.name == srv.effectiveName ||
-              m.name == srv.originalServerName ||
-              m.name == '${plugin.name}_${srv.originalServerName}',
-        )
-        .firstOrNull;
+    if (changed.isEmpty) return;
+    final live = widget.controller.findLiveMcpServerForPlugin(plugin, srv);
     setState(() => _busyAction = true);
     try {
-      await widget.controller.savePluginMcpVariables(
+      final ok = await widget.controller.savePluginMcpVariables(
         plugin,
         srv.effectiveName,
-        values,
+        changed,
         liveServerName: live?.name,
       );
+      if (ok && mounted) {
+        _dirtyVars.removeAll(savedKeys);
+      }
     } finally {
       if (mounted) setState(() => _busyAction = false);
     }
@@ -673,9 +724,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                   plugin,
                   mcpWithVars,
                   busyAction: _busyAction,
+                  loadingDetails: _loadingDetails,
                   revealedSecrets: _revealedSecrets,
                   update: setState,
                   controllerForVar: _controllerForVar,
+                  onVarChanged: _markVarDirty,
                   saveVariables: _saveMcpServerVariables,
                 ),
               ],

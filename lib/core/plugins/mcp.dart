@@ -24,7 +24,7 @@ class PluginMcp {
   final DesktopService _desktop;
   final ExtensionRpc _extensionRpc;
   final Future<void> Function() _callRefreshMcpServers;
-  final PluginItem? Function(String) _findPluginForMcpServer;
+  final PluginItem? Function(McpServerItem) _findPluginForMcpServer;
 
   List<McpServerItem> _mcpServers = const [];
   final Set<String> _togglingServers = {};
@@ -34,21 +34,24 @@ class PluginMcp {
   List<McpServerItem> get mcpServersNeedingAuth =>
       _mcpServers.where((m) => m.needsAuth).toList();
 
-  bool isPluginMcpServer(String serverName) {
-    if (_findPluginForMcpServer(serverName) != null) return true;
-    return _mcpServers.any(
-      (m) => m.name == serverName && m.pluginName.isNotEmpty,
-    );
-  }
+  McpServerItem _serverOrStub(String serverName) =>
+      _mcpServers.where((m) => m.name == serverName).firstOrNull ??
+      McpServerItem(name: serverName, status: '');
+
+  bool _isPluginServer(McpServerItem server) =>
+      server.pluginName.isNotEmpty || _findPluginForMcpServer(server) != null;
+
+  bool isPluginMcpServer(String serverName) =>
+      _isPluginServer(_serverOrStub(serverName));
 
   bool isMcpServerToggling(String serverName) =>
       _togglingServers.contains(serverName);
 
   List<McpServerItem> get userMcpServers =>
-      _mcpServers.where((m) => !isPluginMcpServer(m.name)).toList();
+      _mcpServers.where((m) => !_isPluginServer(m)).toList();
 
   List<McpServerItem> get pluginMcpServers =>
-      _mcpServers.where((m) => isPluginMcpServer(m.name)).toList();
+      _mcpServers.where(_isPluginServer).toList();
 
   Future<void> refreshMcpServers() async {
     if (!_session.serverStatus.isRunning) return;
@@ -108,8 +111,9 @@ class PluginMcp {
 
   Future<void> toggleMcpServer(String serverName, bool enable) async {
     if (!_session.serverStatus.isRunning) return;
-    final owner = _findPluginForMcpServer(serverName);
-    if (owner != null || isPluginMcpServer(serverName)) {
+    final server = _serverOrStub(serverName);
+    final owner = _findPluginForMcpServer(server);
+    if (owner != null || server.pluginName.isNotEmpty) {
       _desktop.setInAppNotice(
         owner != null
             ? 'MCP server "$serverName" is managed by plugin "${owner.effectiveDisplayName}". Enable or disable the plugin instead.'

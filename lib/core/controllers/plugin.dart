@@ -69,7 +69,7 @@ class PluginController {
   final Future<List<PluginPermissionGrantInfo>> Function(String)
   _callRefreshPluginPermissionGrants;
   final void Function(ClientSettings) _updateClientSettings;
-  final PluginItem? Function(String) _callFindPluginForMcpServer;
+  final PluginItem? Function(McpServerItem) _callFindPluginForMcpServer;
   final ModelOption? Function() _readSelectedModelOption;
   final Map<String, dynamic> Function(ModelOption model)
   _buildSlashCommandCascadeConfig;
@@ -283,8 +283,9 @@ class PluginController {
   static void _setExtensionConfigValue(
     Map<String, dynamic> config,
     List<String> path,
-    Object value,
-  ) {
+    Object value, {
+    bool mergeMap = false,
+  }) {
     assert(path.length >= 3);
     var entry = config;
     for (final key in path.take(path.length - 1)) {
@@ -293,25 +294,39 @@ class PluginController {
       entry[key] = child;
       entry = child;
     }
+    if (mergeMap && value is Map) {
+      final raw = entry[path.last];
+      final existing = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      entry[path.last] = <String, dynamic>{
+        ...existing,
+        ...value.cast<String, dynamic>(),
+      };
+      return;
+    }
     entry[path.last] = value;
   }
 
   static Future<void> _patchGeminiExtensionConfig(
     File file,
     List<String> path,
-    Object value,
-  ) => Isolate.run(
+    Object value, {
+    bool mergeMap = false,
+  }) => Isolate.run(
     () => SettingsController.editGeminiConfig(
       file,
-      (root) => _setExtensionConfigValue(root, path, value),
+      (root) =>
+          _setExtensionConfigValue(root, path, value, mergeMap: mergeMap),
     ),
   );
 
   Future<bool> _writeExtensionConfig(
     List<String> path,
     Object value,
-    int context,
-  ) {
+    int context, {
+    bool mergeMap = false,
+  }) {
     final write = SettingsController.geminiSettingsWrite.then((_) async {
       if (_session.disposed || context != _session.serverContext) return false;
       if (_session.serverStatus.isRunning) {
@@ -338,7 +353,7 @@ class PluginController {
           }
           final config =
               jsonDecode(jsonEncode(rawConfig)) as Map<String, dynamic>;
-          _setExtensionConfigValue(config, path, value);
+          _setExtensionConfigValue(config, path, value, mergeMap: mergeMap);
           operation = 'JetboxWriteState';
           final written = await _rpc(operation, {'userConfig': config});
           if (_session.disposed || context != _session.serverContext) {
@@ -373,7 +388,7 @@ class PluginController {
       }
       final file = _settings.geminiConfigFile();
       if (file == null) throw StateError('Gemini config path is unavailable');
-      await _patchGeminiExtensionConfig(file, path, value);
+      await _patchGeminiExtensionConfig(file, path, value, mergeMap: mergeMap);
       return !_session.disposed && context == _session.serverContext;
     });
     SettingsController.geminiSettingsWrite = write.then<void>(
@@ -472,6 +487,7 @@ class PluginController {
         ['plugins', plugin.effectiveDirName, 'mcp', serverName, 'variables'],
         Map.of(variables),
         context,
+        mergeMap: true,
       );
       if (_session.disposed || context != _session.serverContext || !saved) {
         return false;
@@ -712,28 +728,62 @@ class PluginController {
         (plugin) => [plugin.id],
       ]);
 
-  PluginItem? findPluginForMcpServer(String serverName) {
-    if (serverName.isEmpty) return null;
-    return _plugins
+  static PluginItem? _matchPluginBySource(
+    List<PluginItem> plugins,
+    String source,
+  ) {
+    if (source.isEmpty) return null;
+    return plugins.where((p) => p.id.isNotEmpty && p.id == source).firstOrNull ??
+        plugins
             .where(
-              (plugin) => plugin.mcpServers.any(
-                (server) =>
-                    server.effectiveName == serverName ||
-                    server.originalServerName == serverName ||
-                    (plugin.name.isNotEmpty &&
-                        server.originalServerName.isNotEmpty &&
-                        '${plugin.name}_${server.originalServerName}' ==
-                            serverName),
-              ),
+              (p) =>
+                  p.effectiveDirName.isNotEmpty &&
+                  p.effectiveDirName == source,
             )
             .firstOrNull ??
-        _plugins
-            .where(
-              (plugin) => [plugin.name, plugin.effectiveDirName, plugin.id].any(
-                (name) => name.isNotEmpty && serverName.startsWith('${name}_'),
-              ),
-            )
+        plugins
+            .where((p) => p.name.isNotEmpty && p.name == source)
             .firstOrNull;
+  }
+
+  PluginItem? findPluginForMcpServer(McpServerItem server) {
+    final source = server.pluginName.trim();
+    if (source.isNotEmpty) {
+      return _matchPluginBySource(_plugins, source);
+    }
+    if (server.name.isEmpty) return null;
+    return _plugins
+        .where(
+          (plugin) => plugin.mcpServers.any(
+            (entry) =>
+                entry.serverName.isNotEmpty && entry.serverName == server.name,
+          ),
+        )
+        .firstOrNull;
+  }
+
+  McpServerItem? findLiveMcpServerForPlugin(
+    PluginItem plugin,
+    PluginMcpServerInfo srv,
+  ) {
+    for (final live in mcp.mcpServers) {
+      final owner = findPluginForMcpServer(live);
+      if (owner == null ||
+          owner.effectiveDirName != plugin.effectiveDirName ||
+          owner.id != plugin.id) {
+        continue;
+      }
+      if (srv.serverName.isNotEmpty) {
+        if (live.name == srv.serverName) return live;
+      } else if (live.pluginName.isNotEmpty &&
+          srv.originalServerName.isNotEmpty &&
+          (live.name == srv.originalServerName ||
+              (plugin.name.isNotEmpty &&
+                  live.name == '${plugin.name}_${srv.originalServerName}'))) {
+        return live;
+      }
+    }
+    return null;
   }
 
   PluginThemeInfo? get activePluginTheme {

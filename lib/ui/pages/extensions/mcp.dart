@@ -20,8 +20,8 @@ Widget _buildMcpRow(
 }) {
   final scheme = Theme.of(context).colorScheme;
   final textTheme = Theme.of(context).textTheme;
-  final owner = ctrl.findPluginForMcpServer(srv.name);
-  final managedByPlugin = owner != null || ctrl.isPluginMcpServer(srv.name);
+  final owner = ctrl.findPluginForMcpServer(srv);
+  final managedByPlugin = owner != null || srv.pluginName.isNotEmpty;
   final toggling = ctrl.isMcpServerToggling(srv.name);
   final expanded = expandedServers.contains(srv.name);
   final badgeLabel = srv.disabled ? 'Disabled' : 'Enabled';

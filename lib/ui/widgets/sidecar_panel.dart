@@ -531,7 +531,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                 toolArgsJson: mcpApp.toolArgsJson,
                 cascadeId: mcpApp.cascadeId,
                 pluginName: ctrl
-                    .findPluginForMcpServer(mcpApp.serverName)
+                    .findPluginForMcpServer(
+                      ctrl.mcpServers
+                          .where((m) => m.name == mcpApp.serverName)
+                          .firstOrNull ??
+                      McpServerItem(name: mcpApp.serverName, status: ''),
+                    )
                     ?.effectiveDisplayName,
                 controller: ctrl,
               ),

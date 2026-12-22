@@ -270,8 +270,13 @@ mixin PluginApi {
   MarketplacePluginUpdateInfo? pluginUpdateFor(PluginItem plugin) =>
       pluginController.marketplace.pluginUpdateFor(plugin);
 
-  PluginItem? findPluginForMcpServer(String serverName) =>
-      pluginController.findPluginForMcpServer(serverName);
+  PluginItem? findPluginForMcpServer(McpServerItem server) =>
+      pluginController.findPluginForMcpServer(server);
+
+  McpServerItem? findLiveMcpServerForPlugin(
+    PluginItem plugin,
+    PluginMcpServerInfo server,
+  ) => pluginController.findLiveMcpServerForPlugin(plugin, server);
 
   PluginThemeInfo? get activePluginTheme => pluginController.activePluginTheme;
 

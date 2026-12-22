@@ -61,8 +61,19 @@ class _ChatPluginTestController extends HermeticTestController {
       _updatesOverride.where((u) => u.pluginId == plugin.effectiveDirName).firstOrNull;
 
   @override
-  PluginItem? findPluginForMcpServer(String serverName) =>
-      _pluginsOverride.where((p) => p.mcpServers.any((m) => m.effectiveName == serverName) || serverName.startsWith('${p.name}_')).firstOrNull;
+  PluginItem? findPluginForMcpServer(McpServerItem server) => _pluginsOverride
+      .where(
+        (p) =>
+            (server.pluginName.isNotEmpty &&
+                (p.id == server.pluginName ||
+                    p.effectiveDirName == server.pluginName ||
+                    p.name == server.pluginName)) ||
+            (server.pluginName.isEmpty &&
+                p.mcpServers.any(
+                  (m) => m.serverName.isNotEmpty && m.serverName == server.name,
+                )),
+      )
+      .firstOrNull;
 
   @override
   Future<({MarketplaceItem? item, PluginItem? previewPlugin})>

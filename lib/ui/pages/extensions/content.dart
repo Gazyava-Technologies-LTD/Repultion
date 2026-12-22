@@ -141,14 +141,7 @@ Widget buildMcpServersSection(
       for (final srv in plugin.mcpServers)
         Builder(
           builder: (context) {
-            final live = ctrl.mcpServers
-                .where(
-                  (m) =>
-                      m.name == srv.effectiveName ||
-                      m.name == srv.originalServerName ||
-                      m.name == '${plugin.name}_${srv.originalServerName}',
-                )
-                .firstOrNull;
+            final live = ctrl.findLiveMcpServerForPlugin(plugin, srv);
             return ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
