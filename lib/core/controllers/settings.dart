@@ -426,21 +426,14 @@ class SettingsController {
       status.isError,
       _readManagedBackendsOverrideDir(),
     );
-    if (_session.disposed || _queuedClientSettings != null) return;
-    final alphaChanged = _updates.applyDiscoveredAlphaGateState(
-      local.alpha,
+    if (_queuedClientSettings != null) return;
+    _updates.applySettingsBackendSnapshot(
       alphaRead,
-      local.discovered,
+      discoveredPath: local.discovered,
+      backends: (version: local.version, installed: local.installed),
+      alpha: local.alpha,
+      notifySettings: notify,
     );
-    if (status.binaryPath == _session.serverStatus.binaryPath &&
-        status.isError == _session.serverStatus.isError) {
-      _updates.applyLocalBackends(local.version, local.installed);
-    }
-    if (notify) {
-      _notify({ChangeSlice.settings, ChangeSlice.server});
-    } else if (alphaChanged) {
-      _notify({ChangeSlice.server});
-    }
   }
 
   File clientSettingsFile(String? dataDir) {

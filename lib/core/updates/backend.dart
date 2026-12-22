@@ -26,6 +26,7 @@ typedef AlphaGateContext = ({
   int port,
   String state,
   String? activePath,
+  String? discoveredPath,
   String? configuredPath,
   String? managedPath,
   bool enabled,
@@ -219,6 +220,7 @@ class BackendUpdates {
     port: _session.serverStatus.port,
     state: _session.serverStatus.state,
     activePath: _readActiveBackendBinaryPath(),
+    discoveredPath: _session.discoveredBinaryPath,
     configuredPath: _session.settings.languageServerPath,
     managedPath: _readManagedBackendsOverrideDir()?.path,
     enabled: _session.settings.alphaChannelOverride,
@@ -258,22 +260,48 @@ class BackendUpdates {
       read.sequence >= _lastAppliedAlphaRead &&
       read.context == _alphaContext;
 
-  bool applyDiscoveredAlphaGateState(
-    Map<String, dynamic> info,
-    AlphaGateRead read,
-    String? discoveredPath,
-  ) {
-    final current = _isCurrentAlphaGateRead(read);
+  void applySettingsBackendSnapshot(
+    AlphaGateRead read, {
+    required String? discoveredPath,
+    required LocalBackends backends,
+    required Map<String, dynamic> alpha,
+    required bool notifySettings,
+  }) {
+    if (_session.disposed || read.context != _alphaContext) return;
+
     _session.discoveredBinaryPath = discoveredPath;
-    return current &&
-        applyAlphaGateState(info, (
-          context: _alphaContext,
-          sequence: read.sequence,
-        ));
+    applyLocalBackends(backends.version, backends.installed);
+    final context = _alphaContext;
+    final activePath = context.activePath;
+    final lastAlphaPath = _alphaGateBinaryPath;
+    // Keep a newer alpha result if discovery leaves its binary selected.
+    final keepLatestAlpha =
+        read.sequence < _lastAppliedAlphaRead &&
+        (activePath == read.context.activePath ||
+            (activePath != null &&
+                lastAlphaPath != null &&
+                sameBackendPath(activePath, lastAlphaPath)));
+    final bool alphaChanged;
+    if (keepLatestAlpha) {
+      alphaChanged = _lastAlphaContext != context;
+      _lastAlphaContext = context;
+    } else {
+      alphaChanged = _adoptAlphaGateState(alpha, (
+        context: context,
+        sequence: read.sequence,
+      ));
+    }
+    if (notifySettings) {
+      _notify({ChangeSlice.settings, ChangeSlice.server});
+    } else if (alphaChanged) {
+      _notify({ChangeSlice.server});
+    }
   }
 
-  bool applyAlphaGateState(Map<String, dynamic> info, AlphaGateRead read) {
-    if (!_isCurrentAlphaGateRead(read)) return false;
+  bool applyAlphaGateState(Map<String, dynamic> info, AlphaGateRead read) =>
+      _isCurrentAlphaGateRead(read) && _adoptAlphaGateState(info, read);
+
+  bool _adoptAlphaGateState(Map<String, dynamic> info, AlphaGateRead read) {
     _lastAppliedAlphaRead = read.sequence;
     final contextChanged = _lastAlphaContext != read.context;
     _lastAlphaContext = read.context;

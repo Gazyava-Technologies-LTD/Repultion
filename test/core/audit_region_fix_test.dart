@@ -14,13 +14,19 @@ import '../helpers/fake_backend.dart';
 import '../helpers/test_controller.dart';
 
 class _StatusBackend extends FakeNativeBackend {
-  _StatusBackend()
+  _StatusBackend({this.initialPid})
     : super(
         supportsEventWakeup: true,
         initialSettings: const ClientSettings(autoStartServer: false),
       );
 
+  final int? initialPid;
   int synchronousReads = 0;
+
+  @override
+  ServerStatus getServerStatus() => initialPid == null
+      ? super.getServerStatus()
+      : ServerStatus(state: 'error', pid: initialPid);
 
   @override
   Map<String, dynamic> getAlphaGateState() {
@@ -45,6 +51,7 @@ class _SettingsReadController extends HermeticTestController {
   _SettingsReadController({
     required super.backend,
     required super.readAlphaGateState,
+    super.managedBackendsDir,
   });
 
   Future<bool> saveWithBackendRead(NativeBackendsReader read) {
@@ -309,6 +316,143 @@ void main() {
         expect(controller.alphaGateState, 'patched');
       },
     );
+  }
+
+  for (final statusFirst in [true, false]) {
+    test(
+      'late settings response from a previous PID leaves discovery unchanged '
+      'when the new status finishes ${statusFirst ? 'first' : 'last'}',
+      () async {
+        final root = await Directory.systemTemp.createTemp(
+          'agy-late-discovery-',
+        );
+        addTearDown(() => root.delete(recursive: true));
+        final binary = await File(p.join(root.path, languageServerBinaryName()))
+            .writeAsString('inert discovery fixture');
+        final previousInstall = InstalledBackendVersion(
+          version: '2.0.5',
+          binaryPath: binary.path,
+          source: 'system',
+        );
+        final settingsStarted = Completer<void>();
+        final settingsResult = Completer<NativeBackends>();
+        final statusStarted = Completer<void>();
+        final statusResult = Completer<Map<String, dynamic>>();
+        var initialize = true;
+        final backend = _StatusBackend(initialPid: 1);
+        final controller = _SettingsReadController(
+          backend: backend,
+          readAlphaGateState: () {
+            if (initialize) return Future.value({'state': 'unpatched'});
+            statusStarted.complete();
+            return statusResult.future;
+          },
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        expect(controller.serverStatus.pid, 1);
+        initialize = false;
+        final saved = controller.saveWithBackendRead((_, _, _, _) {
+          settingsStarted.complete();
+          return settingsResult.future;
+        });
+        await settingsStarted.future.timeout(const Duration(seconds: 10));
+        backend.emitStatus(2);
+        await statusStarted.future.timeout(const Duration(seconds: 10));
+        final refreshed = controller.refreshAlphaGateState();
+        expect(controller.serverStatus.pid, 2);
+
+        Future<void> finishStatus() async {
+          statusResult.complete({'state': 'patched'});
+          await refreshed.timeout(const Duration(seconds: 10));
+        }
+
+        if (statusFirst) await finishStatus();
+        settingsResult.complete((
+          discovered: binary.path,
+          version: '',
+          installed: [previousInstall],
+          alpha: {'state': 'unknown'},
+        ));
+        expect(await saved.timeout(const Duration(seconds: 10)), isTrue);
+        expect(
+          {
+            'path': controller.discoveredBinaryPath,
+            'active': controller.activeBackendBinaryPath,
+            'installed': controller.backendUpdateStatus.installedBackends,
+          },
+          {
+            'path': null,
+            'active': null,
+            'installed': <InstalledBackendVersion>[],
+          },
+        );
+        if (!statusFirst) await finishStatus();
+        expect(controller.alphaGateState, 'patched');
+      },
+    );
+  }
+
+  for (final (label, readNewerStatus, statusMatchesDiscovery) in [
+    ('adopts the discovered version and its alpha status', false, false),
+    ('replaces alpha for the previous path', true, false),
+    ('keeps newer alpha for the discovered path', true, true),
+  ]) {
+    test('a current settings snapshot $label', () async {
+      final root = await Directory.systemTemp.createTemp(
+        'agy-discovery-current-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final version = await Directory(p.join(root.path, _release.version))
+          .create();
+      final binary = await File(
+        p.join(version.path, languageServerBinaryName()),
+      ).writeAsString('inert managed discovery fixture');
+      final installed = InstalledBackendVersion(
+        version: _release.version,
+        binaryPath: binary.path,
+        source: 'managed',
+      );
+      final settingsStarted = Completer<void>();
+      final settingsResult = Completer<NativeBackends>();
+      final controller = _SettingsReadController(
+        backend: _StatusBackend(),
+        managedBackendsDir: root.path,
+        readAlphaGateState: () async => {
+          'state': 'unpatched',
+          if (statusMatchesDiscovery) 'binaryPath': binary.path,
+        },
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      expect(controller.discoveredBinaryPath, isNull);
+
+      final saved = controller.saveWithBackendRead((_, _, _, _) {
+        settingsStarted.complete();
+        return settingsResult.future;
+      });
+      await settingsStarted.future.timeout(const Duration(seconds: 10));
+      if (readNewerStatus) await controller.refreshAlphaGateState();
+      settingsResult.complete((
+        discovered: binary.path,
+        version: _release.version,
+        installed: [installed],
+        alpha: {'state': 'patched', 'canRestore': false},
+      ));
+      expect(await saved.timeout(const Duration(seconds: 10)), isTrue);
+      expect(controller.discoveredBinaryPath, binary.path);
+      expect(controller.activeBackendBinaryPath, binary.path);
+      expect(controller.backendUpdateStatus.currentVersion, _release.version);
+      expect(controller.backendUpdateStatus.installedBackends, [installed]);
+      expect(
+        controller.alphaGateState,
+        statusMatchesDiscovery ? 'unpatched' : 'patched',
+      );
+      expect(
+        controller.backendNeedsReinstall(installed),
+        !statusMatchesDiscovery,
+      );
+    });
   }
 
   test('alpha copies are not listed as installed backends', () async {
