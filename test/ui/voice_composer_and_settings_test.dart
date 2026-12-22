@@ -26,6 +26,10 @@ class _VoiceUiController extends AgyController {
 
   @override
   List<ChatStep> splitVisibleSteps = const [];
+
+  void emitVoiceTranscript(Map<String, dynamic> event) {
+    voiceController.handleVoiceTranscriptEvent(event);
+  }
 }
 
 VoiceStatus _voiceStatus({
@@ -168,10 +172,7 @@ void main() {
       expect(find.text('Done'), findsNothing);
 
       // Transcript insertion writes into composer input.
-      ctrl.voiceController.handleVoiceTranscriptEvent({
-        'targetKey': 'main',
-        'text': 'voice note',
-      });
+      ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'voice note'});
       await tester.pump();
       expect(
         tester.widget<TextField>(find.byType(TextField)).controller!.text,

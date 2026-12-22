@@ -396,7 +396,7 @@ pub fn is_model_installed(voice_root: &Path, model_id: &str) -> bool {
 
 pub fn delete_local_model(model_id: &str, voice_root: &Path) -> CoreResult<bool> {
     let Some(spec) = find_model_spec(model_id) else {
-        return Err(CoreError::InvalidConfig(format!(
+        return Err(CoreError::InvalidInput(format!(
             "Unknown voice model id: {model_id}"
         )));
     };
@@ -406,7 +406,7 @@ pub fn delete_local_model(model_id: &str, voice_root: &Path) -> CoreResult<bool>
     }
     let meta = fs::symlink_metadata(&dir)?;
     if meta.file_type().is_symlink() {
-        return Err(CoreError::InvalidConfig(
+        return Err(CoreError::InvalidInput(
             "Refusing to delete symlinked voice model directory".to_string(),
         ));
     }
@@ -422,7 +422,7 @@ pub async fn install_local_voice(
     on_progress: impl Fn(f32, String) + Send + Sync,
 ) -> CoreResult<()> {
     let spec = find_model_spec(model_id)
-        .ok_or_else(|| CoreError::InvalidConfig(format!("Unknown voice model: {model_id}")))?;
+        .ok_or_else(|| CoreError::InvalidInput(format!("Unknown voice model: {model_id}")))?;
     fs::create_dir_all(voice_root)?;
 
     let need_runtime = discover_sherpa_binary(explicit_runtime, voice_root).is_none();
@@ -435,7 +435,7 @@ pub async fn install_local_voice(
 
     let runtime_asset = if need_runtime {
         Some(current_runtime_asset().ok_or_else(|| {
-            CoreError::InvalidConfig(
+            CoreError::InvalidInput(
                 "Prebuilt local speech engine is not available for this platform/architecture."
                     .to_string(),
             )
@@ -485,7 +485,7 @@ pub async fn install_local_voice(
         )
         .await?;
         let exe = find_file_bounded(&dest, sherpa_exe_name(), 4).ok_or_else(|| {
-            CoreError::InvalidConfig(
+            CoreError::InvalidInput(
                 "Extracted runtime archive does not contain sherpa-onnx-offline".to_string(),
             )
         })?;
@@ -531,7 +531,7 @@ pub async fn install_local_voice(
         .await?;
         if resolve_model_files(&dest, spec.kind).is_none() {
             let _ = fs::remove_dir_all(&dest);
-            return Err(CoreError::InvalidConfig(format!(
+            return Err(CoreError::InvalidInput(format!(
                 "Downloaded model {} is missing required ONNX files",
                 spec.display_name
             )));
@@ -577,7 +577,7 @@ async fn download_and_install_archive(
 
     let response = tokio::select! {
         biased;
-        _ = cancel_rx.changed() => return Err(CoreError::InvalidConfig("Cancelled".to_string())),
+        _ = cancel_rx.changed() => return Err(CoreError::InvalidInput("Cancelled".to_string())),
         res = client.get(url).send() => res.map_err(|e| CoreError::Transport(format!("Download failed: {e}")))?,
     };
     if !response.status().is_success() {
@@ -588,7 +588,7 @@ async fn download_and_install_archive(
     }
     let content_length = response.content_length().unwrap_or(0);
     if content_length > MAX_DOWNLOAD_BYTES {
-        return Err(CoreError::InvalidConfig(
+        return Err(CoreError::InvalidInput(
             "Download archive exceeds maximum allowed size".to_string(),
         ));
     }
@@ -607,7 +607,7 @@ async fn download_and_install_archive(
     loop {
         let next = tokio::select! {
             biased;
-            _ = cancel_rx.changed() => return Err(CoreError::InvalidConfig("Cancelled".to_string())),
+            _ = cancel_rx.changed() => return Err(CoreError::InvalidInput("Cancelled".to_string())),
             item = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, stream.next()) => {
                 item.map_err(|_| CoreError::Transport("Download timed out".to_string()))?
             }
@@ -619,7 +619,7 @@ async fn download_and_install_archive(
             chunk_res.map_err(|e| CoreError::Transport(format!("Download interrupted: {e}")))?;
         received = received.saturating_add(chunk.len() as u64);
         if received > MAX_DOWNLOAD_BYTES {
-            return Err(CoreError::InvalidConfig(
+            return Err(CoreError::InvalidInput(
                 "Download archive exceeds maximum allowed size".to_string(),
             ));
         }
@@ -643,14 +643,14 @@ async fn download_and_install_archive(
     let digest = hasher.finalize_hex();
     if let Some(pinned) = expected_sha256 {
         if !digest.eq_ignore_ascii_case(pinned) {
-            return Err(CoreError::InvalidConfig(
+            return Err(CoreError::InvalidInput(
                 "Downloaded archive failed SHA-256 verification".to_string(),
             ));
         }
     }
 
     if *cancel_rx.borrow() {
-        return Err(CoreError::InvalidConfig("Cancelled".to_string()));
+        return Err(CoreError::InvalidInput("Cancelled".to_string()));
     }
 
     on_extracting();
@@ -663,7 +663,7 @@ async fn download_and_install_archive(
     validate_extracted_tree(&extract_dir)?;
 
     if *cancel_rx.borrow() {
-        return Err(CoreError::InvalidConfig("Cancelled".to_string()));
+        return Err(CoreError::InvalidInput("Cancelled".to_string()));
     }
 
     fs::write(extract_dir.join(READY_MARKER), format!("{digest}\n"))?;
@@ -675,7 +675,7 @@ async fn download_and_install_archive(
     if dest.exists() {
         let meta = fs::symlink_metadata(dest)?;
         if meta.file_type().is_symlink() {
-            return Err(CoreError::InvalidConfig(
+            return Err(CoreError::InvalidInput(
                 "Refusing to replace symlinked voice directory".to_string(),
             ));
         }
@@ -806,28 +806,28 @@ pub fn validate_extracted_tree(root: &Path) -> CoreResult<()> {
             let entry = entry?;
             let path = entry.path();
             let rel = path.strip_prefix(root).map_err(|_| {
-                CoreError::InvalidConfig("Archive entry escaped destination directory".to_string())
+                CoreError::InvalidInput("Archive entry escaped destination directory".to_string())
             })?;
             for comp in rel.components() {
                 if matches!(
                     comp,
                     Component::ParentDir | Component::RootDir | Component::Prefix(_)
                 ) {
-                    return Err(CoreError::InvalidConfig(
+                    return Err(CoreError::InvalidInput(
                         "Archive contains unsafe path component".to_string(),
                     ));
                 }
             }
             let meta = fs::symlink_metadata(&path)?;
             if meta.file_type().is_symlink() {
-                return Err(CoreError::InvalidConfig(
+                return Err(CoreError::InvalidInput(
                     "Archive contains disallowed symbolic link".to_string(),
                 ));
             }
             if meta.is_dir() {
                 let canon = fs::canonicalize(&path)?;
                 if !canon.starts_with(&canonical_root) {
-                    return Err(CoreError::InvalidConfig(
+                    return Err(CoreError::InvalidInput(
                         "Archive directory escapes destination root".to_string(),
                     ));
                 }

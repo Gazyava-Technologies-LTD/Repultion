@@ -127,7 +127,7 @@ pub fn validate_recorded_audio(samples: &[i16], sample_rate: u32) -> Result<(), 
 
 pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate: u32) -> CoreResult<Vec<u8>> {
     if sample_rate == 0 {
-        return Err(CoreError::InvalidConfig(
+        return Err(CoreError::InvalidInput(
             "WAV sample rate must be positive".to_string(),
         ));
     }
@@ -135,13 +135,13 @@ pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate: u32) -> CoreResult<Ve
         .len()
         .checked_mul(2)
         .and_then(|n| u32::try_from(n).ok())
-        .ok_or_else(|| CoreError::InvalidConfig("recorded audio exceeds WAV size limit".into()))?;
+        .ok_or_else(|| CoreError::InvalidInput("recorded audio exceeds WAV size limit".into()))?;
     let riff_size = data_bytes
         .checked_add(36)
-        .ok_or_else(|| CoreError::InvalidConfig("recorded audio exceeds WAV size limit".into()))?;
+        .ok_or_else(|| CoreError::InvalidInput("recorded audio exceeds WAV size limit".into()))?;
     let byte_rate = sample_rate
         .checked_mul(2)
-        .ok_or_else(|| CoreError::InvalidConfig("WAV sample rate overflow".into()))?;
+        .ok_or_else(|| CoreError::InvalidInput("WAV sample rate overflow".into()))?;
 
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
     out.extend_from_slice(b"RIFF");
@@ -355,7 +355,7 @@ pub fn spawn_capture(
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = (device_id, on_progress, stop, cancel);
-        Err(CoreError::InvalidConfig(
+        Err(CoreError::InvalidInput(
             "Voice recording is not supported on this platform".to_string(),
         ))
     }
@@ -662,8 +662,8 @@ mod winmm {
         };
         if open_res != MMSYSERR_NOERROR || hwi.is_null() {
             let msg = mm_error_message(open_res);
-            let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-            return Err(CoreError::InvalidConfig(msg));
+            let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+            return Err(CoreError::InvalidInput(msg));
         }
 
         let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
@@ -700,16 +700,16 @@ mod winmm {
             if prep != MMSYSERR_NOERROR {
                 cleanup(hwi, &mut headers, &prepared);
                 let msg = mm_error_message(prep);
-                let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-                return Err(CoreError::InvalidConfig(msg));
+                let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+                return Err(CoreError::InvalidInput(msg));
             }
             prepared[i] = true;
             let add = unsafe { waveInAddBuffer(hwi, hdr.as_mut(), hdr_size) };
             if add != MMSYSERR_NOERROR {
                 cleanup(hwi, &mut headers, &prepared);
                 let msg = mm_error_message(add);
-                let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-                return Err(CoreError::InvalidConfig(msg));
+                let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+                return Err(CoreError::InvalidInput(msg));
             }
         }
 
@@ -717,8 +717,8 @@ mod winmm {
         if start_res != MMSYSERR_NOERROR {
             cleanup(hwi, &mut headers, &prepared);
             let msg = mm_error_message(start_res);
-            let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-            return Err(CoreError::InvalidConfig(msg));
+            let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+            return Err(CoreError::InvalidInput(msg));
         }
 
         let _ = ready_tx.send(Ok(()));
@@ -1038,8 +1038,8 @@ mod linux {
             "No usable Linux audio capture backend found ({}). Install PulseAudio/PipeWire or ALSA.",
             errors.join("; ")
         );
-        let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-        Err(CoreError::InvalidConfig(msg))
+        let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+        Err(CoreError::InvalidInput(msg))
     }
 
     enum PulseOrAlsa {
@@ -1718,8 +1718,8 @@ mod macos {
         };
         if status != 0 || aq.is_null() {
             let msg = format!("Failed to open microphone (AudioQueue error {status}).");
-            let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-            return Err(CoreError::InvalidConfig(msg));
+            let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+            return Err(CoreError::InvalidInput(msg));
         }
 
         for _ in 0..BUFFER_COUNT {
@@ -1730,8 +1730,8 @@ mod macos {
                     AudioQueueDispose(aq, 1);
                 }
                 let msg = format!("Failed to allocate audio buffer (error {alloc}).");
-                let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-                return Err(CoreError::InvalidConfig(msg));
+                let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+                return Err(CoreError::InvalidInput(msg));
             }
             let enq = unsafe { AudioQueueEnqueueBuffer(aq, buf, 0, ptr::null()) };
             if enq != 0 {
@@ -1739,8 +1739,8 @@ mod macos {
                     AudioQueueDispose(aq, 1);
                 }
                 let msg = format!("Failed to enqueue audio buffer (error {enq}).");
-                let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-                return Err(CoreError::InvalidConfig(msg));
+                let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+                return Err(CoreError::InvalidInput(msg));
             }
         }
 
@@ -1750,8 +1750,8 @@ mod macos {
                 AudioQueueDispose(aq, 1);
             }
             let msg = format!("Failed to start microphone capture (error {start}).");
-            let _ = ready_tx.send(Err(CoreError::InvalidConfig(msg.clone())));
-            return Err(CoreError::InvalidConfig(msg));
+            let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+            return Err(CoreError::InvalidInput(msg));
         }
 
         let _ = ready_tx.send(Ok(()));

@@ -151,7 +151,7 @@ impl VoiceController {
         let generation = {
             let inner = lock_or_recover(&self.inner);
             if inner.state.phase != "idle" {
-                return Err(CoreError::InvalidConfig(format!(
+                return Err(CoreError::InvalidInput(format!(
                     "Voice input is currently busy ({}).",
                     inner.state.phase
                 )));
@@ -181,7 +181,7 @@ impl VoiceController {
             let mut inner = lock_or_recover(&self.inner);
             if inner.state.phase != "idle" {
                 capture.cancel_and_join();
-                return Err(CoreError::InvalidConfig(
+                return Err(CoreError::InvalidInput(
                     "Voice input is already active.".to_string(),
                 ));
             }
@@ -392,7 +392,7 @@ impl VoiceController {
                 .unwrap_or(&settings.voice_model_id),
         );
         if find_model_spec(&resolved_model).is_none() {
-            return Err(CoreError::InvalidConfig(format!(
+            return Err(CoreError::InvalidInput(format!(
                 "Unknown voice model: {resolved_model}"
             )));
         }
@@ -401,7 +401,7 @@ impl VoiceController {
         let (generation, next_state) = {
             let mut inner = lock_or_recover(&self.inner);
             if inner.state.phase != "idle" {
-                return Err(CoreError::InvalidConfig(format!(
+                return Err(CoreError::InvalidInput(format!(
                     "Voice input is currently busy ({}).",
                     inner.state.phase
                 )));
@@ -473,7 +473,7 @@ impl VoiceController {
         {
             let inner = lock_or_recover(&self.inner);
             if inner.state.phase != "idle" {
-                return Err(CoreError::InvalidConfig(
+                return Err(CoreError::InvalidInput(
                     "Cannot delete a model while voice input is active.".to_string(),
                 ));
             }
@@ -517,13 +517,13 @@ fn validate_engine_ready(settings: &ClientSettings, voice_root: &Path) -> CoreRe
     }
     let runtime = discover_sherpa_binary(settings.voice_runtime_path.as_deref(), voice_root);
     if runtime.is_none() {
-        return Err(CoreError::InvalidConfig(
+        return Err(CoreError::InvalidInput(
             "Local speech engine is not installed yet. Click Install to download it.".to_string(),
         ));
     }
     let model_id = effective_model_id(&settings.voice_model_id);
     if !is_model_installed(voice_root, &model_id) {
-        return Err(CoreError::InvalidConfig(format!(
+        return Err(CoreError::InvalidInput(format!(
             "Voice model '{model_id}' is not installed yet. Click Install to download it."
         )));
     }

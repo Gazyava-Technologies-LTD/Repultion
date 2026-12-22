@@ -38,6 +38,15 @@ class _PlanTestController extends AgyController {
 
   @override
   List<ChatStep> get activeVisibleSteps => activeSteps;
+
+  List<ChatStep> setRawStepsAndReadVisible(List<ChatStep> steps) {
+    conversationState.activeStepsByIndex.clear();
+    for (final step in steps) {
+      conversationState.activeStepsByIndex[step.index] = step;
+    }
+    conversationState.invalidateSteps(split: false);
+    return conversationState.activeVisibleSteps;
+  }
 }
 
 Widget _wrap(
@@ -153,30 +162,29 @@ void main() {
     );
     addTearDown(ctrl.dispose);
 
-    ctrl.conversationState.activeStepsByIndex[0] = const ChatStep(
-      index: 0,
-      kind: ChatStepKind.runCommand,
-      rawType: 'CORTEX_STEP_TYPE_RUN_COMMAND',
-      status: 'DONE',
-      text: 'ls',
-    );
-    ctrl.conversationState.activeStepsByIndex[1] = const ChatStep(
-      index: 1,
-      kind: ChatStepKind.updateSteps,
-      rawType: 'CORTEX_STEP_TYPE_GENERIC',
-      status: 'DONE',
-      checklistItems: [AgentChecklistItem(title: 'First', status: 'done')],
-    );
-    ctrl.conversationState.activeStepsByIndex[2] = const ChatStep(
-      index: 2,
-      kind: ChatStepKind.updateFocus,
-      rawType: 'CORTEX_STEP_TYPE_GENERIC',
-      status: 'DONE',
-      text: 'Checking plan',
-    );
-    ctrl.conversationState.invalidateSteps(split: false);
-
-    final visible = ctrl.conversationState.activeVisibleSteps;
+    final visible = ctrl.setRawStepsAndReadVisible(const [
+      ChatStep(
+        index: 0,
+        kind: ChatStepKind.runCommand,
+        rawType: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'DONE',
+        text: 'ls',
+      ),
+      ChatStep(
+        index: 1,
+        kind: ChatStepKind.updateSteps,
+        rawType: 'CORTEX_STEP_TYPE_GENERIC',
+        status: 'DONE',
+        checklistItems: [AgentChecklistItem(title: 'First', status: 'done')],
+      ),
+      ChatStep(
+        index: 2,
+        kind: ChatStepKind.updateFocus,
+        rawType: 'CORTEX_STEP_TYPE_GENERIC',
+        status: 'DONE',
+        text: 'Checking plan',
+      ),
+    ]);
     expect(visible.map((s) => s.kind), [
       ChatStepKind.updateSteps,
       ChatStepKind.updateFocus,

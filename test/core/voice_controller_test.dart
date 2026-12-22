@@ -13,6 +13,14 @@ class _VoiceTestController extends AgyController {
 
   @override
   String? splitCascadeId = 'split-1';
+
+  void emitVoiceState(Map<String, dynamic> event) {
+    voiceController.handleVoiceStateEvent(event);
+  }
+
+  void emitVoiceTranscript(Map<String, dynamic> event) {
+    voiceController.handleVoiceTranscriptEvent(event);
+  }
 }
 
 VoiceStatus _readyStatus() => const VoiceStatus(
@@ -113,7 +121,7 @@ void main() {
     expect(ctrl.voiceState.isInstalling, isTrue);
 
     backend.voiceStatus = _readyStatus();
-    ctrl.voiceController.handleVoiceStateEvent({
+    ctrl.emitVoiceState({
       'type': 'voiceState',
       'state': const VoiceState(phase: VoicePhase.idle).toJson(),
     });
@@ -149,10 +157,7 @@ void main() {
     });
 
     await ctrl.toggleVoiceInput(targetKey: 'main');
-    ctrl.voiceController.handleVoiceTranscriptEvent({
-      'targetKey': 'main',
-      'text': 'hello world',
-    });
+    ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'hello world'});
     expect(received, ['hello world']);
 
     // Switch conversation while recording -> fallback writes into captured draft with space.
@@ -160,10 +165,7 @@ void main() {
     ctrl.activeCascadeId = 'conv-1';
     await ctrl.toggleVoiceInput(targetKey: 'main');
     ctrl.activeCascadeId = 'conv-2';
-    ctrl.voiceController.handleVoiceTranscriptEvent({
-      'targetKey': 'main',
-      'text': 'dictated text',
-    });
+    ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'dictated text'});
     expect(ctrl.getDraftText('conv-1'), 'Draft dictated text');
     expect(ctrl.getDraftText('conv-2'), '');
     expect(received, ['hello world']);
@@ -173,10 +175,7 @@ void main() {
     ctrl.splitCascadeId = 'split-1';
     await ctrl.toggleVoiceInput(targetKey: 'split', isSplit: true);
     ctrl.splitCascadeId = 'split-2';
-    ctrl.voiceController.handleVoiceTranscriptEvent({
-      'targetKey': 'split',
-      'text': 'note',
-    });
+    ctrl.emitVoiceTranscript({'targetKey': 'split', 'text': 'note'});
     expect(ctrl.getDraftText('split-1', split: true), 'Split note');
     expect(ctrl.getDraftText('split-2', split: true), '');
 
@@ -201,7 +200,7 @@ void main() {
       ctrl.shellChanges.addListener(() => shellTicks++);
       ctrl.addListener(() => rootTicks++);
 
-      ctrl.voiceController.handleVoiceStateEvent({
+      ctrl.emitVoiceState({
         'type': 'voiceState',
         'state': const VoiceState(
           phase: VoicePhase.recording,

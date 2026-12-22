@@ -96,7 +96,6 @@ class MainWorkspace extends StatelessWidget {
                   onOpenSidecar: shell.openSidecarPanel,
                   onOpenConversation: shell.openConversationById,
                   onOpenMcpAppInSidePane: shell.openMcpAppInSidePane,
-                  onOpenSettings: () => shell.openSettings(),
                 ),
               ),
             ),

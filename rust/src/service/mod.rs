@@ -6,7 +6,7 @@ use crate::connect::MAX_CONNECT_FRAME_BYTES;
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::server::{RunningServer, ServerStatus};
-use events::{EventQueue, WakeupCallback};
+use events::WakeupCallback;
 use rpc::RpcRegistry;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
@@ -232,7 +232,10 @@ impl AgyService {
         self.voice.status(&settings, data_dir.as_deref())
     }
 
-    pub fn voice_start_recording(&self, target_key: String) -> CoreResult<crate::voice::VoiceState> {
+    pub fn voice_start_recording(
+        &self,
+        target_key: String,
+    ) -> CoreResult<crate::voice::VoiceState> {
         let settings = self.get_settings();
         let data_dir = lock_or_recover(&self.data_dir).clone();
         self.voice.start_recording(

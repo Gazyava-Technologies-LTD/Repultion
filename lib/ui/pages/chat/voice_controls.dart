@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:kequi/kequi.dart';
@@ -5,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
+import '../../shell/navigation.dart';
 
 /// Inserts [transcript] at the active cursor/selection of [ctrl] with smart
 /// spacing around neighboring text. Places the caret at the end of the
@@ -79,8 +81,8 @@ class ComposerVoiceButton extends StatelessWidget {
 
         final VoidCallback? onPressed;
         final String tooltip;
-        final Color? backgroundColor;
-        final Color? foregroundColor;
+        final Color backgroundColor;
+        final Color foregroundColor;
         final Widget icon;
 
         if (isRecordingHere) {
@@ -159,9 +161,7 @@ class ComposerVoiceButton extends StatelessWidget {
                 backgroundColor: backgroundColor,
                 foregroundColor: foregroundColor,
                 disabledBackgroundColor: backgroundColor,
-                disabledForegroundColor: foregroundColor?.withValues(
-                  alpha: 0.5,
-                ),
+                disabledForegroundColor: foregroundColor.withValues(alpha: 0.5),
                 elevation: 0,
                 shadowColor: Colors.transparent,
                 shape: ExpressiveShape.border(ExpressiveShape.small),
@@ -471,9 +471,26 @@ class ComposerVoiceStrip extends StatelessWidget {
     );
   }
 
+  VoidCallback? _resolveOpenSettings(BuildContext context) {
+    if (onOpenSettings != null) return onOpenSettings;
+    VoidCallback? resolved;
+    context.visitAncestorElements((element) {
+      if (element is StatefulElement) {
+        final state = element.state;
+        if (state is ShellNavigation) {
+          resolved = () => unawaited(state.openSettings());
+          return false;
+        }
+      }
+      return true;
+    });
+    return resolved;
+  }
+
   Widget _buildSetupPrompt(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final openSettings = _resolveOpenSettings(context);
     return _buildShell(
       context,
       backgroundColor: scheme.surfaceContainerHigh,
@@ -515,11 +532,11 @@ class ComposerVoiceStrip extends StatelessWidget {
                 ),
                 child: const Text('Install'),
               ),
-              if (onOpenSettings != null)
+              if (openSettings != null)
                 TextButton(
                   onPressed: () {
                     controller.dismissVoicePrompt();
-                    onOpenSettings!();
+                    openSettings();
                   },
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,

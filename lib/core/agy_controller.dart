@@ -188,10 +188,10 @@ class AgyController extends ControllerNotifications
     desktopService.cancelNotice();
     workerPool.dispose();
     chatDrafts.dispose();
-    voiceController.dispose();
     _rpc.clearPendingRpcs('Controller disposed');
     _streams.clearPoolListeners();
     harness.dispose();
+    voiceController.dispose();
     unregisterDiagLogSink(_diagSink);
     _backend.shutdown();
     super.dispose();

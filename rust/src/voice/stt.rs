@@ -185,7 +185,7 @@ pub async fn transcribe_local_with_sherpa(
     let output = tokio::select! {
         biased;
         _ = cancel_rx.changed() => {
-            return Err(CoreError::InvalidConfig("Transcription cancelled".to_string()));
+            return Err(CoreError::InvalidInput("Transcription cancelled".to_string()));
         }
         res = tokio::time::timeout(LOCAL_STT_TIMEOUT, cmd.output()) => {
             match res {
@@ -212,7 +212,7 @@ pub async fn transcribe_local_with_sherpa(
             .rev()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("unknown error");
-        return Err(CoreError::InvalidConfig(format!(
+        return Err(CoreError::InvalidInput(format!(
             "Speech engine failed ({}): {}",
             output.status,
             tail.chars().take(240).collect::<String>()
@@ -238,12 +238,12 @@ fn is_local_or_private_host(host: Host<&str>) -> bool {
 pub fn validate_api_url(raw: &str) -> CoreResult<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(CoreError::InvalidConfig(
+        return Err(CoreError::InvalidInput(
             "Transcription API URL is required.".to_string(),
         ));
     }
     let url = Url::parse(trimmed)
-        .map_err(|_| CoreError::InvalidConfig("Transcription API URL is invalid.".to_string()))?;
+        .map_err(|_| CoreError::InvalidInput("Transcription API URL is invalid.".to_string()))?;
     match url.scheme() {
         "https" => {}
         "http" => {
@@ -261,20 +261,20 @@ pub fn validate_api_url(raw: &str) -> CoreResult<Url> {
                 other => is_local_or_private_host(other),
             });
             if !allowed {
-                return Err(CoreError::InvalidConfig(
+                return Err(CoreError::InvalidInput(
                     "HTTP is only allowed for localhost or private LAN endpoints; use HTTPS for remote APIs."
                         .to_string(),
                 ));
             }
         }
         _ => {
-            return Err(CoreError::InvalidConfig(
+            return Err(CoreError::InvalidInput(
                 "Transcription API URL must use https:// or local http://.".to_string(),
             ));
         }
     }
     if url.host_str().is_none() {
-        return Err(CoreError::InvalidConfig(
+        return Err(CoreError::InvalidInput(
             "Transcription API URL must include a host.".to_string(),
         ));
     }
@@ -412,7 +412,7 @@ pub async fn transcribe_openai_compatible(
     let response = tokio::select! {
         biased;
         _ = cancel_rx.changed() => {
-            return Err(CoreError::InvalidConfig("Transcription cancelled".to_string()));
+            return Err(CoreError::InvalidInput("Transcription cancelled".to_string()));
         }
         res = req.send() => res.map_err(|e| {
             CoreError::Transport(redact_secret(&format!("Transcription request failed: {e}"), api_key))
@@ -423,7 +423,7 @@ pub async fn transcribe_openai_compatible(
     let text = tokio::select! {
         biased;
         _ = cancel_rx.changed() => {
-            return Err(CoreError::InvalidConfig("Transcription cancelled".to_string()));
+            return Err(CoreError::InvalidInput("Transcription cancelled".to_string()));
         }
         res = response.text() => res.map_err(|e| {
             CoreError::Transport(redact_secret(&format!("Failed to read API response: {e}"), api_key))
