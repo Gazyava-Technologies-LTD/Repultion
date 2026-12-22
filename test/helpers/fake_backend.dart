@@ -9,8 +9,11 @@ class FakeNativeBackend extends MockAgyCoreBackend {
     this.canRestore = false,
     this.serverState = 'stopped',
     this.supportsEventWakeup = false,
+    this.supportsVoiceInput = false,
+    VoiceStatus? initialVoiceStatus,
     ClientSettings? initialSettings,
-  }) : _storedSettings = initialSettings ?? const ClientSettings();
+  }) : voiceStatus = initialVoiceStatus ?? const VoiceStatus(),
+       _storedSettings = initialSettings ?? const ClientSettings();
 
   final bool nativeLoaded;
   String alphaState;
@@ -18,6 +21,22 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   String serverState;
   @override
   final bool supportsEventWakeup;
+  @override
+  bool supportsVoiceInput;
+  VoiceStatus voiceStatus;
+  int startVoiceCalls = 0;
+  int stopVoiceCalls = 0;
+  int cancelVoiceCalls = 0;
+  int installVoiceCalls = 0;
+  int deleteModelCalls = 0;
+  String? lastVoiceTargetKey;
+  String? lastInstalledModelId;
+  String? lastDeletedModelId;
+  VoiceState Function(String targetKey)? onStartVoice;
+  VoiceState Function()? onStopVoice;
+  VoiceState Function()? onCancelVoice;
+  VoiceState Function(String? modelId)? onInstallVoice;
+  bool Function(String modelId)? onDeleteVoiceModel;
   VoidCallback? eventWakeup;
   ClientSettings _storedSettings;
   int startServerCalls = 0;
@@ -102,4 +121,102 @@ class FakeNativeBackend extends MockAgyCoreBackend {
         'state': alphaState,
         'canRestore': canRestore,
       };
+
+  @override
+  VoiceStatus getVoiceStatus() => voiceStatus;
+
+  @override
+  VoiceState startVoiceRecording({String targetKey = 'main'}) {
+    startVoiceCalls++;
+    lastVoiceTargetKey = targetKey;
+    if (onStartVoice != null) return onStartVoice!(targetKey);
+    if (!supportsVoiceInput) {
+      throw StateError('Voice input is not supported by this native library.');
+    }
+    final next = VoiceState(phase: VoicePhase.recording, targetKey: targetKey);
+    voiceStatus = _copyVoiceStatusWithState(voiceStatus, next);
+    return next;
+  }
+
+  @override
+  VoiceState stopVoiceRecording() {
+    stopVoiceCalls++;
+    if (onStopVoice != null) return onStopVoice!();
+    final next = VoiceState(
+      phase: VoicePhase.transcribing,
+      targetKey: voiceStatus.state.targetKey ?? 'main',
+    );
+    voiceStatus = _copyVoiceStatusWithState(voiceStatus, next);
+    return next;
+  }
+
+  @override
+  VoiceState cancelVoiceInput() {
+    cancelVoiceCalls++;
+    if (onCancelVoice != null) return onCancelVoice!();
+    const next = VoiceState();
+    voiceStatus = _copyVoiceStatusWithState(voiceStatus, next);
+    return next;
+  }
+
+  @override
+  VoiceState installLocalVoice({String? modelId}) {
+    installVoiceCalls++;
+    lastInstalledModelId = modelId;
+    if (onInstallVoice != null) return onInstallVoice!(modelId);
+    final next = VoiceState(
+      phase: VoicePhase.installing,
+      targetKey: 'main',
+      progress: 0.25,
+      statusMessage: 'Downloading speech runtime',
+    );
+    voiceStatus = _copyVoiceStatusWithState(voiceStatus, next);
+    return next;
+  }
+
+  @override
+  bool deleteLocalVoiceModel(String modelId) {
+    deleteModelCalls++;
+    lastDeletedModelId = modelId;
+    if (onDeleteVoiceModel != null) return onDeleteVoiceModel!(modelId);
+    voiceStatus = VoiceStatus(
+      runtimeInstalled: voiceStatus.runtimeInstalled,
+      runtimePath: voiceStatus.runtimePath,
+      runtimeVersion: voiceStatus.runtimeVersion,
+      activeModelId: voiceStatus.activeModelId,
+      activeModelInstalled:
+          modelId == voiceStatus.activeModelId
+              ? false
+              : voiceStatus.activeModelInstalled,
+      models: [
+        for (final m in voiceStatus.models)
+          VoiceModelInfo(
+            id: m.id,
+            displayName: m.displayName,
+            description: m.description,
+            kind: m.kind,
+            sizeBytes: m.sizeBytes,
+            installed: m.id == modelId ? false : m.installed,
+            isDefault: m.isDefault,
+          ),
+      ],
+      devices: voiceStatus.devices,
+      state: voiceStatus.state,
+    );
+    return true;
+  }
+
+  static VoiceStatus _copyVoiceStatusWithState(
+    VoiceStatus base,
+    VoiceState next,
+  ) => VoiceStatus(
+    runtimeInstalled: base.runtimeInstalled,
+    runtimePath: base.runtimePath,
+    runtimeVersion: base.runtimeVersion,
+    activeModelId: base.activeModelId,
+    activeModelInstalled: base.activeModelInstalled,
+    models: base.models,
+    devices: base.devices,
+    state: next,
+  );
 }

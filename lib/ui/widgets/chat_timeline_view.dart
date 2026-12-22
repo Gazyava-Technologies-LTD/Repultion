@@ -46,7 +46,11 @@ class ChatTimelineEntry {
   }) {
     final step = this.step;
     if (step == null) {
-      final expanded = isActiveTurn && (focusTitle?.isNotEmpty ?? false);
+      final hasToolSteps = workGroup!.any(
+        (s) => s.kind != ChatStepKind.updateFocus,
+      );
+      final expanded =
+          hasToolSteps && isActiveTurn && (focusTitle?.isNotEmpty ?? false);
       return (36 + (expanded ? 40 * workGroup!.length : 0)) * textScale;
     }
 
@@ -69,7 +73,7 @@ class ChatTimelineEntry {
     return (28 +
                 lines * 21 +
                 fences * 42 +
-                step.checklistItems.length * 28 +
+                step.checklistItems.length * 30 +
                 (showActionBar ? 38 : 0) +
                 (step.waitingForInteraction ? 84 : 0)) *
             textScale +

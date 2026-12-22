@@ -6,7 +6,7 @@ use crate::connect::MAX_CONNECT_FRAME_BYTES;
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::server::{RunningServer, ServerStatus};
-use events::{EventQueue, WakeupCallback};
+use events::WakeupCallback;
 use rpc::RpcRegistry;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
@@ -26,6 +26,7 @@ mod streams;
 mod workers;
 
 pub use events::CoreEvent;
+pub(crate) use events::{EventOwner, EventQueue};
 
 const MAX_EVENT_QUEUE: usize = 1024;
 const MAX_BATCH_EVENTS_BYTES: usize = 4 * 1024 * 1024;
@@ -102,6 +103,7 @@ pub struct AgyService {
     rpc_bytes: Arc<Semaphore>,
     rpcs: Arc<Mutex<RpcRegistry>>,
     stream_slots: Arc<Semaphore>,
+    voice: crate::voice::VoiceController,
 }
 
 impl AgyService {
@@ -137,6 +139,7 @@ impl AgyService {
             rpc_bytes: Arc::new(Semaphore::new(MAX_RPC_BYTES)),
             rpcs: Arc::new(Mutex::new(RpcRegistry::default())),
             stream_slots: Arc::new(Semaphore::new(MAX_ACTIVE_STREAMS)),
+            voice: crate::voice::VoiceController::new(),
         })
     }
 
@@ -221,6 +224,62 @@ impl AgyService {
             settings.managed_backends_dir.as_deref(),
         );
         crate::alpha_patch::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
+    }
+
+    pub fn voice_status(&self) -> crate::voice::VoiceStatus {
+        let settings = self.get_settings();
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        self.voice.status(&settings, data_dir.as_deref())
+    }
+
+    pub fn voice_start_recording(
+        &self,
+        target_key: String,
+    ) -> CoreResult<crate::voice::VoiceState> {
+        let settings = self.get_settings();
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        self.voice.start_recording(
+            self.rt.handle(),
+            Arc::clone(&self.events),
+            target_key,
+            settings,
+            data_dir,
+        )
+    }
+
+    pub fn voice_stop_and_transcribe(&self) -> CoreResult<crate::voice::VoiceState> {
+        let settings = self.get_settings();
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        self.voice.stop_and_transcribe(
+            self.rt.handle(),
+            Arc::clone(&self.events),
+            settings,
+            data_dir,
+        )
+    }
+
+    pub fn voice_cancel(&self) -> crate::voice::VoiceState {
+        self.voice.cancel(&self.events)
+    }
+
+    pub fn voice_install_local(
+        &self,
+        model_id: Option<String>,
+    ) -> CoreResult<crate::voice::VoiceState> {
+        let settings = self.get_settings();
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        self.voice.install_local(
+            self.rt.handle(),
+            Arc::clone(&self.events),
+            model_id,
+            settings,
+            data_dir,
+        )
+    }
+
+    pub fn voice_delete_model(&self, model_id: &str) -> CoreResult<bool> {
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        self.voice.delete_model(model_id, data_dir.as_deref())
     }
 
     /// Non-blocking snapshot used by the native UI-freeze watchdog.

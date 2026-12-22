@@ -1,0 +1,318 @@
+import 'package:agy_client/core/agy_controller.dart';
+import 'package:agy_client/core/models.dart';
+import 'package:agy_client/core/services/events.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../helpers/fake_backend.dart';
+
+class _VoiceTestController extends AgyController {
+  _VoiceTestController(FakeNativeBackend backend) : super(backend: backend);
+
+  @override
+  String? activeCascadeId = 'conv-1';
+
+  @override
+  String? splitCascadeId = 'split-1';
+
+  void emitVoiceState(Map<String, dynamic> event) {
+    voiceController.handleVoiceStateEvent(event);
+  }
+
+  void emitVoiceTranscript(Map<String, dynamic> event) {
+    voiceController.handleVoiceTranscriptEvent(event);
+  }
+}
+
+VoiceStatus _readyStatus() => const VoiceStatus(
+  runtimeInstalled: true,
+  runtimeVersion: 'v2.0.4',
+  activeModelId: 'giga-am-v4-ru-en',
+  activeModelInstalled: true,
+  models: [
+    VoiceModelInfo(
+      id: 'giga-am-v4-ru-en',
+      displayName: 'GigaAM v4 RU/EN',
+      description: 'Offline Russian and English model',
+      kind: 'nemo_transducer',
+      sizeBytes: 166999918,
+      installed: true,
+      isDefault: true,
+    ),
+  ],
+  devices: [
+    VoiceInputDevice(id: 'mic-1', name: 'Built-in Mic', isDefault: true),
+  ],
+);
+
+void main() {
+  test(
+    'ClientSettings voice defaults, copyWith clear flags, and JSON round-trip',
+    () {
+      const defaults = ClientSettings();
+      expect(defaults.voiceEngine, 'local');
+      expect(defaults.voiceModelId, 'giga-am-v4-ru-en');
+      expect(defaults.voiceLanguage, 'auto');
+      expect(defaults.voiceInputDevice, isNull);
+      expect(defaults.voiceRuntimePath, isNull);
+      expect(
+        defaults.voiceApiUrl,
+        'https://api.groq.com/openai/v1/audio/transcriptions',
+      );
+      expect(defaults.voiceApiModel, 'whisper-large-v3-turbo');
+      expect(defaults.voiceApiKey, '');
+
+      final legacyDecoded = ClientSettings.fromJson(const {});
+      expect(legacyDecoded.voiceEngine, 'local');
+      expect(legacyDecoded.voiceModelId, 'giga-am-v4-ru-en');
+      expect(legacyDecoded.voiceLanguage, 'auto');
+
+      final custom = defaults.copyWith(
+        voiceEngine: 'openai_compatible',
+        voiceModelId: 'whisper-small',
+        voiceLanguage: 'ru',
+        voiceInputDevice: 'mic-usb',
+        voiceRuntimePath: '/opt/sherpa/sherpa-onnx-offline',
+        voiceApiUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
+        voiceApiModel: 'whisper-1',
+        voiceApiKey: 'test-token-value',
+      );
+      final roundTrip = ClientSettings.fromJson(custom.toJson());
+      expect(roundTrip.voiceEngine, 'openai_compatible');
+      expect(roundTrip.voiceModelId, 'whisper-small');
+      expect(roundTrip.voiceLanguage, 'ru');
+      expect(roundTrip.voiceInputDevice, 'mic-usb');
+      expect(roundTrip.voiceRuntimePath, '/opt/sherpa/sherpa-onnx-offline');
+      expect(
+        roundTrip.voiceApiUrl,
+        'http://127.0.0.1:8000/v1/audio/transcriptions',
+      );
+      expect(roundTrip.voiceApiModel, 'whisper-1');
+      expect(roundTrip.voiceApiKey, 'test-token-value');
+
+      final cleared = roundTrip.copyWith(
+        clearVoiceInputDevice: true,
+        clearVoiceRuntimePath: true,
+      );
+      expect(cleared.voiceInputDevice, isNull);
+      expect(cleared.voiceRuntimePath, isNull);
+    },
+  );
+
+  test('VoiceController prompts when local engine missing, then installs and records', () async {
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      serverState: 'running',
+      initialVoiceStatus: const VoiceStatus(
+        runtimeInstalled: false,
+        activeModelInstalled: false,
+      ),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(ctrl.voiceNeedsLocalSetupPrompt, isTrue);
+    expect(ctrl.voiceSetupPromptTargetKey, 'main');
+    expect(backend.startVoiceCalls, 0);
+
+    await ctrl.installLocalVoiceEngine();
+    expect(backend.installVoiceCalls, 1);
+    expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
+    expect(ctrl.voiceState.isInstalling, isTrue);
+
+    backend.voiceStatus = _readyStatus();
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(ctrl.voiceStatus.localReady, isTrue);
+
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(backend.startVoiceCalls, 1);
+    expect(ctrl.voiceState.isRecording, isTrue);
+
+    await ctrl.stopVoiceRecording();
+    expect(backend.stopVoiceCalls, 1);
+    expect(ctrl.voiceState.isTranscribing, isTrue);
+
+    ctrl.cancelVoiceInput();
+    expect(backend.cancelVoiceCalls, 1);
+    expect(ctrl.voiceState.isIdle, isTrue);
+  });
+
+  test('Voice transcript writes to active handler or captured draft after conversation switch', () async {
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+
+    final received = <String>[];
+    final unregister = ctrl.registerVoiceTranscriptHandler('main', (text) {
+      received.add(text);
+      return true;
+    });
+
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'hello world'});
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
+    expect(received, ['hello world']);
+
+    // Switch conversation while recording -> fallback writes into captured draft with space.
+    ctrl.setDraftText('conv-1', 'Draft');
+    ctrl.activeCascadeId = 'conv-1';
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    ctrl.activeCascadeId = 'conv-2';
+    ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'dictated text'});
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
+    expect(ctrl.getDraftText('conv-1'), 'Draft dictated text');
+    expect(ctrl.getDraftText('conv-2'), '');
+    expect(received, ['hello world']);
+
+    // Split conversation switch fallback.
+    ctrl.setDraftText('split-1', 'Split', split: true);
+    ctrl.splitCascadeId = 'split-1';
+    await ctrl.toggleVoiceInput(targetKey: 'split', isSplit: true);
+    ctrl.splitCascadeId = 'split-2';
+    ctrl.emitVoiceTranscript({'targetKey': 'split', 'text': 'note'});
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
+    expect(ctrl.getDraftText('split-1', split: true), 'Split note');
+    expect(ctrl.getDraftText('split-2', split: true), '');
+
+    unregister();
+  });
+
+  test(
+    'ChangeSlice.voice stays isolated from shellChanges and root listeners',
+    () async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+      final ctrl = _VoiceTestController(backend);
+      addTearDown(ctrl.dispose);
+
+      var voiceTicks = 0;
+      var shellTicks = 0;
+      var rootTicks = 0;
+      ctrl.voiceChanges.addListener(() => voiceTicks++);
+      ctrl.shellChanges.addListener(() => shellTicks++);
+      ctrl.addListener(() => rootTicks++);
+
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': const VoiceState(
+          phase: VoicePhase.recording,
+          targetKey: 'main',
+          level: 0.65,
+          elapsedMs: 1200,
+        ).toJson(),
+      });
+
+      expect(voiceTicks, 1);
+      expect(shellTicks, 0);
+      expect(rootTicks, 0);
+    },
+  );
+
+  test(
+    'EventPoller.computePollInterval speeds up when hasActiveVoice is true',
+    () {
+      final idle = EventPoller.computePollInterval(
+        inTray: false,
+        activeIsRunning: false,
+        hasPendingRpcs: false,
+        isStarting: false,
+        loadingConversation: false,
+        hasTerminals: false,
+      );
+      final activeVoice = EventPoller.computePollInterval(
+        inTray: false,
+        activeIsRunning: false,
+        hasPendingRpcs: false,
+        isStarting: false,
+        loadingConversation: false,
+        hasTerminals: false,
+        hasActiveVoice: true,
+      );
+      final trayVoice = EventPoller.computePollInterval(
+        inTray: true,
+        activeIsRunning: false,
+        hasPendingRpcs: false,
+        isStarting: false,
+        loadingConversation: false,
+        hasTerminals: false,
+        hasActiveVoice: true,
+      );
+      expect(activeVoice.inMilliseconds, lessThan(idle.inMilliseconds));
+      expect(activeVoice.inMilliseconds, 33);
+      expect(trayVoice.inMilliseconds, 350);
+    },
+  );
+
+  test('Rapid toggle, cancel during installing/transcribing, empty transcript, and error clearing', () async {
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+
+    // Empty/whitespace transcript is ignored and does not dirty draft.
+    ctrl.setDraftText('conv-1', 'Keep');
+    final received = <String>[];
+    final unregister = ctrl.registerVoiceTranscriptHandler('main', (text) {
+      received.add(text);
+      return true;
+    });
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': '   '});
+    expect(received, isEmpty);
+    expect(ctrl.getDraftText('conv-1'), 'Keep');
+
+    // Second toggle while recording stops and enters transcribing; third cancels.
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(backend.stopVoiceCalls, 1);
+    expect(ctrl.voiceState.isTranscribing, isTrue);
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(backend.cancelVoiceCalls, 1);
+    expect(ctrl.voiceState.isIdle, isTrue);
+
+    // Installing ignores toggleVoiceInput and can be cancelled explicitly.
+    await ctrl.installLocalVoiceEngine();
+    expect(ctrl.voiceState.isInstalling, isTrue);
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(backend.startVoiceCalls, 1);
+    ctrl.cancelVoiceInput();
+    expect(backend.cancelVoiceCalls, 2);
+    expect(ctrl.voiceState.isIdle, isTrue);
+
+    // Error state clears on next toggleVoiceInput.
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(
+        phase: VoicePhase.idle,
+        error: 'No speech recognized.',
+      ).toJson(),
+    });
+    expect(ctrl.voiceError, 'No speech recognized.');
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(ctrl.voiceError, isNull);
+    expect(ctrl.voiceState.isRecording, isTrue);
+    unregister();
+  });
+}

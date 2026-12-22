@@ -31,6 +31,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       SettingsPageId.general, Icons.tune_rounded,
       'General',
       'permissions interface layout knowledge work software engineering input box voice '
+          'microphone speech whisper stt dictation audio '
           'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
           'non-workspace file access queue queued messages send message ctrl+enter',
     ),

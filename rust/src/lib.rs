@@ -8,6 +8,7 @@ pub mod diag_log;
 pub mod error;
 pub mod server;
 pub mod service;
+pub mod voice;
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -537,6 +538,98 @@ pub unsafe extern "C" fn agy_core_pool_stream_start(payload_json: *const c_char)
 }
 
 #[no_mangle]
+pub extern "C" fn agy_core_voice_status() -> *mut c_char {
+    ffi_boundary("agy_core_voice_status", err_json, || match get_service() {
+        Ok(s) => ok_json(s.voice_status()),
+        Err(e) => err_json(e),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_voice_start(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_voice_start", err_json, || {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct StartVoicePayload {
+            #[serde(default)]
+            target_key: String,
+        }
+        let raw = read_c_str(payload_json);
+        let payload: StartVoicePayload = if raw.trim().is_empty() {
+            StartVoicePayload::default()
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => return err_json(format!("invalid voice start payload: {e}")),
+            }
+        };
+        match get_service().and_then(|s| {
+            s.voice_start_recording(payload.target_key)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(state) => ok_json(state),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_voice_stop() -> *mut c_char {
+    ffi_boundary("agy_core_voice_stop", err_json, || {
+        match get_service().and_then(|s| s.voice_stop_and_transcribe().map_err(|e| e.to_string())) {
+            Ok(state) => ok_json(state),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_voice_cancel() -> *mut c_char {
+    ffi_boundary("agy_core_voice_cancel", err_json, || match get_service() {
+        Ok(s) => ok_json(s.voice_cancel()),
+        Err(e) => err_json(e),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_voice_install_local(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_voice_install_local", err_json, || {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct InstallPayload {
+            #[serde(default)]
+            model_id: Option<String>,
+        }
+        let raw = read_c_str(payload_json);
+        let payload: InstallPayload = if raw.trim().is_empty() {
+            InstallPayload::default()
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => return err_json(format!("invalid voice install payload: {e}")),
+            }
+        };
+        match get_service()
+            .and_then(|s| s.voice_install_local(payload.model_id).map_err(|e| e.to_string()))
+        {
+            Ok(state) => ok_json(state),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_voice_delete_model(model_id: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_voice_delete_model", err_json, || {
+        let id = read_c_str(model_id);
+        match get_service().and_then(|s| s.voice_delete_model(&id).map_err(|e| e.to_string())) {
+            Ok(deleted) => ok_json(deleted),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn agy_core_shutdown() -> *mut c_char {
     ffi_boundary("agy_core_shutdown", err_json, || {
         if let Some(s) = SERVICE.get() {
@@ -583,5 +676,37 @@ mod tests {
             serde_json::from_str::<Value>(&response).unwrap(),
             json!({"ok": true, "data": crate::server::ServerStatus::default()})
         );
+    }
+
+    #[test]
+    fn ffi_voice_status_cancel_stop_and_delete_validation() {
+        let ptr = agy_core_voice_status();
+        let status_json = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let status_val: Value = serde_json::from_str(&status_json).unwrap();
+        assert_eq!(status_val["ok"], true);
+        assert_eq!(status_val["data"]["state"]["phase"], "idle");
+        assert!(status_val["data"]["models"].as_array().is_some_and(|m| !m.is_empty()));
+
+        let ptr = agy_core_voice_cancel();
+        let cancel_json = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let cancel_val: Value = serde_json::from_str(&cancel_json).unwrap();
+        assert_eq!(cancel_val["ok"], true);
+        assert_eq!(cancel_val["data"]["phase"], "idle");
+
+        let ptr = agy_core_voice_stop();
+        let stop_json = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let stop_val: Value = serde_json::from_str(&stop_json).unwrap();
+        assert_eq!(stop_val["ok"], true);
+        assert_eq!(stop_val["data"]["phase"], "idle");
+
+        let bad_model = CString::new("../bad").unwrap();
+        let ptr = unsafe { agy_core_voice_delete_model(bad_model.as_ptr()) };
+        let del_json = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let del_val: Value = serde_json::from_str(&del_json).unwrap();
+        assert_eq!(del_val["ok"], false);
     }
 }

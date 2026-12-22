@@ -90,6 +90,22 @@ pub struct ClientSettings {
     pub conversation_width: String,
     #[serde(default = "default_true")]
     pub show_context_window: bool,
+    #[serde(default = "default_voice_engine")]
+    pub voice_engine: String,
+    #[serde(default = "default_voice_model_id")]
+    pub voice_model_id: String,
+    #[serde(default = "default_voice_language")]
+    pub voice_language: String,
+    #[serde(default)]
+    pub voice_input_device: Option<String>,
+    #[serde(default)]
+    pub voice_runtime_path: Option<String>,
+    #[serde(default = "default_voice_api_url")]
+    pub voice_api_url: String,
+    #[serde(default = "default_voice_api_model")]
+    pub voice_api_model: String,
+    #[serde(default)]
+    pub voice_api_key: String,
 }
 
 fn default_account_id() -> String {
@@ -136,6 +152,26 @@ fn default_conversation_width() -> String {
     "standard".to_string()
 }
 
+fn default_voice_engine() -> String {
+    "local".to_string()
+}
+
+fn default_voice_model_id() -> String {
+    "giga-am-v4-ru-en".to_string()
+}
+
+fn default_voice_language() -> String {
+    "auto".to_string()
+}
+
+fn default_voice_api_url() -> String {
+    "https://api.groq.com/openai/v1/audio/transcriptions".to_string()
+}
+
+fn default_voice_api_model() -> String {
+    "whisper-large-v3-turbo".to_string()
+}
+
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {
@@ -167,6 +203,14 @@ impl Default for ClientSettings {
             alpha_channel_override: false,
             conversation_width: default_conversation_width(),
             show_context_window: true,
+            voice_engine: default_voice_engine(),
+            voice_model_id: default_voice_model_id(),
+            voice_language: default_voice_language(),
+            voice_input_device: None,
+            voice_runtime_path: None,
+            voice_api_url: default_voice_api_url(),
+            voice_api_model: default_voice_api_model(),
+            voice_api_key: String::new(),
         }
     }
 }
@@ -520,6 +564,17 @@ pub fn managed_backends_root_dir() -> PathBuf {
         }
     }
     client_data_dir().join("backends")
+}
+
+/// Returns the root directory for local voice runtime binaries and downloaded models.
+pub fn voice_root_dir(override_dir: Option<&Path>) -> PathBuf {
+    if let Some(dir) = override_dir.filter(|d| !d.to_str().is_some_and(|s| s.trim().is_empty())) {
+        return dir.join("voice");
+    }
+    managed_backends_root_dir()
+        .parent()
+        .map(|parent| parent.join("voice"))
+        .unwrap_or_else(|| client_data_dir().join("voice"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1000,5 +1055,52 @@ mod tests {
         let con = profile_gemini_dir(Some(base), "CON");
         let con_name = con.file_name().unwrap().to_string_lossy();
         assert!(con_name.starts_with("profile-"));
+    }
+
+    #[test]
+    fn round_trips_voice_settings_with_legacy_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_dir = Some(dir.path());
+        fs::write(settings_file_path(settings_dir), r#"{"themeMode":"dark"}"#).unwrap();
+        let legacy = load_settings(settings_dir).unwrap();
+        assert_eq!(legacy.voice_engine, "local");
+        assert_eq!(legacy.voice_model_id, "giga-am-v4-ru-en");
+        assert_eq!(legacy.voice_language, "auto");
+        assert_eq!(legacy.voice_input_device, None);
+        assert_eq!(legacy.voice_runtime_path, None);
+        assert_eq!(
+            legacy.voice_api_url,
+            "https://api.groq.com/openai/v1/audio/transcriptions"
+        );
+        assert_eq!(legacy.voice_api_model, "whisper-large-v3-turbo");
+        assert_eq!(legacy.voice_api_key, "");
+
+        let mut next = legacy.clone();
+        next.voice_engine = "openai_compatible".to_string();
+        next.voice_model_id = "whisper-base".to_string();
+        next.voice_language = "ru".to_string();
+        next.voice_input_device = Some("mic-1".to_string());
+        next.voice_runtime_path = Some("/opt/sherpa-onnx-offline".to_string());
+        next.voice_api_url = "http://localhost:8080/v1/audio/transcriptions".to_string();
+        next.voice_api_model = "whisper-1".to_string();
+        next.voice_api_key = "example-key".to_string();
+        save_settings(settings_dir, &legacy, &next).unwrap();
+
+        let reloaded = load_settings(settings_dir).unwrap();
+        assert_eq!(reloaded.voice_engine, "openai_compatible");
+        assert_eq!(reloaded.voice_model_id, "whisper-base");
+        assert_eq!(reloaded.voice_language, "ru");
+        assert_eq!(reloaded.voice_input_device.as_deref(), Some("mic-1"));
+        assert_eq!(
+            reloaded.voice_runtime_path.as_deref(),
+            Some("/opt/sherpa-onnx-offline")
+        );
+        assert_eq!(
+            reloaded.voice_api_url,
+            "http://localhost:8080/v1/audio/transcriptions"
+        );
+        assert_eq!(reloaded.voice_api_model, "whisper-1");
+        assert_eq!(reloaded.voice_api_key, "example-key");
+        assert_eq!(voice_root_dir(settings_dir), dir.path().join("voice"));
     }
 }

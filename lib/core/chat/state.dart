@@ -178,6 +178,8 @@ class ConversationState {
                 step.kind == ChatStepKind.userInput ||
                 step.kind == ChatStepKind.plannerResponse ||
                 step.kind == ChatStepKind.notifyUser ||
+                step.kind == ChatStepKind.updateSteps ||
+                step.kind == ChatStepKind.updateFocus ||
                 step.kind == ChatStepKind.error ||
                 step.waitingForInteraction),
       ),

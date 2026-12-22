@@ -30,6 +30,9 @@ class EventPoller {
     required this._recordBatch,
     required this._notify,
     required this._reportCaught,
+    this._readHasActiveVoice,
+    this._handleVoiceState,
+    this._handleVoiceTranscript,
   });
 
   final ServerSession _session;
@@ -52,6 +55,9 @@ class EventPoller {
   final NotifyChanges _notify;
   final _dirtyWhileInTray = <ChangeSlice>{};
   final ReportCaught _reportCaught;
+  final bool Function()? _readHasActiveVoice;
+  final void Function(Map<String, dynamic>)? _handleVoiceState;
+  final void Function(Map<String, dynamic>)? _handleVoiceTranscript;
   Timer? _pollTimer;
   bool _pollInFlight = false;
   bool _pollQueued = false;
@@ -66,12 +72,14 @@ class EventPoller {
     required bool loadingConversation,
     required bool hasTerminals,
     bool hasTerminalOutput = false,
+    bool hasActiveVoice = false,
     bool supportsEventWakeup = false,
   }) {
     if (supportsEventWakeup) return Duration(seconds: inTray ? 15 : 5);
     if (inTray) {
       return Duration(
-        milliseconds: (activeIsRunning || hasPendingRpcs) ? 350 : 1500,
+        milliseconds:
+            (activeIsRunning || hasPendingRpcs || hasActiveVoice) ? 350 : 1500,
       );
     }
     final needsFastPoll =
@@ -79,6 +87,7 @@ class EventPoller {
         hasPendingRpcs ||
         isStarting ||
         loadingConversation ||
+        hasActiveVoice ||
         (hasTerminals && hasTerminalOutput);
     return Duration(milliseconds: needsFastPoll ? 33 : 200);
   }
@@ -99,6 +108,7 @@ class EventPoller {
       loadingConversation: _state.loadingConversation,
       hasTerminals: _terminal.sessionsById.isNotEmpty,
       hasTerminalOutput: _session.receivedTerminalOutput,
+      hasActiveVoice: _readHasActiveVoice?.call() ?? false,
       supportsEventWakeup: supportsEventWakeup,
     );
     if (onlyIfFaster &&
@@ -137,7 +147,10 @@ class EventPoller {
         } else {
           final ownerEvents = events.where(
             (event) =>
-                event.type == 'rpcResult' || event.type == 'poolWorkerStatus',
+                event.type == 'rpcResult' ||
+                event.type == 'poolWorkerStatus' ||
+                event.type == 'voiceState' ||
+                event.type == 'voiceTranscript',
           );
           _applyPolledEvents(ownerEvents.toList(), streamGenerations);
         }
@@ -206,6 +219,12 @@ class EventPoller {
 
         case 'openExternalUrl':
           _handleLoginUrl(ev.raw['url']?.toString() ?? '', slices);
+
+        case 'voiceState':
+          _handleVoiceState?.call(ev.raw);
+
+        case 'voiceTranscript':
+          _handleVoiceTranscript?.call(ev.raw);
 
         case 'logLine':
           final line = ev.raw['line']?.toString() ?? '';

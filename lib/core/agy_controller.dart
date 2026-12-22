@@ -11,6 +11,7 @@ import 'api/account.dart';
 import 'api/chat.dart';
 import 'api/plugin.dart';
 import 'api/settings.dart';
+import 'api/voice.dart';
 import 'api/workspace.dart';
 import 'app_updater.dart';
 import 'chat/drafts.dart';
@@ -28,6 +29,7 @@ import 'controllers/remote.dart';
 import 'controllers/server.dart';
 import 'controllers/settings.dart';
 import 'controllers/terminal.dart';
+import 'controllers/voice.dart';
 import 'controllers/workspace.dart';
 import 'diag_reporter.dart';
 import 'models.dart';
@@ -60,7 +62,7 @@ export 'services/desktop.dart'
 /// Coordinates feature lifetimes and notifications. The API mixins delegate
 /// public calls to the same instances used by the rest of the application.
 class AgyController extends ControllerNotifications
-    with ChatApi, WorkspaceApi, PluginApi, AccountApi, SettingsApi
+    with ChatApi, WorkspaceApi, PluginApi, AccountApi, SettingsApi, VoiceApi
     implements ClusterHost {
   static const Duration quotaAutoRefreshInterval = Duration(minutes: 5);
 
@@ -209,6 +211,7 @@ class AgyController extends ControllerNotifications
     _rpc.clearPendingRpcs('Controller disposed');
     _streams.clearPoolListeners();
     harness.dispose();
+    voiceController.dispose();
     unregisterDiagLogSink(_diagSink);
     _backend.shutdown();
     super.dispose();
@@ -520,6 +523,7 @@ class AgyController extends ControllerNotifications
     required bool loadingConversation,
     required bool hasTerminals,
     bool hasTerminalOutput = false,
+    bool hasActiveVoice = false,
     bool supportsEventWakeup = false,
   }) => EventPoller.computePollInterval(
     inTray: inTray,
@@ -529,6 +533,7 @@ class AgyController extends ControllerNotifications
     loadingConversation: loadingConversation,
     hasTerminals: hasTerminals,
     hasTerminalOutput: hasTerminalOutput,
+    hasActiveVoice: hasActiveVoice,
     supportsEventWakeup: supportsEventWakeup,
   );
 
@@ -604,6 +609,9 @@ class AgyController extends ControllerNotifications
     recordBatch: _tray.recordBatch,
     notify: _notify,
     reportCaught: _reportCaught,
+    readHasActiveVoice: () => voiceController.isActive,
+    handleVoiceState: voiceController.handleVoiceStateEvent,
+    handleVoiceTranscript: voiceController.handleVoiceTranscriptEvent,
   );
 
   late final StreamSubscriptions _streams = StreamSubscriptions(
@@ -1013,6 +1021,18 @@ class AgyController extends ControllerNotifications
     backend: _backend,
     state: conversationState,
     callCanSendTerminalInput: canSendTerminalInput,
+  );
+
+  @override
+  @protected
+  late final VoiceController voiceController = VoiceController(
+    backend: _backend,
+    session: _session,
+    drafts: chatDrafts,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    readSplitCascadeId: () => splitCascadeId,
+    scheduleNextPoll: _scheduleNextPoll,
   );
 
   // These callbacks defer access to features that depend on each other.

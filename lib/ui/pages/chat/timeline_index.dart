@@ -1,6 +1,168 @@
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../../../core/models.dart';
 import '../../widgets/chat_timeline_view.dart';
 import 'changes.dart';
+
+ChatStep _checklistFromStep(ChatStep step) => ChatStep(
+  index: step.index,
+  kind: ChatStepKind.updateSteps,
+  rawType: step.rawType,
+  status: step.status,
+  title: 'Steps',
+  startedAt: step.startedAt,
+  completedAt: step.completedAt,
+  checklistItems: step.inlineChecklistItems,
+  raw: step.raw,
+);
+
+ChatStep _focusFromStep(ChatStep step) => ChatStep(
+  index: step.index,
+  kind: ChatStepKind.updateFocus,
+  rawType: step.rawType,
+  status: step.status,
+  title: 'Focus',
+  text: step.inlineFocus,
+  startedAt: step.startedAt,
+  completedAt: step.completedAt,
+  raw: step.raw,
+);
+
+/// Builds grouped timeline entries for both main and split chat views.
+/// Keeps only the latest checklist per turn, merges completed work groups
+/// above an updated checklist, and appends a live focus row when no tool
+/// steps have followed the latest focus update yet.
+List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
+  final entries = <ChatTimelineEntry>[];
+  var workBuf = <ChatStep>[];
+  String? activeFocus;
+  ChatStep? activeFocusStep;
+  int? turnChecklistEntryIdx;
+
+  void flushWork() {
+    if (workBuf.isNotEmpty) {
+      entries.add(
+        ChatTimelineEntry.workGroup(
+          List<ChatStep>.unmodifiable(workBuf),
+          focusTitle: activeFocus,
+        ),
+      );
+      workBuf = <ChatStep>[];
+    }
+  }
+
+  void upsertChecklist(ChatStep checklistStep) {
+    if (turnChecklistEntryIdx != null &&
+        turnChecklistEntryIdx! < entries.length) {
+      final existing = entries[turnChecklistEntryIdx!].step;
+      if (existing != null &&
+          listEquals(existing.checklistItems, checklistStep.checklistItems)) {
+        entries[turnChecklistEntryIdx!] = ChatTimelineEntry.single(
+          checklistStep,
+        );
+        return;
+      }
+      flushWork();
+      final removedIdx = turnChecklistEntryIdx!;
+      entries.removeAt(removedIdx);
+      if (removedIdx > 0 &&
+          removedIdx < entries.length &&
+          entries[removedIdx - 1].workGroup != null &&
+          entries[removedIdx].workGroup != null) {
+        final merged = ChatTimelineEntry.workGroup(
+          List<ChatStep>.unmodifiable([
+            ...entries[removedIdx - 1].workGroup!,
+            ...entries[removedIdx].workGroup!,
+          ]),
+        );
+        entries[removedIdx - 1] = merged;
+        entries.removeAt(removedIdx);
+      }
+      turnChecklistEntryIdx = entries.length;
+      entries.add(ChatTimelineEntry.single(checklistStep));
+      return;
+    }
+    flushWork();
+    turnChecklistEntryIdx = entries.length;
+    entries.add(ChatTimelineEntry.single(checklistStep));
+  }
+
+  for (final step in steps) {
+    if (step.kind == ChatStepKind.updateSteps) {
+      upsertChecklist(step);
+      continue;
+    }
+
+    if (step.kind == ChatStepKind.updateFocus) {
+      flushWork();
+      final focus = step.text.trim();
+      if (focus.isNotEmpty) {
+        activeFocus = focus;
+        activeFocusStep = step;
+      }
+      continue;
+    }
+
+    final hasVisibleAssistantReply =
+        step.kind == ChatStepKind.plannerResponse &&
+        (step.text.trim().isNotEmpty || step.mediaBase64.isNotEmpty);
+    final staysOutside =
+        step.waitingForInteraction ||
+        step.kind == ChatStepKind.userInput ||
+        step.kind == ChatStepKind.notifyUser ||
+        step.kind == ChatStepKind.error ||
+        step.mcpAppView != null ||
+        hasVisibleAssistantReply;
+
+    if (!staysOutside) {
+      if (step.kind == ChatStepKind.plannerResponse) {
+        if (step.inlineChecklistItems.isNotEmpty) {
+          upsertChecklist(_checklistFromStep(step));
+        }
+        if (step.inlineFocus.isNotEmpty) {
+          flushWork();
+          activeFocus = step.inlineFocus;
+          activeFocusStep = _focusFromStep(step);
+        }
+      }
+      workBuf.add(step);
+    } else {
+      flushWork();
+      if (step.kind == ChatStepKind.userInput) {
+        activeFocus = null;
+        activeFocusStep = null;
+        turnChecklistEntryIdx = null;
+      }
+      entries.add(ChatTimelineEntry.single(step));
+      if (step.kind == ChatStepKind.plannerResponse) {
+        if (step.inlineChecklistItems.isNotEmpty) {
+          upsertChecklist(_checklistFromStep(step));
+        }
+        if (step.inlineFocus.isNotEmpty) {
+          activeFocus = step.inlineFocus;
+          activeFocusStep = _focusFromStep(step);
+        } else {
+          activeFocusStep = null;
+        }
+      }
+    }
+  }
+  flushWork();
+  if (activeFocus != null && activeFocusStep != null) {
+    final last = entries.isNotEmpty ? entries.last : null;
+    if (last == null ||
+        last.workGroup == null ||
+        last.focusTitle != activeFocus) {
+      entries.add(
+        ChatTimelineEntry.workGroup(
+          List<ChatStep>.unmodifiable([activeFocusStep]),
+          focusTitle: activeFocus,
+        ),
+      );
+    }
+  }
+  return entries;
+}
 
 class TimelineIndex {
   List<ChatStep>? _cachedTimelineSteps;
@@ -11,77 +173,15 @@ class TimelineIndex {
   List<ChatStep>? _turnChangeSteps;
   Map<int, TurnChanges> _turnChangesByStep = const {};
   static final _changeStatPattern = RegExp(r'\+(\d+)\s*-(\d+)');
-  List<ChatTimelineEntry> _buildTimelineEntries(List<ChatStep> steps) {
-    // Each focus starts a work group. Only the latest checklist per turn
-    // remains visible when subsequent step updates arrive.
-    final entries = <ChatTimelineEntry>[];
-    var workBuf = <ChatStep>[];
-    String? activeFocus;
-    int? turnChecklistEntryIdx;
 
-    void flushWork() {
-      if (workBuf.isNotEmpty) {
-        entries.add(
-          ChatTimelineEntry.workGroup(
-            List<ChatStep>.unmodifiable(workBuf),
-            focusTitle: activeFocus,
-          ),
-        );
-        workBuf = <ChatStep>[];
-      }
-    }
-
-    for (final step in steps) {
-      if (step.kind == ChatStepKind.updateSteps) {
-        flushWork();
-        if (turnChecklistEntryIdx != null &&
-            turnChecklistEntryIdx < entries.length) {
-          entries[turnChecklistEntryIdx] = ChatTimelineEntry.single(step);
-        } else {
-          turnChecklistEntryIdx = entries.length;
-          entries.add(ChatTimelineEntry.single(step));
-        }
-        continue;
-      }
-
-      if (step.kind == ChatStepKind.updateFocus) {
-        flushWork();
-        activeFocus = step.text.trim().isNotEmpty
-            ? step.text.trim()
-            : activeFocus;
-        continue;
-      }
-
-      final hasVisibleAssistantReply =
-          step.kind == ChatStepKind.plannerResponse &&
-          (step.text.trim().isNotEmpty || step.mediaBase64.isNotEmpty);
-      final staysOutside =
-          step.waitingForInteraction ||
-          step.kind == ChatStepKind.userInput ||
-          step.kind == ChatStepKind.notifyUser ||
-          step.kind == ChatStepKind.error ||
-          step.mcpAppView != null ||
-          hasVisibleAssistantReply;
-
-      if (!staysOutside) {
-        workBuf.add(step);
-      } else {
-        flushWork();
-        if (step.kind == ChatStepKind.userInput) {
-          activeFocus = null;
-          turnChecklistEntryIdx = null;
-        }
-        entries.add(ChatTimelineEntry.single(step));
-      }
-    }
-    flushWork();
-    return entries;
-  }
+  List<ChatTimelineEntry> _buildTimelineEntries(List<ChatStep> steps) =>
+      buildChatTimelineEntries(steps);
 
   List<String> _searchFieldsForStep(ChatStep step) =>
       _stepSearchFields[step] ??= [
         step.text.toLowerCase(),
         step.title.toLowerCase(),
+        for (final item in step.checklistItems) item.title.toLowerCase(),
       ];
 
   List<String> _searchFieldsFor(ChatTimelineEntry entry) =>

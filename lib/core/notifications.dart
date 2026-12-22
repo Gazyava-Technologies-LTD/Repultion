@@ -34,6 +34,8 @@ abstract class ControllerNotifications extends ChangeNotifier {
 
   Listenable get sidebarChanges => _sliceChanges[ChangeSlice.sidebar]!;
 
+  Listenable get voiceChanges => _sliceChanges[ChangeSlice.voice]!;
+
   Listenable get shellChanges => _shellChanges;
 
   @protected
@@ -64,7 +66,8 @@ abstract class ControllerNotifications extends ChangeNotifier {
           (slice) => switch (slice) {
             ChangeSlice.conversation ||
             ChangeSlice.mainConversation ||
-            ChangeSlice.splitConversation => false,
+            ChangeSlice.splitConversation ||
+            ChangeSlice.voice => false,
             _ => true,
           },
         )) {

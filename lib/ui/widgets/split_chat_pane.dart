@@ -1,8 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../pages/chat/timeline_index.dart';
+import '../pages/chat/voice_controls.dart';
 import 'chat_composer_shortcuts.dart';
 import 'chat_step_card.dart';
 import 'chat_timeline_view.dart';
@@ -231,45 +234,8 @@ class _SplitHistoryState extends State<_SplitHistory> {
     builder: (context, _) => _buildHistory(context),
   );
 
-  List<ChatTimelineEntry> _buildEntries(List<ChatStep> visible) {
-    var workBuf = <ChatStep>[];
-    String? activeFocus;
-    final entries = <ChatTimelineEntry>[];
-    void flushWork() {
-      if (workBuf.isNotEmpty) {
-        entries.add(
-          ChatTimelineEntry.workGroup(workBuf, focusTitle: activeFocus),
-        );
-        workBuf = <ChatStep>[];
-      }
-    }
-
-    for (final s in visible) {
-      if (s.kind == ChatStepKind.updateFocus) {
-        flushWork();
-        activeFocus = s.text.trim().isNotEmpty ? s.text.trim() : activeFocus;
-        continue;
-      }
-      final isReply =
-          s.kind == ChatStepKind.plannerResponse &&
-          (s.text.trim().isNotEmpty || s.mediaBase64.isNotEmpty);
-      if (s.waitingForInteraction ||
-          s.kind == ChatStepKind.userInput ||
-          s.kind == ChatStepKind.updateSteps ||
-          isReply ||
-          s.kind == ChatStepKind.error ||
-          s.kind == ChatStepKind.notifyUser ||
-          s.mcpAppView != null) {
-        flushWork();
-        if (s.kind == ChatStepKind.userInput) activeFocus = null;
-        entries.add(ChatTimelineEntry.single(s));
-      } else {
-        workBuf.add(s);
-      }
-    }
-    flushWork();
-    return entries;
-  }
+  List<ChatTimelineEntry> _buildEntries(List<ChatStep> visible) =>
+      buildChatTimelineEntries(visible);
 
   Widget _buildHistory(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -284,9 +250,10 @@ class _SplitHistoryState extends State<_SplitHistory> {
     }
     final entries = _entries;
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    bool isActive(ChatTimelineEntry entry) =>
+    bool isActive(int index, ChatTimelineEntry entry) =>
         ctrl.splitIsRunning &&
-        entry.workGroup?.any((step) => step.isRunning) == true;
+        (index == 0 ||
+            entry.workGroup?.any((step) => step.isRunning) == true);
     bool isReply(ChatTimelineEntry entry) =>
         entry.step?.kind == ChatStepKind.plannerResponse &&
         (entry.step!.text.trim().isNotEmpty ||
@@ -321,7 +288,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
                 return entry.estimateExtent(
                   width: constraints.maxWidth - 24,
                   textScale: textScale,
-                  isActiveTurn: isActive(entry),
+                  isActiveTurn: isActive(index, entry),
                   showActionBar: isReply(entry),
                 );
               },
@@ -333,7 +300,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
                     steps: entry.workGroup!,
                     showThinking: ctrl.settings.showThinking,
                     codeFontSize: ctrl.settings.codeFontSize,
-                    isActiveTurn: isActive(entry),
+                    isActiveTurn: isActive(index, entry),
                     focusTitle: entry.focusTitle,
                     onOpenFile: widget.onOpenFile,
                   );
@@ -574,6 +541,7 @@ class _SplitComposerState extends State<_SplitComposer> {
   bool _hasInput = false;
   String? _cascadeId;
   bool _syncingDraft = false;
+  VoidCallback? _unregisterVoiceHandler;
 
   @override
   void initState() {
@@ -581,6 +549,10 @@ class _SplitComposerState extends State<_SplitComposer> {
     _inputFocusNode = FocusNode(onKeyEvent: _handleKeyEvent);
     _inputCtrl.addListener(_onInputChanged);
     _listenToDraft(widget.controller);
+    _unregisterVoiceHandler = widget.controller.registerVoiceTranscriptHandler(
+      'split',
+      _insertVoiceTranscript,
+    );
     _syncDraft();
   }
 
@@ -588,9 +560,21 @@ class _SplitComposerState extends State<_SplitComposer> {
   void didUpdateWidget(covariant _SplitComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller == widget.controller) return;
+    _unregisterVoiceHandler?.call();
     _stopListeningToDraft(oldWidget.controller);
     _listenToDraft(widget.controller);
+    _unregisterVoiceHandler = widget.controller.registerVoiceTranscriptHandler(
+      'split',
+      _insertVoiceTranscript,
+    );
     _syncDraft();
+  }
+
+  bool _insertVoiceTranscript(String transcript) {
+    if (!mounted) return false;
+    insertTranscriptAtSelection(_inputCtrl, transcript);
+    _inputFocusNode.requestFocus();
+    return true;
   }
 
   void _listenToDraft(AgyController ctrl) {
@@ -640,6 +624,15 @@ class _SplitComposerState extends State<_SplitComposer> {
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      final voice = widget.controller.voiceState;
+      if ((voice.isRecording || voice.isTranscribing) &&
+          (voice.targetKey == null || voice.targetKey == 'split')) {
+        widget.controller.cancelVoiceInput();
+        return KeyEventResult.handled;
+      }
+    }
     if (!isChatSendKey(
       event,
       widget.controller.settings.sendKeyMode,
@@ -653,6 +646,8 @@ class _SplitComposerState extends State<_SplitComposer> {
 
   @override
   void dispose() {
+    _unregisterVoiceHandler?.call();
+    _unregisterVoiceHandler = null;
     _stopListeningToDraft(widget.controller);
     _inputCtrl.dispose();
     _inputFocusNode.dispose();
@@ -696,6 +691,14 @@ class _SplitComposerState extends State<_SplitComposer> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: ComposerVoiceStrip(
+            controller: ctrl,
+            targetKey: 'split',
+            bottomPadding: 6,
+          ),
+        ),
         ListenableBuilder(
           listenable: _inputFocusNode,
           builder: (context, _) => AnimatedContainer(
@@ -767,6 +770,13 @@ class _SplitComposerState extends State<_SplitComposer> {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  ComposerVoiceButton(
+                    controller: ctrl,
+                    targetKey: 'split',
+                    isSplit: true,
+                    enabled: ctrl.serverStatus.isRunning,
+                  ),
+                  const SizedBox(width: 6),
                   AnimatedSwitcher(
                     duration: reduceMotion
                         ? Duration.zero

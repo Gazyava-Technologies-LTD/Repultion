@@ -714,39 +714,56 @@ class _ChatStepCardState extends State<ChatStepCard> {
     return Material(
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: ExpressiveShape.radius(10),
+        borderRadius: ExpressiveShape.radius(12),
         side: BorderSide(
-          color: scheme.outlineVariant.withValues(alpha: 0.35),
+          color: scheme.outlineVariant.withValues(alpha: 0.30),
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
           children: [
-            for (var i = 0; i < items.length; i++)
-              Padding(
-                padding: EdgeInsets.only(top: i == 0 ? 0 : 7),
+            for (final item in items)
+              Semantics(
+                label: '${_checklistStatusLabel(item.status)}: ${item.title}',
                 child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _checklistStatusIcon(items[i].status, scheme),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: SizedBox.square(
+                        dimension: 16,
+                        child: Center(
+                          child: _checklistStatusIcon(item.status, scheme),
+                        ),
+                      ),
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        items[i].title,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: items[i].status == 'in_progress'
-                              ? scheme.onSurface
-                              : (items[i].status == 'failed'
-                                  ? scheme.error
-                                  : scheme.onSurfaceVariant),
-                          fontWeight: items[i].status == 'in_progress'
-                              ? FontWeight.w600
+                        item.title,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: switch (item.status) {
+                            'done' => scheme.onSurfaceVariant.withValues(
+                              alpha: 0.72,
+                            ),
+                            'in_progress' => scheme.onSurface,
+                            'failed' => scheme.error,
+                            'skipped' => scheme.onSurfaceVariant.withValues(
+                              alpha: 0.55,
+                            ),
+                            _ => scheme.onSurface.withValues(alpha: 0.88),
+                          },
+                          fontWeight:
+                              item.status == 'in_progress' ||
+                                  item.status == 'failed'
+                              ? FontWeight.w500
                               : FontWeight.w400,
-                          decoration: items[i].status == 'skipped'
+                          decoration: item.status == 'skipped'
                               ? TextDecoration.lineThrough
                               : null,
                           height: 1.35,
@@ -762,37 +779,43 @@ class _ChatStepCardState extends State<ChatStepCard> {
     );
   }
 
+  String _checklistStatusLabel(String status) => switch (status) {
+    'done' => 'Done',
+    'in_progress' => 'In progress',
+    'failed' => 'Failed',
+    'skipped' => 'Skipped',
+    _ => 'Pending',
+  };
+
   Widget _checklistStatusIcon(String status, ColorScheme scheme) {
     switch (status) {
       case 'done':
         return Icon(
           Icons.check_circle_outline_rounded,
-          size: 15,
-          color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
+          size: 16,
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
         );
       case 'in_progress':
-        return ChatRunningIndicator(
-          size: 14,
-          strokeWidth: 1.8,
-          color: scheme.primary,
+        return _ChecklistActiveDots(
+          color: scheme.onSurface.withValues(alpha: 0.88),
         );
       case 'failed':
         return Icon(
           Icons.error_outline_rounded,
-          size: 15,
+          size: 16,
           color: scheme.error,
         );
       case 'skipped':
         return Icon(
           Icons.remove_circle_outline_rounded,
-          size: 15,
+          size: 16,
           color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
         );
       default:
         return Icon(
           Icons.radio_button_unchecked_rounded,
-          size: 15,
-          color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
+          size: 16,
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
         );
     }
   }
@@ -1803,4 +1826,101 @@ class _ToolPillHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ChecklistActiveDots extends StatefulWidget {
+  const _ChecklistActiveDots({required this.color});
+
+  final Color color;
+
+  @override
+  State<_ChecklistActiveDots> createState() => _ChecklistActiveDotsState();
+}
+
+class _ChecklistActiveDotsState extends State<_ChecklistActiveDots>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _ctrl;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animate =
+        !MediaQuery.disableAnimationsOf(context) &&
+        TickerMode.valuesOf(context).enabled;
+    if (animate) {
+      final ctrl = _ctrl ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1100),
+      );
+      if (!ctrl.isAnimating) ctrl.repeat();
+    } else {
+      _ctrl?.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = _ctrl;
+    final animate =
+        ctrl != null &&
+        !MediaQuery.disableAnimationsOf(context) &&
+        TickerMode.valuesOf(context).enabled;
+    if (!animate) {
+      return _buildGrid(0.0, staticMode: true);
+    }
+    return AnimatedBuilder(
+      animation: ctrl,
+      builder: (context, _) => _buildGrid(ctrl.value, staticMode: false),
+    );
+  }
+
+  Widget _buildGrid(double t, {required bool staticMode}) {
+    double opacityFor(int dotIndex) {
+      if (staticMode) return dotIndex.isEven ? 0.9 : 0.45;
+      final phase = (t - dotIndex * 0.25) % 1.0;
+      final wave = phase < 0.5 ? 1.0 - phase * 2.0 : (phase - 0.5) * 2.0;
+      return 0.3 + 0.7 * wave;
+    }
+
+    return SizedBox.square(
+      dimension: 12,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        spacing: 2,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 2,
+            children: [
+              _dot(opacityFor(0)),
+              _dot(opacityFor(1)),
+            ],
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 2,
+            children: [
+              _dot(opacityFor(3)),
+              _dot(opacityFor(2)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dot(double opacity) => Container(
+    width: 3.5,
+    height: 3.5,
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      color: widget.color.withValues(alpha: opacity),
+    ),
+  );
 }

@@ -488,6 +488,7 @@ impl AgyService {
 
     pub fn shutdown(&self) {
         self.set_event_wakeup(None);
+        self.voice.shutdown();
         crate::diag_log::log_line("INFO", "CORE", "shutdown requested");
         crate::diag_log::stop_watchdog();
         apply_prevent_sleep(false);
