@@ -4,6 +4,7 @@ import 'dart:ui' show SemanticsAction;
 
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
@@ -88,6 +89,20 @@ class _Controller extends HermeticTestController {
           }
         : {};
   }
+}
+
+class _CompletedGitProcess extends Fake implements Process {
+  _CompletedGitProcess(String output)
+    : stdout = Stream.value(utf8.encode(output));
+
+  @override
+  final Stream<List<int>> stdout;
+
+  @override
+  final Stream<List<int>> stderr = const Stream.empty();
+
+  @override
+  final Future<int> exitCode = Future.value(0);
 }
 
 Future<void> _pumpPage(
@@ -285,15 +300,48 @@ void main() {
   testWidgets('Git opens a branch literally named __create__', (tester) async {
     final controller = _Controller();
     addTearDown(controller.dispose);
-    await _pumpInspector(tester, controller, InspectorTab.git);
-    await tester.pumpAndSettle();
+    const worktreePath = '/synthetic/worktree';
+    final commands = <({String executable, List<String> args, String? root})>[];
+    await withGitProcessStarter(
+      () async {
+        await _pumpInspector(tester, controller, InspectorTab.git);
+        await tester.pumpAndSettle();
+        expect(find.text(worktreePath), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Switch or manage branches'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(_branch));
-    await tester.pumpAndSettle();
-    expect(controller.checkedOut, [_branch]);
-    expect(find.text('Create Branch'), findsNothing);
+        await tester.tap(find.byTooltip('Switch or manage branches'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(_branch));
+        await tester.pumpAndSettle();
+        expect(controller.checkedOut, [_branch]);
+        expect(find.text('Create Branch'), findsNothing);
+      },
+      (executable, args, {workingDirectory, environment}) async {
+        commands.add((
+          executable: executable,
+          args: args,
+          root: workingDirectory,
+        ));
+        return _CompletedGitProcess(
+          'worktree $worktreePath\x00'
+          'HEAD 0123456789012345678901234567890123456789\x00'
+          'branch refs/heads/worktree-test\x00\x00',
+        );
+      },
+    );
+    expect(commands, hasLength(1));
+    final command = commands.single;
+    expect(command.executable, 'git');
+    expect(command.root, fileUriToPath(controller.vcsState.repoPath));
+    expect(command.args, [
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      'worktree',
+      'list',
+      '--porcelain',
+      '-z',
+    ]);
   });
 
   testWidgets('Inspector terminal preserves and clears drafts by session', (
