@@ -781,6 +781,7 @@ class AgyController extends ControllerNotifications
     loadGeminiUserSettings: loadGeminiUserSettings,
     refreshServerSettings: refreshServerSettings,
     refreshCloudEnvironments: refreshCloudEnvironments,
+    refreshSlashCommands: refreshSlashCommands,
   );
 
   @override
@@ -807,6 +808,12 @@ class AgyController extends ControllerNotifications
     callPluginPermissionGrantsFor: pluginPermissionGrantsFor,
     callRefreshPluginPermissionGrants: refreshPluginPermissionGrants,
     updateClientSettings: updateClientSettings,
+    callFindPluginForMcpServer: findPluginForMcpServer,
+    readSelectedModelOption: () => selectedModelOption,
+    buildSlashCommandCascadeConfig: (model) => Map<String, dynamic>.from(
+      _buildMessageRequest(isCloud: activeIsCloud, model: model)['cascadeConfig']
+          as Map,
+    ),
   );
 
   @override
@@ -885,6 +892,7 @@ class AgyController extends ControllerNotifications
     queue: messageQueue,
     callRefreshAuthAndProfile: refreshAuthAndProfile,
     callRefreshModels: refreshModels,
+    refreshSlashCommands: refreshSlashCommands,
     launchExternalUrl: _launchExternalUrl,
   );
 

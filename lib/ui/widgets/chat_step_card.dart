@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -15,7 +15,7 @@ import 'file_icon.dart';
 import 'markdown_view.dart';
 import 'plugin_chat_widgets.dart';
 
-/// Borderless Material 3 Expressive (`kequi`) step renderer implementing 1:1
+/// Borderless Material 3 Expressive step renderer implementing 1:1
 /// Antigravity 2.0 features: live `Thinking for Ns…` / `Thought for Ns` timer,
 /// message action bar (Copy, Feedback, Revert), inline media previews,
 /// tool execution durations, and interactive `AskQuestion` / approval cards.
@@ -39,6 +39,7 @@ class ChatStepCard extends StatefulWidget {
     this.onApproveInteraction,
     this.onRejectInteraction,
     this.onSubmitAskQuestion,
+    this.interactionBusy = false,
     this.onFeedback,
     this.onRevertHere,
     this.onEditMessage,
@@ -62,6 +63,7 @@ class ChatStepCard extends StatefulWidget {
   final VoidCallback? onRejectInteraction;
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled})?
       onSubmitAskQuestion;
+  final bool interactionBusy;
   final ValueChanged<bool>? onFeedback;
   final VoidCallback? onRevertHere;
   final VoidCallback? onEditMessage;
@@ -1122,6 +1124,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         child: _AskQuestionCard(
           key: ValueKey('ask_question_${step.index}'),
           spec: askSpec,
+          busy: widget.interactionBusy,
           onSubmit: widget.onSubmitAskQuestion!,
         ),
       );
@@ -1147,7 +1150,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Action requires approval',
+                  widget.interactionBusy
+                      ? 'Sending response…'
+                      : 'Action requires approval',
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: scheme.primary,
                     fontWeight: FontWeight.w600,
@@ -1162,11 +1167,15 @@ class _ChatStepCardState extends State<ChatStepCard> {
             alignment: WrapAlignment.end,
             children: [
               TextButton(
-                onPressed: widget.onRejectInteraction,
+                onPressed: widget.interactionBusy
+                    ? null
+                    : widget.onRejectInteraction,
                 child: const Text('Deny'),
               ),
               FilledButton(
-                onPressed: widget.onApproveInteraction,
+                onPressed: widget.interactionBusy
+                    ? null
+                    : widget.onApproveInteraction,
                 child: const Text('Allow'),
               ),
             ],
@@ -1337,10 +1346,12 @@ class _AskQuestionCard extends StatefulWidget {
   const _AskQuestionCard({
     super.key,
     required this.spec,
+    this.busy = false,
     required this.onSubmit,
   });
 
   final AskQuestionSpec spec;
+  final bool busy;
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled}) onSubmit;
 
   @override
@@ -1557,12 +1568,12 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
             overflowAlignment: OverflowBarAlignment.end,
             children: [
               TextButton(
-                onPressed: () => _submit(cancelled: true),
+                onPressed: widget.busy ? null : () => _submit(cancelled: true),
                 child: const Text('Skip'),
               ),
               if (qs.isNotEmpty)
                 FilledButton(
-                  onPressed: () => _submit(),
+                  onPressed: widget.busy ? null : () => _submit(),
                   child: const Text('Submit'),
                 ),
             ],

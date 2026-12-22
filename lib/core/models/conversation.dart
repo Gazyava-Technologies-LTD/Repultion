@@ -1,6 +1,30 @@
 import 'parsing.dart';
 import 'project.dart';
 
+String? extractTrajectoryId(Object? payload) {
+  if (payload is! Map) return null;
+  String? nonEmpty(Object? value) {
+    final trimmed = value?.toString().trim() ?? '';
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  final direct = nonEmpty(payload['trajectoryId'] ?? payload['trajectory_id']);
+  if (direct != null) return direct;
+  for (final key in const [
+    'mainTrajectoryUpdate',
+    'trajectory',
+    'cascadeTrajectory',
+    'trajectoryMetadata',
+  ]) {
+    final nested = payload[key];
+    if (nested is Map) {
+      final found = extractTrajectoryId(nested);
+      if (found != null) return found;
+    }
+  }
+  return null;
+}
+
 class ConversationSummary {
   const ConversationSummary({
     required this.cascadeId,
@@ -94,7 +118,7 @@ class ConversationSummary {
     final snippet = (json['snippet'] as String?)?.trim() ?? '';
     return ConversationSummary(
       cascadeId: id,
-      trajectoryId: id,
+      trajectoryId: extractTrajectoryId(json) ?? id,
       title: rawTitle.isNotEmpty
           ? rawTitle
           : (snippet.isNotEmpty ? snippet : 'Conversation'),
@@ -145,7 +169,7 @@ class ConversationSummary {
         json['isCloud'] == true;
     return ConversationSummary(
       cascadeId: id,
-      trajectoryId: json['trajectoryId']?.toString() ?? id,
+      trajectoryId: extractTrajectoryId(json) ?? id,
       title: effectiveTitle,
       workspaceName: wsName,
       stepCount: (json['stepCount'] as num?)?.toInt() ?? 0,

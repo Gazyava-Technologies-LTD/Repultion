@@ -13,6 +13,17 @@ mixin PluginApi {
 
   List<McpServerItem> get mcpServers => pluginController.mcp.mcpServers;
 
+  List<McpServerItem> get userMcpServers => pluginController.mcp.userMcpServers;
+
+  List<McpServerItem> get pluginMcpServers =>
+      pluginController.mcp.pluginMcpServers;
+
+  bool isPluginMcpServer(String serverName) =>
+      pluginController.mcp.isPluginMcpServer(serverName);
+
+  bool isMcpServerToggling(String serverName) =>
+      pluginController.mcp.isMcpServerToggling(serverName);
+
   List<McpServerItem> get mcpServersNeedingAuth =>
       pluginController.mcp.mcpServersNeedingAuth;
 

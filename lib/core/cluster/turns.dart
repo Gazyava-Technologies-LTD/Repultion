@@ -59,6 +59,7 @@ class ClusterTurns {
     required String? workspaceUriOverride,
     required bool includeWorkspace,
     required void Function(String cascadeId) onCascadeStarted,
+    void Function(String trajectoryId)? onTrajectoryId,
     required void Function(
       String response,
       String thinking,
@@ -90,6 +91,17 @@ class ClusterTurns {
       throw StateError('StartCascade did not return a cascadeId');
     }
     onCascadeStarted(cascadeId);
+    String? lastTrajectoryId = extractTrajectoryId(startResp);
+    if (lastTrajectoryId != null) {
+      onTrajectoryId?.call(lastTrajectoryId);
+    }
+    void recordTrajectory(Object? payload) {
+      final found = extractTrajectoryId(payload);
+      if (found != null && found != lastTrajectoryId) {
+        lastTrajectoryId = found;
+        onTrajectoryId?.call(found);
+      }
+    }
     if (isCancelled()) return '';
 
     final streamId = 'harness_${runId}_$streamTag';
@@ -222,6 +234,7 @@ class ClusterTurns {
         final update = payload['update'] as Map<String, dynamic>? ?? payload;
         final mainTraj =
             update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+        recordTrajectory(mainTraj ?? update);
         final status = (mainTraj?['status'] ?? update['status'] ?? '')
             .toString();
         final upperStatus = status.toUpperCase();
@@ -294,6 +307,7 @@ class ClusterTurns {
             const Duration(seconds: 12),
           );
           if (completer.isCompleted || isCancelled()) return;
+          recordTrajectory(resp);
           final raw = resp['steps'] as List<dynamic>? ?? const [];
           for (var i = 0; i < raw.length; i++) {
             final item = raw[i];
@@ -324,7 +338,10 @@ class ClusterTurns {
             );
             final byId = summaries['trajectorySummaries'];
             final summary = byId is Map ? byId[cascadeId] : null;
-            if (summary is Map) status = summary['status'];
+            if (summary is Map) {
+              recordTrajectory(summary);
+              status = summary['status'];
+            }
           }
           finishFromStatus(status?.toString() ?? '');
         } catch (e) {

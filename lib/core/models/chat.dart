@@ -369,13 +369,25 @@ class ChatStep {
     return null;
   }
 
+  static bool isTerminalStepStatus(String status) {
+    final upper = status.toUpperCase();
+    return upper.contains('DONE') ||
+        upper.contains('ERROR') ||
+        upper.contains('CANCEL') ||
+        upper.contains('FAIL') ||
+        upper.contains('SKIP') ||
+        upper.contains('COMPLETED');
+  }
+
   factory ChatStep.fromJson(int index, Map<String, dynamic> json) {
     final rawType = json['type']?.toString() ?? '';
     final upperType = rawType.toUpperCase();
     final status = json['status']?.toString() ?? '';
     final reqInteraction = json.object('requestedInteraction');
     final waiting =
-        status.contains('WAITING') || (reqInteraction != null && reqInteraction.isNotEmpty);
+        !isTerminalStepStatus(status) &&
+        (status.toUpperCase().contains('WAITING') ||
+            (reqInteraction != null && reqInteraction.isNotEmpty));
 
     final meta = json.object('metadata');
     final startedAt = parseTimestamp(meta?['startedAt']) ??

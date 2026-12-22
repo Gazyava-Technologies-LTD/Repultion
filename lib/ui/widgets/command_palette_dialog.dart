@@ -1,5 +1,5 @@
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -28,7 +28,7 @@ int debugCommandPaletteFilterCount(BuildContext context) =>
     context.findAncestorStateOfType<_CommandPaletteDialogState>()!._filterCount;
 
 /// Antigravity 2.0 Command Palette (`Ctrl+K`) in borderless Material 3
-/// Expressive (`kequi`): instant search across conversations, projects,
+/// Expressive: instant search across conversations, projects,
 /// workspace files, and application commands.
 Future<void> showAgyCommandPalette({
   required BuildContext context,

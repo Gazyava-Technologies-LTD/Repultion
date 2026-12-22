@@ -5,7 +5,7 @@
 Repultion состоит из двух слоёв, соединённых через C-ABI FFI:
 
 ```text
-Flutter UI (Dart, Material Design 3 Expressive / kequi)
+Flutter UI (Dart, Material Design 3 Expressive)
     │
     │  dart:ffi (agy_core) + опрос очереди событий / async RPC
     ▼

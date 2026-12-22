@@ -63,10 +63,9 @@ flutter analyze --no-pub
 flutter test --no-pub
 ```
 
-Проверки отдельного пакета Kequi и снимка зависимостей Nix запустите в Bash. Для сравнения снимка нужны `yq` v4 и `jq`.
+Проверку снимка зависимостей Nix запустите в Bash. Для сравнения снимка нужны `yq` v4 и `jq`.
 
 ```bash
-(cd packages/kequi && flutter pub get && flutter analyze --no-pub && flutter test --no-pub)
 diff -u <(yq -o=json '.' pubspec.lock | jq -S .) <(jq -S . nix/pubspec.lock.json)
 ```
 

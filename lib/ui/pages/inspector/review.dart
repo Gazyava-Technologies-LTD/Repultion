@@ -1,6 +1,6 @@
 import 'package:flutter/rendering.dart' show RenderSliverToBoxAdapter;
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 

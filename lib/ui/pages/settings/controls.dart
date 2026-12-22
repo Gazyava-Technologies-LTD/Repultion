@@ -1,4 +1,4 @@
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 enum SettingsPageId {
@@ -191,7 +191,9 @@ Widget pageShell(
                   header: true,
                   child: Text(
                     title,
-                    style: theme.textTheme.emphasized(theme.textTheme.titleLarge),
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 4),

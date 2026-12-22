@@ -712,5 +712,134 @@ void main() {
       expect(sidecar.resolvedViewUrl('//evil.example/steal'), isNull);
       expect(sidecar.resolvedViewUrl('https://evil.example/steal'), isNull);
     });
+
+    test('MCP helpers split plugin vs user servers and guard ToggleMcpServer', () async {
+      final ctrl = await _startedController(
+        handlers: {
+          'GetAllPlugins': (_) async => {
+            'plugins': [
+              {
+                'name': 'context7',
+                'displayName': 'Context7',
+                'path': '/plugins/context7',
+                'enabled': true,
+                'mcpServers': [
+                  {
+                    'serverName': 'context7_context7',
+                    'originalServerName': 'context7',
+                  },
+                ],
+              },
+            ],
+          },
+          'GetMcpServerStates': (_) async => {
+            'states': [
+              {
+                'spec': {'serverName': 'context7_context7', 'disabled': false},
+                'status': 'CONNECTED',
+              },
+              {
+                'spec': {'serverName': 'custom_user_mcp', 'disabled': false},
+                'status': 'CONNECTED',
+              },
+            ],
+          },
+          'ToggleMcpServer': (body) async {
+            if (body['serverName'] == 'missing_mcp') {
+              throw StateError('server "missing_mcp" not found in config');
+            }
+            return const {};
+          },
+        },
+      );
+      await ctrl.refreshPlugins();
+      await ctrl.refreshMcpServers();
+
+      expect(ctrl.isPluginMcpServer('context7_context7'), isTrue);
+      expect(ctrl.isPluginMcpServer('custom_user_mcp'), isFalse);
+      expect(ctrl.pluginMcpServers.map((s) => s.name), ['context7_context7']);
+      expect(ctrl.userMcpServers.map((s) => s.name), ['custom_user_mcp']);
+
+      await ctrl.toggleMcpServer('context7_context7', false);
+      expect(ctrl.calls.where((c) => c.$1 == 'ToggleMcpServer'), isEmpty);
+      expect(ctrl.inAppNotice, contains('Context7'));
+
+      ctrl.clearInAppNotice();
+      await ctrl.toggleMcpServer('custom_user_mcp', false);
+      expect(
+        ctrl.calls.where((c) => c.$1 == 'ToggleMcpServer').single.$2,
+        {'serverName': 'custom_user_mcp', 'enable': false},
+      );
+
+      await ctrl.toggleMcpServer('missing_mcp', false);
+      expect(ctrl.inAppNotice, contains('mcp_config.json'));
+    });
+
+    test('refreshSlashCommands waits for models and sends cascadeConfig on model/workspace changes', () async {
+      var modelsReady = false;
+      final ctrl = await _startedController(
+        handlers: {
+          'GetCascadeModelConfigData': (_) async => modelsReady
+              ? {
+                  'clientModelConfigs': [
+                    {
+                      'modelId': 'gemini-4-neon',
+                      'label': 'Gemini 4 Neon',
+                      'modelOrAlias': {'model': 'MODEL_GEMINI_4_NEON'},
+                      'isRecommended': true,
+                    },
+                    {
+                      'modelId': 'gemini-4-flash',
+                      'label': 'Gemini 4 Flash',
+                      'modelOrAlias': {'model': 'MODEL_GEMINI_4_FLASH'},
+                    },
+                  ],
+                }
+              : const <String, dynamic>{},
+          'GetSlashCommands': (_) async => {
+            'commands': [
+              {'name': 'plan', 'description': 'Create a plan'},
+            ],
+          },
+        },
+      );
+
+      ctrl.calls.clear();
+      await ctrl.refreshSlashCommands();
+      expect(ctrl.calls.where((c) => c.$1 == 'GetSlashCommands'), isEmpty);
+
+      modelsReady = true;
+      await ctrl.refreshModels();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final initialCalls = ctrl.calls
+          .where((c) => c.$1 == 'GetSlashCommands')
+          .toList();
+      expect(initialCalls, hasLength(1));
+      expect(
+        ((initialCalls.single.$2['cascadeConfig'] as Map)['plannerConfig']
+            as Map)['requestedModel'],
+        {'model': 'MODEL_GEMINI_4_NEON'},
+      );
+      expect(ctrl.slashCommands.map((c) => c.name), ['/plan']);
+
+      ctrl.selectModel(ctrl.models.last);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final afterModelCalls = ctrl.calls
+          .where((c) => c.$1 == 'GetSlashCommands')
+          .toList();
+      expect(afterModelCalls, hasLength(2));
+      expect(
+        ((afterModelCalls.last.$2['cascadeConfig'] as Map)['plannerConfig']
+            as Map)['requestedModel'],
+        {'model': 'MODEL_GEMINI_4_FLASH'},
+      );
+
+      await ctrl.openWorkspace('/tmp/sample-workspace');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final afterWorkspaceCalls = ctrl.calls
+          .where((c) => c.$1 == 'GetSlashCommands')
+          .toList();
+      expect(afterWorkspaceCalls.length, greaterThanOrEqualTo(3));
+    });
   });
 }

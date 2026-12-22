@@ -1,5 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -307,12 +309,14 @@ class _SplitHistoryState extends State<_SplitHistory> {
                 }
 
                 void respond(bool allow) {
-                  ctrl.respondToInteraction(
-                    cascadeId: cascadeId,
-                    stepIndex: step.index,
-                    interactionPayload: chatInteractionDecision(
-                      step.kind,
-                      allow,
+                  unawaited(
+                    ctrl.respondToInteraction(
+                      cascadeId: cascadeId,
+                      stepIndex: step.index,
+                      interactionPayload: chatInteractionDecision(
+                        step.kind,
+                        allow,
+                      ),
                     ),
                   );
                 }
@@ -346,12 +350,18 @@ class _SplitHistoryState extends State<_SplitHistory> {
                   },
                   onApproveInteraction: () => respond(true),
                   onRejectInteraction: () => respond(false),
+                  interactionBusy: ctrl.isInteractionPending(
+                    cascadeId,
+                    step.index,
+                  ),
                   onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
-                      ctrl.submitAskQuestion(
-                        step.index,
-                        responses,
-                        cancelled: cancelled,
-                        cascadeId: cascadeId,
+                      unawaited(
+                        ctrl.submitAskQuestion(
+                          step.index,
+                          responses,
+                          cancelled: cancelled,
+                          cascadeId: cascadeId,
+                        ),
                       ),
                 );
               },

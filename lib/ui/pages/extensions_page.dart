@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -15,7 +15,7 @@ import 'extensions/automations.dart';
 
 export 'extensions/marketplace.dart' show launchSafeMarketplaceDocsUrl;
 
-/// Borderless Material 3 Expressive (`kequi`) hub for MCP servers, plugins,
+/// Borderless Material 3 Expressive hub for MCP servers, plugins,
 /// skills, rules, workflows, triggers, sidecars, and the Antigravity Marketplace.
 class ExtensionsPage extends StatefulWidget {
   const ExtensionsPage({

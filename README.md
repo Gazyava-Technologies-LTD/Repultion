@@ -11,7 +11,7 @@ Chat with your agent, review changes and run tests in one window. Use Repultion 
 [![Flutter](https://img.shields.io/badge/Flutter-3.50-02569B?logo=flutter&logoColor=white)](pubspec.lock)
 [![Dart](https://img.shields.io/badge/Dart-3.14-0175C2?logo=dart&logoColor=white)](pubspec.lock)
 [![Rust](https://img.shields.io/badge/Rust-stable-b65c30?logo=rust&logoColor=white)](rust/Cargo.toml)
-[![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](packages/kequi)
+[![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](lib/ui/design/design.dart)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
 [Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [Nix](#nix-and-nixos) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
@@ -247,5 +247,5 @@ The following guides are in Russian.
 | [Contributing](CONTRIBUTING.md) | Project conventions and the pull request checklist |
 
 <div align="center">
-<sub>Repultion and its bundled <a href="packages/kequi">kequi</a> package are licensed under <a href="LICENSE">AGPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
+<sub>Repultion is licensed under <a href="LICENSE">AGPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
 </div>

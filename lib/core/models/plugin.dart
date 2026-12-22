@@ -27,6 +27,7 @@ class McpServerItem {
     this.hasAuthToken = false,
     this.needsPluginSignIn = false,
     this.disabled = false,
+    this.pluginName = '',
   });
 
   final String name;
@@ -38,6 +39,7 @@ class McpServerItem {
   final bool hasAuthToken;
   final bool needsPluginSignIn;
   final bool disabled;
+  final String pluginName;
 
   bool get needsAuth =>
       !disabled &&
@@ -77,6 +79,13 @@ class McpServerItem {
       hasAuthToken: json['hasAuthToken'] == true,
       needsPluginSignIn: json['needsPluginSignIn'] == true,
       disabled: spec['disabled'] == true,
+      pluginName: (json['pluginName'] ??
+              spec['pluginName'] ??
+              json['pluginId'] ??
+              spec['pluginId'] ??
+              '')
+          .toString()
+          .trim(),
     );
   }
 }

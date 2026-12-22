@@ -256,6 +256,9 @@ mixin ChatApi {
   Future<String?> exportConversationMarkdown(String cascadeId) =>
       chatController.exportConversationMarkdown(cascadeId);
 
+  bool isInteractionPending(String? cascadeId, int stepIndex) =>
+      conversationState.isInteractionPending(cascadeId, stepIndex);
+
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,

@@ -1,4 +1,4 @@
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// TextEditingController that renders recognized slash commands (e.g. `/goal`,

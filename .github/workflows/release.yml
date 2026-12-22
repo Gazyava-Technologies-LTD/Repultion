@@ -67,13 +67,6 @@ jobs:
       - name: Run Rust Clippy
         shell: bash
         run: cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
-      - name: Check standalone Kequi package
-        if: runner.os == 'Linux'
-        working-directory: packages/kequi
-        run: |
-          flutter pub get
-          flutter analyze --no-pub
-          flutter test --no-pub
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml
       - run: >-
           flutter build ${{ matrix.platform }} --release --no-pub

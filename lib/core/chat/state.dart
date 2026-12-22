@@ -81,6 +81,8 @@ class ConversationState {
   List<ConversationSummary> conversations = const [];
   final Map<String, ConversationSummary> streamedSummaries = {};
   final Map<String, ConversationSummary> sessionCloudConversations = {};
+  final Map<String, String> trajectoryIdsByCascadeId = {};
+  final Set<(String, int)> pendingInteractions = {};
   String? activeCascadeId;
   String? splitCascadeId;
   bool splitIsSideQuestion = false;
@@ -311,6 +313,28 @@ class ConversationState {
 
   ConversationSummary? summaryFor(String cascadeId) =>
       streamedSummaries[cascadeId] ?? listedSummary(cascadeId);
+
+  void recordTrajectoryId(String? cascadeId, String? trajectoryId) {
+    final cid = cascadeId?.trim() ?? '';
+    final tid = trajectoryId?.trim() ?? '';
+    if (cid.isEmpty || tid.isEmpty) return;
+    trajectoryIdsByCascadeId[cid] = tid;
+  }
+
+  String? knownTrajectoryIdFor(String cascadeId) {
+    final cached = trajectoryIdsByCascadeId[cascadeId];
+    if (cached != null && cached.isNotEmpty) return cached;
+    final summary = summaryFor(cascadeId) ?? listedSummary(cascadeId);
+    final summaryTid = summary?.trajectoryId.trim() ?? '';
+    if (summaryTid.isNotEmpty && summaryTid != cascadeId) {
+      trajectoryIdsByCascadeId[cascadeId] = summaryTid;
+      return summaryTid;
+    }
+    return null;
+  }
+
+  bool isInteractionPending(String? cascadeId, int stepIndex) =>
+      cascadeId != null && pendingInteractions.contains((cascadeId, stepIndex));
 
   ({String status, bool idle}) stateFor(String? cascadeId) {
     if (cascadeId == null) return (status: '', idle: true);

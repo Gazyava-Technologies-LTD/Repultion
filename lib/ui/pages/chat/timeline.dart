@@ -1,4 +1,4 @@
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 class TimelineEmptyState extends StatelessWidget {
@@ -17,10 +17,7 @@ class TimelineEmptyState extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (loading) ...[
-              if (MediaQuery.disableAnimationsOf(context))
-                Icon(Icons.sync_rounded, size: 24, color: scheme.primary)
-              else
-                ShapeLoadingIndicator(size: 24, color: scheme.primary),
+              AgyLoadingIndicator(size: 24, color: scheme.primary),
               const SizedBox(height: 12),
             ],
             Text(

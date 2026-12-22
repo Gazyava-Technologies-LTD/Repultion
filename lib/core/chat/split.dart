@@ -173,6 +173,7 @@ class SplitChatController {
       if (newId == null || newId.isEmpty) {
         throw StateError('No side question was created');
       }
+      _state.recordTrajectoryId(newId, extractTrajectoryId(resp));
       final label = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
           : 'Side Question';
