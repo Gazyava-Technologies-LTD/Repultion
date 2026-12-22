@@ -583,6 +583,19 @@ void main() {
     },
   );
 
+  Future<void> deleteTempDir(Directory dir) async {
+    for (var attempt = 0; attempt < 10; attempt++) {
+      if (!dir.existsSync()) return;
+      try {
+        await dir.delete(recursive: true);
+        return;
+      } on FileSystemException {
+        if (attempt == 9) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+    }
+  }
+
   testWidgets(
     'Nix flake build resolves version from commit SHA in Settings',
     (tester) async {
@@ -591,10 +604,8 @@ void main() {
 
       final tmpLatest = Directory.systemTemp.createTempSync('repultion_ui_nix_1_');
       final tmpOld = Directory.systemTemp.createTempSync('repultion_ui_nix_2_');
-      addTearDown(() {
-        if (tmpLatest.existsSync()) tmpLatest.deleteSync(recursive: true);
-        if (tmpOld.existsSync()) tmpOld.deleteSync(recursive: true);
-      });
+      addTearDown(() => deleteTempDir(tmpLatest));
+      addTearDown(() => deleteTempDir(tmpOld));
 
       final releasesJson = jsonEncode([
         _releasePayload(
@@ -653,7 +664,9 @@ void main() {
       await tester.tap(checkButton);
       await _flushUntil(
         tester,
-        () => latestUpdater.state.phase == AppUpdatePhase.upToDate,
+        () =>
+            latestUpdater.state.phase == AppUpdatePhase.upToDate &&
+            File('${tmpLatest.path}/app_update_state.json').existsSync(),
       );
       await tester.pumpAndSettle();
 
@@ -702,7 +715,9 @@ void main() {
       await tester.tap(oldCheckButton);
       await _flushUntil(
         tester,
-        () => oldUpdater.state.phase == AppUpdatePhase.available,
+        () =>
+            oldUpdater.state.phase == AppUpdatePhase.available &&
+            File('${tmpOld.path}/app_update_state.json').existsSync(),
       );
       await tester.pumpAndSettle();
 

@@ -30,6 +30,63 @@ class _ClipboardBackend extends FakeNativeBackend {
   Map<String, dynamic> readClipboardMedia() => clipboard;
 }
 
+class _TestController extends AgyController {
+  _TestController({required super.backend});
+
+  @override
+  Future<void> refreshWslDistros() async {}
+}
+
+base class _FakePlatformFile extends PlatformFile {
+  _FakePlatformFile(this.uri, this.name);
+
+  @override
+  final Uri uri;
+
+  @override
+  final String name;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ControllableFilePicker extends FilePickerPlatform {
+  List<PlatformFile> files = const [];
+  bool shouldThrow = false;
+
+  @override
+  Future<List<PlatformFile>> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    if (shouldThrow) {
+      throw StateError('file picker unavailable');
+    }
+    return files;
+  }
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? dialogTitle,
+    String? initialDirectory,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    throw StateError('directory picker unavailable');
+  }
+}
+
 class _ThrowingFilePicker extends FilePickerPlatform {
   @override
   Future<List<PlatformFile>> pickFiles({
@@ -486,7 +543,7 @@ void main() {
         final sampleFile = File('${tempDir.path}/note.txt')
           ..writeAsStringSync('hello');
         final backend = _ClipboardBackend();
-        final controller = AgyController(backend: backend);
+        final controller = _TestController(backend: backend);
         addTearDown(() {
           if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
           controller.dispose();
@@ -626,7 +683,7 @@ void main() {
           ..writeAsStringSync('# hi');
         final missingPath = '${tempDir.path}/does_not_exist.txt';
         final backend = _ClipboardBackend();
-        final controller = AgyController(backend: backend);
+        final controller = _TestController(backend: backend);
         addTearDown(() {
           if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
           controller.dispose();
@@ -669,9 +726,92 @@ void main() {
     );
 
     testWidgets(
-      'file and folder pickers fall back to Linux channel and report oversized/failed picks',
+      'file picker reports oversized files and picker failures on all platforms',
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync('repultion_pick_');
+        final validFile = File('${tempDir.path}/ok.txt')
+          ..writeAsStringSync('ok');
+        final hugeFile = File('${tempDir.path}/huge.bin');
+        final raf = hugeFile.openSync(mode: FileMode.write);
+        raf.truncateSync(kMaxAttachmentBytes + 1);
+        raf.closeSync();
+
+        final oldPicker = FilePickerPlatform.instance;
+        final picker = _ControllableFilePicker();
+        FilePickerPlatform.instance = picker;
+
+        const channel = MethodChannel('agy_client/file_picker');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          throw PlatformException(code: 'ERR', message: 'fallback failed');
+        });
+
+        final backend = _ClipboardBackend();
+        final controller = _TestController(backend: backend);
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(channel, null);
+          FilePickerPlatform.instance = oldPicker;
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+          controller.dispose();
+        });
+
+        await controller.initialize();
+        await tester.pumpWidget(_wrapComposer(controller));
+        await tester.pump();
+
+        // 1. Valid file attaches cleanly.
+        picker.files = [_FakePlatformFile(validFile.uri, 'ok.txt')];
+        tester
+            .widget<AddContextButton>(find.byType(AddContextButton))
+            .onPickFiles();
+        await _waitFor(
+          tester,
+          () => controller.getDraftAttachments(null).isNotEmpty,
+        );
+        expect(controller.getDraftAttachments(null).single.name, 'ok.txt');
+
+        // 2. Oversized file reports in-app notice.
+        picker.files = [_FakePlatformFile(hugeFile.uri, 'huge.bin')];
+        tester
+            .widget<AddContextButton>(find.byType(AddContextButton))
+            .onPickFiles();
+        await _waitFor(
+          tester,
+          () => controller.inAppNotice == 'Attachment exceeds 15 MB limit',
+        );
+        expect(controller.inAppNotice, 'Attachment exceeds 15 MB limit');
+
+        // 3. File picker failure reports user-visible notice.
+        picker.shouldThrow = true;
+        tester
+            .widget<AddContextButton>(find.byType(AddContextButton))
+            .onPickFiles();
+        await _waitFor(
+          tester,
+          () => controller.inAppNotice == 'Could not open file picker',
+        );
+        expect(controller.inAppNotice, 'Could not open file picker');
+
+        // 4. Folder picker failure reports user-visible notice.
+        tester
+            .widget<AddContextButton>(find.byType(AddContextButton))
+            .onPickFolder();
+        await _waitFor(
+          tester,
+          () => controller.inAppNotice == 'Could not open folder picker',
+        );
+        expect(controller.inAppNotice, 'Could not open folder picker');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'file and folder pickers fall back to Linux GTK channel when portal fails',
+      skip: !Platform.isLinux,
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('repultion_lpick_');
         final validFile = File('${tempDir.path}/ok.txt')
           ..writeAsStringSync('ok');
         final pickedDir = Directory('${tempDir.path}/ctx')..createSync();
@@ -704,7 +844,7 @@ void main() {
         });
 
         final backend = _ClipboardBackend();
-        final controller = AgyController(backend: backend);
+        final controller = _TestController(backend: backend);
         addTearDown(() {
           messenger.setMockMethodCallHandler(channel, null);
           FilePickerPlatform.instance = oldPicker;
