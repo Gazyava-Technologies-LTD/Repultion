@@ -488,14 +488,14 @@ void main() {
         }
       }
     });
-    final logoFile = File('${tmp.path}/logo.png')
-      ..writeAsBytesSync(
-        base64Decode(
-          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==',
-        ),
-      );
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==',
+    );
+    final logoFile = File.fromUri(tmp.uri.resolve('logo.png'))
+      ..writeAsBytesSync(png);
+    final avatar = find.byType(PluginLogoAvatar);
 
-    await tester.runAsync(() async {
+    final loaded = await tester.runAsync(() async {
       await tester.pumpWidget(
         _wrap(
           PluginLogoAvatar(
@@ -505,12 +505,21 @@ void main() {
           ),
         ),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      await tester.pump();
-      expect(find.byType(Image), findsOneWidget);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
+      // Real filesystem I/O can outlast a frame, especially on Windows CI.
+      final loader = find.descendant(
+        of: avatar,
+        matching: find.byType(FutureBuilder<Uint8List?>),
+      );
+      return tester.widget<FutureBuilder<Uint8List?>>(loader).future!;
     });
+    expect(loaded, orderedEquals(png));
+    await tester.pump();
+    expect(
+      find.descendant(of: avatar, matching: find.byType(Image)),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
     expect(tester.takeException(), isNull);
   });
 
