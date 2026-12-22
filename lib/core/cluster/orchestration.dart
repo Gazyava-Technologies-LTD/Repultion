@@ -23,6 +23,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     this._controller, {
     this.historyFileOverride,
     GitCommandRunner? gitRunner,
+    this.turnInactivityTimeout = const Duration(minutes: 10),
   }) : _gitRunner = gitRunner ?? defaultGitRunner {
     _history.load();
   }
@@ -32,6 +33,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   final ClusterHost _controller;
   final File? historyFileOverride;
   final GitCommandRunner _gitRunner;
+  final Duration turnInactivityTimeout;
 
   final Set<String> _selectedProfileIds = <String>{};
   bool _selectionInitialized = false;
@@ -64,7 +66,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   ({String profileId, String cascadeId})? _coordinator;
   String? _decompositionError;
-  late final _turns = ClusterTurns(_controller);
+  late final _turns = ClusterTurns(
+    _controller,
+    inactivityTimeout: turnInactivityTimeout,
+  );
   late final _nodes = ClusterNodes(
     _controller,
     isRunning: () => isRunning,
@@ -556,11 +561,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       final failedRetryable = _slices
           .where(
             (s) =>
-                s.status == HarnessNodeRunStatus.failed &&
+                (s.status == HarnessNodeRunStatus.failed ||
+                    s.status == HarnessNodeRunStatus.timedOut) &&
                 s.executedByProfileId != null &&
                 s.reassignedFrom == null &&
                 s.error != null &&
-                isFailoverEligibleError(s.error!),
+                isFailoverEligibleError(s.error!, cascadeId: s.cascadeId),
           )
           .toList();
       final healthyPool = _slices
@@ -626,12 +632,15 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         thinkingText: '',
         stepCount: 0,
         recentTools: const [],
+        clearCascadeId: true,
         clearTrajectoryId: true,
         clearPendingInteraction: true,
+        clearWorktreeDiffStat: true,
         reassignedFrom: reassignedFromLabel ?? s.reassignedFrom,
         executedByProfileId: execProfileId,
         clearError: true,
         startedAt: DateTime.now(),
+        clearFinishedAt: true,
       ),
     );
 

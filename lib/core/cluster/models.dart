@@ -109,7 +109,8 @@ class HarnessSlice {
     final start = startedAt;
     if (start == null) return null;
     final end = finishedAt ?? DateTime.now();
-    return end.difference(start);
+    final diff = end.difference(start);
+    return diff.isNegative ? Duration.zero : diff;
   }
 
   Map<String, dynamic> toHistoryJson() => {
@@ -168,6 +169,7 @@ class HarnessSlice {
     bool clearModelOverride = false,
     HarnessNodeRunStatus? status,
     String? cascadeId,
+    bool clearCascadeId = false,
     String? trajectoryId,
     bool clearTrajectoryId = false,
     String? outputText,
@@ -181,6 +183,7 @@ class HarnessSlice {
     String? worktreeDiffStat,
     bool clearWorktreePath = false,
     bool clearWorktreeBranch = false,
+    bool clearWorktreeDiffStat = false,
     bool? worktreeMerged,
     String? reassignedFrom,
     String? executedByProfileId,
@@ -188,6 +191,7 @@ class HarnessSlice {
     bool clearError = false,
     DateTime? startedAt,
     DateTime? finishedAt,
+    bool clearFinishedAt = false,
   }) {
     return HarnessSlice(
       profileId: profileId,
@@ -200,7 +204,7 @@ class HarnessSlice {
           ? null
           : (modelOverride ?? this.modelOverride),
       status: status ?? this.status,
-      cascadeId: cascadeId ?? this.cascadeId,
+      cascadeId: clearCascadeId ? null : (cascadeId ?? this.cascadeId),
       trajectoryId: clearTrajectoryId
           ? null
           : (trajectoryId ?? this.trajectoryId),
@@ -217,13 +221,15 @@ class HarnessSlice {
       worktreeBranch: clearWorktreeBranch
           ? null
           : worktreeBranch ?? this.worktreeBranch,
-      worktreeDiffStat: worktreeDiffStat ?? this.worktreeDiffStat,
+      worktreeDiffStat: clearWorktreeDiffStat
+          ? null
+          : (worktreeDiffStat ?? this.worktreeDiffStat),
       worktreeMerged: worktreeMerged ?? this.worktreeMerged,
       reassignedFrom: reassignedFrom ?? this.reassignedFrom,
       executedByProfileId: executedByProfileId ?? this.executedByProfileId,
       error: clearError ? null : (error ?? this.error),
       startedAt: startedAt ?? this.startedAt,
-      finishedAt: finishedAt ?? this.finishedAt,
+      finishedAt: clearFinishedAt ? null : (finishedAt ?? this.finishedAt),
     );
   }
 }

@@ -15,9 +15,13 @@ class HarnessTurnCancelled implements Exception {
 }
 
 class ClusterTurns {
-  ClusterTurns(this._controller);
+  ClusterTurns(
+    this._controller, {
+    this.inactivityTimeout = const Duration(minutes: 10),
+  });
 
   final ClusterHost _controller;
+  final Duration inactivityTimeout;
   final Set<String> _activeStreams = <String>{};
   final Map<String, Completer<String>> _activeTurnCompleters = {};
 
@@ -173,20 +177,64 @@ class ClusterTurns {
       return null;
     }
 
-    bool observedRunningOrResponse = false;
+    ChatStep? latestTerminalError() {
+      final sorted = steps.entries.toList()
+        ..sort((a, b) => a.key.compareTo(b.key));
+      var lastResponseKey = -1;
+      for (final entry in sorted) {
+        if (entry.value.kind == ChatStepKind.plannerResponse &&
+            entry.value.text.trim().isNotEmpty) {
+          lastResponseKey = entry.key;
+        }
+      }
+      ChatStep? lastError;
+      for (final entry in sorted) {
+        if (entry.key > lastResponseKey &&
+            entry.value.kind == ChatStepKind.error) {
+          lastError = entry.value;
+        }
+      }
+      return lastError;
+    }
 
-    void handleStepsUpdate(Map<String, dynamic> stepsUpdate) {
+    bool observedRunningOrResponse = false;
+    Timer? inactivityTimer;
+    bool isWaiting = false;
+    bool turnStarted = false;
+
+    void cancelInactivityTimer() {
+      inactivityTimer?.cancel();
+      inactivityTimer = null;
+    }
+
+    void resetInactivityTimer() {
+      cancelInactivityTimer();
+      if (!turnStarted || isWaiting || completer.isCompleted || isCancelled()) {
+        return;
+      }
+      inactivityTimer = Timer(inactivityTimeout, () {
+        if (!isWaiting && !completer.isCompleted && !isCancelled()) {
+          completer.completeError(
+            TimeoutException('Cascade $cascadeId timed out'),
+          );
+        }
+      });
+    }
+
+    bool handleStepsUpdate(Map<String, dynamic> stepsUpdate) {
       final indices = stepsUpdate['indices'] as List<dynamic>? ?? const [];
       final rawSteps = stepsUpdate['steps'] as List<dynamic>? ?? const [];
       final count = indices.length < rawSteps.length
           ? indices.length
           : rawSteps.length;
+      var updated = false;
       for (var i = 0; i < count; i++) {
         final idx = (indices[i] as num?)?.toInt();
         final raw = rawSteps[i];
         if (idx != null && raw is Map<String, dynamic>) {
           final parsed = ChatStep.fromJson(idx, raw);
           steps[idx] = parsed;
+          updated = true;
           if (parsed.kind == ChatStepKind.plannerResponse) {
             observedRunningOrResponse = true;
           }
@@ -199,6 +247,7 @@ class ClusterTurns {
         collectRecentTools(),
         findWaitingStep(),
       );
+      return updated;
     }
 
     void finishFromStatus(String status) {
@@ -211,15 +260,31 @@ class ClusterTurns {
           TimeoutException('Cascade $cascadeId timed out'),
         );
       } else if (upper.contains('ERROR') || upper.contains('FAIL')) {
-        completer.completeError(
-          StateError('Cascade $cascadeId ended with $status'),
-        );
+        final errorStep = latestTerminalError();
+        final msg = errorStep != null
+            ? (errorStep.text.trim().isNotEmpty ? errorStep.text : 'Error')
+            : 'Cascade $cascadeId ended with $status';
+        completer.completeError(StateError(msg));
       } else if ((upper.contains('IDLE') ||
               upper.contains('DONE') ||
               upper.contains('COMPLETED')) &&
-          (observedRunningOrResponse || latestOutput().isNotEmpty) &&
           findWaitingStep() == null) {
-        completer.complete(latestOutput());
+        final errorStep = latestTerminalError();
+        if (errorStep != null) {
+          final msg = errorStep.text.trim().isNotEmpty
+              ? errorStep.text
+              : 'Error';
+          completer.completeError(StateError(msg));
+        } else if (observedRunningOrResponse || latestOutput().isNotEmpty) {
+          final output = latestOutput();
+          if (output.isEmpty) {
+            completer.completeError(
+              StateError('Worker finished without output'),
+            );
+          } else {
+            completer.complete(output);
+          }
+        }
       }
     }
 
@@ -241,15 +306,28 @@ class ClusterTurns {
         if (upperStatus.contains('RUNNING')) {
           observedRunningOrResponse = true;
         }
+        final prevWaitingStep = findWaitingStep();
+        var hadStepUpdate = false;
         final stepsUpdate = mainTraj?['stepsUpdate'] as Map<String, dynamic>?;
         if (stepsUpdate != null) {
-          handleStepsUpdate(stepsUpdate);
+          hadStepUpdate = handleStepsUpdate(stepsUpdate);
         }
         final waitingStep = findWaitingStep();
         if (upperStatus.contains('WAITING') || waitingStep != null) {
+          isWaiting = true;
+          cancelInactivityTimer();
           onWaitingChanged(true, waitingStep);
         } else if (upperStatus.contains('RUNNING')) {
+          final wasWaiting = isWaiting;
+          isWaiting = false;
           onWaitingChanged(false, null);
+          if (wasWaiting || hadStepUpdate) resetInactivityTimer();
+        } else if (prevWaitingStep != null && isWaiting) {
+          isWaiting = false;
+          onWaitingChanged(false, null);
+          resetInactivityTimer();
+        } else if (hadStepUpdate && !isWaiting) {
+          resetInactivityTimer();
         }
         finishFromStatus(status);
       },
@@ -293,6 +371,8 @@ class ClusterTurns {
     try {
       await _controller.poolRpc(profileId, 'SendUserCascadeMessage', sendBody);
       if (isCancelled()) return '';
+      turnStarted = true;
+      resetInactivityTimer();
 
       var polling = false;
       final pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
@@ -308,11 +388,27 @@ class ClusterTurns {
           );
           if (completer.isCompleted || isCancelled()) return;
           recordTrajectory(resp);
+          final prevWaitingStep = findWaitingStep();
           final raw = resp['steps'] as List<dynamic>? ?? const [];
+          var stepsChanged = false;
           for (var i = 0; i < raw.length; i++) {
             final item = raw[i];
             if (item is Map<String, dynamic>) {
-              steps[i] = ChatStep.fromJson(i, item);
+              final prev = steps[i];
+              final parsed = ChatStep.fromJson(i, item);
+              if (prev == null ||
+                  prev.kind != parsed.kind ||
+                  prev.status != parsed.status ||
+                  prev.text != parsed.text ||
+                  prev.thinking != parsed.thinking ||
+                  prev.codeOrOutput != parsed.codeOrOutput ||
+                  prev.waitingForInteraction != parsed.waitingForInteraction) {
+                stepsChanged = true;
+              }
+              steps[i] = parsed;
+              if (parsed.kind == ChatStepKind.plannerResponse) {
+                observedRunningOrResponse = true;
+              }
             }
           }
           final out = latestOutput();
@@ -343,6 +439,19 @@ class ClusterTurns {
               status = summary['status'];
             }
           }
+          final upperPollStatus = (status?.toString() ?? '').toUpperCase();
+          if (upperPollStatus.contains('WAITING') || waitingStep != null) {
+            isWaiting = true;
+            cancelInactivityTimer();
+          } else if (upperPollStatus.contains('RUNNING') && isWaiting) {
+            isWaiting = false;
+            resetInactivityTimer();
+          } else if (prevWaitingStep != null && isWaiting) {
+            isWaiting = false;
+            resetInactivityTimer();
+          } else if (stepsChanged && !isWaiting) {
+            resetInactivityTimer();
+          }
           finishFromStatus(status?.toString() ?? '');
         } catch (e) {
           reportCaughtError('HARNESS_POLL', e, null, 'DEBUG');
@@ -352,14 +461,16 @@ class ClusterTurns {
       });
 
       try {
-        return await completer.future.timeout(const Duration(minutes: 10));
+        return await completer.future;
       } finally {
+        cancelInactivityTimer();
         pollTimer.cancel();
       }
     } on TimeoutException {
       if (!isCancelled()) await cancelCascade(profileId, cascadeId);
       rethrow;
     } finally {
+      cancelInactivityTimer();
       final stillActive = _activeStreams.remove(streamId);
       _activeTurnCompleters.remove(streamId);
       if (stillActive) _controller.stopPoolStream(streamId);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../diag_reporter.dart';
@@ -5,21 +6,43 @@ import '../models.dart';
 
 import 'models.dart';
 
+final _failoverStatusCodeRe = RegExp(r'\b(?:429|503)\b');
+final _failoverKeywordRe = RegExp(
+  r'\b(?:resource[_ ]exhausted|unavailable|rate limit|too many requests|overloaded|timed out|timeoutexception)\b|quota',
+  caseSensitive: false,
+);
+final _cascadeIdInMessageRe = RegExp(
+  r'\bCascade\s+\S+(?=\s+(?:ended\s+with|timed\s+out)\b)',
+  caseSensitive: false,
+);
+final _uuidRe = RegExp(
+  r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b',
+  caseSensitive: false,
+);
+
 /// Returns true when a node error looks transient/rate-limited/timed-out and
 /// should be automatically reassigned to another healthy node in the cluster.
-bool isFailoverEligibleError(String error) {
-  final lower = error.toLowerCase();
-  return lower.contains('429') ||
-      lower.contains('resource_exhausted') ||
-      lower.contains('resource exhausted') ||
-      lower.contains('quota') ||
-      lower.contains('rate limit') ||
-      lower.contains('too many requests') ||
-      lower.contains('overloaded') ||
-      lower.contains('timed out') ||
-      lower.contains('timeoutexception') ||
-      lower.contains('503') ||
-      lower.contains('unavailable');
+bool isFailoverEligibleError(Object error, {String? cascadeId}) {
+  if (error is TimeoutException) return true;
+  var message = switch (error) {
+    StateError(:final message) => message,
+    _ => error.toString(),
+  };
+  if (cascadeId != null && cascadeId.isNotEmpty) {
+    final escaped = RegExp.escape(cascadeId);
+    message = message.replaceAll(
+      RegExp(r'\bCascade\s+' + escaped + r'\b', caseSensitive: false),
+      'Cascade',
+    );
+    if (cascadeId.length >= 8) {
+      message = message.replaceAll(cascadeId, '');
+    }
+  }
+  message = message
+      .replaceAll(_cascadeIdInMessageRe, 'Cascade')
+      .replaceAll(_uuidRe, '');
+  return _failoverStatusCodeRe.hasMatch(message) ||
+      _failoverKeywordRe.hasMatch(message);
 }
 
 /// Parses structured sub-tasks produced by the coordinator account during

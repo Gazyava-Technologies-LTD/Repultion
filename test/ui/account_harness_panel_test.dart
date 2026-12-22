@@ -182,4 +182,49 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'timedOut slice uses hourglass_disabled icon and Retry is shown for timedOut and cancelled',
+    (tester) async {
+      final controller = LayoutSweepController();
+      addTearDown(controller.dispose);
+      controller.harness.loadHistoryRun(
+        HarnessRunRecord(
+          id: 'timeout-cancel-run',
+          timestamp: DateTime(2026, 1, 1),
+          mode: HarnessMode.autoSplit,
+          workspaceMode: HarnessWorkspaceMode.readOnly,
+          prompt: 'Run tasks',
+          phase: HarnessPhase.error,
+          outcome: HarnessRunOutcome.timedOut,
+          slices: const [
+            HarnessSlice(
+              profileId: 'default',
+              accountLabel: 'Worker 1',
+              title: 'Timed out slice',
+              prompt: 'Task 1',
+              status: HarnessNodeRunStatus.timedOut,
+              error: 'Cascade timed out',
+            ),
+            HarnessSlice(
+              profileId: 'second',
+              accountLabel: 'Worker 2',
+              title: 'Cancelled slice',
+              prompt: 'Task 2',
+              status: HarnessNodeRunStatus.cancelled,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AccountHarnessPanel(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.hourglass_disabled), findsOneWidget);
+      expect(find.byTooltip('Retry node'), findsNWidgets(2));
+    },
+  );
 }

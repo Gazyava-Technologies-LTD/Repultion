@@ -982,6 +982,10 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         Icons.check_circle_rounded,
       ),
       HarnessNodeRunStatus.failed => (scheme.error, Icons.error_rounded),
+      HarnessNodeRunStatus.timedOut => (
+        scheme.error,
+        Icons.hourglass_disabled,
+      ),
       HarnessNodeRunStatus.cancelled => (
         scheme.onSurfaceVariant,
         Icons.cancel_outlined,
@@ -1059,7 +1063,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
-                if (slice.status == HarnessNodeRunStatus.failed &&
+                if ((slice.status == HarnessNodeRunStatus.failed ||
+                        slice.status == HarnessNodeRunStatus.timedOut ||
+                        slice.status == HarnessNodeRunStatus.cancelled) &&
                     !_harness.isRunning)
                   IconButton(
                     onPressed: () => _harness.retryNode(slice.profileId),
