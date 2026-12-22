@@ -12,6 +12,7 @@ import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/agy_search_field.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
 import '../../widgets/code_syntax.dart';
+import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
 
 import 'navigation.dart';
@@ -657,6 +658,11 @@ class InspectorFilesTab extends StatelessWidget {
         children: [
           if (state.openFileTabs.length > 1) _fileTabs(context),
           _editorToolbar(context),
+          if (ctrl.openedFileReadOnlyEncoding)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text('Not UTF-8, editing disabled'),
+            ),
           if (ctrl.openedFileConflict != null)
             TextButton.icon(
               onPressed: () => state.compareFileConflict(ctrl),
@@ -683,6 +689,60 @@ class InspectorFilesTab extends StatelessWidget {
       ),
     );
   }
+
+  Future<bool> _confirmDiscardEditorChanges(
+    BuildContext context,
+    String uri,
+  ) async {
+    final generation = ctrl.workspaceGeneration;
+    final request = ctrl.fileOpenRequest;
+    final revision = ctrl.fileEditRevision(uri);
+    final fileName = p.basename(fileUriToPath(uri));
+    final confirmed = await showManagedDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Discard editor changes in $fileName?'),
+        content: const Text('Your unsaved edits will be lost.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true ||
+        !context.mounted ||
+        state.activeTab != InspectorTab.files ||
+        !identical(state.controller, ctrl) ||
+        ctrl.workspaceGeneration != generation ||
+        ctrl.fileOpenRequest != request ||
+        ctrl.fileEditRevision(uri) != revision) {
+      return false;
+    }
+    return ctrl.discardFileEdits(uri);
+  }
+
+  Future<void> _closeFileTab(BuildContext context, String uri) async {
+    final dirty = ctrl.isFileDirty(uri);
+    if (dirty && !await _confirmDiscardEditorChanges(context, uri)) return;
+    if (!context.mounted ||
+        state.activeTab != InspectorTab.files ||
+        !identical(state.controller, ctrl) ||
+        ctrl.isFileDirty(uri)) {
+      return;
+    }
+    state.updatePanel(() => state.openFileTabs.remove(uri));
+    if (ctrl.openedFileUri == uri && state.openFileTabs.isNotEmpty) {
+      await ctrl.openFile(state.openFileTabs.last);
+    }
+  }
+
+  bool get _editing => state.editMode && !ctrl.openedFileReadOnlyEncoding;
 
   Widget _fileTabs(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -758,24 +818,7 @@ class InspectorFilesTab extends StatelessWidget {
                             ),
                             iconSize: 14,
                             color: foreground,
-                            onPressed: () {
-                              if (ctrl.isFileDirty(tabUri)) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Save changes before closing this tab.',
-                                    ),
-                                  ),
-                                );
-                                return;
-                              }
-                              state.updatePanel(
-                                () => state.openFileTabs.remove(tabUri),
-                              );
-                              if (active && state.openFileTabs.isNotEmpty) {
-                                ctrl.openFile(state.openFileTabs.last);
-                              }
-                            },
+                            onPressed: () => _closeFileTab(context, tabUri),
                             icon: const Icon(Icons.close_rounded),
                           ),
                         ],
@@ -867,7 +910,8 @@ class InspectorFilesTab extends StatelessWidget {
                   : 'Preview',
             ),
           ),
-        ] else if (ctrl.openedFileKind == FilePreviewKind.text) ...[
+        ] else if (ctrl.openedFileKind == FilePreviewKind.text &&
+            !ctrl.openedFileReadOnlyEncoding) ...[
           TextButton(
             onPressed: () => state.updatePanel(() {
               state.editMode = !state.editMode;
@@ -887,10 +931,10 @@ class InspectorFilesTab extends StatelessWidget {
             iconSize: 16,
             onPressed: () {
               final filePath = fileUriToPath(ctrl.openedFileUri!);
-              final content = state.editMode
+              final content = _editing
                   ? state.editorCtrl.text
                   : ctrl.openedFileContent;
-              final sel = state.editMode
+              final sel = _editing
                   ? state.editorCtrl.selection
                   : const TextSelection.collapsed(offset: -1);
               final selectedText =
@@ -946,7 +990,7 @@ class InspectorFilesTab extends StatelessWidget {
             onPressed: () => state.updatePanel(() {
               if (state.splitFileUri == null) {
                 state.splitFileUri = ctrl.openedFileUri;
-                state.splitFileContent = state.editMode
+                state.splitFileContent = _editing
                     ? state.editorCtrl.text
                     : ctrl.openedFileContent;
               } else {
@@ -960,7 +1004,16 @@ class InspectorFilesTab extends StatelessWidget {
             ),
           ),
         ),
-        if (ctrl.openedFileDirty)
+        if (ctrl.openedFileDirty) ...[
+          TextButton(
+            onPressed: ctrl.savingOpenedFile
+                ? null
+                : () => _confirmDiscardEditorChanges(
+                    context,
+                    ctrl.openedFileUri!,
+                  ),
+            child: const Text('Revert file'),
+          ),
           FilledButton.tonal(
             onPressed: ctrl.savingOpenedFile ? null : ctrl.saveOpenedFile,
             style: FilledButton.styleFrom(
@@ -969,6 +1022,7 @@ class InspectorFilesTab extends StatelessWidget {
             ),
             child: const Text('Save'),
           ),
+        ],
       ],
     );
   }
@@ -1001,7 +1055,7 @@ class InspectorFilesTab extends StatelessWidget {
               ),
               if (searchPattern != null)
                 Text(
-                  '${searchPattern.allMatches(state.editMode ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
+                  '${searchPattern.allMatches(_editing ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
                   style: Theme.of(context).textTheme.labelSmall
                       ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
@@ -1018,7 +1072,7 @@ class InspectorFilesTab extends StatelessWidget {
               ),
             ],
           ),
-          if (state.editMode) _replaceBar(context),
+          if (_editing) _replaceBar(context),
         ],
       ),
     );
@@ -1088,7 +1142,7 @@ class InspectorFilesTab extends StatelessWidget {
           ctrl.settings.codeFontSize,
         ),
       _ =>
-        !state.editMode
+        !_editing
             ? HighlightedCodeViewer(
                 key: ValueKey(ctrl.openedFileUri),
                 content: ctrl.openedFileContent,

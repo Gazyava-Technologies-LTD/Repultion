@@ -407,31 +407,44 @@ class InspectorGitTab extends StatelessWidget {
       scope,
       'Discard ${p.basename(change.path)}',
       (isCurrent) {
-        state.updatePanel(state.invalidateGitInlineDiff);
+        bool isCurrentContext() => context.mounted && isCurrent();
+
+        Future<bool> confirm({required bool delete}) async {
+          if (!isCurrentContext()) return false;
+          final title = delete
+              ? 'Delete untracked file?'
+              : 'Discard changes in ${p.basename(change.path)}?';
+          final message = delete
+              ? 'Git cannot restore ${change.path}.'
+              : 'This cannot be undone.';
+          final confirmed = await showManagedDialog<bool>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              title: Text(title),
+              content: Text(message),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: Text(delete ? 'Delete' : 'Discard'),
+                ),
+              ],
+            ),
+          );
+          if (confirmed != true || !isCurrentContext()) return false;
+          state.updatePanel(state.invalidateGitInlineDiff);
+          return true;
+        }
+
         return ctrl.gitDiscardFile(
           change.path,
           snapshot: vcs,
-          confirmDelete: () async {
-            if (!isCurrent() || !context.mounted) return false;
-            final confirmed = await showManagedDialog<bool>(
-              context: context,
-              builder: (dialog) => AlertDialog(
-                title: const Text('Delete untracked file?'),
-                content: Text('Git cannot restore ${change.path}.'),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialog, false),
-                    child: const Text('Cancel'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(dialog, true),
-                    child: const Text('Delete'),
-                  ),
-                ],
-              ),
-            );
-            return confirmed == true && isCurrent();
-          },
+          confirmDelete: () => confirm(delete: true),
+          confirmDiscard: () => confirm(delete: false),
+          isCurrent: isCurrentContext,
         );
       },
     );

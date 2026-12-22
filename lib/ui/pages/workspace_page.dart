@@ -530,6 +530,11 @@ class _WorkspaceEditor extends StatelessWidget {
     return Column(
       children: [
         _editorToolbar(context, fileUri),
+        if (ctrl.openedFileReadOnlyEncoding)
+          const Padding(
+            padding: EdgeInsets.all(8),
+            child: Text('Not UTF-8, editing disabled'),
+          ),
         Expanded(
           child: fileUri == null
               ? Center(
@@ -563,6 +568,10 @@ class _WorkspaceEditor extends StatelessWidget {
                     padding: const EdgeInsets.all(ExpressiveSpacing.medium),
                     child: TextField(
                       controller: editorController,
+                      readOnly:
+                          ctrl.openedFileReadOnlyEncoding ||
+                          ctrl.openedFileKind == FilePreviewKind.binary ||
+                          ctrl.openedFileKind == FilePreviewKind.image,
                       onChanged: ctrl.updateOpenedFileContent,
                       expands: true,
                       maxLines: null,

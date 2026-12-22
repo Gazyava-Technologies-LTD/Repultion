@@ -38,6 +38,14 @@ mixin WorkspaceApi {
 
   bool get openedFileDirty => workspaceController.openedFileDirty;
 
+  bool get openedFileReadOnlyEncoding =>
+      workspaceController.openedFileReadOnlyEncoding;
+
+  int get fileOpenRequest => workspaceController.openRequest;
+
+  int? fileEditRevision(String uri) =>
+      workspaceController.fileEditRevision(uri);
+
   bool get savingOpenedFile => workspaceController.savingOpenedFile;
 
   ({List<int>? disk, String target, bool remote})? get openedFileConflict =>
@@ -82,6 +90,12 @@ mixin WorkspaceApi {
       workspaceController.updateOpenedFileContent(next);
 
   Future<void> saveOpenedFile() => workspaceController.saveOpenedFile();
+
+  Future<bool> discardOpenedFileEdits() =>
+      workspaceController.discardOpenedFileEdits();
+
+  Future<bool> discardFileEdits(String uri) =>
+      workspaceController.discardFileEdits(uri);
 
   void keepOpenedFileEditsAfterComparison(
     String uri,
@@ -153,11 +167,15 @@ mixin WorkspaceApi {
     String relPath, {
     VcsState? snapshot,
     Future<bool> Function()? confirmDelete,
+    Future<bool> Function()? confirmDiscard,
+    bool Function()? isCurrent,
     @visibleForTesting FutureOr<void> Function()? debugBeforeIndexCheck,
   }) => gitService.gitDiscardFile(
     relPath,
     snapshot: snapshot,
     confirmDelete: confirmDelete,
+    confirmDiscard: confirmDiscard,
+    isCurrent: isCurrent,
     debugBeforeIndexCheck: debugBeforeIndexCheck,
   );
 

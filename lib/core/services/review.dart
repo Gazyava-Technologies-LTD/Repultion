@@ -303,7 +303,7 @@ class ReviewService {
     FileDiffItem diff, {
     required List<int> expected,
     required List<int>? replacement,
-    String? text,
+    required String text,
   }) async {
     final uri = diff.uri;
     final target = WorkspaceController.fileKey(uri);
@@ -317,8 +317,6 @@ class ReviewService {
           serverContext != _session.serverContext ||
           _workspace.gitWorkingTreeBusy ||
           !_state.activeDiffs.contains(diff) ||
-          WorkspaceController.classifyFilePreviewKind(uri) ==
-              FilePreviewKind.image ||
           _isFileDirty(uri) ||
           _workspace.savingFiles.contains(target) ||
           (!reserved && _workspace.savingTargets.contains(target)) ||
@@ -330,6 +328,17 @@ class ReviewService {
     }
 
     try {
+      final kind = WorkspaceController.classifyFilePreviewKind(
+        fileUriToPath(uri),
+      );
+      if (kind == FilePreviewKind.binary ||
+          kind == FilePreviewKind.image ||
+          diff.originalContent.contains('\uFFFD') ||
+          text.contains('\uFFFD') ||
+          (replacement != null &&
+              WorkspaceController.isLikelyBinaryBytes(replacement))) {
+        throw StateError('Review cannot restore this file as UTF-8 text.');
+      }
       if (_session.disposed || _workspace.gitWorkingTreeBusy) {
         throw StateError(
           _workspace.gitWorkingTreeBusy
@@ -361,6 +370,7 @@ class ReviewService {
       if (_workspace.openedFileUri != null &&
           WorkspaceController.fileKey(_workspace.openedFileUri!) == target &&
           !_workspace.fileEdits.containsKey(target)) {
+        _workspace.openedFileReadOnlyEncoding = false;
         if (replacement == null) {
           _workspace.openedFileUri = null;
           _workspace.openedFileContent = '';
@@ -368,8 +378,8 @@ class ReviewService {
           _workspace.openedFileTarget = null;
           _workspace.openedFileRemote = false;
           _workspace.openedFileSizeBytes = null;
-        } else if (text != null) {
-          _workspace.openedFileContent = text;
+        } else {
+          _workspace.openedFileContent = utf8.decode(replacement);
           _workspace.openedFileBase = replacement;
           _workspace.openedFileTarget = target;
           _workspace.openedFileRemote = false;

@@ -140,6 +140,7 @@ Future<bool> discardGitFile({
   required String relativePath,
   required FutureOr<bool> Function() canCommit,
   required Future<bool> Function()? confirmDelete,
+  Future<bool> Function()? confirmDiscard,
   DiscardFileStamp? initialStamp,
   FutureOr<void> Function()? beforeIndexCheck,
   Map<String, String>? gitEnvironment,
@@ -255,6 +256,8 @@ Future<bool> discardGitFile({
       if (confirmDelete == null || !await confirmDelete()) {
         throw StateError('Deletion cancelled');
       }
+    } else if (confirmDiscard != null && !await confirmDiscard()) {
+      throw StateError('Discard cancelled');
     }
 
     // Serialize the final index check with git add, checkout, etc. Never

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -11,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/controllers/workspace.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration;
@@ -113,6 +113,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   // Keep editor and review state when AnimatedSwitcher unmounts a tab.
 
   String? _lastSyncedFileUri;
+  int _fileViewRevision = 0;
 
   bool _filenameSearching = false;
 
@@ -184,6 +185,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (widget.activeTab != oldWidget.activeTab ||
         widget.controller != oldWidget.controller) {
       terminalViewRevision++;
+      _fileViewRevision++;
       diffs.resetVisibleJobs();
       if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     }
@@ -475,6 +477,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   void _closeInspector() {
     terminalViewRevision++;
+    _fileViewRevision++;
     widget.onClose();
   }
 
@@ -971,6 +974,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   @override
   void replaceInFile({required bool all}) {
+    if (widget.controller.openedFileReadOnlyEncoding) return;
     ensureEditorSynced(widget.controller);
     final find = editorCtrl.searchPattern;
     if (find == null) return;
@@ -999,11 +1003,14 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final conflict = ctrl.openedFileConflict;
     final uri = ctrl.openedFileUri;
     if (conflict == null || uri == null) return;
+    final generation = ctrl.workspaceGeneration;
+    final fileViewRevision = _fileViewRevision;
+    final request = ctrl.fileOpenRequest;
+    final revision = ctrl.fileEditRevision(uri);
     final disk = conflict.disk;
     final binary = disk != null && AgyController.isLikelyBinaryBytes(disk);
-    final original = disk == null || binary
-        ? ''
-        : utf8.decode(disk, allowMalformed: true);
+    final decoded = WorkspaceController.decodeFileContent(binary ? null : disk);
+    final original = decoded.text;
     final modified = ctrl.openedFileContent;
     final diff = binary ? null : computeInspectorDiff(original, modified);
     final keepEdits = await showManagedDialog<bool>(
@@ -1019,6 +1026,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
               Text(
                 binary
                     ? 'The disk version is binary. Your edits are still open.'
+                    : decoded.readOnlyEncoding
+                    ? 'The disk version is not UTF-8. Your edits are still open.'
                     : disk == null
                     ? 'The file was removed. Your edits are still open.'
                     : 'Removed lines are from disk. Added lines are from your editor.',
@@ -1053,21 +1062,36 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context),
             child: const Text('Cancel'),
           ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Use disk version'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: binary || decoded.readOnlyEncoding
+                ? null
+                : () => Navigator.pop(context, true),
             child: const Text('Allow replacing disk version'),
           ),
         ],
       ),
     );
-    if (mounted &&
-        identical(widget.controller, ctrl) &&
-        ctrl.openedFileContent == modified &&
-        keepEdits == true) {
+    if (!mounted ||
+        _fileViewRevision != fileViewRevision ||
+        !identical(widget.controller, ctrl) ||
+        ctrl.workspaceGeneration != generation ||
+        ctrl.fileOpenRequest != request ||
+        ctrl.openedFileUri != uri ||
+        ctrl.fileEditRevision(uri) != revision ||
+        ctrl.openedFileConflict != conflict) {
+      return;
+    }
+    if (keepEdits == true) {
       ctrl.keepOpenedFileEditsAfterComparison(uri, conflict);
+    } else if (keepEdits == false) {
+      await ctrl.discardOpenedFileEdits();
     }
   }
 

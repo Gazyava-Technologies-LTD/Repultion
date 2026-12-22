@@ -459,18 +459,17 @@ class GitService {
           WorkspaceController.isLikelyBinaryBytes(bytes.take(4096).toList())) {
         kind = FilePreviewKind.binary;
       }
+      final decoded = WorkspaceController.decodeFileContent(
+        kind == FilePreviewKind.binary ? null : bytes,
+      );
       _workspace.openedFileUri = exists ? uri : null;
       _workspace.openedFileBase = kind == FilePreviewKind.binary ? null : bytes;
       _workspace.openedFileTarget = target;
       _workspace.openedFileRemote = false;
       _workspace.openedFileKind = kind;
       _workspace.openedFileSizeBytes = exists ? stat.size : null;
-      _workspace.openedFileContent =
-          bytes == null ||
-              kind == FilePreviewKind.image ||
-              kind == FilePreviewKind.binary
-          ? ''
-          : utf8.decode(bytes, allowMalformed: true);
+      _workspace.openedFileContent = decoded.text;
+      _workspace.openedFileReadOnlyEncoding = decoded.readOnlyEncoding;
     } catch (e) {
       if (isCurrent()) {
         _session.lastError = 'Could not refresh ${p.basename(path)}: $e';
@@ -482,6 +481,8 @@ class GitService {
     String relPath, {
     VcsState? snapshot,
     Future<bool> Function()? confirmDelete,
+    Future<bool> Function()? confirmDiscard,
+    bool Function()? isCurrent,
     FutureOr<void> Function()? debugBeforeIndexCheck,
   }) async {
     final workspace = activeRepoFsPath;
@@ -521,6 +522,7 @@ class GitService {
         final currentWorkspace = await Directory(workspace)
             .resolveSymbolicLinks();
         return !_session.disposed &&
+            (isCurrent?.call() ?? true) &&
             generation == _workspace.workspaceGeneration &&
             activeRepoFsPath == workspace &&
             !_workspace.gitWorkingTreeBusy &&
@@ -538,6 +540,7 @@ class GitService {
         relativePath: relPath,
         canCommit: canCommit,
         confirmDelete: confirmDelete,
+        confirmDiscard: confirmDiscard,
         initialStamp: before,
         beforeIndexCheck: debugBeforeIndexCheck,
         gitEnvironment: _environment,

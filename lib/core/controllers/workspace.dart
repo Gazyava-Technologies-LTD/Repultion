@@ -114,6 +114,7 @@ class WorkspaceController {
   List<int>? openedFileBase;
   String? openedFileTarget;
   bool openedFileRemote = false;
+  bool openedFileReadOnlyEncoding = false;
 
   final fileEdits =
       <
@@ -158,6 +159,8 @@ class WorkspaceController {
 
   List<WorkspaceEntry> get dirEntries => _dirEntries;
   bool isFileDirty(String uri) => fileEdits.containsKey(fileKey(uri));
+
+  int? fileEditRevision(String uri) => fileEdits[fileKey(uri)]?.revision;
 
   bool get openedFileDirty =>
       openedFileUri != null && _callIsFileDirty(openedFileUri!);
@@ -404,20 +407,61 @@ class WorkspaceController {
     }
   }
 
+  static ({String text, bool readOnlyEncoding}) decodeFileContent(
+    List<int>? bytes,
+  ) {
+    if (bytes == null) return (text: '', readOnlyEncoding: false);
+    try {
+      return (text: utf8.decode(bytes), readOnlyEncoding: false);
+    } on FormatException {
+      // ignore-silent-catch: the error is surfaced as the editor's read-only banner.
+      return (
+        text: utf8.decode(bytes, allowMalformed: true),
+        readOnlyEncoding: true,
+      );
+    }
+  }
+
+  static String _textForWrite(String text, List<int>? base) {
+    // Utf8Decoder strips a leading BOM from the editor text.
+    if (base != null &&
+        base.length >= 3 &&
+        base[0] == 0xEF &&
+        base[1] == 0xBB &&
+        base[2] == 0xBF) {
+      return '\uFEFF$text';
+    }
+    return text;
+  }
+
+  static bool _matchesEditBase(String text, List<int>? base) =>
+      base != null && listEquals(utf8.encode(_textForWrite(text, base)), base);
+
   Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
+    await _openFile(fileUri, recordHistory: recordHistory);
+  }
+
+  Future<bool> _openFile(
+    String fileUri, {
+    required bool recordHistory,
+    int? discardRevision,
+  }) async {
     final parsed = parseFileLineFragment(fileUri);
     final path = fileUriToPath(parsed.cleanUri);
-    if (path.isEmpty) return;
+    if (path.isEmpty) return false;
     final normalizedUri = parsed.cleanUri.startsWith('file://')
         ? parsed.cleanUri
         : pathToFileUri(path);
     final fsPath = fileUriToPath(normalizedUri);
-    if (fsPath.isEmpty) return;
+    if (fsPath.isEmpty) return false;
     _recordBreadcrumb('open_file:${p.basename(fileUri)}');
     final request = ++openRequest;
     final workingTreeRevision = currentWorkingTreeRevision;
-    _openedFileHighlightStart = parsed.startLine;
-    _openedFileHighlightEnd = parsed.endLine;
+    final generation = workspaceGeneration;
+    if (discardRevision == null) {
+      _openedFileHighlightStart = parsed.startLine;
+      _openedFileHighlightEnd = parsed.endLine;
+    }
     if (recordHistory) {
       if (_fileNavIndex >= 0 && _fileNavIndex + 1 < _fileNavHistory.length) {
         _fileNavHistory.removeRange(_fileNavIndex + 1, _fileNavHistory.length);
@@ -433,6 +477,15 @@ class WorkspaceController {
     var kind = classifyFilePreviewKind(fsPath);
     final serverContext = _session.serverContext;
     var usedServer = false;
+    bool isCurrent() =>
+        !_session.disposed &&
+        request == openRequest &&
+        (!usedServer || serverContext == _session.serverContext) &&
+        (discardRevision == null ||
+            (generation == workspaceGeneration &&
+                serverContext == _session.serverContext &&
+                fileEdits[key]?.revision == discardRevision &&
+                !savingOpenedFile));
     try {
       final localFile = File(fsPath);
       final target = await fileTargetKey(fsPath);
@@ -447,7 +500,7 @@ class WorkspaceController {
                   ? maxImagePreviewBytes
                   : maxTextPreviewBytes);
       if (tooLarge) kind = FilePreviewKind.binary;
-      if (_session.disposed || request != openRequest) return;
+      if (!isCurrent()) return false;
 
       List<int>? disk;
       List<int>? base;
@@ -456,7 +509,8 @@ class WorkspaceController {
         base = disk;
         if (disk == null &&
             stat.type == FileSystemEntityType.notFound &&
-            !fileEdits.containsKey(key) &&
+            (!fileEdits.containsKey(key) ||
+                (discardRevision != null && fileEdits[key]?.remote == true)) &&
             _session.serverStatus.isRunning) {
           usedServer = true;
           base = await _readServerFile(normalizedUri);
@@ -469,23 +523,30 @@ class WorkspaceController {
         }
       }
       final diskTarget = await fileTargetKey(fsPath);
-      if (_session.disposed ||
-          request != openRequest ||
-          (usedServer && serverContext != _session.serverContext)) {
-        return;
-      }
-      if (workingTreeRevision != currentWorkingTreeRevision) {
-        return await _callOpenFile(fileUri, recordHistory: false);
+      final localAppeared = usedServer && await localFile.exists();
+      if (!isCurrent()) return false;
+      if (workingTreeRevision != currentWorkingTreeRevision || localAppeared) {
+        return await _openFile(
+          fileUri,
+          recordHistory: false,
+          discardRevision: discardRevision,
+        );
       }
       if (diskTarget != target) {
         throw StateError('File target changed while opening');
       }
+      if (discardRevision != null) {
+        fileEdits.remove(key);
+        fileConflicts.remove(key);
+      }
       final latestEdit = fileEdits[key];
       final remote = usedServer && base != null;
-      final text = base == null ? '' : utf8.decode(base, allowMalformed: true);
+      final effectiveBase = latestEdit == null ? base : latestEdit.base;
+      final decoded = decodeFileContent(effectiveBase);
       openedFileUri = normalizedUri;
-      openedFileContent = latestEdit?.text ?? text;
-      openedFileBase = latestEdit == null ? base : latestEdit.base;
+      openedFileContent = latestEdit?.text ?? decoded.text;
+      openedFileReadOnlyEncoding = decoded.readOnlyEncoding;
+      openedFileBase = effectiveBase;
       openedFileTarget = latestEdit == null ? target : latestEdit.target;
       openedFileRemote = latestEdit?.remote ?? remote;
       if (latestEdit != null) {
@@ -510,22 +571,36 @@ class WorkspaceController {
       openedFileKind = kind;
       openedFileSizeBytes = sizeBytes ?? base?.length;
       _notify({ChangeSlice.workspace});
+      return true;
     } catch (e) {
-      if (_session.disposed ||
-          request != openRequest ||
-          (usedServer && serverContext != _session.serverContext)) {
-        return;
+      if (isCurrent()) {
+        final opened = openedFileUri;
+        lastOpenKey = opened == null ? null : fileKey(opened);
+        _session.lastError = e.toString();
+        _notify({});
       }
-      _session.lastError = e.toString();
-      _notify({});
+      return false;
     }
   }
 
   void updateOpenedFileContent(String next) {
     final uri = openedFileUri;
-    if (uri == null) return;
+    if (uri == null ||
+        openedFileReadOnlyEncoding ||
+        openedFileKind == FilePreviewKind.binary ||
+        openedFileKind == FilePreviewKind.image ||
+        next == openedFileContent) {
+      return;
+    }
     openedFileContent = next;
     final key = fileKey(uri);
+    // Keep an edit made during WriteFile until the actual new base is known.
+    if (!savingFiles.contains(key) && _matchesEditBase(next, openedFileBase)) {
+      fileEdits.remove(key);
+      fileConflicts.remove(key);
+      _notify({ChangeSlice.workspace});
+      return;
+    }
     fileEdits[key] = (
       revision: ++_fileRevision,
       text: next,
@@ -536,11 +611,42 @@ class WorkspaceController {
     _notify({ChangeSlice.workspace});
   }
 
+  Future<bool> discardOpenedFileEdits() async {
+    final uri = openedFileUri;
+    if (uri == null) return false;
+    return discardFileEdits(uri);
+  }
+
+  Future<bool> discardFileEdits(String uri) async {
+    final key = fileKey(uri);
+    final edit = fileEdits[key];
+    if (_session.disposed ||
+        edit == null ||
+        savingFiles.contains(key) ||
+        savingTargets.contains(edit.target)) {
+      return false;
+    }
+    if (openedFileUri case final opened? when fileKey(opened) == key) {
+      if (lastOpenKey != key) return false;
+      return _openFile(
+        opened,
+        recordHistory: false,
+        discardRevision: edit.revision,
+      );
+    }
+    if (lastOpenKey == key) return false;
+    fileEdits.remove(key);
+    fileConflicts.remove(key);
+    _notify({ChangeSlice.workspace});
+    return true;
+  }
+
   Future<void> saveOpenedFile() async {
     final uri = openedFileUri;
     if (uri == null || !_session.serverStatus.isRunning) return;
     if (gitWorkingTreeBusy) {
-      _session.lastError = 'Git operation in progress, try again when it finishes.';
+      _session.lastError =
+          'Git operation in progress, try again when it finishes.';
       _notify({});
       return;
     }
@@ -548,6 +654,8 @@ class WorkspaceController {
     final edit = fileEdits[key];
     final writeTarget = edit?.target;
     if (edit == null ||
+        openedFileReadOnlyEncoding ||
+        decodeFileContent(edit.base).readOnlyEncoding ||
         writeTarget == null ||
         savingTargets.contains(key) ||
         savingTargets.contains(writeTarget) ||
@@ -586,17 +694,20 @@ class WorkspaceController {
             'File changed on disk. Compare with your edits before saving.';
         return;
       }
-      await _rpc('WriteFile', {'uri': uri, 'content': edit.text});
+      final textForWrite = _textForWrite(edit.text, edit.base);
+      await _rpc('WriteFile', {'uri': uri, 'content': textForWrite});
       if (_session.disposed || serverContext != _session.serverContext) return;
       if (lastOpenKey == key) currentWorkingTreeRevision++;
-      final base = utf8.encode(edit.text);
+      final base = utf8.encode(textForWrite);
+      final latest = fileEdits[key];
+      final saved = latest?.revision == edit.revision;
       if (openedFileUri != null && fileKey(openedFileUri!) == key) {
         openedFileBase = base;
         openedFileTarget = target;
         openedFileRemote = remote;
+        if (saved) openedFileContent = utf8.decode(base);
       }
-      final latest = fileEdits[key];
-      if (latest?.revision == edit.revision) {
+      if (saved || (latest != null && _matchesEditBase(latest.text, base))) {
         fileEdits.remove(key);
       } else if (latest != null) {
         fileEdits[key] = (
@@ -615,7 +726,14 @@ class WorkspaceController {
     } finally {
       savingFiles.remove(key);
       savingTargets.remove(writeTarget);
-      if (!_session.disposed) _notify({ChangeSlice.workspace});
+      if (!_session.disposed) {
+        final latest = fileEdits[key];
+        if (latest != null && _matchesEditBase(latest.text, latest.base)) {
+          fileEdits.remove(key);
+          fileConflicts.remove(key);
+        }
+        _notify({ChangeSlice.workspace});
+      }
     }
   }
 
@@ -694,14 +812,24 @@ class WorkspaceController {
     if (openedFileUri != uri) return;
     final key = fileKey(uri);
     final edit = fileEdits[key];
-    if (edit == null ||
+    final disk = comparison.disk;
+    if (lastOpenKey != key ||
+        edit == null ||
         fileConflicts[key] != comparison ||
-        savingFiles.contains(key)) {
+        savingOpenedFile ||
+        (disk != null && isLikelyBinaryBytes(disk)) ||
+        decodeFileContent(disk).readOnlyEncoding) {
       return;
     }
     openedFileBase = comparison.disk;
     openedFileTarget = comparison.target;
     openedFileRemote = comparison.remote;
+    fileConflicts.remove(key);
+    if (_matchesEditBase(edit.text, comparison.disk)) {
+      fileEdits.remove(key);
+      _notify({ChangeSlice.workspace});
+      return;
+    }
     fileEdits[key] = (
       revision: ++_fileRevision,
       text: edit.text,
@@ -709,7 +837,6 @@ class WorkspaceController {
       target: comparison.target,
       remote: comparison.remote,
     );
-    fileConflicts.remove(key);
     _notify({ChangeSlice.workspace});
   }
 
