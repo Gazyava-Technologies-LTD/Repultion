@@ -476,9 +476,10 @@ class ComposerVoiceStrip extends StatelessWidget {
     VoidCallback? resolved;
     context.visitAncestorElements((element) {
       if (element is StatefulElement) {
-        final state = element.state;
-        if (state is ShellNavigation) {
-          resolved = () => unawaited(state.openSettings());
+        if (element.state case final ShellNavigation nav) {
+          resolved = () {
+            if (element.mounted) unawaited(nav.openSettings());
+          };
           return false;
         }
       }

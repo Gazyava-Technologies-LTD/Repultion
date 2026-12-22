@@ -130,7 +130,7 @@ impl VoiceController {
         }
     }
 
-    pub fn start_recording(
+    pub(crate) fn start_recording(
         &self,
         rt: &Handle,
         events: Arc<Mutex<EventQueue>>,
@@ -271,7 +271,7 @@ impl VoiceController {
         Ok(next_state)
     }
 
-    pub fn stop_and_transcribe(
+    pub(crate) fn stop_and_transcribe(
         &self,
         rt: &Handle,
         events: Arc<Mutex<EventQueue>>,
@@ -355,7 +355,7 @@ impl VoiceController {
         Ok(next_state)
     }
 
-    pub fn cancel(&self, events: &Mutex<EventQueue>) -> VoiceState {
+    pub(crate) fn cancel(&self, events: &Mutex<EventQueue>) -> VoiceState {
         let (capture, cancel_tx, state) = {
             let mut inner = lock_or_recover(&self.inner);
             inner.generation = inner.generation.wrapping_add(1);
@@ -377,7 +377,7 @@ impl VoiceController {
         state
     }
 
-    pub fn install_local(
+    pub(crate) fn install_local(
         &self,
         rt: &Handle,
         events: Arc<Mutex<EventQueue>>,
