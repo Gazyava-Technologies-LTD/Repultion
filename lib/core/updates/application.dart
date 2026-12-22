@@ -120,6 +120,7 @@ class AppUpdateController extends ChangeNotifier {
     beforeRestart: _beforeRestart,
     exitProcess: _exitProcess,
     isOstreeSystem: _isOstreeSystem,
+    dataDir: _dataDir,
     tempDir: _tempDir,
     openReleasePage: openReleasePage,
   );
@@ -155,14 +156,71 @@ class AppUpdateController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<File> _stateFile() async {
-    final dir = _dataDirResolver != null
-        ? await _dataDirResolver()
-        : resolveDefaultAppUpdateDataDir(
-            operatingSystem: _operatingSystem,
-            environment: _effectiveEnvironment,
-          );
-    return File(p.join(dir.path, 'app_update_state.json'));
+  Future<Directory> _dataDir() async => _dataDirResolver != null
+      ? await _dataDirResolver()
+      : resolveDefaultAppUpdateDataDir(
+          operatingSystem: _operatingSystem,
+          environment: _effectiveEnvironment,
+        );
+
+  Future<File> _stateFile() async =>
+      File(p.join((await _dataDir()).path, 'app_update_state.json'));
+
+  Future<File> _lastResultFile() async =>
+      File(p.join((await _dataDir()).path, kAppUpdateLastResultFileName));
+
+  /// Reads and removes `<appDataDir>/last_update_result.json`, surfacing any
+  /// failed update attempt in [state].
+  Future<AppUpdateLastResult?> readLastUpdateResult() async {
+    File file;
+    try {
+      file = await _lastResultFile();
+      if (!await file.exists()) return null;
+    } catch (e, st) {
+      reportCaughtError('APP_UPDATER_RESULT_LOCATE', e, st, 'DEBUG');
+      return null;
+    }
+
+    AppUpdateLastResult? parsed;
+    try {
+      final raw = await file.readAsString();
+      parsed = AppUpdateLastResult.fromJson(jsonDecode(raw));
+      if (parsed == null) {
+        reportCaughtError(
+          'APP_UPDATER_RESULT_FORMAT',
+          const FormatException('Invalid last_update_result.json payload.'),
+          null,
+          'WARN',
+        );
+      }
+    } catch (e, st) {
+      reportCaughtError('APP_UPDATER_RESULT_READ', e, st, 'WARN');
+    } finally {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (e, st) {
+        reportCaughtError('APP_UPDATER_RESULT_DELETE', e, st, 'DEBUG');
+      }
+    }
+
+    if (parsed != null && !parsed.ok) {
+      final detail = parsed.message.isNotEmpty
+          ? parsed.message
+          : 'Update failed (exit code ${parsed.code}).';
+      final versionSuffix = parsed.version.isNotEmpty
+          ? ' (v${parsed.version})'
+          : '';
+      final errorText = 'Previous update failed$versionSuffix: $detail';
+      reportCaughtError('APP_UPDATER_RESULT', errorText, null, 'ERROR');
+      _emit(
+        _state.copyWith(
+          phase: AppUpdatePhase.error,
+          stageMessage: '',
+          errorMessage: errorText,
+        ),
+      );
+    }
+    return parsed;
   }
 
   Future<Directory> _tempDir() async {
@@ -338,8 +396,17 @@ class AppUpdateController extends ChangeNotifier {
     _autoChecksEnabled = true;
     _armAutoCheckTimer();
     if (checkImmediately) {
-      unawaited(checkForUpdates(force: false));
+      unawaited(_startupCheck());
+    } else {
+      unawaited(readLastUpdateResult());
     }
+  }
+
+  Future<void> _startupCheck() async {
+    final lastResult = await readLastUpdateResult();
+    if (_disposed) return;
+    if (lastResult != null && !lastResult.ok) return;
+    await checkForUpdates(force: false);
   }
 
   /// Pauses periodic background update checks (e.g. while minimized to tray).
@@ -380,7 +447,8 @@ class AppUpdateController extends ChangeNotifier {
     }
     if (_operatingSystem == 'linux') {
       return detectLinuxInstallKind(
-        appImageEnv: _effectiveEnvironment['APPIMAGE'],
+        appImageEnv: _effectiveEnvironment['APPIMAGE'] ?? '',
+        appDirEnv: _effectiveEnvironment['APPDIR'] ?? '',
         executablePath: _effectiveExecutablePath,
       );
     }
@@ -727,6 +795,7 @@ class AppUpdateController extends ChangeNotifier {
         downloadedFile,
         downloadDir: downloadDir,
         asset: asset,
+        targetVersion: release.version,
       );
       if (!restarted) {
         await deleteUpdateDirectory(downloadDir);

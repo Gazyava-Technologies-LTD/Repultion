@@ -28,6 +28,7 @@ class AppUpdateHandoff {
     required this._beforeRestart,
     required this._exitProcess,
     required this._isOstreeSystem,
+    required this._dataDir,
     required this._tempDir,
     required this._openReleasePage,
   });
@@ -40,8 +41,12 @@ class AppUpdateHandoff {
   final Future<void> Function()? _beforeRestart;
   final Future<void> Function() _exitProcess;
   final bool Function() _isOstreeSystem;
+  final Future<Directory> Function() _dataDir;
   final Future<Directory> Function() _tempDir;
   final Future<bool> Function() _openReleasePage;
+
+  Future<String> _resultFilePath() async =>
+      p.join((await _dataDir()).path, kAppUpdateLastResultFileName);
 
   String get _effectiveExecutablePath =>
       _executablePath ?? Platform.resolvedExecutable;
@@ -74,15 +79,24 @@ class AppUpdateHandoff {
     File assetFile, {
     required Directory downloadDir,
     required AppUpdateAsset asset,
+    String targetVersion = '',
   }) async {
     final lowerName = asset.name.toLowerCase();
 
     if (_operatingSystem == 'windows') {
       if (lowerName.endsWith('-setup.exe') || lowerName.endsWith('.exe')) {
-        return _applyWindowsSetup(assetFile, downloadDir: downloadDir);
+        return _applyWindowsSetup(
+          assetFile,
+          downloadDir: downloadDir,
+          targetVersion: targetVersion,
+        );
       }
       if (lowerName.endsWith('.zip')) {
-        return _applyWindowsPortableZip(assetFile, downloadDir: downloadDir);
+        return _applyWindowsPortableZip(
+          assetFile,
+          downloadDir: downloadDir,
+          targetVersion: targetVersion,
+        );
       }
       throw StateError('Unsupported Windows update asset: ${asset.name}');
     }
@@ -93,6 +107,7 @@ class AppUpdateHandoff {
           assetFile,
           asset.name,
           downloadDir: downloadDir,
+          targetVersion: targetVersion,
         );
       }
       if (lowerName.endsWith('.deb') || lowerName.endsWith('.rpm')) {
@@ -103,7 +118,11 @@ class AppUpdateHandoff {
         );
       }
       if (lowerName.endsWith('.tar.gz')) {
-        return _applyLinuxPortableTarball(assetFile, downloadDir: downloadDir);
+        return _applyLinuxPortableTarball(
+          assetFile,
+          downloadDir: downloadDir,
+          targetVersion: targetVersion,
+        );
       }
       throw StateError('Unsupported Linux update asset: ${asset.name}');
     }
@@ -115,9 +134,11 @@ class AppUpdateHandoff {
   Future<bool> _applyWindowsSetup(
     File setupFile, {
     required Directory downloadDir,
+    required String targetVersion,
   }) async {
     final exePath = _effectiveExecutablePath;
     final installDir = p.windows.dirname(exePath);
+    final resultFilePath = await _resultFilePath();
     final scriptFile = File(p.join(downloadDir.path, 'setup_update.ps1'));
     // UTF-8 BOM ensures Windows PowerShell 5.1 reads non-ASCII paths properly.
     await scriptFile.writeAsString(
@@ -146,6 +167,10 @@ class AppUpdateHandoff {
       '$pid',
       '-CleanupDir',
       downloadDir.path,
+      '-ResultFile',
+      resultFilePath,
+      '-Version',
+      targetVersion,
     ], mode: ProcessStartMode.normal);
     _drainProcessStreams(proc);
     await _exitProcess();
@@ -155,6 +180,7 @@ class AppUpdateHandoff {
   Future<bool> _applyWindowsPortableZip(
     File zipFile, {
     required Directory downloadDir,
+    required String targetVersion,
   }) async {
     final exePath = _effectiveExecutablePath;
     final installDir = p.windows.dirname(exePath);
@@ -190,6 +216,7 @@ class AppUpdateHandoff {
       throw StateError('Update archive does not contain repultion.exe.');
     }
 
+    final resultFilePath = await _resultFilePath();
     final scriptFile = File(p.join(downloadDir.path, 'apply_portable.ps1'));
     await scriptFile.writeAsString(
       '\u{FEFF}${buildWindowsPortableUpdaterScript()}',
@@ -215,6 +242,10 @@ class AppUpdateHandoff {
       '$pid',
       '-WorkDir',
       downloadDir.path,
+      '-ResultFile',
+      resultFilePath,
+      '-Version',
+      targetVersion,
     ], mode: ProcessStartMode.normal);
     _drainProcessStreams(proc);
     await _exitProcess();
@@ -224,6 +255,7 @@ class AppUpdateHandoff {
   Future<bool> _applyLinuxPortableTarball(
     File archiveFile, {
     required Directory downloadDir,
+    required String targetVersion,
   }) async {
     final exePath = _effectiveExecutablePath;
     final installDir = p.posix.dirname(exePath);
@@ -250,6 +282,7 @@ class AppUpdateHandoff {
         throw StateError('Update archive does not contain repultion.');
       }
 
+      final resultFilePath = await _resultFilePath();
       scriptFile = await _writePosixUpdaterScript(
         buildLinuxPortableUpdaterScript(),
       );
@@ -260,6 +293,8 @@ class AppUpdateHandoff {
         exePath,
         stagingDir.path,
         downloadDir.path,
+        resultFilePath,
+        targetVersion,
       ]);
       await _exitProcess();
       return true;
@@ -274,13 +309,17 @@ class AppUpdateHandoff {
     File newImage,
     String assetName, {
     required Directory downloadDir,
+    required String targetVersion,
   }) async {
     final target = (_effectiveEnvironment['APPIMAGE'] ?? '').trim();
+    final appDir = (_effectiveEnvironment['APPDIR'] ?? '').trim();
     if (target.isNotEmpty &&
+        isExecutableInsideAppDir(_effectiveExecutablePath, appDir) &&
         await File(target).exists() &&
         await probeWritableDir(p.posix.dirname(target))) {
       File? scriptFile;
       try {
+        final resultFilePath = await _resultFilePath();
         scriptFile = await _writePosixUpdaterScript(
           buildLinuxAppImageUpdaterScript(),
         );
@@ -289,6 +328,8 @@ class AppUpdateHandoff {
           newImage.path,
           target,
           downloadDir.path,
+          resultFilePath,
+          targetVersion,
         ]);
         await _exitProcess();
         return true;

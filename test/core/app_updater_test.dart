@@ -259,6 +259,7 @@ void main() {
       expect(
         await detectLinuxInstallKind(
           appImageEnv: '/home/u/Repultion.AppImage',
+          appDirEnv: '/tmp/.mount',
           executablePath: '/tmp/.mount/repultion',
           fileExists: (path) async => path == '/home/u/Repultion.AppImage',
           ownsPackage: (_, _) async => false,
