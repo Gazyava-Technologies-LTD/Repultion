@@ -312,7 +312,9 @@ class ChatStep {
   bool get isRunning =>
       status.contains('RUNNING') ||
       status.contains('GENERATING') ||
-      status.contains('PENDING');
+      (status.contains('PENDING') &&
+          !waitingForInteraction &&
+          requestedInteraction?.isNotEmpty != true);
 
   /// Internal protocol/bookkeeping steps that Antigravity 2.0 hides from the
   /// user-facing timeline (e.g. `SYSTEM_MESSAGE`, `GENERIC`, `CHECKPOINT`).
@@ -370,16 +372,37 @@ class ChatStep {
   }
 
   static bool isTerminalStepStatus(String status) {
-    final upper = status.toUpperCase();
-    return upper.contains('DONE') ||
-        upper.contains('ERROR') ||
-        upper.contains('CANCEL') ||
-        upper.contains('FAIL') ||
-        upper.contains('SKIP') ||
-        upper.contains('COMPLETED');
+    const prefix = 'CORTEX_STEP_STATUS_';
+    final normalized = status.trim().toUpperCase();
+    final name = normalized.startsWith(prefix)
+        ? normalized.substring(prefix.length)
+        : normalized;
+    return switch (name) {
+      'DONE' ||
+      'ERROR' ||
+      'CANCEL' ||
+      'CANCELED' ||
+      'CANCELLED' ||
+      'FAIL' ||
+      'FAILED' ||
+      'SKIP' ||
+      'SKIPPED' ||
+      'COMPLETED' ||
+      'INTERRUPTED' ||
+      'CLEARED' ||
+      'INVALID' ||
+      'HALTED' => true,
+      _ => false,
+    };
   }
 
-  factory ChatStep.fromJson(int index, Map<String, dynamic> json) {
+  /// Set [interactionResumed] when execution has resumed and the snapshot still
+  /// carries the confirmed request. An explicit waiting status still applies.
+  factory ChatStep.fromJson(
+    int index,
+    Map<String, dynamic> json, {
+    bool interactionResumed = false,
+  }) {
     final rawType = json['type']?.toString() ?? '';
     final upperType = rawType.toUpperCase();
     final status = json['status']?.toString() ?? '';
@@ -387,7 +410,9 @@ class ChatStep {
     final waiting =
         !isTerminalStepStatus(status) &&
         (status.toUpperCase().contains('WAITING') ||
-            (reqInteraction != null && reqInteraction.isNotEmpty));
+            (!interactionResumed &&
+                reqInteraction != null &&
+                reqInteraction.isNotEmpty));
 
     final meta = json.object('metadata');
     final startedAt = parseTimestamp(meta?['startedAt']) ??
@@ -468,6 +493,8 @@ class ChatStep {
           startedAt: startedAt,
           completedAt: completedAt,
           checklistItems: items,
+          waitingForInteraction: waiting,
+          requestedInteraction: reqInteraction,
           raw: json,
         );
       }
@@ -508,6 +535,8 @@ class ChatStep {
           text: focus,
           startedAt: startedAt,
           completedAt: completedAt,
+          waitingForInteraction: waiting,
+          requestedInteraction: reqInteraction,
           raw: json,
         );
       }
@@ -568,6 +597,8 @@ class ChatStep {
         completedAt: completedAt,
         title: 'You',
         mediaBase64: parseMedia(ui['media'], ui['images']),
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -878,6 +909,8 @@ class ChatStep {
         subtitle: '$count items',
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -938,6 +971,8 @@ class ChatStep {
         text: tb['taskSummary']?.toString() ?? '',
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -997,6 +1032,8 @@ class ChatStep {
         codeOrOutput: extraParts.join('\n'),
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -1022,6 +1059,8 @@ class ChatStep {
         text: query,
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
