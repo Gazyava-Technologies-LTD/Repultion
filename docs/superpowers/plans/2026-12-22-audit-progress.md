@@ -9,14 +9,14 @@
 | 0.1 | X-2, RC-6, RP-20, UP-2, X-3, DT-16 | blocked | high | `fix/0.1` |  | 0 | Проверка безопасности заблокировала доработку обхода региональной авторизации. Отдельная задача 0.1-safe отвечает за безопасную часть. |
 | 0.1-safe | X-3, UP-2, DT-16 | running | high | `fix/0.1-safe` | | 0 | Отдельная часть 0.1, без изменения механизма авторизации. |
 | 0.2 | DT-2, DT-9, DT-32 | merged | high | `fix/0.2` | `775cfc1` | 2 | Изолированы сеть, HOME и Git. 270 вызовов Git с изоляцией. В тесте FFI подменены микрофон и runtime. Flutter 756 + 2 пропуска, Rust 122 + 1, анализ и Clippy Linux/Windows чистые. |
-| 1.1 | DB-1, CH-25 | running | high | `fix/1.1` |  | 0 |  |
+| 1.1 | DB-1, CH-25 | merged | high | `fix/1.1` | `a084dac` | 1 | Все четыре регрессии воспроизведены и устранены. Ревьюер проверил 84 смежных теста и уведомления после выхода из трея. При интеграции 15 тестов, analyze без замечаний. |
 | 1.2 | AC-1, AC-2 | queued | high | `fix/1.2` | | 0 | |
 | 1.3 | AC-3, AC-10, AC-4, US-6, DB-4, DB-3 | queued | high | `fix/1.3` | | 0 | |
-| 1.4 | UR-2, UR-7, UR-4, UR-14 | running | high | `fix/1.4` |  | 0 |  |
+| 1.4 | UR-2, UR-7, UR-4, UR-14 | review | high | `fix/1.4` |  | 1 |  |
 | 1.5 | UR-1, WS-16, PL-13 | queued | high | `fix/1.5` | | 0 | |
 | 1.6 | UR-3, UR-10 | queued | high | `fix/1.6` | | 0 | |
 | 1.7 | UR-5, CH-5, CH-4, CH-3, CH-20 | queued | high | `fix/1.7` | | 0 | |
-| 1.8 | UR-8, CL-8 | queued | high | `fix/1.8` | | 0 | |
+| 1.8 | UR-8, CL-8 | running | high | `fix/1.8` |  | 0 |  |
 | 1.9 | UR-6 | queued | high | `fix/1.9` | | 0 | |
 | 1.10 | WS-1, WS-10, WS-11, X-8, WS-22, WS-21, CL-15 | queued | high | `fix/1.10` | | 0 | |
 | 1.11 | WS-2, WS-3, WS-13, WS-4 | queued | high | `fix/1.11` | | 0 | |
@@ -113,6 +113,12 @@
 - N-1, low, DT-9 / PL. Вне инициализации контроллера `lib/ui/pages/extensions/customizations.dart:16` берёт HOME напрямую. При `test/ui/wp11_settings_extensions_smoke_test.dart:319` strace в двух размерах окна подтвердил обращения к `~/.gemini/hooks.json` и `~/.gemini/agents` синтетического профиля. Передать в раунд 1, срез 3. Проверить подмену каталога в UI-тестах.
 
 - Проверка каталога в 0.2 восстановлена коммитом `775cfc1`. При независимом повторе обе ошибки, неверный стандартный каталог и потеря переданного каталога, дали exit 101. На исправленном варианте оба случая проходят.
+
+- N-2, PLAUSIBLE, CH-25. Поля runCommand.exitCode, viewFile.startLine и endLine в `lib/core/models/chat.dart:685,695–696`, generatorMetadatasUpdate и trajectoryFileDiffsUpdate в `lib/core/chat/trajectory.dart:564,573` разбираются жёсткими приведениями типов. Проверить, теряется ли оставшаяся часть одного события. Защита остальных событий пакета входит в 1.1. Передать в раунд 1, срез 2.
+
+- N-2a, подтверждено в ревью 1.1. При списке шагов «корректный, codeAction c actionSpec=false, корректный» остаётся только первый шаг и нет уведомления об изменении текущего чата. Следующее событие доходит. См. `lib/core/models/chat.dart:718`, `lib/core/chat/trajectory.dart:533,621`. Объединить с N-2 в раунде 1.
+
+- N-3, PLAUSIBLE, WS / AC. `lib/core/controllers/workspace.dart:300` и `lib/core/controllers/terminal.dart:137` передают исходный workspaceUri в RPC выбора папки и терминала. В раунде 1 проверить штатные локальные и SSH-сценарии на подменённом бэкенде без доступа в сеть. В 1.4 отдельно защищён вход через Markdown.
 
 ## Раунд 1
 
