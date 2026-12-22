@@ -9,6 +9,7 @@ import '../theme.dart' show kCodeFontFamily;
 
 const _richCacheEntries = 64;
 const _richCacheSourceLimit = 8192;
+const _mermaidLineLimit = 4096;
 final _latexAstCache = <String, LatexNode>{};
 final _mermaidGraphCache = <String, MermaidGraph>{};
 final _mermaidLayoutCache =
@@ -602,8 +603,13 @@ MermaidGraph parseMermaidDiagram(String source) {
   );
 }
 
+@visibleForTesting
+MermaidGraph parseMermaidForTest(String source) => parseMermaidDiagram(source);
+
 MermaidGraph _parseMermaidDiagram(String source) {
-  final lines = const LineSplitter().convert(source);
+  final lines = const LineSplitter()
+      .convert(source)
+      .where((line) => line.length <= _mermaidLineLimit);
   var kind = MermaidDiagramKind.flowchart;
   var horizontal = false;
 
@@ -717,7 +723,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
       r'([A-Za-z0-9_]+)(?:\s*(\(\(|\(\[|\[|\(|\{)([^\]\)\}]+)(?:\)\)|\]\)|\]|\)|\}))?';
   const edgePattern =
       r'\s*(--+>|==+>|-\.+->)\s*(?:\|([^|]+)\|\s*)?' + nodePattern;
-  final nodeRe = RegExp('$nodePattern(?=$edgePattern)');
+  final nodeRe = RegExp(nodePattern);
   final edgeRe = RegExp(edgePattern);
 
   MermaidNodeShape shapeFromOpen(String? open) => switch (open) {
@@ -739,9 +745,10 @@ MermaidGraph _parseMermaidDiagram(String source) {
         line.startsWith('classDef ')) {
       continue;
     }
-    final firstNode = nodeRe.firstMatch(line);
+    final firstNode = nodeRe.matchAsPrefix(line);
     if (firstNode == null) continue;
     var segment = edgeRe.matchAsPrefix(line, firstNode.end);
+    if (segment == null) continue;
     var from = firstNode.group(1)!;
     ensureNode(from, firstNode.group(3), shapeFromOpen(firstNode.group(2)));
     while (segment != null) {

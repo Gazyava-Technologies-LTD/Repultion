@@ -9,7 +9,11 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/agy_controller.dart' show AgyController, launchSafeExternalUri;
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart'
-    show boundedImageCachePxForDpr, fileUriToPath, safeDecodeUri;
+    show
+        SidecarStatusItem,
+        boundedImageCachePxForDpr,
+        fileUriToPath,
+        safeDecodeUri;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'file_icon.dart';
@@ -17,7 +21,7 @@ import 'plugin_chat_widgets.dart';
 import 'remote_image_gate.dart';
 import 'rich_renderers.dart';
 
-final _mdBlockCache = <String, ({List<_MdBlock> blocks, int bytes})>{};
+final _mdBlockCache = <String, _MdCacheEntry>{};
 const _mdBlockCacheMaxEntries = 96;
 const _mdBlockCacheMaxBytes = 2 * 1024 * 1024;
 var _mdBlockCacheBytes = 0;
@@ -35,17 +39,30 @@ int get markdownBlockCacheEntryCount => _mdBlockCache.length;
 @visibleForTesting
 int get markdownBlockCacheBytes => _mdBlockCacheBytes;
 
-List<_MdBlock> _parseBlocksCached(String data, {required bool isStreaming}) {
+class _MdCacheEntry {
+  _MdCacheEntry(this.blocks, {this.bytes = 0});
+
+  final List<_MdBlock> blocks;
+  final inlineSpans = <(String, TextStyle?, TextStyle), List<InlineSpan>>{};
+  int bytes;
+}
+
+void _evictOldestMarkdownEntry() {
+  final oldest = _mdBlockCache.remove(_mdBlockCache.keys.first)!;
+  _mdBlockCacheBytes -= oldest.bytes;
+}
+
+_MdCacheEntry _parseBlocksCached(String data, {required bool isStreaming}) {
   if (data.length > 32768) {
-    return _parseBlocks(data);
+    return _MdCacheEntry(_parseBlocks(data));
   }
   final cached = _mdBlockCache.remove(data);
   if (cached != null) {
     _mdBlockCache[data] = cached;
-    return cached.blocks;
+    return cached;
   }
   final parsed = _parseBlocks(data);
-  if (isStreaming || parsed.isEmpty) return parsed;
+  if (isStreaming || parsed.isEmpty) return _MdCacheEntry(parsed);
   var bytes = 64 + 2 * data.length;
   for (final block in parsed) {
     bytes +=
@@ -57,16 +74,42 @@ List<_MdBlock> _parseBlocksCached(String data, {required bool isStreaming}) {
       }
     }
   }
-  if (bytes <= _mdBlockCacheMaxBytes) {
-    while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
-        _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
-      final oldest = _mdBlockCache.remove(_mdBlockCache.keys.first)!;
-      _mdBlockCacheBytes -= oldest.bytes;
+  if (bytes > _mdBlockCacheMaxBytes) return _MdCacheEntry(parsed);
+
+  while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
+      _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
+    _evictOldestMarkdownEntry();
+  }
+  final entry = _MdCacheEntry(parsed, bytes: bytes);
+  _mdBlockCache[data] = entry;
+  _mdBlockCacheBytes += bytes;
+  return entry;
+}
+
+List<InlineSpan> _parseInlineCached(
+  _MdCacheEntry entry,
+  String text,
+  TextStyle? base,
+  TextStyle code,
+) {
+  if (entry.bytes == 0) return _parseInline(text, base, code);
+  final key = (text, base, code);
+  final cached = entry.inlineSpans[key];
+  if (cached != null) return cached;
+
+  final spans = _parseInline(text, base, code);
+  // Account for the key, styles, span objects and text slices.
+  final bytes = 256 + 2 * text.length + 192 * spans.length;
+  if (entry.bytes + bytes <= _mdBlockCacheMaxBytes) {
+    // _parseBlocksCached made this document most recent before the build.
+    while (_mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
+      _evictOldestMarkdownEntry();
     }
-    _mdBlockCache[data] = (blocks: parsed, bytes: bytes);
+    entry.inlineSpans[key] = spans;
+    entry.bytes += bytes;
     _mdBlockCacheBytes += bytes;
   }
-  return parsed;
+  return spans;
 }
 
 /// Borderless Material 3 Expressive Markdown renderer matching Antigravity 2.0:
@@ -101,7 +144,8 @@ class AgyMarkdownView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _parseBlocksCached(data, isStreaming: isStreaming);
+    final entry = _parseBlocksCached(data, isStreaming: isStreaming);
+    final blocks = entry.blocks;
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -132,17 +176,19 @@ class AgyMarkdownView extends StatelessWidget {
           buttonItems: items,
         );
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < blocks.length; i++) ...[
-            if (i > 0)
-              SizedBox(
-                height: _spacingBefore(blocks[i - 1], blocks[i]),
-              ),
-            _buildBlock(context, blocks[i]),
+      child: _MarkdownLinkScope(
+        view: this,
+        sidecarItems: controller?.sidecarItems ?? const [],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < blocks.length; i++) ...[
+              if (i > 0)
+                SizedBox(height: _spacingBefore(blocks[i - 1], blocks[i])),
+              _buildBlock(context, blocks[i], entry),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -155,7 +201,11 @@ class AgyMarkdownView extends StatelessWidget {
     return 10;
   }
 
-  Widget _buildBlock(BuildContext context, _MdBlock block) {
+  Widget _buildBlock(
+    BuildContext context,
+    _MdBlock block,
+    _MdCacheEntry entry,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -178,7 +228,7 @@ class AgyMarkdownView extends StatelessWidget {
               fontWeight: FontWeight.w700,
             ),
         };
-        return Text.rich(_inlineSpans(context, block.text, style));
+        return Text.rich(_inlineSpans(context, entry, block.text, style));
 
       case _MdKind.divider:
         return Padding(
@@ -205,6 +255,7 @@ class AgyMarkdownView extends StatelessWidget {
           child: Text.rich(
             _inlineSpans(
               context,
+              entry,
               block.text,
               textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
@@ -248,6 +299,7 @@ class AgyMarkdownView extends StatelessWidget {
                 child: Text.rich(
                   _inlineSpans(
                     context,
+                    entry,
                     block.text,
                     textTheme.bodyMedium?.copyWith(
                       height: 1.55,
@@ -281,12 +333,13 @@ class AgyMarkdownView extends StatelessWidget {
         );
 
       case _MdKind.table:
-        return _buildTable(context, block.tableRows);
+        return _buildTable(context, block.tableRows, entry);
 
       case _MdKind.paragraph:
         return Text.rich(
           _inlineSpans(
             context,
+            entry,
             block.text,
             textTheme.bodyMedium?.copyWith(
               height: 1.55,
@@ -297,7 +350,11 @@ class AgyMarkdownView extends StatelessWidget {
     }
   }
 
-  Widget _buildTable(BuildContext context, List<List<String>> rows) {
+  Widget _buildTable(
+    BuildContext context,
+    List<List<String>> rows,
+    _MdCacheEntry entry,
+  ) {
     if (rows.isEmpty) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -330,6 +387,7 @@ class AgyMarkdownView extends StatelessWidget {
                   child: Text.rich(
                     _inlineSpans(
                       context,
+                      entry,
                       cIdx < rows[rIdx].length ? rows[rIdx][cIdx] : '',
                       textTheme.bodySmall?.copyWith(
                         fontWeight: rIdx == 0
@@ -358,92 +416,27 @@ class AgyMarkdownView extends StatelessWidget {
     );
   }
 
-  TextSpan _inlineSpans(BuildContext context, String text, TextStyle? base) {
-    return TextSpan(
-      style: base,
-      children: _parseInline(context, text, base),
-    );
-  }
-
-  List<InlineSpan> _parseInline(
+  TextSpan _inlineSpans(
     BuildContext context,
+    _MdCacheEntry entry,
     String text,
     TextStyle? base,
   ) {
-    final spans = <InlineSpan>[];
-    // Matches in priority order:
-    // 1. Inline code: `...`
-    // 2. Markdown link: [label](target)
-    // 3. Bold: **...**
-    // 4. Strikethrough: ~~...~~
-    // 5. Italic: *...*
-    final pattern = RegExp(
-      r'`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*((?:(?!\*\*).)+)\*\*|~~((?:(?!~~).)+)~~|\*([^*\n]+)\*',
-    );
-
-    var last = 0;
-    for (final m in pattern.allMatches(text)) {
-      if (m.start > last) {
-        spans.add(TextSpan(text: text.substring(last, m.start), style: base));
-      }
-
-      final codeGroup = m.group(1);
-      final linkLabel = m.group(2);
-      final linkTarget = m.group(3);
-      final boldGroup = m.group(4);
-      final strikeGroup = m.group(5);
-      final italicGroup = m.group(6);
-
-      if (codeGroup != null) {
-        spans.add(_inlineCodeSpan(context, codeGroup, base));
-      } else if (linkLabel != null && linkTarget != null) {
-        spans.add(_linkSpan(context, linkLabel, linkTarget, base));
-      } else if (boldGroup != null) {
-        final boldStyle = (base ?? const TextStyle()).copyWith(
-          fontWeight: FontWeight.w700,
-        );
-        spans.addAll(_parseInline(context, boldGroup, boldStyle));
-      } else if (strikeGroup != null) {
-        final strikeStyle = (base ?? const TextStyle()).copyWith(
-          decoration: TextDecoration.lineThrough,
-        );
-        spans.addAll(_parseInline(context, strikeGroup, strikeStyle));
-      } else if (italicGroup != null) {
-        final italicStyle = (base ?? const TextStyle()).copyWith(
-          fontStyle: FontStyle.italic,
-        );
-        spans.addAll(_parseInline(context, italicGroup, italicStyle));
-      }
-
-      last = m.end;
-    }
-
-    if (last < text.length) {
-      spans.add(TextSpan(text: text.substring(last), style: base));
-    }
-    return spans;
-  }
-
-  TextSpan _inlineCodeSpan(
-    BuildContext context,
-    String code,
-    TextStyle? base,
-  ) {
     final scheme = Theme.of(context).colorScheme;
+    final code = TextStyle(
+      fontFamily: kCodeFontFamily,
+      fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
+      height: 1.3,
+      color: scheme.primary,
+      backgroundColor: scheme.surfaceContainerHigh,
+    );
     return TextSpan(
-      text: code,
-      style: (base ?? const TextStyle()).copyWith(
-        fontFamily: kCodeFontFamily,
-        fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
-        height: 1.3,
-        fontWeight: base?.fontWeight ?? FontWeight.w500,
-        color: scheme.primary,
-        backgroundColor: scheme.surfaceContainerHigh,
-      ),
+      style: base,
+      children: _parseInlineCached(entry, text, base, code),
     );
   }
 
-  InlineSpan _linkSpan(
+  Widget _buildLink(
     BuildContext context,
     String label,
     String target,
@@ -452,18 +445,15 @@ class AgyMarkdownView extends StatelessWidget {
     if (target.startsWith('customization://')) {
       final dir = parseCustomizationDir(target);
       if (dir != null) {
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-            child: InlineCustomizationPill(
-              label: label,
-              dirName: dir,
-              controller: controller,
-              onTap: onOpenCustomization == null
-                  ? null
-                  : () => onOpenCustomization!(dir),
-            ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: InlineCustomizationPill(
+            label: label,
+            dirName: dir,
+            controller: controller,
+            onTap: onOpenCustomization == null
+                ? null
+                : () => onOpenCustomization!(dir),
           ),
         );
       }
@@ -475,19 +465,16 @@ class AgyMarkdownView extends StatelessWidget {
             controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
       );
       if (parsed != null) {
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-            child: InlineSidecarPill(
-              label: label,
-              sidecarId: parsed.sidecarId,
-              viewPath: parsed.viewPath,
-              controller: controller,
-              onTap: onOpenSidecar == null
-                  ? null
-                  : () => onOpenSidecar!(parsed.sidecarId, parsed.viewPath),
-            ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: InlineSidecarPill(
+            label: label,
+            sidecarId: parsed.sidecarId,
+            viewPath: parsed.viewPath,
+            controller: controller,
+            onTap: onOpenSidecar == null
+                ? null
+                : () => onOpenSidecar!(parsed.sidecarId, parsed.viewPath),
           ),
         );
       }
@@ -495,17 +482,14 @@ class AgyMarkdownView extends StatelessWidget {
     if (target.startsWith('conversation://')) {
       final convId = parseConversationId(target);
       if (convId != null) {
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-            child: InlineConversationPill(
-              label: label,
-              conversationId: convId,
-              onTap: onOpenConversation == null
-                  ? null
-                  : () => onOpenConversation!(convId),
-            ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: InlineConversationPill(
+            label: label,
+            conversationId: convId,
+            onTap: onOpenConversation == null
+                ? null
+                : () => onOpenConversation!(convId),
           ),
         );
       }
@@ -514,45 +498,42 @@ class AgyMarkdownView extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final isFile = target.startsWith('file://');
 
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
-      child: Tooltip(
-        message: isFile
-            ? safeDecodeUri(target.replaceFirst('file:///', ''))
-            : target,
-        waitDuration: const Duration(milliseconds: 450),
-        child: Semantics(
-          link: true,
-          child: InkWell(
-            mouseCursor: SystemMouseCursors.click,
-            onTap: () => _handleLinkTap(target),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (isFile) ...[
-                    AgyFileIcon(target, size: 13.5),
-                    const SizedBox(width: 3.5),
-                  ],
-                  Flexible(
-                    child: Text(
-                      label,
-                      textScaler: TextScaler.noScaling,
-                      style: (base ?? const TextStyle()).copyWith(
-                        color: scheme.primary,
-                        fontWeight: isFile
-                            ? FontWeight.w500
-                            : (base?.fontWeight ?? FontWeight.w500),
-                        decoration: isFile
-                            ? TextDecoration.none
-                            : TextDecoration.underline,
-                        decorationColor: scheme.primary.withValues(alpha: 0.5),
-                      ),
+    return Tooltip(
+      message: isFile
+          ? safeDecodeUri(target.replaceFirst('file:///', ''))
+          : target,
+      waitDuration: const Duration(milliseconds: 450),
+      child: Semantics(
+        link: true,
+        child: InkWell(
+          mouseCursor: SystemMouseCursors.click,
+          onTap: () => _handleLinkTap(target),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isFile) ...[
+                  AgyFileIcon(target, size: 13.5),
+                  const SizedBox(width: 3.5),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    textScaler: TextScaler.noScaling,
+                    style: (base ?? const TextStyle()).copyWith(
+                      color: scheme.primary,
+                      fontWeight: isFile
+                          ? FontWeight.w500
+                          : (base?.fontWeight ?? FontWeight.w500),
+                      decoration: isFile
+                          ? TextDecoration.none
+                          : TextDecoration.underline,
+                      decorationColor: scheme.primary.withValues(alpha: 0.5),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -588,7 +569,182 @@ class AgyMarkdownView extends StatelessWidget {
     }
     return launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
   }
+}
 
+class _MarkdownLinkScope extends InheritedWidget {
+  const _MarkdownLinkScope({
+    required this.view,
+    required this.sidecarItems,
+    required super.child,
+  });
+
+  final AgyMarkdownView view;
+  final List<SidecarStatusItem> sidecarItems;
+
+  @override
+  bool updateShouldNotify(_MarkdownLinkScope oldWidget) =>
+      sidecarItems != oldWidget.sidecarItems ||
+      view.controller != oldWidget.view.controller ||
+      view.onOpenFile != oldWidget.view.onOpenFile ||
+      view.onOpenCustomization != oldWidget.view.onOpenCustomization ||
+      view.onOpenSidecar != oldWidget.view.onOpenSidecar ||
+      view.onOpenConversation != oldWidget.view.onOpenConversation;
+}
+
+// Cached spans carry only the link data. Each mounted link uses its own view.
+class _MarkdownLink extends StatelessWidget {
+  const _MarkdownLink(this.label, this.target, this.style);
+
+  final String label;
+  final String target;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<_MarkdownLinkScope>()!;
+    return scope.view._buildLink(context, label, target, style);
+  }
+}
+
+const _inlineLinkPartLimit = 2048;
+final _inlineWhitespace = RegExp(r'\s');
+final _inlineFormatting = RegExp(
+  r'`([^`\n]+)`|\*\*((?:(?!\*\*).)+)\*\*|~~((?:(?!~~).)+)~~|\*([^*\n]+)\*',
+);
+
+@visibleForTesting
+List<InlineSpan> parseInlineForTest(String text) =>
+    _parseInline(text, null, const TextStyle());
+
+Map<int, ({int labelEnd, int targetEnd})> _scanInlineLinks(String text) {
+  final links = <int, ({int labelEnd, int targetEnd})>{};
+  if (!text.contains('[')) return links;
+
+  // Scanning backwards gives each opening bracket the next closing bracket
+  // on its line. Each closing parenthesis is pushed and popped at most once.
+  final parentheses = <int>[];
+  var matchedParenthesis = -1;
+  var labelEnd = -1;
+  var targetEnd = -1;
+  for (var i = text.length - 1; i >= 0; i--) {
+    switch (text.codeUnitAt(i)) {
+      case 0x29: // )
+        parentheses.add(i);
+      case 0x28: // (
+        matchedParenthesis = parentheses.isEmpty
+            ? -1
+            : parentheses.removeLast();
+      case 0x5d: // ]
+        labelEnd = i;
+        targetEnd = i + 1 < text.length && text.codeUnitAt(i + 1) == 0x28
+            ? matchedParenthesis
+            : -1;
+      case 0x5b: // [
+        final labelLength = labelEnd - i - 1;
+        final targetLength = targetEnd - labelEnd - 2;
+        if (labelLength > 0 &&
+            labelLength <= _inlineLinkPartLimit &&
+            targetLength > 0 &&
+            targetLength <= _inlineLinkPartLimit) {
+          links[i] = (labelEnd: labelEnd, targetEnd: targetEnd);
+        }
+      case 0x0a || 0x0d || 0x2028 || 0x2029:
+        labelEnd = -1;
+        parentheses.clear();
+      default:
+        if (parentheses.isNotEmpty &&
+            _inlineWhitespace.matchAsPrefix(text, i) != null) {
+          parentheses.clear();
+        }
+    }
+  }
+  return links;
+}
+
+List<InlineSpan> _parseInline(
+  String text,
+  TextStyle? base,
+  TextStyle codeStyle,
+) {
+  final spans = <InlineSpan>[];
+  final links = _scanInlineLinks(text);
+  var last = 0;
+  var offset = 0;
+
+  while (offset < text.length) {
+    final link = links[offset];
+    final formatting = switch (text.codeUnitAt(offset)) {
+      0x60 || 0x2a || 0x7e => _inlineFormatting.matchAsPrefix(text, offset),
+      _ => null,
+    };
+    if (link == null && formatting == null) {
+      offset++;
+      continue;
+    }
+    if (offset > last) {
+      spans.add(TextSpan(text: text.substring(last, offset), style: base));
+    }
+
+    if (link != null) {
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: _MarkdownLink(
+            text.substring(offset + 1, link.labelEnd),
+            text.substring(link.labelEnd + 2, link.targetEnd),
+            base,
+          ),
+        ),
+      );
+      offset = link.targetEnd + 1;
+    } else {
+      final match = formatting!;
+      final code = match.group(1);
+      final bold = match.group(2);
+      final strike = match.group(3);
+      if (code != null) {
+        final style = codeStyle.copyWith(
+          fontWeight: base?.fontWeight ?? FontWeight.w500,
+        );
+        spans.add(TextSpan(text: code, style: base?.merge(style) ?? style));
+      } else {
+        final style = base ?? const TextStyle();
+        if (bold != null) {
+          spans.addAll(
+            _parseInline(
+              bold,
+              style.copyWith(fontWeight: FontWeight.w700),
+              codeStyle,
+            ),
+          );
+        } else if (strike != null) {
+          spans.addAll(
+            _parseInline(
+              strike,
+              style.copyWith(decoration: TextDecoration.lineThrough),
+              codeStyle,
+            ),
+          );
+        } else {
+          spans.addAll(
+            _parseInline(
+              match.group(4)!,
+              style.copyWith(fontStyle: FontStyle.italic),
+              codeStyle,
+            ),
+          );
+        }
+      }
+      offset = match.end;
+    }
+    last = offset;
+  }
+
+  if (last < text.length) {
+    spans.add(TextSpan(text: text.substring(last), style: base));
+  }
+  return spans;
 }
 
 enum _MdKind { paragraph, heading, code, math, image, pluginCard, listItem, quote, divider, table }
