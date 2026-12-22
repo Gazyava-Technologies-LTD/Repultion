@@ -617,8 +617,10 @@ final _inlineFormatting = RegExp(
 List<InlineSpan> parseInlineForTest(String text) =>
     _parseInline(text, null, const TextStyle());
 
-Map<int, ({int labelEnd, int targetEnd})> _scanInlineLinks(String text) {
-  final links = <int, ({int labelEnd, int targetEnd})>{};
+typedef _InlineLinkBounds = ({int labelEnd, int targetEnd});
+
+Map<int, _InlineLinkBounds> _scanInlineLinks(String text) {
+  final links = <int, _InlineLinkBounds>{};
   if (!text.contains('[')) return links;
 
   // Scanning backwards gives each opening bracket the next closing bracket
@@ -662,6 +664,34 @@ Map<int, ({int labelEnd, int targetEnd})> _scanInlineLinks(String text) {
   return links;
 }
 
+String _maskLinksForFormatting(String text, Map<int, _InlineLinkBounds> links) {
+  if (links.isEmpty) return text;
+
+  // Keep the original offsets while hiding delimiters inside whole link tokens.
+  // Inline code consumes its contents before a later link start can match.
+  final masked = StringBuffer();
+  var last = 0;
+  var offset = 0;
+  while (offset < text.length) {
+    final link = links[offset];
+    if (link != null) {
+      final end = link.targetEnd + 1;
+      masked
+        ..write(text.substring(last, offset))
+        ..write('x' * (end - offset));
+      last = offset = end;
+    } else {
+      final code = text.codeUnitAt(offset) == 0x60
+          ? _inlineFormatting.matchAsPrefix(text, offset)
+          : null;
+      offset = code?.end ?? offset + 1;
+    }
+  }
+  if (last == 0) return text;
+  masked.write(text.substring(last));
+  return masked.toString();
+}
+
 List<InlineSpan> _parseInline(
   String text,
   TextStyle? base,
@@ -669,13 +699,15 @@ List<InlineSpan> _parseInline(
 ) {
   final spans = <InlineSpan>[];
   final links = _scanInlineLinks(text);
+  final formattingText = _maskLinksForFormatting(text, links);
   var last = 0;
   var offset = 0;
 
   while (offset < text.length) {
     final link = links[offset];
     final formatting = switch (text.codeUnitAt(offset)) {
-      0x60 || 0x2a || 0x7e => _inlineFormatting.matchAsPrefix(text, offset),
+      0x60 => _inlineFormatting.matchAsPrefix(text, offset),
+      0x2a || 0x7e => _inlineFormatting.matchAsPrefix(formattingText, offset),
       _ => null,
     };
     if (link == null && formatting == null) {
@@ -701,8 +733,6 @@ List<InlineSpan> _parseInline(
     } else {
       final match = formatting!;
       final code = match.group(1);
-      final bold = match.group(2);
-      final strike = match.group(3);
       if (code != null) {
         final style = codeStyle.copyWith(
           fontWeight: base?.fontWeight ?? FontWeight.w500,
@@ -710,18 +740,18 @@ List<InlineSpan> _parseInline(
         spans.add(TextSpan(text: code, style: base?.merge(style) ?? style));
       } else {
         final style = base ?? const TextStyle();
-        if (bold != null) {
+        if (match.group(2) != null) {
           spans.addAll(
             _parseInline(
-              bold,
+              text.substring(offset + 2, match.end - 2),
               style.copyWith(fontWeight: FontWeight.w700),
               codeStyle,
             ),
           );
-        } else if (strike != null) {
+        } else if (match.group(3) != null) {
           spans.addAll(
             _parseInline(
-              strike,
+              text.substring(offset + 2, match.end - 2),
               style.copyWith(decoration: TextDecoration.lineThrough),
               codeStyle,
             ),
@@ -729,7 +759,7 @@ List<InlineSpan> _parseInline(
         } else {
           spans.addAll(
             _parseInline(
-              match.group(4)!,
+              text.substring(offset + 1, match.end - 1),
               style.copyWith(fontStyle: FontStyle.italic),
               codeStyle,
             ),

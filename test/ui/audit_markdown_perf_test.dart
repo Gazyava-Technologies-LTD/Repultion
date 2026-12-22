@@ -1,3 +1,5 @@
+import 'package:agy_client/core/services/desktop.dart'
+    show debugExternalUriLauncher;
 import 'package:agy_client/core/models.dart' show SidecarStatusItem;
 import 'package:agy_client/ui/widgets/markdown_view.dart';
 import 'package:agy_client/ui/widgets/plugin_chat_widgets.dart';
@@ -159,4 +161,51 @@ void main() {
     expect(graph.edges.map((edge) => edge.from), ['A', 'B']);
     expect(graph.edges.first.to.length, 4096 - 6);
   });
+
+  test('Mermaid keeps edges after a standalone node on the same line', () {
+    final graph = parseMermaidForTest(
+      'flowchart TD\nA; B --> C\nD[One; Two] -->|x;y| E; F --> G',
+    );
+    expect(graph.edges.map((edge) => (edge.from, edge.to, edge.label)), [
+      ('B', 'C', ''),
+      ('D', 'E', 'x;y'),
+      ('F', 'G', ''),
+    ]);
+    expect(graph.nodes.singleWhere((node) => node.id == 'D').label, 'One; Two');
+  });
+
+  testWidgets(
+    'formatted links launch the full target with delimiter characters',
+    (tester) async {
+      const target = 'https://example.test/dir_(x*y**z~~q)';
+      final opened = <String>[];
+      debugExternalUriLauncher = (uri) async {
+        opened.add(uri.toString());
+        return true;
+      };
+      addTearDown(() => debugExternalUriLauncher = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: AgyMarkdownView(
+              data:
+                  '[Plain]($target) *[Italic]($target)* '
+                  '**[Bold]($target)** ~~[Strike]($target)~~',
+            ),
+          ),
+        ),
+      );
+      for (final label in ['Plain', 'Italic', 'Bold', 'Strike']) {
+        final link = find.widgetWithText(InkWell, label);
+        expect(link, findsOneWidget);
+        await tester.tap(link);
+      }
+      expect(
+        tester.widget<Text>(find.text('Italic')).style!.fontStyle,
+        FontStyle.italic,
+      );
+      expect(opened, List.filled(4, target));
+    },
+  );
 }

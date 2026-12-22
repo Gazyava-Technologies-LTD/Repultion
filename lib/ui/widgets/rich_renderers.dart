@@ -745,31 +745,62 @@ MermaidGraph _parseMermaidDiagram(String source) {
         line.startsWith('classDef ')) {
       continue;
     }
-    final firstNode = nodeRe.matchAsPrefix(line);
-    if (firstNode == null) continue;
-    var segment = edgeRe.matchAsPrefix(line, firstNode.end);
-    if (segment == null) continue;
-    var from = firstNode.group(1)!;
-    ensureNode(from, firstNode.group(3), shapeFromOpen(firstNode.group(2)));
-    while (segment != null) {
-      final arrow = segment.group(1)!;
-      final to = segment.group(3)!;
-      ensureNode(to, segment.group(5), shapeFromOpen(segment.group(4)));
-      edges.add(
-        MermaidEdge(
-          from: from,
-          to: to,
-          label: (segment.group(2) ?? '').trim(),
-          dashed: arrow.contains('.'),
-          thick: arrow.contains('='),
-        ),
-      );
-      from = to;
-      segment = edgeRe.matchAsPrefix(line, segment.end);
+    for (final statement in _mermaidFlowStatements(line)) {
+      final firstNode = nodeRe.matchAsPrefix(statement);
+      if (firstNode == null) continue;
+      var segment = edgeRe.matchAsPrefix(statement, firstNode.end);
+      if (segment == null) continue;
+      var from = firstNode.group(1)!;
+      ensureNode(from, firstNode.group(3), shapeFromOpen(firstNode.group(2)));
+      while (segment != null) {
+        final arrow = segment.group(1)!;
+        final to = segment.group(3)!;
+        ensureNode(to, segment.group(5), shapeFromOpen(segment.group(4)));
+        edges.add(
+          MermaidEdge(
+            from: from,
+            to: to,
+            label: (segment.group(2) ?? '').trim(),
+            dashed: arrow.contains('.'),
+            thick: arrow.contains('='),
+          ),
+        );
+        from = to;
+        segment = edgeRe.matchAsPrefix(statement, segment.end);
+      }
     }
   }
 
   return graph(horizontal: horizontal);
+}
+
+Iterable<String> _mermaidFlowStatements(String line) sync* {
+  if (!line.contains(';')) {
+    yield line;
+    return;
+  }
+
+  var start = 0;
+  int? labelEnd;
+  for (var i = 0; i < line.length; i++) {
+    final unit = line.codeUnitAt(i);
+    if (labelEnd != null) {
+      if (unit == labelEnd) labelEnd = null;
+    } else if (unit == 0x3b) { // ;
+      yield line.substring(start, i).trim();
+      start = i + 1;
+    } else {
+      // Node shapes and |edge labels| can contain statement separators.
+      labelEnd = switch (unit) {
+        0x28 => 0x29, // ( )
+        0x5b => 0x5d, // [ ]
+        0x7b => 0x7d, // { }
+        0x7c => 0x7c, // | |
+        _ => null,
+      };
+    }
+  }
+  yield line.substring(start).trim();
 }
 
 class NativeMermaidCanvas extends StatelessWidget {
