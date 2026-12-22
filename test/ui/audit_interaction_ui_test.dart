@@ -284,7 +284,11 @@ void main() {
           ),
         ),
       );
-      for (var i = 0; i < 40 && find.widgetWithText(FilledButton, 'Allow').evaluate().isEmpty; i++) {
+      final sw = Stopwatch()..start();
+      while (find.widgetWithText(FilledButton, 'Allow').evaluate().isEmpty) {
+        if (sw.elapsed > const Duration(seconds: 10)) {
+          fail('Timed out waiting for Allow button in SplitChatPane');
+        }
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
       }

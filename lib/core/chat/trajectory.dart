@@ -432,7 +432,10 @@ class TrajectoryController {
             (incomingKey == null || incomingKey == otherKey)) ||
         (otherIsTerminal &&
             otherStep.codeOrOutput.isEmpty &&
-            step.codeOrOutput.isNotEmpty);
+            step.codeOrOutput.isNotEmpty &&
+            (incomingKey == null ||
+                otherKey == null ||
+                incomingKey == otherKey));
     if (!shouldMirror) return;
     otherMap[stepIndex] = step;
     _state.invalidateSteps(split: !fromSplit);
@@ -498,7 +501,11 @@ class TrajectoryController {
         if (ChatStep.isTerminalStepStatus(step.status)) {
           _mirrorTerminalStep(splitId, stepIdx, step, slices, fromSplit: true);
         }
-        waitingStep |= step.waitingForInteraction;
+        final needsUserAttention =
+            step.waitingForInteraction &&
+            !_state.isInteractionAnswered(splitId, stepIdx) &&
+            _state.canRespondToInteraction(splitId, stepIdx);
+        waitingStep |= needsUserAttention;
       }
       final state = ConversationState.runState(
         runStatus,
@@ -629,7 +636,11 @@ class TrajectoryController {
               fromSplit: false,
             );
           }
-          waitingStep |= parsedStep.waitingForInteraction;
+          final needsUserAttention =
+              parsedStep.waitingForInteraction &&
+              !_state.isInteractionAnswered(activeId, stepIdx) &&
+              _state.canRespondToInteraction(activeId, stepIdx);
+          waitingStep |= needsUserAttention;
           if (_state.loadingConversation) {
             _state.loadingConversation = false;
           }
@@ -637,8 +648,7 @@ class TrajectoryController {
               parsedStep.kind != ChatStepKind.userInput) {
             _state.activeExecutionStatus = '';
           }
-          if (parsedStep.waitingForInteraction &&
-              stepIdx > _state.lastWaitingStepIndex) {
+          if (needsUserAttention && stepIdx > _state.lastWaitingStepIndex) {
             _state.lastWaitingStepIndex = stepIdx;
             _desktop.triggerNotification(
               isPermission: true,

@@ -19,11 +19,23 @@ Object? _normalizeJson(Object? value) {
   return value;
 }
 
+const int _maxRetiredRequestKeys = 32;
+const int _maxInactiveInteractionTracks = 200;
+
 String? interactionRequestKey(Object? requestedInteraction) {
   if (requestedInteraction is! Map || requestedInteraction.isEmpty) {
     return null;
   }
-  return jsonEncode(_normalizeJson(requestedInteraction));
+  final bytes = utf8.encode(jsonEncode(_normalizeJson(requestedInteraction)));
+  var h1 = 0x811c9dc5;
+  var h2 = 0x01000193;
+  for (final b in bytes) {
+    h1 = ((h1 ^ b) * 0x01000193) & 0xffffffff;
+    h2 = ((h2 ^ (b + 0x9e)) * 0x85ebca6b) & 0xffffffff;
+  }
+  final hex1 = h1.toRadixString(16).padLeft(8, '0');
+  final hex2 = h2.toRadixString(16).padLeft(8, '0');
+  return '${bytes.length}:$hex1:$hex2';
 }
 
 class AnsweredInteraction {
@@ -48,6 +60,15 @@ class InteractionStepTrack {
   String? terminalRequestKey;
   bool timedOut = false;
   final Set<String> retiredRequestKeys = {};
+
+  void retireRequestKey(String? key) {
+    if (key == null) return;
+    retiredRequestKeys.remove(key);
+    retiredRequestKeys.add(key);
+    while (retiredRequestKeys.length > _maxRetiredRequestKeys) {
+      retiredRequestKeys.remove(retiredRequestKeys.first);
+    }
+  }
 }
 
 bool sameSidebarSummary(ConversationSummary? a, ConversationSummary? b) =>
@@ -127,6 +148,8 @@ class ConversationState {
   final Map<String, ConversationSummary> sessionCloudConversations = {};
   final Map<String, String> trajectoryIdsByCascadeId = {};
   final Set<(String, int)> pendingInteractions = {};
+  final Map<(String, int), int> _pendingTokens = {};
+  int _nextPendingToken = 0;
   final Map<(String, int), AnsweredInteraction> answeredInteractions = {};
   final Map<(String, int), InteractionStepTrack> interactionTracks = {};
   final Map<(String, int), Timer> _interactionTimers = {};
@@ -407,11 +430,45 @@ class ConversationState {
     return true;
   }
 
-  InteractionStepTrack ensureInteractionTrack(String cascadeId, int stepIndex) =>
-      interactionTracks.putIfAbsent(
-        (cascadeId, stepIndex),
-        InteractionStepTrack.new,
-      );
+  int? beginPendingInteraction(String cascadeId, int stepIndex) {
+    final key = (cascadeId, stepIndex);
+    if (!canRespondToInteraction(cascadeId, stepIndex)) return null;
+    if (!pendingInteractions.add(key)) return null;
+    final token = ++_nextPendingToken;
+    _pendingTokens[key] = token;
+    return token;
+  }
+
+  bool endPendingInteraction(String cascadeId, int stepIndex, int token) {
+    final key = (cascadeId, stepIndex);
+    if (_pendingTokens[key] != token) return false;
+    _pendingTokens.remove(key);
+    return pendingInteractions.remove(key);
+  }
+
+  void _evictInactiveInteractionTracks() {
+    if (interactionTracks.length <= _maxInactiveInteractionTracks) return;
+    final removable = [
+      for (final key in interactionTracks.keys)
+        if (key.$1 != activeCascadeId &&
+            key.$1 != splitCascadeId &&
+            !pendingInteractions.contains(key) &&
+            !answeredInteractions.containsKey(key))
+          key,
+    ];
+    for (final key in removable) {
+      if (interactionTracks.length <= _maxInactiveInteractionTracks) break;
+      interactionTracks.remove(key);
+    }
+  }
+
+  InteractionStepTrack ensureInteractionTrack(String cascadeId, int stepIndex) {
+    final key = (cascadeId, stepIndex);
+    final existing = interactionTracks[key];
+    if (existing != null) return existing;
+    _evictInactiveInteractionTracks();
+    return interactionTracks[key] = InteractionStepTrack();
+  }
 
   void markInteractionAnswered(
     String cascadeId,
@@ -483,13 +540,15 @@ class ConversationState {
     return true;
   }
 
-  void clearInteractionsFor(String cascadeId) {
-    pendingInteractions.removeWhere((k) => k.$1 == cascadeId);
-    answeredInteractions.removeWhere((k, _) => k.$1 == cascadeId);
-    interactionTracks.removeWhere((k, _) => k.$1 == cascadeId);
+  void clearInteractionsFor(String cascadeId, {int fromStepIndex = 0}) {
+    bool matches((String, int) k) => k.$1 == cascadeId && k.$2 >= fromStepIndex;
+    pendingInteractions.removeWhere(matches);
+    _pendingTokens.removeWhere((k, _) => matches(k));
+    answeredInteractions.removeWhere((k, _) => matches(k));
+    interactionTracks.removeWhere((k, _) => matches(k));
     final timerKeys = [
       for (final k in _interactionTimers.keys)
-        if (k.$1 == cascadeId) k,
+        if (matches(k)) k,
     ];
     for (final k in timerKeys) {
       _interactionTimers.remove(k)?.cancel();
@@ -498,6 +557,7 @@ class ConversationState {
 
   void clearInteractions() {
     pendingInteractions.clear();
+    _pendingTokens.clear();
     answeredInteractions.clear();
     interactionTracks.clear();
     for (final timer in _interactionTimers.values) {
@@ -528,13 +588,13 @@ class ConversationState {
     final pending = pendingInteractions.contains(key);
 
     if (isTerminal) {
-      // Ignore a delayed terminal snapshot for a previously superseded request
-      // while a newer non-terminal request is active on the same step index.
+      // Ignore delayed terminal snapshots for previously superseded requests
+      // both while a newer request is active and after a newer DONE arrived.
       if (track != null &&
-          !track.terminal &&
           incomingKey != null &&
-          incomingKey != track.activeRequestKey &&
-          track.retiredRequestKeys.contains(incomingKey)) {
+          track.retiredRequestKeys.contains(incomingKey) &&
+          ((!track.terminal && incomingKey != track.activeRequestKey) ||
+              (track.terminal && incomingKey != track.terminalRequestKey))) {
         return null;
       }
       final existingKey = interactionRequestKey(
@@ -551,11 +611,12 @@ class ConversationState {
       if (hadInteraction) {
         track ??= ensureInteractionTrack(cascadeId, stepIndex);
         final prevActive = track.activeRequestKey;
-        if (prevActive != null) track.retiredRequestKeys.add(prevActive);
-        if (existingKey != null) track.retiredRequestKeys.add(existingKey);
-        if (incomingKey != null) {
-          track.retiredRequestKeys.add(incomingKey);
-          track.terminalRequestKey = incomingKey;
+        track.retireRequestKey(prevActive);
+        track.retireRequestKey(existingKey);
+        track.retireRequestKey(incomingKey);
+        final effectiveTerminalKey = incomingKey ?? prevActive ?? existingKey;
+        if (effectiveTerminalKey != null) {
+          track.terminalRequestKey = effectiveTerminalKey;
         }
         track.terminal = true;
         track.settled =
@@ -577,7 +638,8 @@ class ConversationState {
           ChatStep.isTerminalStepStatus(existingStep.status) &&
           parsed.codeOrOutput.isEmpty &&
           existingStep.codeOrOutput.isNotEmpty &&
-          parsed.exitCode == existingStep.exitCode) {
+          (parsed.exitCode == null ||
+              parsed.exitCode == existingStep.exitCode)) {
         return null;
       }
       return parsed;
@@ -591,6 +653,8 @@ class ConversationState {
           track.retiredRequestKeys.contains(incomingKey)) {
         return null;
       }
+      // Keep activeRequestKey on status-only WAITING updates that omit
+      // requestedInteraction so flicker snapshots do not reset answered state.
       if (track != null &&
           !track.terminal &&
           track.hasActiveRequest &&
@@ -606,7 +670,7 @@ class ConversationState {
       track ??= ensureInteractionTrack(cascadeId, stepIndex);
       final prevActive = track.activeRequestKey;
       if (prevActive != null && prevActive != incomingKey) {
-        track.retiredRequestKeys.add(prevActive);
+        track.retireRequestKey(prevActive);
       }
       if (answered != null) {
         clearAnsweredInteraction(cascadeId, stepIndex);
@@ -659,7 +723,7 @@ class ConversationState {
       track ??= ensureInteractionTrack(cascadeId, stepIndex);
       final prevActive = track.activeRequestKey;
       if (prevActive != null && prevActive != incomingKey) {
-        track.retiredRequestKeys.add(prevActive);
+        track.retireRequestKey(prevActive);
       }
       if (answered != null) {
         clearAnsweredInteraction(cascadeId, stepIndex);
@@ -678,11 +742,12 @@ class ConversationState {
     if (track != null && track.terminal) {
       return null;
     }
+    if (pending && track != null && track.hasActiveRequest) {
+      return null;
+    }
     if (track != null && !pending) {
       if (answered != null) {
-        if (track.activeRequestKey != null) {
-          track.retiredRequestKeys.add(track.activeRequestKey!);
-        }
+        track.retireRequestKey(track.activeRequestKey);
         track.settled = true;
         clearAnsweredInteraction(cascadeId, stepIndex);
       }

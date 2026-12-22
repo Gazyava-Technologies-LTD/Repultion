@@ -473,9 +473,9 @@ class ConversationHistory {
         final resolved = cascadeId == null
             ? ChatStep.fromJson(index, item)
             : _state.resolveIncomingStep(cascadeId, index, item);
-        if (resolved != null) {
-          steps[index] = resolved;
-        }
+        steps[index] =
+            resolved ??
+            ChatStep.fromJson(index, item, interactionResumed: true);
       }
     }
     if (steps.length != previousLength) {

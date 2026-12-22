@@ -671,4 +671,456 @@ void main() {
       expect(ctrl.handleCount, 2);
     },
   );
+
+  test(
+    'stale RPC from previous serverContext cannot clear pending state of new RPC on same step',
+    () async {
+      final gate1 = Completer<Map<String, dynamic>>();
+      final gate2 = Completer<Map<String, dynamic>>();
+      var callNo = 0;
+      final (backend, ctrl) = await _start(
+        handlers: {
+          'GetCascadeTrajectory': (_) async => {'trajectoryId': 'traj-1'},
+          'HandleCascadeUserInteraction': (_) {
+            callNo++;
+            return callNo == 1 ? gate1.future : gate2.future;
+          },
+        },
+      );
+
+      final rpc1 = ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      expect(ctrl.isInteractionPending('cid-1', 5), isTrue);
+      await _waitUntil(() => ctrl.handleCount == 1);
+
+      ctrl.startServer();
+      expect(ctrl.isInteractionPending('cid-1', 5), isFalse);
+
+      final rpc2 = ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      expect(ctrl.isInteractionPending('cid-1', 5), isTrue);
+      await _waitUntil(() => ctrl.handleCount == 2);
+
+      var notifiedByOldRpc = 0;
+      ctrl.mainConversationChanges.addListener(() => notifiedByOldRpc++);
+
+      gate1.complete(const {});
+      await rpc1;
+
+      expect(ctrl.isInteractionPending('cid-1', 5), isTrue);
+      expect(ctrl.isInteractionAnswered('cid-1', 5), isFalse);
+      expect(notifiedByOldRpc, 0);
+
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': false},
+        },
+      );
+      expect(ctrl.handleCount, 2);
+
+      gate2.complete(const {});
+      await rpc2;
+      expect(ctrl.isInteractionPending('cid-1', 5), isFalse);
+      expect(ctrl.isInteractionAnswered('cid-1', 5), isTrue);
+    },
+  );
+
+  test(
+    'revertToStep clears interaction state for reverted steps and mergeTrajectoryHistory keeps suppressed steps',
+    () async {
+      final postRevertStep5 = _cmdStep(
+        status: 'CORTEX_STEP_STATUS_RUNNING',
+        requestedInteraction: _reqA,
+      );
+      var afterRevert = false;
+      final (backend, ctrl) = await _start(
+        handlers: {
+          'GetCascadeTrajectorySteps': (body) async {
+            if (!afterRevert) {
+              return {
+                'steps': [
+                  for (var i = 0; i < 8; i++)
+                    i == 3
+                        ? _cmdStep(
+                            status: 'CORTEX_STEP_STATUS_WAITING',
+                            requestedInteraction: _reqA,
+                          )
+                        : i == 7
+                        ? _cmdStep(
+                            status: 'CORTEX_STEP_STATUS_RUNNING',
+                            requestedInteraction: _reqA,
+                          )
+                        : _cmdStep(status: 'CORTEX_STEP_STATUS_DONE'),
+                ],
+              };
+            }
+            return {
+              'steps': [
+                for (var i = 0; i < 5; i++)
+                  i == 3
+                      ? _cmdStep(
+                          status: 'CORTEX_STEP_STATUS_WAITING',
+                          requestedInteraction: _reqA,
+                        )
+                      : _cmdStep(status: 'CORTEX_STEP_STATUS_DONE'),
+                postRevertStep5,
+              ],
+            };
+          },
+          'RevertToCascadeStep': (_) async {
+            afterRevert = true;
+            return const {};
+          },
+        },
+      );
+
+      // Step 3 (< revert index) answered.
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqA,
+        ),
+        stepIndex: 3,
+      );
+      await _waitUntil(() => _mainStep(ctrl, 3)?.waitingForInteraction == true);
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 3,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      expect(ctrl.isInteractionAnswered('cid-1', 3), isTrue);
+
+      // Step 5 (>= revert index) answered and finished with DONE(reqA).
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqA,
+        ),
+        stepIndex: 5,
+      );
+      await _waitUntil(() => _mainStep(ctrl, 5)?.waitingForInteraction == true);
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_DONE',
+          requestedInteraction: _reqA,
+        ),
+        stepIndex: 5,
+      );
+      await _waitUntil(
+        () => ChatStep.isTerminalStepStatus(_mainStep(ctrl, 5)?.status ?? ''),
+      );
+
+      // Step 7: A -> DONE -> B, then open split pane whose initial snapshot still has stale RUNNING(reqA).
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqA,
+        ),
+        stepIndex: 7,
+      );
+      await _waitUntil(() => _mainStep(ctrl, 7)?.waitingForInteraction == true);
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 7,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_DONE',
+          requestedInteraction: _reqA,
+        ),
+        stepIndex: 7,
+      );
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqB,
+        ),
+        stepIndex: 7,
+      );
+      await _waitUntil(
+        () =>
+            _mainStep(ctrl, 7)?.requestedInteraction?['permission']?['path'] ==
+            '/b',
+      );
+      await ctrl.openSplitConversation('cid-1');
+      final splitStep7 = _splitStep(ctrl, 7);
+      expect(splitStep7, isNotNull);
+      expect(splitStep7?.waitingForInteraction, isFalse);
+
+      // Revert to step 5 -> step 5 state cleared while step 3 stays answered.
+      final reverted = await ctrl.revertToStep(5);
+      expect(reverted, isTrue);
+      expect(ctrl.isInteractionAnswered('cid-1', 3), isTrue);
+      expect(ctrl.isInteractionAnswered('cid-1', 5), isFalse);
+      expect(_mainStep(ctrl, 5)?.waitingForInteraction, isTrue);
+
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      expect(ctrl.handleCount, 4);
+    },
+  );
+
+  test(
+    'late DONE from previous request A does not overwrite DONE from B or mirror across panes',
+    () async {
+      final (backend, ctrl) = await _start(openMain: true, openSplit: true);
+
+      // A -> Allow -> DONE(reqA, stdout: '')
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqA,
+        ),
+      );
+      await _waitUntil(() => _mainStep(ctrl, 5)?.waitingForInteraction == true);
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_DONE',
+          requestedInteraction: _reqA,
+        ),
+      );
+      await _waitUntil(
+        () => ChatStep.isTerminalStepStatus(_mainStep(ctrl, 5)?.status ?? ''),
+      );
+
+      // B -> Allow -> DONE(reqB, stdout: '') in both main and split panes.
+      final waitB = _cmdStep(
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        requestedInteraction: _reqB,
+      );
+      backend.emitAgentState('cid-1', waitB, split: false);
+      backend.emitAgentState('cid-1', waitB, split: true);
+      await _waitUntil(
+        () =>
+            _mainStep(ctrl, 5)?.requestedInteraction?['permission']?['path'] ==
+                '/b' &&
+            _splitStep(ctrl, 5)?.requestedInteraction?['permission']?['path'] ==
+                '/b',
+      );
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      final doneB = _cmdStep(
+        status: 'CORTEX_STEP_STATUS_DONE',
+        requestedInteraction: _reqB,
+      );
+      backend.emitAgentState('cid-1', doneB, split: false);
+      backend.emitAgentState('cid-1', doneB, split: true);
+      await _waitUntil(
+        () =>
+            ChatStep.isTerminalStepStatus(_mainStep(ctrl, 5)?.status ?? '') &&
+            ChatStep.isTerminalStepStatus(_splitStep(ctrl, 5)?.status ?? ''),
+      );
+
+      // Late DONE(reqA, stdout: 'old-a') must be ignored and must not mirror to split.
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_DONE',
+          requestedInteraction: _reqA,
+          stdout: 'old-a',
+        ),
+        split: false,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(_mainStep(ctrl, 5)?.codeOrOutput, isEmpty);
+      expect(
+        _mainStep(ctrl, 5)?.requestedInteraction?['permission']?['path'],
+        '/b',
+      );
+      expect(_splitStep(ctrl, 5)?.codeOrOutput, isEmpty);
+      expect(
+        _splitStep(ctrl, 5)?.requestedInteraction?['permission']?['path'],
+        '/b',
+      );
+    },
+  );
+
+  test(
+    'sparse repeated DONE omitting exitCode and stdout preserves previously received stdout',
+    () async {
+      final (backend, ctrl) = await _start();
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqA,
+        ),
+      );
+      await _waitUntil(() => _mainStep(ctrl, 5)?.waitingForInteraction == true);
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_DONE',
+          requestedInteraction: _reqA,
+          stdout: 'ok',
+          exitCode: 0,
+        ),
+      );
+      await _waitUntil(() => _mainStep(ctrl, 5)?.codeOrOutput == 'ok');
+
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_DONE',
+          requestedInteraction: _reqA,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(_mainStep(ctrl, 5)?.codeOrOutput, 'ok');
+      expect(_mainStep(ctrl, 5)?.exitCode, 0);
+    },
+  );
+
+  test(
+    'RUNNING without requestedInteraction while RPC is pending preserves card for retry on failure',
+    () async {
+      final gate = Completer<Map<String, dynamic>>();
+      final (backend, ctrl) = await _start(
+        handlers: {
+          'GetCascadeTrajectory': (_) async => {'trajectoryId': 'traj-1'},
+          'HandleCascadeUserInteraction': (_) => gate.future,
+        },
+      );
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqA,
+        ),
+      );
+      await _waitUntil(() => _mainStep(ctrl, 5)?.waitingForInteraction == true);
+
+      final rpc = ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      expect(ctrl.isInteractionPending('cid-1', 5), isTrue);
+
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(status: 'CORTEX_STEP_STATUS_RUNNING', stdout: 'in-flight'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      gate.completeError(StateError('boom'));
+      await rpc;
+
+      expect(ctrl.lastError, contains('boom'));
+      expect(ctrl.isInteractionPending('cid-1', 5), isFalse);
+      expect(_mainStep(ctrl, 5)?.waitingForInteraction, isTrue);
+      expect(
+        _mainStep(ctrl, 5)?.requestedInteraction?['permission']?['path'],
+        '/a',
+      );
+    },
+  );
+
+  test(
+    'updated explicit WAITING on already answered step does not set WAITING status or send notification',
+    () async {
+      final (backend, ctrl) = await _start(
+        handlers: {
+          'GetCascadeTrajectorySteps': (_) async => {
+            'steps': [
+              for (var i = 0; i < 5; i++)
+                _cmdStep(status: 'CORTEX_STEP_STATUS_DONE'),
+              _cmdStep(
+                status: 'CORTEX_STEP_STATUS_WAITING',
+                requestedInteraction: _reqA,
+              ),
+            ],
+          },
+        },
+      );
+      await _waitUntil(() => _mainStep(ctrl, 5)?.waitingForInteraction == true);
+      expect(ctrl.inAppNotice, isNull);
+
+      await ctrl.respondToInteraction(
+        cascadeId: 'cid-1',
+        stepIndex: 5,
+        interactionPayload: {
+          'runCommand': {'confirm': true},
+        },
+      );
+      expect(ctrl.isInteractionAnswered('cid-1', 5), isTrue);
+
+      backend.emitAgentState(
+        'cid-1',
+        _cmdStep(
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          requestedInteraction: _reqA,
+          stdout: 'updated',
+        ),
+      );
+      await _waitUntil(() => _mainStep(ctrl, 5)?.codeOrOutput == 'updated');
+
+      expect(ctrl.activeRunStatus, isNot(contains('WAITING')));
+      expect(ctrl.inAppNotice, isNull);
+    },
+  );
 }

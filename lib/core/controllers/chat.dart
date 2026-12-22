@@ -615,6 +615,7 @@ class ChatController {
           _state.activeSelectionRevision != selection) {
         return false;
       }
+      _state.clearInteractionsFor(id, fromStepIndex: stepIndex);
       final reloads = <Future<void>>[_callSelectConversation(id)];
       if (_state.splitCascadeId == id) {
         reloads.add(
@@ -921,8 +922,8 @@ class ChatController {
     if (id == null || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     final pendingKey = (id, stepIndex);
-    if (!_state.canRespondToInteraction(id, stepIndex)) return;
-    if (!_state.pendingInteractions.add(pendingKey)) return;
+    final token = _state.beginPendingInteraction(id, stepIndex);
+    if (token == null) return;
     final track = _state.ensureInteractionTrack(id, stepIndex);
     final startGeneration = track.generation;
     final startRequestKey = track.activeRequestKey;
@@ -939,7 +940,7 @@ class ChatController {
         },
       });
       if (_session.disposed || context != _session.serverContext) return;
-      _state.pendingInteractions.remove(pendingKey);
+      if (!_state.endPendingInteraction(id, stepIndex, token)) return;
       final currentTrack = _state.interactionTracks[pendingKey];
       final stillCurrent =
           currentTrack != null &&
@@ -972,16 +973,18 @@ class ChatController {
     } catch (e, st) {
       _reportCaught('INTERACTION', e, st, 'ERROR');
       if (_session.disposed || context != _session.serverContext) return;
-      _state.pendingInteractions.remove(pendingKey);
+      _state.endPendingInteraction(id, stepIndex, token);
       _session.lastError = 'Failed to submit response: $e';
       _notify(
         {ChangeSlice.server, ..._state.conversationSlicesFor(id)},
         shellVisible: true,
       );
     } finally {
-      final removed = _state.pendingInteractions.remove(pendingKey);
-      if (removed && !_session.disposed) {
-        _notify(_state.conversationSlicesFor(id));
+      if (!_session.disposed && context == _session.serverContext) {
+        final removed = _state.endPendingInteraction(id, stepIndex, token);
+        if (removed) {
+          _notify(_state.conversationSlicesFor(id));
+        }
       }
     }
   }
