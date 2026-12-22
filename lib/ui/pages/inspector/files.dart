@@ -849,6 +849,30 @@ class InspectorFilesTab extends StatelessWidget {
         ),
       ),
     );
+    final title = ctrl.openedFileDirty
+        ? Row(
+            children: [
+              Expanded(child: fileName),
+              IconButton(
+                tooltip: 'Revert file',
+                constraints: const BoxConstraints.tightFor(
+                  width: 34,
+                  height: 30,
+                ),
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: ctrl.savingOpenedFile
+                    ? null
+                    : () => _confirmDiscardEditorChanges(
+                        context,
+                        ctrl.openedFileUri!,
+                      ),
+                icon: const Icon(Icons.undo_rounded),
+              ),
+            ],
+          )
+        : fileName;
     final actions = _editorActions(context);
     return Container(
       decoration: BoxDecoration(
@@ -865,13 +889,13 @@ class InspectorFilesTab extends StatelessWidget {
               MediaQuery.textScalerOf(context).scale(14) >= 21) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [fileName, actions],
+              children: [title, actions],
             );
           }
           return Row(
             spacing: 8,
             children: [
-              Expanded(child: fileName),
+              Expanded(child: title),
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: constraints.maxWidth - 84,
@@ -1004,16 +1028,7 @@ class InspectorFilesTab extends StatelessWidget {
             ),
           ),
         ),
-        if (ctrl.openedFileDirty) ...[
-          TextButton(
-            onPressed: ctrl.savingOpenedFile
-                ? null
-                : () => _confirmDiscardEditorChanges(
-                    context,
-                    ctrl.openedFileUri!,
-                  ),
-            child: const Text('Revert file'),
-          ),
+        if (ctrl.openedFileDirty)
           FilledButton.tonal(
             onPressed: ctrl.savingOpenedFile ? null : ctrl.saveOpenedFile,
             style: FilledButton.styleFrom(
@@ -1022,7 +1037,6 @@ class InspectorFilesTab extends StatelessWidget {
             ),
             child: const Text('Save'),
           ),
-        ],
       ],
     );
   }

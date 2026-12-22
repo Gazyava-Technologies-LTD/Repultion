@@ -248,6 +248,34 @@ void main() {
     },
   );
 
+  for (final (label, prefix, visiblePrefix) in [
+    ('exactly one BOM', '\uFEFF', ''),
+    ('a second U+FEFF', '\uFEFF\uFEFF', '\uFEFF'),
+    ('the deletion of the BOM', '', ''),
+  ]) {
+    test('a concurrent save preserves $label in the newer edit', () async {
+      file.writeAsStringSync('initial');
+      await ctrl.openFile(uri);
+      ctrl.updateOpenedFileContent('\uFEFFfirst');
+      backend.writeStarted = Completer<void>();
+      backend.releaseWrite = Completer<void>();
+      final firstSave = ctrl.saveOpenedFile();
+      await backend.writeStarted!.future;
+      ctrl.updateOpenedFileContent('${prefix}second');
+      backend.releaseWrite!.complete();
+      await firstSave;
+      expect(file.readAsBytesSync(), [...bom, ...utf8.encode('first')]);
+      expect(ctrl.openedFileDirty, isTrue);
+      final displayed = ctrl.openedFileContent;
+      backend.writeStarted = null;
+      backend.releaseWrite = null;
+      await ctrl.saveOpenedFile();
+      expect(file.readAsBytesSync(), utf8.encode('${prefix}second'));
+      expect(displayed, '${visiblePrefix}second');
+      expect(ctrl.openedFileDirty, isFalse);
+    });
+  }
+
   Future<FileDiffItem> loadDiff(File target, String original) async {
     backend.diffs = [
       {'uri': target.uri.toString(), 'originalContent': original},

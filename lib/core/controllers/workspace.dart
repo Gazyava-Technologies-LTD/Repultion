@@ -122,6 +122,7 @@ class WorkspaceController {
         ({
           int revision,
           String text,
+          bool prependBom,
           List<int>? base,
           String? target,
           bool remote,
@@ -422,20 +423,20 @@ class WorkspaceController {
     }
   }
 
-  static String _textForWrite(String text, List<int>? base) {
-    // Utf8Decoder strips a leading BOM from the editor text.
-    if (base != null &&
-        base.length >= 3 &&
-        base[0] == 0xEF &&
-        base[1] == 0xBB &&
-        base[2] == 0xBF) {
-      return '\uFEFF$text';
-    }
-    return text;
-  }
+  static bool _hasUtf8Bom(List<int>? bytes) =>
+      bytes != null &&
+      bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF;
 
-  static bool _matchesEditBase(String text, List<int>? base) =>
-      base != null && listEquals(utf8.encode(_textForWrite(text, base)), base);
+  // Utf8Decoder strips a leading BOM from the editor text.
+  static String _textForWrite(String text, bool prependBom) =>
+      prependBom ? '\uFEFF$text' : text;
+
+  static bool _matchesEditBase(String text, List<int>? base, bool prependBom) =>
+      base != null &&
+      listEquals(utf8.encode(_textForWrite(text, prependBom)), base);
 
   Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
     await _openFile(fileUri, recordHistory: recordHistory);
@@ -594,8 +595,14 @@ class WorkspaceController {
     }
     openedFileContent = next;
     final key = fileKey(uri);
+    final base = openedFileBase;
+    final prependBom = fileEdits[key]?.prependBom ?? _hasUtf8Bom(base);
     // Keep an edit made during WriteFile until the actual new base is known.
-    if (!savingFiles.contains(key) && _matchesEditBase(next, openedFileBase)) {
+    if (!savingFiles.contains(key) &&
+        _matchesEditBase(next, base, prependBom)) {
+      if (prependBom != _hasUtf8Bom(base)) {
+        openedFileContent = decodeFileContent(base).text;
+      }
       fileEdits.remove(key);
       fileConflicts.remove(key);
       _notify({ChangeSlice.workspace});
@@ -604,7 +611,8 @@ class WorkspaceController {
     fileEdits[key] = (
       revision: ++_fileRevision,
       text: next,
-      base: openedFileBase,
+      prependBom: prependBom,
+      base: base,
       target: openedFileTarget,
       remote: openedFileRemote,
     );
@@ -694,25 +702,36 @@ class WorkspaceController {
             'File changed on disk. Compare with your edits before saving.';
         return;
       }
-      final textForWrite = _textForWrite(edit.text, edit.base);
+      final textForWrite = _textForWrite(edit.text, edit.prependBom);
       await _rpc('WriteFile', {'uri': uri, 'content': textForWrite});
       if (_session.disposed || serverContext != _session.serverContext) return;
       if (lastOpenKey == key) currentWorkingTreeRevision++;
       final base = utf8.encode(textForWrite);
-      final latest = fileEdits[key];
-      final saved = latest?.revision == edit.revision;
+      final latest = fileEdits[key] ?? edit;
+      // The first U+FEFF may now belong to the base's BOM. Move only that
+      // character out of the editor text, and honor a newer edit that removed it.
+      final prefixBecameBom =
+          _hasUtf8Bom(base) &&
+          !latest.prependBom &&
+          latest.text.startsWith('\uFEFF');
+      final text = prefixBecameBom ? latest.text.substring(1) : latest.text;
+      final prependBom = prefixBecameBom || latest.prependBom;
+      final clean =
+          latest.revision == edit.revision ||
+          _matchesEditBase(text, base, prependBom);
       if (openedFileUri != null && fileKey(openedFileUri!) == key) {
         openedFileBase = base;
         openedFileTarget = target;
         openedFileRemote = remote;
-        if (saved) openedFileContent = utf8.decode(base);
+        openedFileContent = clean ? utf8.decode(base) : text;
       }
-      if (saved || (latest != null && _matchesEditBase(latest.text, base))) {
+      if (clean) {
         fileEdits.remove(key);
-      } else if (latest != null) {
+      } else {
         fileEdits[key] = (
           revision: latest.revision,
-          text: latest.text,
+          text: text,
+          prependBom: prependBom,
           base: base,
           target: target,
           remote: remote,
@@ -728,7 +747,13 @@ class WorkspaceController {
       savingTargets.remove(writeTarget);
       if (!_session.disposed) {
         final latest = fileEdits[key];
-        if (latest != null && _matchesEditBase(latest.text, latest.base)) {
+        if (latest != null &&
+            _matchesEditBase(latest.text, latest.base, latest.prependBom)) {
+          if (openedFileUri != null &&
+              fileKey(openedFileUri!) == key &&
+              latest.prependBom != _hasUtf8Bom(latest.base)) {
+            openedFileContent = decodeFileContent(latest.base).text;
+          }
           fileEdits.remove(key);
           fileConflicts.remove(key);
         }
@@ -825,7 +850,8 @@ class WorkspaceController {
     openedFileTarget = comparison.target;
     openedFileRemote = comparison.remote;
     fileConflicts.remove(key);
-    if (_matchesEditBase(edit.text, comparison.disk)) {
+    final prependBom = _hasUtf8Bom(disk);
+    if (_matchesEditBase(edit.text, disk, prependBom)) {
       fileEdits.remove(key);
       _notify({ChangeSlice.workspace});
       return;
@@ -833,7 +859,8 @@ class WorkspaceController {
     fileEdits[key] = (
       revision: ++_fileRevision,
       text: edit.text,
-      base: comparison.disk,
+      prependBom: prependBom,
+      base: disk,
       target: comparison.target,
       remote: comparison.remote,
     );

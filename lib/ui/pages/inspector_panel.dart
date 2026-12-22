@@ -250,25 +250,25 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final uri = ctrl.openedFileUri;
     final lang = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
     if (editorCtrl.language != lang) editorCtrl.language = lang;
-    if (editorCtrl.text != ctrl.openedFileContent) {
-      editorCtrl.text = ctrl.openedFileContent;
-    }
+    syncFileEditorText(
+      editorCtrl,
+      ctrl.openedFileContent,
+      sameFile: _lastSyncedFileUri == uri,
+    );
   }
 
   void _syncOpenedFileIntoEditor({bool notify = true}) {
     final ctrl = widget.controller;
     final uri = ctrl.openedFileUri;
     if (_lastSyncedFileUri == uri &&
-        (ctrl.openedFileDirty ||
-            !editMode ||
-            editorCtrl.text == ctrl.openedFileContent)) {
+        (!editMode || editorCtrl.text == ctrl.openedFileContent)) {
       return;
     }
     if (uri == null) openFileTabs.remove(_lastSyncedFileUri);
-    _lastSyncedFileUri = uri;
     if (editMode || uri == null) {
       ensureEditorSynced(ctrl);
     }
+    _lastSyncedFileUri = uri;
     if (uri != null && uri.isNotEmpty && !openFileTabs.contains(uri)) {
       openFileTabs.add(uri);
       if (openFileTabs.length > 12) {

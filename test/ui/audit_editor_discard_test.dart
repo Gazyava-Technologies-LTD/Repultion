@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
@@ -23,6 +25,7 @@ class _Backend extends FakeNativeBackend {
       );
 
   String? vcsWatch;
+  Future<void> Function(String)? writeFile;
 
   @override
   void startStream(
@@ -59,9 +62,13 @@ class _Backend extends FakeNativeBackend {
     String service,
     String method,
     Map<String, dynamic> body,
-  ) {
+  ) async {
     if (method == 'WriteFile') {
-      throw StateError('The test never saves over an external change');
+      final write = writeFile;
+      if (write == null) {
+        throw StateError('The test never saves over an external change');
+      }
+      await write(body['content'] as String);
     }
     enqueueEvent(
       CoreEvent(
@@ -253,6 +260,49 @@ void main() {
     (widget) =>
         widget is TextField && widget.controller is CodeEditingController,
   );
+
+  testWidgets('a concurrent save keeps the code editor and caret in sync', (
+    tester,
+  ) async {
+    file.writeAsStringSync('initial');
+    await tester.runAsync(() => ctrl.openFile(file.uri.toString()));
+    await pumpPanel(tester, InspectorTab.files);
+    await tester.tap(find.text('Edit'));
+    await tester.pump();
+    await tester.enterText(codeEditor(), '\uFEFFfirst');
+    expect(ctrl.openedFileContent, '\uFEFFfirst');
+
+    final writeStarted = Completer<void>();
+    final releaseWrite = Completer<void>();
+    backend.writeFile = (text) async {
+      writeStarted.complete();
+      await releaseWrite.future;
+      file.writeAsStringSync(text);
+    };
+    await tester.runAsync(() async {
+      unawaited(ctrl.saveOpenedFile());
+    });
+    await waitFor(tester, () => writeStarted.isCompleted);
+    await tester.enterText(codeEditor(), '\uFEFF\uFEFFsecond');
+    final editor = tester.widget<TextField>(codeEditor()).controller!;
+    editor.selection = const TextSelection.collapsed(offset: 4);
+    releaseWrite.complete();
+    await waitFor(tester, () => !ctrl.savingOpenedFile);
+
+    expect(ctrl.openedFileDirty, isTrue);
+    expect(ctrl.openedFileContent, '\uFEFFsecond');
+    expect(editor.text, ctrl.openedFileContent);
+    expect(editor.selection, const TextSelection.collapsed(offset: 3));
+
+    backend.writeFile = (text) async => file.writeAsStringSync(text);
+    await tester.runAsync(() async {
+      unawaited(ctrl.saveOpenedFile());
+    });
+    await waitFor(tester, () => !ctrl.savingOpenedFile);
+    expect(file.readAsBytesSync(), utf8.encode('\uFEFF\uFEFFsecond'));
+    expect(ctrl.openedFileDirty, isFalse);
+    expect(editor.text, '\uFEFFsecond');
+  });
 
   Future<void> openConflict(WidgetTester tester, {bool editing = false}) async {
     await tester.runAsync(() async {

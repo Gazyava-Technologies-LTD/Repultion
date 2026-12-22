@@ -11,6 +11,35 @@ import '../../core/models.dart' show boundedImageCachePxForDpr;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 
+/// Mirrors a file buffer update, preserving offsets when Save hides its BOM.
+void syncFileEditorText(
+  TextEditingController editor,
+  String text, {
+  required bool sameFile,
+}) {
+  final value = editor.value;
+  if (value.text == text) return;
+  if (!sameFile ||
+      !value.text.startsWith('\uFEFF') ||
+      value.text.substring(1) != text) {
+    editor.text = text;
+    return;
+  }
+  int shift(int offset) => offset > 0 ? offset - 1 : offset;
+  final selection = value.selection;
+  final composing = value.composing;
+  editor.value = value.copyWith(
+    text: text,
+    selection: selection.copyWith(
+      baseOffset: shift(selection.baseOffset),
+      extentOffset: shift(selection.extentOffset),
+    ),
+    composing: value.isComposingRangeValid
+        ? TextRange(start: shift(composing.start), end: shift(composing.end))
+        : TextRange.empty,
+  );
+}
+
 // =============================================================================
 // 1. Syntax-Highlighted CodeEditingController (Edit Mode + Auto-Indent/Pairs)
 // =============================================================================

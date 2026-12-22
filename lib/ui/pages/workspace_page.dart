@@ -7,6 +7,7 @@ import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/agy_search_field.dart';
+import '../widgets/editor_tools.dart';
 import '../widgets/file_icon.dart';
 import 'git_action_feedback.dart';
 
@@ -101,12 +102,12 @@ class _WorkspacePageState extends State<WorkspacePage> {
 
   void _syncEditorIfNeeded(AgyController ctrl) {
     final uri = ctrl.openedFileUri;
-    if (_lastSyncedFileUri == uri &&
-        (ctrl.openedFileDirty || _editorCtrl.text == ctrl.openedFileContent)) {
-      return;
-    }
+    syncFileEditorText(
+      _editorCtrl,
+      ctrl.openedFileContent,
+      sameFile: _lastSyncedFileUri == uri,
+    );
     _lastSyncedFileUri = uri;
-    _editorCtrl.text = ctrl.openedFileContent;
   }
 
   @override
