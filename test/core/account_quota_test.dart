@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
@@ -280,6 +281,7 @@ class _QuotaBackend extends FakeNativeBackend {
 class _TestQuotaController extends AgyController {
   _TestQuotaController({
     required super.backend,
+    super.quotaCacheFile,
     super.quotaNow,
     super.quotaRefreshInterval,
   }) {
@@ -294,6 +296,9 @@ class _TestQuotaController extends AgyController {
 
   @override
   Future<void> refreshWslDistros() async {}
+
+  void markQuotaDirty(AccountProfile account) =>
+      quotaService.markAccountQuotaDirty(account);
 }
 
 List<String>? _quotaTitles(AgyController ctrl, AccountProfile account) => ctrl
@@ -1166,4 +1171,398 @@ void main() {
     }
     expect(backend.quotaCalls.single.id, primary.id);
   });
+
+  testWidgets(
+    'persists account quotas across restarts and restores them immediately on startup',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('agy_quota_cache_');
+      final cacheFile = File('${tempDir.path}/account_quotas_cache.json');
+      final now = DateTime.utc(2026, 6, 1, 12, 0);
+      final resetFuture = now.add(const Duration(hours: 3));
+      try {
+        final backend1 = _QuotaBackend(
+          [primary, secondary],
+          nativeLoaded: true,
+          supportsEventWakeup: true,
+        );
+        backend1.quotaGroupOverrides[primary.id] = [
+          {
+            'displayName': 'Persisted primary',
+            'buckets': [
+              {
+                'bucketId': 'p-5h',
+                'window': '5h',
+                'remainingFraction': 0.85,
+                'resetTime': resetFuture.toIso8601String(),
+              },
+            ],
+          },
+        ];
+        backend1.quotaGroupOverrides[secondary.id] = [
+          {
+            'displayName': 'Persisted secondary',
+            'buckets': [
+              {
+                'bucketId': 's-5h',
+                'window': '5h',
+                'remainingFraction': 0.60,
+                'resetTime': resetFuture.toIso8601String(),
+              },
+            ],
+          },
+        ];
+
+        final ctrl1 = _TestQuotaController(
+          backend: backend1,
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        try {
+          await ctrl1.initialize();
+          for (var i = 0; i < 6; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          final refresh = ctrl1.refreshAccountQuotas(
+            force: true,
+            probeSleeping: true,
+          );
+          for (var i = 0; i < 8; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          await refresh;
+          expect(_quotaTitles(ctrl1, primary), ['Persisted primary']);
+          expect(_quotaTitles(ctrl1, secondary), ['Persisted secondary']);
+        } finally {
+          ctrl1.dispose();
+        }
+        expect(cacheFile.existsSync(), isTrue);
+
+        // Simulate a cold restart with stopped server: cached limits load immediately.
+        final backend2 = _QuotaBackend(
+          [primary, secondary],
+          nativeLoaded: true,
+          supportsEventWakeup: true,
+        )..serverState = 'stopped';
+        final ctrl2 = _TestQuotaController(
+          backend: backend2,
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now.add(const Duration(minutes: 10)),
+        );
+        try {
+          await ctrl2.initialize();
+          expect(_quotaTitles(ctrl2, primary), ['Persisted primary']);
+          expect(_quotaTitles(ctrl2, secondary), ['Persisted secondary']);
+          expect(ctrl2.quotaGroups.single.displayName, 'Persisted primary');
+          expect(
+            ctrl2
+                .quotaForAccount(secondary)!
+                .groups
+                .single
+                .buckets
+                .single
+                .remainingFraction,
+            0.60,
+          );
+        } finally {
+          ctrl2.dispose();
+        }
+      } finally {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    },
+  );
+
+  testWidgets(
+    'selective refresh probes only sleeping accounts whose limits expired, went dirty, or lack cache',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('agy_quota_sel_');
+      final cacheFile = File('${tempDir.path}/account_quotas_cache.json');
+      final freshFull = _profile('fresh_full');
+      final freshFuture = _profile('fresh_future');
+      final expiredAcc = _profile('expired_acc');
+      final dirtyAcc = _profile('dirty_acc');
+      final profiles = [primary, freshFull, freshFuture, expiredAcc, dirtyAcc];
+      var now = DateTime.utc(2026, 6, 1, 12, 0);
+      try {
+        // Seed initial cache via first controller run.
+        final seedBackend = _QuotaBackend(
+          profiles,
+          nativeLoaded: true,
+          supportsEventWakeup: true,
+        );
+        seedBackend.quotaGroupOverrides[primary.id] = [
+          {
+            'displayName': 'Primary v1',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': 0.9,
+                'resetTime': now.add(const Duration(hours: 4)).toIso8601String(),
+              },
+            ],
+          },
+        ];
+        seedBackend.quotaGroupOverrides[freshFull.id] = [
+          {
+            'displayName': 'Full v1',
+            'buckets': [
+              {'window': '5h', 'remainingFraction': 1.0},
+            ],
+          },
+        ];
+        seedBackend.quotaGroupOverrides[freshFuture.id] = [
+          {
+            'displayName': 'Future v1',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': 0.6,
+                'resetTime': now.add(const Duration(hours: 3)).toIso8601String(),
+              },
+            ],
+          },
+        ];
+        seedBackend.quotaGroupOverrides[expiredAcc.id] = [
+          {
+            'displayName': 'Expired v1',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': 0.2,
+                'resetTime': now
+                    .add(const Duration(minutes: 20))
+                    .toIso8601String(),
+              },
+            ],
+          },
+        ];
+        seedBackend.quotaGroupOverrides[dirtyAcc.id] = [
+          {
+            'displayName': 'Dirty v1',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': 0.8,
+                'resetTime': now.add(const Duration(hours: 4)).toIso8601String(),
+              },
+            ],
+          },
+        ];
+
+        final seedCtrl = _TestQuotaController(
+          backend: seedBackend,
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        try {
+          await seedCtrl.initialize();
+          for (var i = 0; i < 6; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          final seedRefresh = seedCtrl.refreshAccountQuotas(
+            force: true,
+            probeSleeping: true,
+          );
+          for (var i = 0; i < 12; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          await seedRefresh;
+          // Mark dirtyAcc as having consumed quota right before shutdown.
+          seedCtrl.markQuotaDirty(dirtyAcc);
+        } finally {
+          seedCtrl.dispose();
+        }
+
+        // Restart 30 minutes later: expiredAcc's 20m reset has passed; dirtyAcc
+        // was marked dirty; freshFull (100%) and freshFuture (reset in 2.5h) are untouched.
+        now = now.add(const Duration(minutes: 30));
+        final restartBackend = _QuotaBackend(
+          profiles,
+          nativeLoaded: true,
+          supportsEventWakeup: true,
+        );
+        restartBackend.quotaGroupOverrides[primary.id] = [
+          {
+            'displayName': 'Primary v2',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': 0.9,
+                'resetTime': now.add(const Duration(hours: 4)).toIso8601String(),
+              },
+            ],
+          },
+        ];
+        restartBackend.quotaGroupOverrides[expiredAcc.id] = [
+          {
+            'displayName': 'Expired v2',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': 1.0,
+                'resetTime': now.add(const Duration(hours: 5)).toIso8601String(),
+              },
+            ],
+          },
+        ];
+        restartBackend.quotaGroupOverrides[dirtyAcc.id] = [
+          {
+            'displayName': 'Dirty v2',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': 0.55,
+                'resetTime': now.add(const Duration(hours: 3)).toIso8601String(),
+              },
+            ],
+          },
+        ];
+
+        final ctrl = _TestQuotaController(
+          backend: restartBackend,
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        try {
+          await ctrl.initialize();
+          await tester.pump(const Duration(seconds: 4));
+          for (var i = 0; i < 6; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          restartBackend.startedProbeIds.clear();
+          restartBackend.quotaCalls.clear();
+
+          // Opening the account switcher calls refreshAccountQuotas() with default flags.
+          final menuRefresh = ctrl.refreshAccountQuotas();
+          for (var i = 0; i < 12; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          await menuRefresh;
+
+          expect(
+            restartBackend.startedProbeIds,
+            unorderedEquals([expiredAcc.id, dirtyAcc.id]),
+          );
+          expect(_quotaTitles(ctrl, freshFull), ['Full v1']);
+          expect(_quotaTitles(ctrl, freshFuture), ['Future v1']);
+          expect(_quotaTitles(ctrl, expiredAcc), ['Expired v2']);
+          expect(_quotaTitles(ctrl, dirtyAcc), ['Dirty v2']);
+
+          // Subsequent 5-minute auto-refresh skips all 4 sleeping accounts since
+          // none are dirty or expired.
+          restartBackend.startedProbeIds.clear();
+          restartBackend.quotaCalls.clear();
+          now = now.add(AgyController.quotaAutoRefreshInterval);
+          await tester.pump(AgyController.quotaAutoRefreshInterval);
+          for (var i = 0; i < 8; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          expect(restartBackend.startedProbeIds, isEmpty);
+          expect(restartBackend.quotaCalls.map((c) => c.id), [primary.id]);
+        } finally {
+          ctrl.dispose();
+        }
+      } finally {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    },
+  );
+
+  testWidgets(
+    'sending a chat message marks the active account dirty and bypasses the 1-minute cooldown on menu open',
+    (tester) async {
+      var now = DateTime.utc(2026, 6, 1, 12, 0);
+      final backend = _QuotaBackend([primary]);
+      final ctrl = AgyController(backend: backend, quotaNow: () => now);
+      try {
+        await ctrl.initialize();
+        await _poll(tester);
+        backend.titles[primary.id] = 'After chat turn';
+        backend.quotaCalls.clear();
+
+        now = now.add(const Duration(seconds: 10));
+        await _poll(tester, ctrl.rpc('SendUserCascadeMessage', const {}));
+
+        await _poll(tester, ctrl.refreshAccountQuotas());
+        expect(backend.quotaCalls.single.id, primary.id);
+        expect(_quotaTitles(ctrl, primary), ['After chat turn']);
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'failed auto-probe backs off for 5 minutes until an explicit Refresh is requested',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('agy_quota_backoff_');
+      final cacheFile = File('${tempDir.path}/account_quotas_cache.json');
+      final unauth = _profile('unauth');
+      var now = DateTime.utc(2026, 6, 1, 12, 0);
+      try {
+        final backend = _QuotaBackend(
+          [primary, unauth],
+          nativeLoaded: true,
+          supportsEventWakeup: true,
+        )..unauthenticatedProfiles.add(unauth.id);
+        final ctrl = _TestQuotaController(
+          backend: backend,
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        try {
+          await ctrl.initialize();
+          await tester.pump(const Duration(seconds: 4));
+          for (var i = 0; i < 6; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          backend.startedProbeIds.clear();
+
+          // First menu open attempts to probe unauth once and records backoff.
+          final first = ctrl.refreshAccountQuotas();
+          for (var i = 0; i < 8; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          await first;
+          expect(backend.startedProbeIds, [unauth.id]);
+
+          // Second menu open 10 seconds later must not respawn the failing probe.
+          backend.startedProbeIds.clear();
+          now = now.add(const Duration(seconds: 10));
+          final second = ctrl.refreshAccountQuotas();
+          for (var i = 0; i < 6; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          await second;
+          expect(backend.startedProbeIds, isEmpty);
+
+          // Explicit manual Refresh clears backoff and retries.
+          final manual = ctrl.refreshAccountQuotas(
+            force: true,
+            probeSleeping: true,
+          );
+          for (var i = 0; i < 8; i++) {
+            await tester.pump();
+            await tester.pump(Duration.zero);
+          }
+          await manual;
+          expect(backend.startedProbeIds, [unauth.id]);
+        } finally {
+          ctrl.dispose();
+        }
+      } finally {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    },
+  );
 }

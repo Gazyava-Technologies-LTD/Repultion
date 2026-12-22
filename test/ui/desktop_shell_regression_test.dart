@@ -6,6 +6,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
+import 'package:agy_client/ui/pages/inspector/overview.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/theme.dart';
@@ -890,11 +891,18 @@ void main() {
           .widget<InspectorPanel>(find.byType(InspectorPanel))
           .onTabChanged(InspectorTab.overview);
       await _pump(tester);
-      expect(find.text('Side question one'), findsOneWidget);
+      final overviewOverlay = find.byType(OverviewFloatingOverlay);
+      expect(overviewOverlay, findsOneWidget);
+      final sideQuestionRow = find.descendant(
+        of: overviewOverlay,
+        matching: find.text('Side question one'),
+      );
+      expect(sideQuestionRow, findsOneWidget);
 
-      await tester.tap(find.text('Side question one'));
+      await tester.tap(sideQuestionRow);
       await _pump(tester);
 
+      expect(overviewOverlay, findsNothing);
       expect(find.byType(SplitChatPane), findsOneWidget);
       expect(find.byType(InspectorPanel), findsNothing);
       expect(ctrl.splitCascadeId, 'sq-1');

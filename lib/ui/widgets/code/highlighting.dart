@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme.dart' show kCodeFontFamily;
 
+import '../diff/line.dart' show clearDiffHighlightCache;
 import 'tokens.dart';
 
 class _SyntaxPalette {
@@ -59,6 +60,7 @@ var _syntaxLineCacheBytes = 0;
 void clearSyntaxLineCache() {
   _syntaxLineCache.clear();
   _syntaxLineCacheBytes = 0;
+  clearDiffHighlightCache();
 }
 
 @visibleForTesting

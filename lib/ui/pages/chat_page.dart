@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -6,12 +7,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../theme.dart' show agyFieldDecoration;
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_step_card.dart';
 import '../widgets/chat_timeline_view.dart';
 import '../widgets/conversation_delete_dialog.dart';
+import '../widgets/dialog_lifecycle.dart';
 import '../widgets/plugin_chat_widgets.dart';
+import '../widgets/ssh_host_dialog.dart';
 import '../widgets/work_steps_group.dart';
 import 'chat/actions.dart';
 import 'chat/changes.dart';
@@ -35,6 +39,7 @@ class ChatPage extends StatefulWidget {
     required this.onToggleSidebar,
     required this.inspectorOpen,
     required this.inspectorTab,
+    this.overviewOpen = false,
     required this.onOpenInspectorTab,
     this.onOpenReviewFile,
     this.onOpenPlugins,
@@ -49,6 +54,7 @@ class ChatPage extends StatefulWidget {
   final VoidCallback onToggleSidebar;
   final bool inspectorOpen;
   final InspectorTab inspectorTab;
+  final bool overviewOpen;
   final ValueChanged<InspectorTab> onOpenInspectorTab;
   final ValueChanged<String>? onOpenReviewFile;
   final VoidCallback? onOpenPlugins;
@@ -71,7 +77,8 @@ class _ChatPageHostState extends State<ChatPage> {
     if (oldWidget.controller != widget.controller ||
         oldWidget.sidebarCollapsed != widget.sidebarCollapsed ||
         oldWidget.inspectorOpen != widget.inspectorOpen ||
-        oldWidget.inspectorTab != widget.inspectorTab) {
+        oldWidget.inspectorTab != widget.inspectorTab ||
+        oldWidget.overviewOpen != widget.overviewOpen) {
       _content = null;
     }
   }
@@ -443,6 +450,30 @@ class _ChatPageState extends State<_ChatPageContent> {
                   active: active,
                   contextUsage: contextUsage,
                   showFullContext: showFullContext,
+                  activeSshRemote: ctrl.activeRemote,
+                  onTapSshRemote: () =>
+                      unawaited(showSshHostConnectDialog(context, ctrl)),
+                  onTapProject: projectName.isNotEmpty
+                      ? () {
+                          final matched = ctrl.visibleProjects
+                              .where(
+                                (p) =>
+                                    p.name == projectName ||
+                                    (active != null &&
+                                        active.workspaceUris.any(
+                                          p.workspaceUris.contains,
+                                        )),
+                              )
+                              .firstOrNull;
+                          ctrl.startNewDraft(
+                            preserveDraft: true,
+                            project: matched ?? ctrl.draftProject,
+                          );
+                        }
+                      : null,
+                  onTapTitle: active != null
+                      ? () => unawaited(_renameActiveConversation(ctrl, active))
+                      : null,
                 ),
               ),
               if (showTools && !compact)
@@ -458,7 +489,11 @@ class _ChatPageState extends State<_ChatPageContent> {
                       context,
                       icon: icon,
                       tooltip: label,
-                      active: _page.inspectorOpen && _page.inspectorTab == tab,
+                      active: tab == InspectorTab.overview
+                          ? (_page.overviewOpen ||
+                                (_page.inspectorOpen &&
+                                    _page.inspectorTab == tab))
+                          : (_page.inspectorOpen && _page.inspectorTab == tab),
                       onTap: () => _page.onOpenInspectorTab(tab),
                     ),
                   ),
@@ -814,8 +849,112 @@ class _ChatPageState extends State<_ChatPageContent> {
           builder: (context, show, child) =>
               show ? child! : const SizedBox.shrink(),
         ),
+        if (contentWidth >= 420)
+          _buildTurnNavigator(context, ctrl, entries, contentWidth, textScale),
       ],
     );
+  }
+
+  Widget _buildTurnNavigator(
+    BuildContext context,
+    AgyController ctrl,
+    List<ChatTimelineEntry> entries,
+    double contentWidth,
+    double textScale,
+  ) {
+    final turns =
+        <({int turnNumber, String preview, double targetScrollOffset})>[];
+    // Precompute reverse-ordered extents (0 = newest bottom entry).
+    var cumulativeFromBottom = 0.0;
+    final offsetsFromBottom = List<double>.filled(entries.length, 0.0);
+    for (var revIdx = 0; revIdx < entries.length; revIdx++) {
+      final entryIndex = entries.length - 1 - revIdx;
+      offsetsFromBottom[entryIndex] = cumulativeFromBottom;
+      final isFinal =
+          entries[entryIndex].step?.kind == ChatStepKind.plannerResponse &&
+          (entryIndex == entries.length - 1 ||
+              entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
+      cumulativeFromBottom += entries[entryIndex].estimateExtent(
+        width: contentWidth,
+        textScale: textScale,
+        isActiveTurn: revIdx == 0 && ctrl.activeIsRunning,
+        showActionBar: isFinal,
+      );
+    }
+
+    var turnNo = 0;
+    for (var i = 0; i < entries.length; i++) {
+      final step = entries[i].step;
+      if (step?.kind != ChatStepKind.userInput) continue;
+      turnNo++;
+      final firstLine = step!.text
+          .trim()
+          .split('\n')
+          .first
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final preview = firstLine.length > 64
+          ? '${firstLine.substring(0, 64)}…'
+          : firstLine;
+      turns.add((
+        turnNumber: turnNo,
+        preview: preview,
+        targetScrollOffset: offsetsFromBottom[i],
+      ));
+    }
+
+    return ConversationTurnNavigator(
+      turns: turns,
+      onSelectTurn: _scrollToOffset,
+    );
+  }
+
+  void _scrollToOffset(double offset) {
+    if (_scrollCtrl.positions.length != 1) return;
+    final pos = _scrollCtrl.position;
+    final target = offset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      _scrollCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _scrollCtrl.jumpTo(target);
+    }
+  }
+
+  Future<void> _renameActiveConversation(
+    AgyController ctrl,
+    ConversationSummary item,
+  ) async {
+    final editCtrl = TextEditingController(text: item.title);
+    final next = await showManagedDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Rename Conversation'),
+        content: TextField(
+          controller: editCtrl,
+          autofocus: true,
+          onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
+          decoration: agyFieldDecoration(dCtx, hintText: 'Conversation title…'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(editCtrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    editCtrl.dispose();
+    if (next != null && next.isNotEmpty && next != item.title) {
+      await ctrl.updateConversationAnnotations(item.cascadeId, title: next);
+    }
   }
 
   Widget _buildTurnFilesChangedCard({

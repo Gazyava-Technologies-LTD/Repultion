@@ -37,6 +37,15 @@ class QuotaBucketInfo {
     return 'Resets in ${mins}m';
   }
 
+  Map<String, dynamic> toJson() => {
+        'bucketId': bucketId,
+        'window': window,
+        'displayName': displayName,
+        'remainingFraction': remainingFraction,
+        if (resetTime != null) 'resetTime': resetTime!.toUtc().toIso8601String(),
+        if (description.isNotEmpty) 'description': description,
+      };
+
   factory QuotaBucketInfo.fromJson(Map<String, dynamic> json) => QuotaBucketInfo(
         bucketId: json['bucketId']?.toString() ?? '',
         window: json['window']?.toString() ?? '',
@@ -58,6 +67,12 @@ class QuotaSummaryGroup {
   final List<QuotaBucketInfo> buckets;
   final String description;
 
+  Map<String, dynamic> toJson() => {
+        'displayName': displayName,
+        if (description.isNotEmpty) 'description': description,
+        'buckets': [for (final b in buckets) b.toJson()],
+      };
+
   factory QuotaSummaryGroup.fromJson(
     Map<String, dynamic> json, {
     bool requireFraction = false,
@@ -76,12 +91,33 @@ class QuotaSummaryGroup {
       );
 }
 
-/// Last successful quota read for one profile, held only for this session.
+/// Last successful quota read for one profile, persisted across restarts.
 class AccountQuotaSnapshot {
   const AccountQuotaSnapshot({required this.groups, required this.fetchedAt});
 
   final List<QuotaSummaryGroup> groups;
   final DateTime fetchedAt;
+
+  /// True when at least one bucket's reset deadline has passed since [fetchedAt].
+  bool hasExpiredBucket(DateTime now) => groups.any(
+        (g) => g.buckets.any((bucket) {
+          final reset = bucket.resetTime;
+          return reset != null &&
+              reset.isAfter(fetchedAt) &&
+              !reset.isAfter(now);
+        }),
+      );
+
+  /// True when any partially-spent bucket lacks a reset timestamp, so only a
+  /// periodic fallback can detect when its window rolls over.
+  bool get hasUnfilledBucketWithoutReset => groups.any(
+        (g) => g.buckets.any(
+          (bucket) =>
+              bucket.resetTime == null &&
+              bucket.remainingFraction.isFinite &&
+              bucket.remainingFraction < 1.0,
+        ),
+      );
 
   /// A cached group can have a new five-hour window but a valid weekly one.
   List<QuotaSummaryGroup> currentGroups(DateTime now) {
@@ -98,6 +134,19 @@ class AccountQuotaSnapshot {
             ));
     }
     return current;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'fetchedAt': fetchedAt.toUtc().toIso8601String(),
+        'groups': [for (final g in groups) g.toJson()],
+      };
+
+  static AccountQuotaSnapshot? tryFromCacheJson(Map<String, dynamic> json) {
+    final fetchedAt = parseTimestamp(json['fetchedAt']);
+    if (fetchedAt == null) return null;
+    final snapshot = AccountQuotaSnapshot.fromJson(json, fetchedAt: fetchedAt);
+    if (!snapshot.groups.any((g) => g.buckets.isNotEmpty)) return null;
+    return snapshot;
   }
 
   factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json, {DateTime? fetchedAt}) {

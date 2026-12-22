@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:path/path.dart' as p;
 
 import 'account_harness.dart';
 import 'agy_ffi.dart';
@@ -24,6 +25,7 @@ import 'controllers/account.dart';
 import 'controllers/chat.dart';
 import 'controllers/plugin.dart';
 import 'controllers/preferences.dart';
+import 'controllers/remote.dart';
 import 'controllers/server.dart';
 import 'controllers/settings.dart';
 import 'controllers/terminal.dart';
@@ -67,6 +69,7 @@ class AgyController extends ControllerNotifications
   AgyController({
     AgyCoreBackend? backend,
     File? geminiConfigFile,
+    File? quotaCacheFile,
     DateTime Function()? quotaNow,
     Duration? quotaRefreshInterval,
     AppUpdateController? appUpdater,
@@ -74,6 +77,7 @@ class AgyController extends ControllerNotifications
        _quotaNow = quotaNow ?? DateTime.now,
        _quotaRefreshInterval = quotaRefreshInterval ?? quotaAutoRefreshInterval,
        _geminiConfigOverride = geminiConfigFile,
+       _quotaCacheOverride = quotaCacheFile,
        _ownsAppUpdater = appUpdater == null {
     _appUpdater =
         appUpdater ??
@@ -90,6 +94,7 @@ class AgyController extends ControllerNotifications
   final DateTime Function() _quotaNow;
   final Duration _quotaRefreshInterval;
   final File? _geminiConfigOverride;
+  final File? _quotaCacheOverride;
   late final AppUpdateController _appUpdater;
   final bool _ownsAppUpdater;
   String? _initializedDataDir;
@@ -98,6 +103,15 @@ class AgyController extends ControllerNotifications
 
   bool get _shouldRunAppAutoChecks =>
       _backend.isNativeLoaded && (_backend is AgyCoreFfi || !_ownsAppUpdater);
+
+  File? _resolveQuotaCacheFile() {
+    if (_quotaCacheOverride != null) return _quotaCacheOverride;
+    if (_backend is! AgyCoreFfi) return null;
+    final dir = settingsController
+        .clientSettingsFile(_initializedDataDir)
+        .parent;
+    return File(p.join(dir.path, 'account_quotas_cache.json'));
+  }
 
   final _session = ServerSession();
 
@@ -112,9 +126,13 @@ class AgyController extends ControllerNotifications
   Future<void> initialize({String? dataDir}) async {
     if (_session.disposed) return;
     _initializedDataDir = dataDir;
-    _tray.attach(setInTray);
+    _tray.attach(
+      setInTray,
+      onOpenWorkspace: (uri) => unawaited(openWorkspace(uri)),
+    );
     try {
       _session.settings = _backend.init(dataDir: dataDir);
+      quotaService.loadPersistedQuotas();
       _tray.markReady();
       if (_backend.supportsEventWakeup) {
         _backend.setEventWakeup(_events.onBackendEventWakeup);
@@ -180,12 +198,14 @@ class AgyController extends ControllerNotifications
     accountController.cancelModelsRetry();
     _trajectory.cancelCloudSync();
     quotaService.cancelQuotaRefreshTimer();
+    quotaService.flushPersistedQuotasSync();
     if (_ownsAppUpdater) {
       _appUpdater.dispose();
     } else {
       _appUpdater.pauseAutoChecks();
     }
     desktopService.cancelNotice();
+    remoteController.cancelConnect();
     workerPool.dispose();
     chatDrafts.dispose();
     _rpc.clearPendingRpcs('Controller disposed');
@@ -208,6 +228,7 @@ class AgyController extends ControllerNotifications
     _tray.stopHeartbeat();
     _trajectory.cancelCloudSync();
     quotaService.cancelQuotaRefreshTimer();
+    quotaService.flushPersistedQuotasSync();
     _appUpdater.pauseAutoChecks();
     try {
       _backend.shutdown();
@@ -228,6 +249,7 @@ class AgyController extends ControllerNotifications
   ValueListenable<bool> get trayMode => _tray.mode;
   Future<void> hideToTray() => _tray.hideToTray();
   Future<void> quitApp() => _tray.quitApp();
+  Future<void> setTrayThemeMode(String mode) => _tray.setThemeMode(mode);
 
   void setInTray(bool inTray) {
     if (_session.disposed || _tray.inTray == inTray) return;
@@ -238,6 +260,7 @@ class AgyController extends ControllerNotifications
     if (_tray.inTray) {
       _trajectory.cancelCloudSync();
       quotaService.cancelQuotaRefreshTimer();
+    quotaService.flushPersistedQuotasSync();
       _appUpdater.pauseAutoChecks();
       releaseInactiveCaches(includeLiveImages: true);
     } else {
@@ -367,6 +390,7 @@ class AgyController extends ControllerNotifications
       refreshTerminals(),
       refreshTriggersAndSidecars(),
       refreshServerSettings(),
+      refreshRemotes(),
     ]);
   }
 
@@ -398,6 +422,7 @@ class AgyController extends ControllerNotifications
 
     workspaceController.trackedWorkspaces = const [];
     pluginController.resetPlugins();
+    remoteController.resetState();
   }
 
   void _clearTransientRunState() {
@@ -605,6 +630,7 @@ class AgyController extends ControllerNotifications
     backend: _backend,
     scheduleNextPoll: _scheduleNextPoll,
     reportCaught: _reportCaught,
+    onQuotaConsumingRpc: _markAccountQuotaDirtyById,
   );
 
   @override
@@ -814,7 +840,6 @@ class AgyController extends ControllerNotifications
     backend: _backend,
     readLoginInProgress: () => accountController.loginInProgress,
     harness: harness,
-    callRefreshAccountQuotas: refreshAccountQuotas,
     poolRpc: poolRpc,
     readActiveAccount: () => activeAccount,
     readAccounts: () => accounts,
@@ -825,6 +850,7 @@ class AgyController extends ControllerNotifications
     readPrimaryProfileId: () => _rpc.primaryProfileId,
     scheduleNextPoll: _scheduleNextPoll,
     callQuotaForAccount: quotaForAccount,
+    resolveCacheFile: _resolveQuotaCacheFile,
   );
 
   @override
@@ -904,6 +930,36 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     reportUserError: _reportUserError,
   );
+
+  @override
+  @protected
+  late final RemoteController remoteController = RemoteController(
+    session: _session,
+    rpc: rpc,
+    startPoolStream: startPoolStream,
+    stopPoolStream: stopPoolStream,
+    readPrimaryProfileId: () => _rpc.primaryProfileId,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    onRemoteChanged: _onRemoteHostChanged,
+    setExecutionMode: setExecutionMode,
+  );
+
+  Future<void> _onRemoteHostChanged() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    _streams.stopProfileWatches();
+    workspaceController.resetWorkspaceWatch();
+    chatController.resetConversationState();
+    _streams.restoreSubscriptions(
+      activeIsCloud: () => activeIsCloud,
+      watchPlugins: pluginController.watchPlugins,
+    );
+    await Future.wait([
+      refreshConversations(),
+      refreshWorkspaces(),
+      refreshTerminals(),
+    ]);
+  }
 
   @override
   @protected
@@ -1004,6 +1060,9 @@ class AgyController extends ControllerNotifications
       quotaService.scheduleQuotaRefreshTimer(reset: reset);
 
   void _cancelWorkerQuota(String id) => quotaService.cancelWorkerQuota(id);
+
+  void _markAccountQuotaDirtyById(String id) =>
+      quotaService.markAccountQuotaDirtyById(id);
 
   void _ensureCloudSyncTimer(String cascadeId) =>
       _trajectory.ensureCloudSyncTimer(cascadeId);

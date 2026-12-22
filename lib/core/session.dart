@@ -1,3 +1,4 @@
+import 'agy_ffi.dart' show kLanguageServerService;
 import 'models.dart';
 
 typedef RpcCall = Future<Map<String, dynamic>> Function(
@@ -70,5 +71,30 @@ class ServerSession {
 
   List<CloudEnvironmentInfo> cloudEnvironments = const [];
 
+  String? activeRemoteId;
+
+  RemoteHostDescriptor? activeRemoteDescriptor;
+
   String? lastError;
+
+  static const Set<String> _localOnlyLanguageServerMethods = {
+    'GetUserStatus',
+    'RetrieveUserQuotaSummary',
+    'Login',
+    'Logout',
+    'GetAvailableModels',
+    'GetModelConfigs',
+    'GetRemoteControlInfo',
+  };
+
+  /// Routes LanguageServerService requests through `/remote/<remoteId>/...`
+  /// when an SSH remote host is selected, while keeping auth/quota and
+  /// `RemotingService` calls on the local language server.
+  String resolveServiceForRpc(String service, String method) {
+    final rid = activeRemoteId;
+    if (rid == null || rid.isEmpty) return service;
+    if (service != kLanguageServerService) return service;
+    if (_localOnlyLanguageServerMethods.contains(method)) return service;
+    return 'remote/${Uri.encodeComponent(rid)}/$service';
+  }
 }

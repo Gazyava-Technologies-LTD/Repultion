@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,13 +11,222 @@ import '../../widgets/code_syntax.dart';
 import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
 
+import 'diff_store.dart';
 import 'navigation.dart';
+
+const List<({String id, String label})> kOverviewCustomizableSections = [
+  (id: 'context', label: 'Context Window'),
+  (id: 'pullRequests', label: 'Pull Requests'),
+  (id: 'subagents', label: 'Subagents'),
+  (id: 'sideQuestions', label: 'Side Questions'),
+  (id: 'bgTasks', label: 'Background Tasks'),
+  (id: 'goals', label: 'Goals'),
+  (id: 'artifacts', label: 'Artifacts'),
+];
+
+/// Compact Antigravity 2.0 Overview card header (`Overview` + `⋮ Customize Sections`).
+class OverviewCardHeader extends StatelessWidget {
+  const OverviewCardHeader({
+    super.key,
+    required this.hiddenSections,
+    required this.onToggleSection,
+  });
+
+  final Set<String> hiddenSections;
+  final ValueChanged<String> onToggleSection;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 6, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Overview',
+              style: textTheme.labelMedium?.copyWith(
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Customize Sections',
+            padding: EdgeInsets.zero,
+            iconSize: 16,
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            style: IconButton.styleFrom(
+              padding: const EdgeInsets.all(4),
+              minimumSize: const Size(24, 24),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: Icon(
+              Icons.more_vert_rounded,
+              size: 16,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+            ),
+            onSelected: onToggleSection,
+            itemBuilder: (context) => [
+              for (final sec in kOverviewCustomizableSections)
+                CheckedPopupMenuItem<String>(
+                  value: sec.id,
+                  checked: !hiddenSections.contains(sec.id),
+                  child: Text(sec.label),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Floating top-right Overview card overlaid directly over the chat canvas
+/// (matching Antigravity 2.0's `overview-panel-host-gutter` / `overlay`).
+class OverviewFloatingOverlay extends StatefulWidget {
+  const OverviewFloatingOverlay({
+    super.key,
+    required this.controller,
+    required this.onOpenTab,
+    required this.onClose,
+    this.onOpenPlugins,
+    this.onOpenSideQuestion,
+    this.onNewSideQuestion,
+  });
+
+  final AgyController controller;
+  final ValueChanged<InspectorTab> onOpenTab;
+  final VoidCallback onClose;
+  final VoidCallback? onOpenPlugins;
+  final ValueChanged<String>? onOpenSideQuestion;
+  final VoidCallback? onNewSideQuestion;
+
+  @override
+  State<OverviewFloatingOverlay> createState() =>
+      _OverviewFloatingOverlayState();
+}
+
+class _OverviewFloatingOverlayState extends State<OverviewFloatingOverlay>
+    implements OverviewHost {
+  @override
+  late final ReviewDiffStore diffs = ReviewDiffStore(
+    readController: () => widget.controller,
+    isMounted: () => mounted,
+    showsDiffs: () => true,
+    showsOverview: () => true,
+    readDiffComputer: () => null,
+    onChanged: () {
+      if (mounted) setState(() {});
+    },
+  );
+
+  @override
+  bool subagentsExpanded = false;
+  @override
+  bool pullRequestsExpanded = true;
+  @override
+  bool sideQuestionsExpanded = true;
+  @override
+  bool sideQuestionsShowAll = false;
+  @override
+  bool bgTasksExpanded = false;
+  @override
+  bool bgTasksShowAll = false;
+  @override
+  bool goalsExpanded = false;
+  @override
+  bool artifactsExpanded = false;
+  @override
+  bool artifactsShowAll = false;
+  @override
+  final Set<String> hiddenOverviewSections = {};
+
+  @override
+  void Function(InspectorTab) get onTabChanged => widget.onOpenTab;
+  @override
+  void Function()? get onOpenPlugins => widget.onOpenPlugins;
+  @override
+  void Function(String)? get onOpenSideQuestion => widget.onOpenSideQuestion;
+  @override
+  void Function()? get onNewSideQuestion => widget.onNewSideQuestion;
+
+  @override
+  void updatePanel(VoidCallback update) {
+    if (mounted) setState(update);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.conversationChanges.addListener(diffs.syncScope);
+    widget.controller.cacheEvictionSignal.addListener(diffs.clear);
+    diffs.syncScope();
+  }
+
+  @override
+  void didUpdateWidget(covariant OverviewFloatingOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.conversationChanges.removeListener(diffs.syncScope);
+      oldWidget.controller.cacheEvictionSignal.removeListener(diffs.clear);
+      widget.controller.conversationChanges.addListener(diffs.syncScope);
+      widget.controller.cacheEvictionSignal.addListener(diffs.clear);
+      diffs.syncScope();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.conversationChanges.removeListener(diffs.syncScope);
+    widget.controller.cacheEvictionSignal.removeListener(diffs.clear);
+    diffs.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      key: const ValueKey('overview-floating-card'),
+      color: scheme.surfaceContainerLow,
+      elevation: 6,
+      shadowColor: scheme.shadow.withValues(alpha: 0.32),
+      shape: RoundedRectangleBorder(
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.55),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OverviewCardHeader(
+            hiddenSections: hiddenOverviewSections,
+            onToggleSection: (id) => setState(() {
+              if (!hiddenOverviewSections.remove(id)) {
+                hiddenOverviewSections.add(id);
+              }
+            }),
+          ),
+          Flexible(
+            fit: FlexFit.loose,
+            child: InspectorOverviewTab(widget.controller, this),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class InspectorOverviewTab extends StatelessWidget {
   const InspectorOverviewTab(this.ctrl, this.state, {super.key});
 
   final AgyController ctrl;
-  final InspectorSession state;
+  final OverviewHost state;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -131,6 +342,22 @@ class InspectorOverviewTab extends StatelessWidget {
       }
     }
 
+    // Collect GitHub Pull Requests referenced in steps / tool outputs.
+    final pullRequests = _extractPullRequests(steps);
+
+    final hidden = state.hiddenOverviewSections;
+    final showContext =
+        !hidden.contains('context') && ctx != null && ctx.maxContextTokens > 0;
+    final showPrs =
+        !hidden.contains('pullRequests') && pullRequests.isNotEmpty;
+    final showSubagents =
+        !hidden.contains('subagents') && subagents.isNotEmpty;
+    final showSideQuestions = !hidden.contains('sideQuestions');
+    final showTasksOrGoals =
+        !hidden.contains('bgTasks') ||
+        !hidden.contains('goals') ||
+        (!hidden.contains('artifacts') && artifacts.isNotEmpty);
+
     final divider = Divider(
       height: 10,
       thickness: 1,
@@ -138,27 +365,164 @@ class InspectorOverviewTab extends StatelessWidget {
           .withValues(alpha: 0.45),
     );
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+      padding: const EdgeInsets.fromLTRB(6, 2, 6, 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (ctx != null && ctx.maxContextTokens > 0) ...[
-            _contextWindow(context, ctx),
+          if (showContext) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: _contextWindow(context, ctx),
+            ),
             divider,
           ],
           _navigation(context, totalAdded, totalRemoved),
-          divider,
-          if (subagents.isNotEmpty) ...[
-            ..._subagents(context, subagents),
+          if (showPrs) ...[
             divider,
+            ..._pullRequests(context, pullRequests),
           ],
-          _sideQuestions(context, sideQuestions),
-          divider,
-          _tasksAndGoals(context, bgTasks, goals, artifacts),
+          if (showSubagents) ...[
+            divider,
+            ..._subagents(context, subagents),
+          ],
+          if (showSideQuestions) ...[
+            divider,
+            _sideQuestions(context, sideQuestions),
+          ],
+          if (showTasksOrGoals) ...[
+            divider,
+            _tasksAndGoals(context, bgTasks, goals, artifacts),
+          ],
         ],
       ),
     );
+  }
+
+  static final RegExp _githubPrUrlRe = RegExp(
+    r'https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)',
+  );
+
+  List<({int number, String repo, String url, String title})>
+  _extractPullRequests(List<ChatStep> steps) {
+    final byKey = <String, ({int number, String repo, String url, String title})>{};
+    for (final s in steps) {
+      final haystacks = [s.text, s.subtitle, s.codeOrOutput];
+      for (final h in haystacks) {
+        if (h.isEmpty || !h.contains('github.com/')) continue;
+        for (final m in _githubPrUrlRe.allMatches(h)) {
+          final repo = m.group(1)!;
+          final numStr = m.group(2)!;
+          final number = int.tryParse(numStr);
+          if (number == null) continue;
+          final url = m.group(0)!;
+          final key = '$repo#$number'.toLowerCase();
+          if (byKey.containsKey(key)) continue;
+          final title = _extractPrTitleNearMatch(h, m.start, m.end, repo, number);
+          byKey[key] = (number: number, repo: repo, url: url, title: title);
+        }
+      }
+    }
+    return byKey.values.toList().reversed.toList();
+  }
+
+  String _extractPrTitleNearMatch(
+    String text,
+    int start,
+    int end,
+    String repo,
+    int number,
+  ) {
+    // Prefer markdown link label `[Title](https://github.com/.../pull/N)`.
+    if (start >= 2 && text.substring(start - 2, start) == '](') {
+      final open = text.lastIndexOf('[', start - 2);
+      if (open >= 0 && start - open < 140) {
+        final label = text.substring(open + 1, start - 2).trim();
+        if (label.isNotEmpty && !label.startsWith('http')) {
+          return label;
+        }
+      }
+    }
+    return repo;
+  }
+
+  List<Widget> _pullRequests(
+    BuildContext context,
+    List<({int number, String repo, String url, String title})> prs,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return [
+      _collapsibleSectionHeader(
+        context,
+        title: 'Pull Requests',
+        count: prs.length,
+        expanded: state.pullRequestsExpanded,
+        onTap: () => state.updatePanel(
+          () => state.pullRequestsExpanded = !state.pullRequestsExpanded,
+        ),
+      ),
+      AgyAnimatedSize(
+        duration: ExpressiveMotion.durationFast,
+        curve: ExpressiveMotion.emphasizedDecelerate,
+        alignment: Alignment.topCenter,
+        child: !state.pullRequestsExpanded
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final pr in prs.take(6))
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          final uri = Uri.tryParse(pr.url);
+                          if (uri != null) unawaited(launchSafeExternalUri(uri));
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.merge_type_rounded,
+                                size: 15,
+                                color: scheme.tertiary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '#${pr.number}',
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  pr.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+      ),
+    ];
   }
 
   Widget _contextWindow(BuildContext context, ContextUsage ctx) {
@@ -222,7 +586,7 @@ class InspectorOverviewTab extends StatelessWidget {
           context,
           icon: Icons.difference_outlined,
           label: 'Review',
-          trailing: (totalAdded > 0 || totalRemoved > 0)
+          inlineDetail: (totalAdded > 0 || totalRemoved > 0)
               ? InspectorDiffTotals(added: totalAdded, removed: totalRemoved)
               : (ctrl.activeDiffs.isNotEmpty
                     ? _countPill(context, ctrl.activeDiffs.length)
@@ -506,19 +870,23 @@ class InspectorOverviewTab extends StatelessWidget {
     List<ChatStep> artifacts,
   ) {
     final scheme = Theme.of(context).colorScheme;
+    final hidden = state.hiddenOverviewSections;
     final sectionDivider = Divider(
       height: 1,
       color: scheme.outlineVariant.withValues(alpha: 0.45),
     );
+    final groups = <List<Widget>>[
+      if (!hidden.contains('bgTasks')) _backgroundTasks(context, bgTasks),
+      if (!hidden.contains('goals')) _goals(context, goals),
+      if (!hidden.contains('artifacts') && artifacts.isNotEmpty)
+        _artifacts(context, artifacts),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ..._backgroundTasks(context, bgTasks),
-        sectionDivider,
-        ..._goals(context, goals),
-        if (artifacts.isNotEmpty) ...[
-          sectionDivider,
-          ..._artifacts(context, artifacts),
+        for (var i = 0; i < groups.length; i++) ...[
+          if (i > 0) sectionDivider,
+          ...groups[i],
         ],
       ],
     );
@@ -903,6 +1271,7 @@ class InspectorOverviewTab extends StatelessWidget {
     BuildContext context, {
     required IconData icon,
     required String label,
+    Widget? inlineDetail,
     Widget? trailing,
     required VoidCallback onTap,
   }) {
@@ -910,7 +1279,7 @@ class InspectorOverviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     return InkWell(
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(8),
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minHeight: 32),
@@ -920,15 +1289,22 @@ class InspectorOverviewTab extends StatelessWidget {
             children: [
               Icon(icon, size: 16, color: scheme.onSurfaceVariant),
               const SizedBox(width: 8),
-              Expanded(
+              Flexible(
+                fit: inlineDetail != null ? FlexFit.loose : FlexFit.tight,
                 child: Text(
                   label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(
                     color: scheme.onSurface,
                     fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
+              if (inlineDetail != null) ...[
+                const SizedBox(width: 8),
+                Flexible(child: inlineDetail),
+              ],
               if (trailing != null) ...[
                 const SizedBox(width: 8),
                 ConstrainedBox(

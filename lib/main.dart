@@ -100,6 +100,22 @@ class _AgyClientAppState extends State<AgyClientApp>
       ? ''
       : '${pt.id}|${pt.mode}|${pt.primaryHex}|${pt.backgroundHex}|${pt.foregroundHex}|${pt.sidebarHex}|${pt.cardHex}|${pt.primaryForegroundHex}|${pt.errorHex}';
 
+  String _resolveEffectiveThemeMode() {
+    final pluginMode = _activePluginTheme?.mode.trim().toLowerCase();
+    if (pluginMode == 'light' || pluginMode == 'dark') {
+      return pluginMode!;
+    }
+    return switch (_themeMode) {
+      'light' => 'light',
+      'dark' => 'dark',
+      _ => 'system',
+    };
+  }
+
+  void _syncNativeTrayTheme() {
+    unawaited(widget.controller.setTrayThemeMode(_resolveEffectiveThemeMode()));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -114,6 +130,7 @@ class _AgyClientAppState extends State<AgyClientApp>
     _pluginThemeSig = _themeSignature(pt);
     widget.controller.addListener(_onControllerChanged);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
+    _syncNativeTrayTheme();
   }
 
   @override
@@ -125,6 +142,7 @@ class _AgyClientAppState extends State<AgyClientApp>
     widget.controller.addListener(_onControllerChanged);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     _onControllerChanged();
+    _syncNativeTrayTheme();
   }
 
   void _clearRenderCaches() {
@@ -152,6 +170,7 @@ class _AgyClientAppState extends State<AgyClientApp>
         _activePluginTheme = pt;
         _pluginThemeSig = nextSig;
       });
+      _syncNativeTrayTheme();
     }
   }
 
@@ -196,10 +215,7 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   @override
   Widget build(BuildContext context) {
-    final pluginMode = _activePluginTheme?.mode.trim().toLowerCase();
-    final effectiveMode = (pluginMode == 'light' || pluginMode == 'dark')
-        ? pluginMode!
-        : _themeMode;
+    final effectiveMode = _resolveEffectiveThemeMode();
     final mode = switch (effectiveMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,

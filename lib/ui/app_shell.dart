@@ -233,9 +233,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       onOpenOverview: () {
         setState(() {
           section = ShellSection.chat;
-          inspectorOpen = true;
-          inspectorPreferredSplitId = ctrl.splitCascadeId;
-          inspectorTab = InspectorTab.overview;
+          overviewOpen = true;
         });
         ctrl.refreshActiveDiffs();
       },
@@ -268,11 +266,22 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   @override
   void openInspectorTab(InspectorTab tab) {
     final ctrl = widget.controller;
+    if (tab == InspectorTab.overview) {
+      setState(() {
+        section = ShellSection.chat;
+        overviewOpen = !overviewOpen;
+      });
+      if (overviewOpen) {
+        ctrl.refreshActiveDiffs();
+      }
+      return;
+    }
     final wasSelected =
         inspectorTab == tab &&
         _workspaceLayout(_lastLayoutWidth ?? double.infinity).showInspector;
     setState(() {
       section = ShellSection.chat;
+      overviewOpen = false;
       inspectorOpen = !wasSelected;
       inspectorTab = tab;
       inspectorPreferredSplitId = ctrl.splitCascadeId;
@@ -286,6 +295,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   void openReviewForFile(String uri) {
     setState(() {
       section = ShellSection.chat;
+      overviewOpen = false;
       inspectorOpen = true;
       inspectorPreferredSplitId = widget.controller.splitCascadeId;
       inspectorTab = InspectorTab.diffs;
@@ -297,6 +307,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   @override
   void openCustomization(String dirOrId) {
     setState(() {
+      overviewOpen = false;
       section = ShellSection.tools;
       extensionsTab = 1;
       focusedPluginId = dirOrId;
@@ -307,6 +318,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   void openSidecarPanel(String sidecarId, String viewPath) {
     setState(() {
       section = ShellSection.chat;
+      overviewOpen = false;
       inspectorOpen = true;
       inspectorTab = InspectorTab.sidecars;
       inspectorPreferredSplitId = widget.controller.splitCascadeId;
@@ -327,6 +339,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     final sessionKey = mcpAppSessionKey(widget.controller);
     setState(() {
       section = ShellSection.chat;
+      overviewOpen = false;
       inspectorOpen = true;
       inspectorTab = InspectorTab.sidecars;
       inspectorPreferredSplitId = widget.controller.splitCascadeId;
@@ -626,11 +639,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             ),
           )
         : null;
-    final overviewMerged =
-        showInspector && !showSplit && inspectorTab == InspectorTab.overview;
-    final overviewFloating =
-        showInspector && inspectorTab == InspectorTab.overview;
-    final inspectorContent = showInspector
+    final inspector = showInspector
         ? Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -640,7 +649,6 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
                 inspectorMin,
                 inspectorMax,
                 _handleWidth,
-                quietIdle: overviewMerged,
               ),
               InspectorWorkspace(
                 this,
@@ -651,20 +659,6 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             ],
           )
         : null;
-    final inspector = inspectorContent == null
-        ? null
-        : (overviewFloating
-              ? Material(
-                  color: Theme.of(context).colorScheme.surface,
-                  borderRadius: overviewMerged
-                      ? BorderRadiusDirectional.horizontal(
-                          end: Radius.circular(ExpressiveShape.medium),
-                        )
-                      : ExpressiveShape.radius(ExpressiveShape.medium),
-                  clipBehavior: Clip.hardEdge,
-                  child: inspectorContent,
-                )
-              : inspectorContent);
 
     // Interpolate the widths together to keep the middle pane usable while
     // the sidebar and auxiliary panes enter or leave at the same time.
@@ -677,7 +671,6 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
         ctrl,
         showInspector: showInspector,
         showSidebarExpand: hideSidebar && canShowSidebar,
-        mergeRightEdge: overviewMerged,
       ),
       builder: (context, current, main) => Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,

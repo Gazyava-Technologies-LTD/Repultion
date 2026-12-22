@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -15,6 +16,7 @@ import '../../widgets/composer_popovers.dart';
 import '../../widgets/create_project_dialog.dart';
 import '../../widgets/model_picker_popover.dart';
 import '../../widgets/permission_picker_popover.dart';
+import '../../widgets/ssh_host_dialog.dart';
 import 'attachments.dart';
 import 'candidates.dart';
 import 'composer.dart';
@@ -1220,7 +1222,23 @@ class ChatComposerState extends State<ChatComposer> {
           isCloud: ctrl.isCloudMode,
           cloudAvailable: ctrl.cloudAvailable,
           cloudUnavailableReason: ctrl.cloudUnavailableReason,
+          activeSshRemote: ctrl.activeRemote,
+          connectedSshRemotes: ctrl.connectedRemotes,
+          availableSshRemotes: ctrl.availableRemotes,
+          connectingSsh: ctrl.isConnectingRemote,
           onSelected: ctrl.setExecutionMode,
+          onSelectSshRemote: (rid) => unawaited(ctrl.selectRemoteHost(rid)),
+          onQuickConnectSsh: (desc) => unawaited(
+            showSshHostConnectDialog(
+              context,
+              ctrl,
+              initialHost: desc.hostTarget,
+              autoConnect: true,
+            ),
+          ),
+          onConnectSshHost: () =>
+              unawaited(showSshHostConnectDialog(context, ctrl)),
+          onDisconnectSshRemote: (rid) => unawaited(ctrl.disconnectRemote(rid)),
         ),
         ProjectPickerButton(
           projects: ctrl.visibleProjects,

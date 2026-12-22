@@ -158,7 +158,9 @@ class ChatController {
       if (trimmed.isEmpty) continue;
       final normalized = trimmed.startsWith('file://')
           ? trimmed
-          : pathToFileUri(trimmed);
+          : (trimmed.startsWith('/')
+                ? Uri.file(trimmed, windows: false).toString()
+                : pathToFileUri(trimmed));
       if (!uris.any((u) => _state.sameWorkspace(u, normalized))) {
         uris.add(normalized);
       }
