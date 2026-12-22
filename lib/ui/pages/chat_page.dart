@@ -938,6 +938,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     AgyController ctrl,
     ConversationSummary item,
   ) async {
+    final isCurrent = ctrl.captureConversationContext();
     final editCtrl = TextEditingController(text: item.title);
     final next = await showManagedDialog<String>(
       context: context,
@@ -962,7 +963,12 @@ class _ChatPageState extends State<_ChatPageContent> {
       ),
     );
     editCtrl.dispose();
-    if (next != null && next.isNotEmpty && next != item.title) {
+    if (next != null &&
+        next.isNotEmpty &&
+        next != item.title &&
+        mounted &&
+        identical(widget.controller, ctrl) &&
+        isCurrent()) {
       await ctrl.updateConversationAnnotations(item.cascadeId, title: next);
     }
   }

@@ -211,11 +211,17 @@ class ConversationHistory {
           if (!current()) return;
           final rawProjects =
               readResp['projects'] as List<dynamic>? ?? const [];
-          final fetched = rawProjects
-              .whereType<Map<String, dynamic>>()
-              .map(ProjectItem.fromJson)
-              .where((project) => ids.contains(project.id))
-              .toList();
+          final projectsById = <String, ProjectItem>{};
+          final conversationIdsByProject = <String, Set<String>>{};
+          for (final raw in rawProjects.whereType<Map<String, dynamic>>()) {
+            final project = ProjectItem.fromJson(raw);
+            if (!ids.contains(project.id)) continue;
+            // Keep the first project's metadata and every conversation link.
+            projectsById.putIfAbsent(project.id, () => project);
+            (conversationIdsByProject[project.id] ??= <String>{})
+                .addAll(project.conversationIds);
+          }
+          final fetched = projectsById.values;
           final parsedProjects = [
             for (final project in _state.projects)
               if (!ids.contains(project.id) &&
@@ -238,9 +244,10 @@ class ConversationHistory {
             }
           }
           for (final proj in fetched) {
+            final conversationIds = conversationIdsByProject[proj.id]!;
             final isCloudProj = isCloud(proj);
             if (isCloudProj) {
-              for (final cid in proj.conversationIds) {
+              for (final cid in conversationIds) {
                 if (cid.isEmpty) continue;
                 final ex = byId[cid];
                 if (ex == null) {
@@ -278,7 +285,7 @@ class ConversationHistory {
               }
             }
             if (proj.archived) continue;
-            final matchedIds = <String>[...proj.conversationIds];
+            final matchedIds = conversationIds.toList();
             for (final conv in byId.values) {
               final matchesByProject =
                   conv.projectId.isNotEmpty && conv.projectId == proj.id;
@@ -320,10 +327,17 @@ class ConversationHistory {
               ),
             );
           }
+          final projectOrder = {
+            for (final (index, project) in parsedProjects.indexed)
+              project.id: index,
+          };
           parsedProjects.sort((a, b) {
             final ta = a.updatedAt ?? DateTime(1970);
             final tb = b.updatedAt ?? DateTime(1970);
-            return tb.compareTo(ta);
+            final recency = tb.compareTo(ta);
+            return recency != 0
+                ? recency
+                : projectOrder[a.id]!.compareTo(projectOrder[b.id]!);
           });
           _state.projects = parsedProjects;
         }

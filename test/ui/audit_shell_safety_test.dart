@@ -244,6 +244,8 @@ final _longMessage = List.filled(
 
 class _ProjectBackend extends _Backend {
   bool localProjectExists = true;
+  bool duplicateProjectRows = false;
+  final conversationRenameTargets = <String>[];
   bool holdRemoteList = false;
   final remoteLists = <String>[];
   final routedDeletes = <String>[];
@@ -258,6 +260,9 @@ class _ProjectBackend extends _Backend {
   ) {
     final remote = service.startsWith('remote/');
     if (method == 'DeleteProject') routedDeletes.add(service);
+    if (method == 'UpdateConversationAnnotations') {
+      conversationRenameTargets.add(service);
+    }
     if (method == 'DeleteCascadeTrajectory') {
       conversationDeleteTargets.add(service);
     }
@@ -267,6 +272,10 @@ class _ProjectBackend extends _Backend {
         data: {
           'trajectorySummaries': {
             'B': {'summary': remote ? 'Remote chat' : 'Local chat'},
+            if (duplicateProjectRows) ...{
+              'A': {'summary': 'Second project chat'},
+              'C': {'summary': 'Chat from repeated row'},
+            },
           },
         },
       );
@@ -280,7 +289,10 @@ class _ProjectBackend extends _Backend {
       result(
         requestId,
         data: {
-          'projectIds': [if (remote || localProjectExists) _projectA.id],
+          'projectIds': [
+            if (remote || localProjectExists) _projectA.id,
+            if (duplicateProjectRows) _projectB.id,
+          ],
         },
       );
       return;
@@ -293,7 +305,33 @@ class _ProjectBackend extends _Backend {
             {
               'id': _projectA.id,
               'name': remote ? 'Remote project' : _projectA.name,
+              if (duplicateProjectRows)
+                'projectConversations': {
+                  'conversations': [
+                    {'conversationId': 'B'},
+                  ],
+                },
             },
+            if (duplicateProjectRows) ...[
+              {
+                'id': _projectB.id,
+                'name': _projectB.name,
+                'projectConversations': {
+                  'conversations': [
+                    {'conversationId': 'A'},
+                  ],
+                },
+              },
+              {
+                'id': _projectA.id,
+                'name': 'Duplicate project row',
+                'projectConversations': {
+                  'conversations': [
+                    {'conversationId': 'C'},
+                  ],
+                },
+              },
+            ],
           ],
         },
       );
@@ -334,6 +372,142 @@ class _RealProjectsController extends HermeticTestController {
 }
 
 void main() {
+  testWidgets('A3: header Rename cannot rename a replacement SSH chat', (
+    tester,
+  ) async {
+    final backend = _ProjectBackend();
+    final ctrl = _RealProjectsController(backend);
+    await _open(tester, ctrl);
+    await ctrl.refreshConversations();
+    await ctrl.selectConversation('B');
+    await tester.pumpAndSettle();
+    final title = find.descendant(
+      of: find.byType(ChatPage),
+      matching: find.text('Local chat'),
+    );
+    expect(title, findsOneWidget);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(_dialogText('Rename Conversation'), findsOneWidget);
+
+    await ctrl.selectRemoteHost('test-ssh-target');
+    await ctrl.selectConversation('B');
+    await tester.pumpAndSettle();
+    expect(ctrl.activeConversationSummary?.title, 'Remote chat');
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'New name for the local chat',
+    );
+    await tester.tap(_dialogText('Save'));
+    await tester.pumpAndSettle();
+    expect(backend.conversationRenameTargets, isEmpty);
+  });
+
+  testWidgets(
+    'A3: header Rename and Delete work in the same context after cancellations',
+    (tester) async {
+      final backend = _ProjectBackend();
+      final ctrl = _RealProjectsController(backend);
+      await _open(tester, ctrl);
+      await ctrl.refreshConversations();
+      await ctrl.selectConversation('B');
+      await tester.pumpAndSettle();
+      final title = find.descendant(
+        of: find.byType(ChatPage),
+        matching: find.text('Local chat'),
+      );
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      await tester.tap(_dialogText('Cancel'));
+      await tester.pumpAndSettle();
+      expect(backend.conversationRenameTargets, isEmpty);
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        'New name for the local chat',
+      );
+      await tester.tap(_dialogText('Save'));
+      await tester.pumpAndSettle();
+      expect(
+        backend.conversationRenameTargets.single,
+        isNot(startsWith('remote/')),
+      );
+      expect(backend.calls('UpdateConversationAnnotations').single.body, {
+        'cascadeId': 'B',
+        'mergeAnnotations': true,
+        'annotations': {'title': 'New name for the local chat'},
+      });
+
+      final menu = find.descendant(
+        of: find.byType(ChatPage),
+        matching: find.byTooltip('Conversation actions'),
+      );
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(backend.conversationDeleteTargets, isEmpty);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete conversation'));
+      await tester.pumpAndSettle();
+      await tester.tap(_dialogText('Delete'));
+      await tester.pumpAndSettle();
+      expect(
+        backend.conversationDeleteTargets.single,
+        isNot(startsWith('remote/')),
+      );
+    },
+  );
+
+  testWidgets(
+    'A3: repeated ReadProjects IDs keep the first project and every chat available',
+    (tester) async {
+      final backend = _ProjectBackend()..duplicateProjectRows = true;
+      final ctrl = _RealProjectsController(backend);
+      await _open(tester, ctrl);
+      await ctrl.refreshConversations();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(ctrl.visibleProjects.map((p) => p.id), [
+        _projectA.id,
+        _projectB.id,
+      ]);
+      expect(ctrl.visibleProjects.first.name, _projectA.name);
+      expect(
+        ctrl.visibleProjects.first.conversationIds,
+        unorderedEquals(['B', 'C']),
+      );
+      expect(find.text(_projectA.name), findsOneWidget);
+      expect(find.text(_projectB.name), findsOneWidget);
+      expect(find.text('Duplicate project row'), findsNothing);
+      expect(find.text('Local chat'), findsOneWidget);
+      expect(find.text('Second project chat'), findsOneWidget);
+      final extraChat = find.text('Chat from repeated row');
+      expect(extraChat.hitTestable(), findsOneWidget);
+      final firstRowY = tester.getTopLeft(find.text(_projectA.name)).dy;
+      final secondRowY = tester.getTopLeft(find.text(_projectB.name)).dy;
+      expect(firstRowY, lessThan(secondRowY));
+
+      await ctrl.refreshConversations();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text(_projectA.name)).dy, firstRowY);
+      expect(tester.getTopLeft(find.text(_projectB.name)).dy, secondRowY);
+      await _rightClick(tester, extraChat);
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(ctrl.activeCascadeId, 'C');
+    },
+  );
+
   testWidgets(
     'A2: a sidebar chat delete cannot target the replacement SSH host',
     (tester) async {
