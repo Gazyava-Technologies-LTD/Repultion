@@ -217,7 +217,7 @@ pub fn split_pcm_chunks(samples: &[i16], sample_rate: u32, max_chunk_secs: usize
     chunks
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", test))]
 pub(crate) fn decode_pcm16_le_bytes(
     bytes: &[u8],
     carry: &mut Option<u8>,
