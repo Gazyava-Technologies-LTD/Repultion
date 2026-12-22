@@ -304,6 +304,73 @@ void main() {
     expect(editor.text, '\uFEFFsecond');
   });
 
+  for (final (label, edit, external, displayed) in [
+    ('a removed BOM', 'second', '\uFEFFexternal', 'second'),
+    ('a second U+FEFF', '\uFEFF\uFEFFsecond', 'external', '\uFEFFsecond'),
+  ]) {
+    testWidgets('Allow replacing disk version preserves $label', (
+      tester,
+    ) async {
+      file.writeAsStringSync('initial');
+      await tester.runAsync(() => ctrl.openFile(file.uri.toString()));
+      await pumpPanel(tester, InspectorTab.files);
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+      await tester.enterText(codeEditor(), '\uFEFFfirst');
+
+      final writes = <String>[];
+      final writeStarted = Completer<void>();
+      final releaseWrite = Completer<void>();
+      backend.writeFile = (text) async {
+        writes.add(text);
+        writeStarted.complete();
+        await releaseWrite.future;
+        file.writeAsStringSync(text);
+      };
+      await tester.runAsync(() async {
+        unawaited(ctrl.saveOpenedFile());
+      });
+      await waitFor(tester, () => writeStarted.isCompleted);
+      await tester.enterText(codeEditor(), edit);
+      final editor = tester.widget<TextField>(codeEditor()).controller!;
+      editor.selection = TextSelection.collapsed(
+        offset: 3 + edit.length - displayed.length,
+      );
+      releaseWrite.complete();
+      await waitFor(tester, () => !ctrl.savingOpenedFile);
+      expect(file.readAsBytesSync(), utf8.encode('\uFEFFfirst'));
+      expect(editor.text, displayed);
+      const caret = TextSelection.collapsed(offset: 3);
+      expect(editor.selection, caret);
+
+      backend.writeFile = (text) async {
+        writes.add(text);
+        file.writeAsStringSync(text);
+      };
+      file.writeAsStringSync(external);
+      await tester.runAsync(ctrl.saveOpenedFile);
+      await tester.pump();
+      expect(ctrl.openedFileConflict, isNotNull);
+      await tester.tap(find.text('File changed on disk · Compare'));
+      await tester.pump();
+      await tester.tap(find.text('Allow replacing disk version'));
+      await waitFor(tester, () => ctrl.openedFileConflict == null);
+      expect(file.readAsBytesSync(), utf8.encode(external));
+      expect(writes, ['\uFEFFfirst']);
+      expect(ctrl.openedFileDirty, isTrue);
+      expect(editor.text, displayed);
+      expect(editor.selection, caret);
+
+      await tester.runAsync(ctrl.saveOpenedFile);
+      await tester.pumpAndSettle();
+      expect(file.readAsBytesSync(), utf8.encode(edit));
+      expect(writes, ['\uFEFFfirst', edit]);
+      expect(ctrl.openedFileDirty, isFalse);
+      expect(editor.text, displayed);
+      expect(editor.selection, caret);
+    });
+  }
+
   Future<void> openConflict(WidgetTester tester, {bool editing = false}) async {
     await tester.runAsync(() async {
       file.writeAsStringSync('initial');

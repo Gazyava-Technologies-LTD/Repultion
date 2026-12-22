@@ -850,8 +850,11 @@ class WorkspaceController {
     openedFileTarget = comparison.target;
     openedFileRemote = comparison.remote;
     fileConflicts.remove(key);
-    final prependBom = _hasUtf8Bom(disk);
-    if (_matchesEditBase(edit.text, disk, prependBom)) {
+    // The comparison updates the disk baseline. The edit controls the output BOM.
+    if (_matchesEditBase(edit.text, disk, edit.prependBom)) {
+      if (edit.prependBom != _hasUtf8Bom(disk)) {
+        openedFileContent = decodeFileContent(disk).text;
+      }
       fileEdits.remove(key);
       _notify({ChangeSlice.workspace});
       return;
@@ -859,7 +862,7 @@ class WorkspaceController {
     fileEdits[key] = (
       revision: ++_fileRevision,
       text: edit.text,
-      prependBom: prependBom,
+      prependBom: edit.prependBom,
       base: disk,
       target: comparison.target,
       remote: comparison.remote,

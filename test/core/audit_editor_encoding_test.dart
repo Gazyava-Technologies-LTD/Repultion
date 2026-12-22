@@ -276,6 +276,51 @@ void main() {
     });
   }
 
+  test('a removed BOM stays dirty when the compared text matches', () async {
+    file.writeAsStringSync('initial');
+    await ctrl.openFile(uri);
+    ctrl.updateOpenedFileContent('\uFEFFfirst');
+    backend.writeStarted = Completer<void>();
+    backend.releaseWrite = Completer<void>();
+    final firstSave = ctrl.saveOpenedFile();
+    await backend.writeStarted!.future;
+    ctrl.updateOpenedFileContent('second');
+    backend.releaseWrite!.complete();
+    await firstSave;
+    backend.writeStarted = null;
+    backend.releaseWrite = null;
+
+    final external = utf8.encode('\uFEFFsecond');
+    file.writeAsBytesSync(external);
+    await ctrl.saveOpenedFile();
+    ctrl.keepOpenedFileEditsAfterComparison(uri, ctrl.openedFileConflict!);
+
+    expect(ctrl.openedFileConflict, isNull);
+    expect(ctrl.openedFileDirty, isTrue);
+    expect(ctrl.openedFileContent, 'second');
+    expect(backend.writes, ['\uFEFFfirst']);
+    expect(file.readAsBytesSync(), external);
+    await ctrl.saveOpenedFile();
+    expect(file.readAsBytesSync(), utf8.encode('second'));
+    expect(ctrl.openedFileDirty, isFalse);
+  });
+
+  test('keeping byte-identical edits clears dirty and hides one BOM', () async {
+    file.writeAsStringSync('initial');
+    await ctrl.openFile(uri);
+    const edited = '\uFEFF\uFEFFsecond';
+    ctrl.updateOpenedFileContent(edited);
+    file.writeAsStringSync(edited);
+    await ctrl.saveOpenedFile();
+    ctrl.keepOpenedFileEditsAfterComparison(uri, ctrl.openedFileConflict!);
+
+    expect(ctrl.openedFileConflict, isNull);
+    expect(ctrl.openedFileDirty, isFalse);
+    expect(ctrl.openedFileContent, '\uFEFFsecond');
+    expect(backend.writes, isEmpty);
+    expect(file.readAsBytesSync(), utf8.encode(edited));
+  });
+
   Future<FileDiffItem> loadDiff(File target, String original) async {
     backend.diffs = [
       {'uri': target.uri.toString(), 'originalContent': original},
