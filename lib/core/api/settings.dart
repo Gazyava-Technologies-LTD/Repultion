@@ -147,6 +147,8 @@ mixin SettingsApi {
   Map<String, dynamic> readClipboardMediaSync() =>
       desktopService.readClipboardMediaSync();
 
+  void setInAppNotice(String message) => desktopService.setInAppNotice(message);
+
   void clearInAppNotice() => desktopService.clearInAppNotice();
 
   void triggerTestNotification() => desktopService.triggerTestNotification();

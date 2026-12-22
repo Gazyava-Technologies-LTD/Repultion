@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/app_updater.dart';
+import 'package:agy_client/core/updates/version.dart';
 import 'package:agy_client/ui/widgets/app_update_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -119,7 +120,9 @@ Map<String, dynamic> _releaseJson({
   bool draft = false,
   bool prerelease = false,
   String body = '## Changes\n- Fixed a bug',
+  String? createdAt,
   String publishedAt = '2026-12-20T12:00:00Z',
+  String? targetCommitish,
   List<Map<String, dynamic>>? assets,
 }) => {
   'tag_name': tag,
@@ -128,7 +131,9 @@ Map<String, dynamic> _releaseJson({
   'prerelease': prerelease,
   'body': body,
   'html_url': 'https://github.com/$kRepultionReleasesRepo/releases/tag/$tag',
+  'created_at': ?createdAt,
   'published_at': publishedAt,
+  'target_commitish': ?targetCommitish,
   'assets':
       assets ??
       [
@@ -1296,6 +1301,360 @@ void main() {
       final cleaned = sanitizeAppReleaseNotes(crafted);
       expect(cleaned, contains('`real_code`'));
       expect(cleaned, isNot(contains('\u0000')));
+    });
+  });
+
+  group('Nix / Git commit build version resolution', () {
+    const revV024 = 'd7a559e578132425729dadc14bd72e17c48e3028';
+    const revV022 = '672ad626abe0b25318f82b31fcdfdac257f9449e';
+    const revMain = 'a90c6e5c6dea42d71d692b4f624cfaaba71493ae';
+    const revBetween = 'd3dfd4e7ad83e8f345d6395d85ba4a5e9b343060';
+
+    test('normalizes Git revs, matches short/full SHAs, parses timestamps, and compares major.minor', () {
+      expect(normalizeGitRev('  D7A559E  '), 'd7a559e');
+      expect(normalizeGitRev(revV024), revV024);
+      expect(normalizeGitRev('main'), '');
+      expect(normalizeGitRev('a90c6e5-dirty'), '');
+      expect(normalizeGitRev('abc123'), '');
+
+      expect(matchesGitCommit(revV024, revV024), isTrue);
+      expect(matchesGitCommit('d7a559e', revV024), isTrue);
+      expect(matchesGitCommit(revV024, 'D7A559E'), isTrue);
+      expect(matchesGitCommit('d7a559e', 'd7a559ea'), isFalse);
+      expect(matchesGitCommit('main', 'main'), isFalse);
+      expect(matchesGitCommit('a90c6e5-dirty', revMain), isFalse);
+
+      expect(
+        parseBuildCommitTimestamp('1797933015'),
+        DateTime.fromMillisecondsSinceEpoch(1797933015 * 1000, isUtc: true),
+      );
+      expect(
+        parseBuildCommitTimestamp('2026-12-22T09:50:15Z'),
+        DateTime.utc(2026, 12, 22, 9, 50, 15),
+      );
+      expect(parseBuildCommitTimestamp('0'), isNull);
+      expect(parseBuildCommitTimestamp('-100'), isNull);
+      expect(parseBuildCommitTimestamp('99999999999999999'), isNull);
+      expect(parseBuildCommitTimestamp('not-a-time'), isNull);
+
+      expect(isSameMajorMinorVersion('0.2.0+abc1234', '0.2.4'), isTrue);
+      expect(isSameMajorMinorVersion('v0.2', '0.2.10'), isTrue);
+      expect(isSameMajorMinorVersion('0.1.0+abc1234', '0.2.4'), isFalse);
+      expect(isSameMajorMinorVersion('0.3.0+abc1234', '0.2.4'), isFalse);
+      expect(isSameMajorMinorVersion('2', '2.0'), isFalse);
+    });
+
+    test('AppUpdateRelease.fromJson parses created_at and target_commitish', () {
+      final parsed = parseGitHubReleases([
+        _releaseJson(
+          tag: 'v0.2.4',
+          createdAt: '2026-12-21T19:35:12Z',
+          publishedAt: '2026-12-21T19:58:37Z',
+          targetCommitish: revV024,
+        ),
+      ]);
+      expect(parsed, hasLength(1));
+      expect(parsed.first.createdAt, DateTime.utc(2026, 12, 21, 19, 35, 12));
+      expect(parsed.first.targetCommitish, revV024);
+    });
+
+    test('resolves exact latest release SHA to upToDate and caches it', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_nix_latest_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final ctrl = AppUpdateController(
+        currentVersion: '0.2.0+d7a559e',
+        currentGitRev: revV024,
+        currentCommitTimestamp: DateTime.utc(2026, 12, 21, 19, 35, 12),
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          final body = utf8.encode(
+            jsonEncode([
+              _releaseJson(
+                tag: 'v0.2.4',
+                createdAt: '2026-12-21T19:35:12Z',
+                targetCommitish: revV024,
+              ),
+              _releaseJson(
+                tag: 'v0.2.2',
+                createdAt: '2026-12-20T17:55:11Z',
+                targetCommitish: revV022,
+              ),
+            ]),
+          );
+          return _FakeResponse(
+            statusCode: 200,
+            contentLength: body.length,
+            stream: Stream.value(body),
+          );
+        }),
+      );
+      addTearDown(ctrl.dispose);
+
+      final result = await ctrl.checkForUpdates(force: true);
+      expect(result?.currentVersion, '0.2.4');
+      expect(result?.updateAvailable, isFalse);
+      expect(ctrl.state.currentVersion, '0.2.4');
+      expect(ctrl.state.phase, AppUpdatePhase.upToDate);
+
+      final stateJson = jsonDecode(
+        await File(p.join(tmp.path, 'app_update_state.json')).readAsString(),
+      ) as Map<String, dynamic>;
+      expect(stateJson['resolvedGitRev'], revV024);
+      expect(stateJson['resolvedVersion'], '0.2.4');
+    });
+
+    test('resolves older release SHA to available with openInBrowser on Nix', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_nix_old_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final ctrl = AppUpdateController(
+        currentVersion: '0.2.0+672ad62',
+        currentGitRev: revV022,
+        currentCommitTimestamp: DateTime.utc(2026, 12, 20, 17, 55, 11),
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          final body = utf8.encode(
+            jsonEncode([
+              _releaseJson(
+                tag: 'v0.2.4',
+                createdAt: '2026-12-21T19:35:12Z',
+                targetCommitish: revV024,
+              ),
+              _releaseJson(
+                tag: 'v0.2.2',
+                createdAt: '2026-12-20T17:55:11Z',
+                targetCommitish: revV022,
+              ),
+            ]),
+          );
+          return _FakeResponse(
+            statusCode: 200,
+            contentLength: body.length,
+            stream: Stream.value(body),
+          );
+        }),
+      );
+      addTearDown(ctrl.dispose);
+
+      final result = await ctrl.checkForUpdates(force: true);
+      expect(result?.currentVersion, '0.2.2');
+      expect(result?.latestVersion, '0.2.4');
+      expect(result?.updateAvailable, isTrue);
+      expect(result?.openInBrowser, isTrue);
+      expect(ctrl.state.currentVersion, '0.2.2');
+      expect(ctrl.state.phase, AppUpdatePhase.available);
+    });
+
+    test('handles unreleased main commit, subsequent tag publication, and newer release', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_nix_main_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      var stage = 'unreleased';
+      final ctrl = AppUpdateController(
+        currentVersion: '0.2.0+a90c6e5',
+        currentGitRev: revMain,
+        currentCommitTimestamp: DateTime.utc(2026, 12, 22, 9, 50, 15),
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          final list = <Map<String, dynamic>>[
+            if (stage == 'v0.2.6')
+              _releaseJson(
+                tag: 'v0.2.6',
+                createdAt: '2026-12-23T10:00:00Z',
+                targetCommitish: '1111111111111111111111111111111111111111',
+              ),
+            if (stage == 'v0.2.5' || stage == 'v0.2.6')
+              _releaseJson(
+                tag: 'v0.2.5',
+                createdAt: '2026-12-22T09:50:15Z',
+                targetCommitish: revMain,
+              ),
+            _releaseJson(
+              tag: 'v0.2.4',
+              createdAt: '2026-12-21T19:35:12Z',
+              targetCommitish: revV024,
+            ),
+          ];
+          final body = utf8.encode(jsonEncode(list));
+          return _FakeResponse(
+            statusCode: 200,
+            contentLength: body.length,
+            stream: Stream.value(body),
+          );
+        }),
+      );
+      addTearDown(ctrl.dispose);
+
+      // Before v0.2.5 is published for revMain.
+      final first = await ctrl.checkForUpdates(force: true);
+      expect(first?.currentVersion, '0.2.4+a90c6e5');
+      expect(first?.updateAvailable, isFalse);
+      expect(ctrl.state.phase, AppUpdatePhase.upToDate);
+
+      // Once v0.2.5 is published pointing to revMain.
+      stage = 'v0.2.5';
+      final second = await ctrl.checkForUpdates(force: true);
+      expect(second?.currentVersion, '0.2.5');
+      expect(second?.updateAvailable, isFalse);
+      expect(ctrl.state.currentVersion, '0.2.5');
+
+      // Once v0.2.6 lands afterwards.
+      stage = 'v0.2.6';
+      final third = await ctrl.checkForUpdates(force: true);
+      expect(third?.currentVersion, '0.2.5');
+      expect(third?.latestVersion, '0.2.6');
+      expect(third?.updateAvailable, isTrue);
+      expect(ctrl.state.phase, AppUpdatePhase.available);
+    });
+
+    test('resolves skipped commit between releases, dirty builds, and cross-series safely', () {
+      final releases = parseGitHubReleases([
+        _releaseJson(
+          tag: 'v0.2.4',
+          createdAt: '2026-12-21T19:35:12Z',
+          targetCommitish: revV024,
+        ),
+        _releaseJson(
+          tag: 'v0.2.2',
+          createdAt: '2026-12-20T17:55:11Z',
+          targetCommitish: revV022,
+        ),
+      ]);
+
+      // Skipped commit between v0.2.2 and v0.2.4.
+      final between = resolveInstalledBuild(
+        baseVersion: '0.2.0+d3dfd4e',
+        releases: releases,
+        gitRev: revBetween,
+        commitTimestamp: DateTime.utc(2026, 12, 21, 19, 34, 56),
+      );
+      expect(between.version, '0.2.2+d3dfd4e');
+      expect(between.updateAvailable, isTrue);
+      expect(between.matchedRelease, isNull);
+
+      // Dirty local checkout without clean rev or timestamp.
+      final dirty = resolveInstalledBuild(
+        baseVersion: '0.2.0+a90c6e5-dirty',
+        releases: releases,
+        gitRev: '',
+        commitTimestamp: null,
+      );
+      expect(dirty.version, '0.2.0+a90c6e5-dirty');
+      expect(dirty.updateAvailable, isTrue);
+
+      // Timestamp without a commit SHA must not claim to be ahead of releases.
+      final timestampOnly = resolveInstalledBuild(
+        baseVersion: '0.2.0',
+        releases: releases,
+        gitRev: '',
+        commitTimestamp: DateTime.utc(2026, 12, 25, 0, 0, 0),
+        cachedExactVersion: '0.2.2',
+      );
+      expect(timestampOnly.version, '0.2.2');
+      expect(timestampOnly.updateAvailable, isTrue);
+
+      // Older major.minor series must not adopt 0.2.4 label or suppress update.
+      final olderSeries = resolveInstalledBuild(
+        baseVersion: '0.1.0+deadbee',
+        releases: releases,
+        gitRev: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+        commitTimestamp: DateTime.utc(2026, 12, 25, 0, 0, 0),
+      );
+      expect(olderSeries.version, '0.1.0+deadbee');
+      expect(olderSeries.updateAvailable, isTrue);
+
+      // Newer major.minor series stays ahead of 0.2.4.
+      final newerSeries = resolveInstalledBuild(
+        baseVersion: '0.3.0+fedcba9',
+        releases: releases,
+        gitRev: 'fedcba9876543210fedcba9876543210fedcba98',
+        commitTimestamp: DateTime.utc(2026, 12, 25, 0, 0, 0),
+      );
+      expect(newerSeries.version, '0.3.0+fedcba9');
+      expect(newerSeries.updateAvailable, isFalse);
+    });
+
+    test('restores cached version offline for matching SHA and ignores stale cache on upgrade', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_nix_cache_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      // First run resolves and caches revV024 -> 0.2.4.
+      final writer = AppUpdateController(
+        currentVersion: '0.2.0+d7a559e',
+        currentGitRev: revV024,
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          final body = utf8.encode(
+            jsonEncode([
+              _releaseJson(
+                tag: 'v0.2.4',
+                createdAt: '2026-12-21T19:35:12Z',
+                targetCommitish: revV024,
+              ),
+            ]),
+          );
+          return _FakeResponse(
+            statusCode: 200,
+            contentLength: body.length,
+            stream: Stream.value(body),
+          );
+        }),
+      );
+      addTearDown(writer.dispose);
+      await writer.checkForUpdates(force: true);
+      expect(writer.state.currentVersion, '0.2.4');
+
+      // Second controller on same SHA restores 0.2.4 even when GitHub returns HTTP 500.
+      _FakeHeaders? offlineHeaders;
+      final sameSha = AppUpdateController(
+        currentVersion: '0.2.0+d7a559e',
+        currentGitRev: revV024,
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          offlineHeaders = headers;
+          return _FakeResponse(
+            statusCode: 500,
+            stream: const Stream<List<int>>.empty(),
+          );
+        }),
+      );
+      addTearDown(sameSha.dispose);
+      await sameSha.checkForUpdates(force: true);
+      expect(sameSha.state.currentVersion, '0.2.4');
+      expect(offlineHeaders?.values['user-agent'], 'Repultion/0.2.4');
+      expect(sameSha.state.phase, AppUpdatePhase.error);
+
+      // Third controller on a new SHA must ignore the cached 0.2.4 from revV024.
+      _FakeHeaders? upgradedHeaders;
+      final newSha = AppUpdateController(
+        currentVersion: '0.2.0+a90c6e5',
+        currentGitRev: revMain,
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          upgradedHeaders = headers;
+          return _FakeResponse(
+            statusCode: 500,
+            stream: const Stream<List<int>>.empty(),
+          );
+        }),
+      );
+      addTearDown(newSha.dispose);
+      await newSha.checkForUpdates(force: true);
+      expect(newSha.state.currentVersion, '0.2.0+a90c6e5');
+      expect(upgradedHeaders?.values['user-agent'], 'Repultion/0.2.0+a90c6e5');
     });
   });
 }

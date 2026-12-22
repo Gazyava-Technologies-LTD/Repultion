@@ -12,6 +12,15 @@ int compareSemver(String a, String b) {
   return 0;
 }
 
+/// Returns true when [a] and [b] share the same major.minor release series
+/// (e.g. "0.2.0+abc1234" and "0.2.4").
+bool isSameMajorMinorVersion(String a, String b) {
+  final pa = _parseSemverParts(a);
+  final pb = _parseSemverParts(b);
+  if (pa.length < 2 || pb.length < 2) return false;
+  return pa[0] == pb[0] && pa[1] == pb[1];
+}
+
 List<int> _parseSemverParts(String raw) {
   var cleaned = raw.trim();
   if (cleaned.startsWith('v') || cleaned.startsWith('V')) {

@@ -3,12 +3,22 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  outputs = { nixpkgs, ... }:
+  outputs = { self, nixpkgs, ... }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib flutter350;
-      version = (builtins.fromTOML (builtins.readFile ./rust/Cargo.toml)).package.version;
+      baseVersion = (builtins.fromTOML (builtins.readFile ./rust/Cargo.toml)).package.version;
+      gitRev = if self ? rev then self.rev else "";
+      shortRev =
+        if self ? shortRev then
+          self.shortRev
+        else if self ? dirtyShortRev then
+          self.dirtyShortRev
+        else
+          null;
+      commitTimestamp = if (self ? rev) && (self ? lastModified) then self.lastModified else 0;
+      appVersion = if shortRev != null then "${baseVersion}+${shortRev}" else baseVersion;
       libraries = with pkgs; [ gtk3 libx11 libxi ];
       # Dart's native build hooks keep PATH and NIX_* but strip PKG_CONFIG_PATH.
       hookPkgConfig = pkgs.writeShellScriptBin "pkg-config" ''
@@ -21,7 +31,7 @@
       '';
       core = pkgs.rustPlatform.buildRustPackage {
         pname = "agy-core";
-        inherit version;
+        version = baseVersion;
         src = ./rust;
         cargoLock.lockFile = ./rust/Cargo.lock;
         postInstall = ''
@@ -33,9 +43,15 @@
         inherit core;
         default = flutter350.buildFlutterApplication {
           pname = "repultion";
-          inherit version;
+          version = appVersion;
           src = ./.;
           pubspecLock = lib.importJSON ./nix/pubspec.lock.json;
+          flutterBuildFlags =
+            [ "--dart-define=APP_VERSION=${appVersion}" ]
+            ++ lib.optionals (gitRev != "") [ "--dart-define=APP_GIT_REV=${gitRev}" ]
+            ++ lib.optionals (commitTimestamp > 0) [
+              "--dart-define=APP_COMMIT_TIMESTAMP=${toString commitTimestamp}"
+            ];
           buildInputs = libraries;
           nativeBuildInputs = [ pkgs.clang ];
           runtimeDependencies = [ pkgs.libglvnd ];
@@ -48,7 +64,7 @@
             test -s "$out/app/repultion/lib/libagy_core.so"
           '';
           extraWrapProgramArgs = [
-            "--suffix" "PATH" ":" (lib.makeBinPath [ pkgs.git pkgs.xdg-utils ])
+            "--suffix" "PATH" ":" (lib.makeBinPath [ pkgs.git pkgs.xdg-utils pkgs.wl-clipboard pkgs.xclip ])
           ];
           meta.mainProgram = "repultion";
         };

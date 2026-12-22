@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -24,20 +25,71 @@ String _guessAttachmentMime(String path) {
   };
 }
 
-Future<List<PendingAttachment>> readPendingAttachmentsFromPaths(
+String extensionForImageMime(String mimeType) {
+  final base = mimeType.split(';').first.trim().toLowerCase();
+  return switch (base) {
+    'image/jpeg' || 'image/jpg' => '.jpg',
+    'image/webp' => '.webp',
+    'image/gif' => '.gif',
+    _ => '.png',
+  };
+}
+
+PendingAttachment? pendingAttachmentFromBytes({
+  required String name,
+  required Uint8List bytes,
+  String? filePath,
+  int maxBytes = kMaxAttachmentBytes,
+}) {
+  if (bytes.length > maxBytes) return null;
+  final trimmedName = name.trim();
+  final resolvedName = trimmedName.isNotEmpty
+      ? trimmedName
+      : (filePath != null && filePath.isNotEmpty
+            ? p.basename(filePath)
+            : 'attachment');
+  return PendingAttachment(
+    name: resolvedName,
+    mimeType: _guessAttachmentMime(resolvedName),
+    base64Data: base64Encode(bytes),
+    filePath: filePath,
+  );
+}
+
+typedef AttachmentReadResult = ({
+  List<PendingAttachment> added,
+  int skippedTooLarge,
+  int skippedUnreadable,
+});
+
+Future<AttachmentReadResult> readPendingAttachmentsDetailed(
   List<String> paths, {
   File Function(String path)? fileFactory,
   int maxBytes = kMaxAttachmentBytes,
 }) async {
   final openFile = fileFactory ?? File.new;
   final added = <PendingAttachment>[];
-  for (final path in paths) {
+  var skippedTooLarge = 0;
+  var skippedUnreadable = 0;
+  for (final rawPath in paths) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) continue;
+    final path = fileUriToPath(trimmed);
     try {
       final f = openFile(path);
-      if (!await f.exists()) continue;
-      if (await f.length() > maxBytes) continue;
+      if (!await f.exists()) {
+        skippedUnreadable++;
+        continue;
+      }
+      if (await f.length() > maxBytes) {
+        skippedTooLarge++;
+        continue;
+      }
       final bytes = await f.readAsBytes();
-      if (bytes.length > maxBytes) continue;
+      if (bytes.length > maxBytes) {
+        skippedTooLarge++;
+        continue;
+      }
       added.add(PendingAttachment(
         name: p.basename(path),
         mimeType: _guessAttachmentMime(path),
@@ -45,10 +97,28 @@ Future<List<PendingAttachment>> readPendingAttachmentsFromPaths(
         filePath: path,
       ));
     } catch (e) {
+      skippedUnreadable++;
       reportCaughtError('ATTACH_FILE', e);
     }
   }
-  return added;
+  return (
+    added: added,
+    skippedTooLarge: skippedTooLarge,
+    skippedUnreadable: skippedUnreadable,
+  );
+}
+
+Future<List<PendingAttachment>> readPendingAttachmentsFromPaths(
+  List<String> paths, {
+  File Function(String path)? fileFactory,
+  int maxBytes = kMaxAttachmentBytes,
+}) async {
+  final result = await readPendingAttachmentsDetailed(
+    paths,
+    fileFactory: fileFactory,
+    maxBytes: maxBytes,
+  );
+  return result.added;
 }
 
 class ComposerAttachments extends StatelessWidget {

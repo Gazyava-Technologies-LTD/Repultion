@@ -1,9 +1,22 @@
-import 'version.dart' show compareSemver;
+import 'version.dart' show compareSemver, isSameMajorMinorVersion;
 
 /// Build-time application version injected via `--dart-define=APP_VERSION=...`.
 const String kRepultionAppVersion = String.fromEnvironment(
   'APP_VERSION',
   defaultValue: '0.2.0',
+);
+
+/// Build-time Git commit SHA injected via `--dart-define=APP_GIT_REV=...` (e.g. Nix flakes).
+const String kRepultionGitRev = String.fromEnvironment(
+  'APP_GIT_REV',
+  defaultValue: '',
+);
+
+/// Build-time commit Unix timestamp (UTC seconds) injected via
+/// `--dart-define=APP_COMMIT_TIMESTAMP=...` (e.g. Nix `self.lastModified`).
+const String kRepultionCommitTimestampRaw = String.fromEnvironment(
+  'APP_COMMIT_TIMESTAMP',
+  defaultValue: '',
 );
 
 /// GitHub repository hosting official Repultion desktop releases.
@@ -89,7 +102,9 @@ class AppUpdateRelease {
     this.name = '',
     this.releaseNotes = '',
     this.htmlUrl = kRepultionReleasesPageUrl,
+    this.createdAt,
     this.publishedAt,
+    this.targetCommitish = '',
     this.assets = const [],
     this.sumsAsset,
   });
@@ -99,7 +114,9 @@ class AppUpdateRelease {
   final String name;
   final String releaseNotes;
   final String htmlUrl;
+  final DateTime? createdAt;
   final DateTime? publishedAt;
+  final String targetCommitish;
   final List<AppUpdateAsset> assets;
   final AppUpdateAsset? sumsAsset;
 
@@ -125,7 +142,9 @@ class AppUpdateRelease {
       name: json['name']?.toString().trim() ?? '',
       releaseNotes: json['body']?.toString() ?? '',
       htmlUrl: html.isNotEmpty ? html : kRepultionReleasesPageUrl,
+      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? ''),
       publishedAt: DateTime.tryParse(json['published_at']?.toString() ?? ''),
+      targetCommitish: json['target_commitish']?.toString().trim() ?? '',
       assets: List.unmodifiable(parsedAssets),
       sumsAsset: sums,
     );
@@ -164,6 +183,8 @@ class AppUpdateCheckResult {
 
 final RegExp _kStableTagPattern = RegExp(r'^v?\d+(?:\.\d+)+$');
 
+final RegExp _kGitCommitHashPattern = RegExp(r'^[0-9a-fA-F]{7,40}$');
+
 final RegExp _kUnsafeUrlChars = RegExp(r'''[\x00-\x1f\x7f\s&|<>^"'`%]''');
 
 /// Strips leading `v`/`V` and surrounding whitespace from a release tag.
@@ -176,6 +197,145 @@ String normalizeReleaseVersion(String raw) {
     cleaned = cleaned.substring(1);
   }
   return cleaned;
+}
+
+/// Normalizes a 7-40 character hexadecimal Git commit hash to lowercase,
+/// returning `''` for branch names, dirty labels, or malformed values.
+String normalizeGitRev(String raw) {
+  final trimmed = raw.trim();
+  if (!_kGitCommitHashPattern.hasMatch(trimmed)) return '';
+  return trimmed.toLowerCase();
+}
+
+/// Returns true when two valid Git commit hashes refer to the same commit,
+/// allowing a 7+ character short prefix to match a full 40-character SHA.
+bool matchesGitCommit(String a, String b) {
+  final na = normalizeGitRev(a);
+  final nb = normalizeGitRev(b);
+  if (na.isEmpty || nb.isEmpty) return false;
+  if (na == nb) return true;
+  if (na.length == 40 && na.startsWith(nb)) return true;
+  if (nb.length == 40 && nb.startsWith(na)) return true;
+  return false;
+}
+
+/// Parses a build commit timestamp from positive Unix seconds or ISO-8601 text.
+DateTime? parseBuildCommitTimestamp(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final seconds = int.tryParse(trimmed);
+  if (seconds != null) {
+    if (seconds <= 0 || seconds > 8640000000000) return null;
+    return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+  }
+  return DateTime.tryParse(trimmed)?.toUtc();
+}
+
+/// Effective installed Repultion version resolved against published releases.
+class ResolvedInstalledBuild {
+  const ResolvedInstalledBuild({
+    required this.version,
+    required this.updateAvailable,
+    this.matchedRelease,
+  });
+
+  final String version;
+  final bool updateAvailable;
+  final AppUpdateRelease? matchedRelease;
+}
+
+/// Resolves the running build's effective version and whether a newer stable
+/// release is available, using Git commit SHA and timestamp when provided
+/// (e.g. Nix flake builds where `Cargo.toml` stays at the base series version).
+///
+/// Expects [releases] to be sorted newest-first (as returned by [parseGitHubReleases]).
+ResolvedInstalledBuild resolveInstalledBuild({
+  required String baseVersion,
+  required List<AppUpdateRelease> releases,
+  String gitRev = '',
+  DateTime? commitTimestamp,
+  String? cachedExactVersion,
+}) {
+  final normalizedBase = normalizeReleaseVersion(baseVersion);
+  final normalizedRev = normalizeGitRev(gitRev);
+  final commitUtc = commitTimestamp?.toUtc();
+  final cached = cachedExactVersion != null
+      ? normalizeReleaseVersion(cachedExactVersion)
+      : '';
+  final usableCached =
+      cached.isNotEmpty && compareSemver(cached, normalizedBase) >= 0
+      ? cached
+      : '';
+
+  if (releases.isEmpty) {
+    return ResolvedInstalledBuild(
+      version: usableCached.isNotEmpty ? usableCached : normalizedBase,
+      updateAvailable: false,
+    );
+  }
+
+  final latest = releases.first;
+
+  if (normalizedRev.isNotEmpty) {
+    for (final release in releases) {
+      if (matchesGitCommit(normalizedRev, release.targetCommitish)) {
+        return ResolvedInstalledBuild(
+          version: release.version,
+          updateAvailable: compareSemver(latest.version, release.version) > 0,
+          matchedRelease: release,
+        );
+      }
+    }
+  }
+
+  bool isCommitAtOrAfterRelease(DateTime ts, AppUpdateRelease rel) {
+    final relTs = rel.createdAt?.toUtc() ?? rel.publishedAt?.toUtc();
+    if (relTs == null) return false;
+    // Exact SHA already failed above, so require strictly newer when both sides have commit SHAs.
+    if (normalizeGitRev(rel.targetCommitish).isNotEmpty &&
+        normalizedRev.isNotEmpty) {
+      return ts.isAfter(relTs);
+    }
+    return !ts.isBefore(relTs);
+  }
+
+  if (normalizedRev.isNotEmpty &&
+      commitUtc != null &&
+      compareSemver(latest.version, normalizedBase) > 0) {
+    final atOrAheadOfLatest =
+        isSameMajorMinorVersion(latest.version, normalizedBase) &&
+        isCommitAtOrAfterRelease(commitUtc, latest);
+    AppUpdateRelease? anchor;
+    for (final release in releases) {
+      if (isSameMajorMinorVersion(release.version, normalizedBase) &&
+          compareSemver(release.version, normalizedBase) > 0 &&
+          isCommitAtOrAfterRelease(commitUtc, release)) {
+        anchor = release;
+        break;
+      }
+    }
+    final shortHash = normalizedRev.substring(0, 7);
+    if (anchor != null) {
+      return ResolvedInstalledBuild(
+        version: '${anchor.version}+$shortHash',
+        updateAvailable: !atOrAheadOfLatest,
+      );
+    }
+    if (atOrAheadOfLatest) {
+      return ResolvedInstalledBuild(
+        version: usableCached.isNotEmpty ? usableCached : normalizedBase,
+        updateAvailable: false,
+      );
+    }
+  }
+
+  final fallbackVersion = usableCached.isNotEmpty
+      ? usableCached
+      : normalizedBase;
+  return ResolvedInstalledBuild(
+    version: fallbackVersion,
+    updateAvailable: compareSemver(latest.version, fallbackVersion) > 0,
+  );
 }
 
 /// Returns true only for stable numeric release tags (e.g. `v0.2`, `v0.2.1`).

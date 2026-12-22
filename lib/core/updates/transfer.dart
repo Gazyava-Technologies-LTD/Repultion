@@ -27,7 +27,7 @@ class AppUpdateTransfer {
   });
 
   final HttpClient Function() _httpClientFactory;
-  final String _currentVersion;
+  final String Function() _currentVersion;
   final bool Function(int) _isCancelled;
   HttpClient? _activeDownloadClient;
 
@@ -75,7 +75,7 @@ class AppUpdateTransfer {
       final request = await client.getUrl(uri).timeout(_kMetadataTimeout);
       request.headers.set(
         HttpHeaders.userAgentHeader,
-        'Repultion/$_currentVersion',
+        'Repultion/${_currentVersion()}',
       );
       if (uri.host == 'api.github.com') {
         request.headers.set(
@@ -134,7 +134,7 @@ class AppUpdateTransfer {
       final request = await client.getUrl(uri).timeout(_kDownloadIdleTimeout);
       request.headers.set(
         HttpHeaders.userAgentHeader,
-        'Repultion/$_currentVersion',
+        'Repultion/${_currentVersion()}',
       );
       final response = await request.close().timeout(_kDownloadIdleTimeout);
       if (response.statusCode != HttpStatus.ok) {
