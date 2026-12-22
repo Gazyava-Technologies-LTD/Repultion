@@ -154,7 +154,7 @@ void main() {
     expect(planner.inlineFocus, 'Reading files');
   });
 
-  test('activeVisibleSteps preserves plans when showToolSteps is false or layout is knowledge', () {
+  test('activeVisibleSteps preserves plans when showToolSteps is false or layout is knowledge', () async {
     final ctrl = _PlanTestController(
       initialSettings: const ClientSettings(
         showToolSteps: false,
@@ -162,6 +162,7 @@ void main() {
       ),
     );
     addTearDown(ctrl.dispose);
+    await ctrl.initialize();
 
     final visible = ctrl.setRawStepsAndReadVisible(const [
       ChatStep(
