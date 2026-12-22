@@ -405,6 +405,8 @@ class _ChatPageState extends State<_ChatPageContent> {
       );
     }
 
+    bool isCurrentController() =>
+        mounted && identical(widget.controller, ctrl);
     final cascadeId = ctrl.activeCascadeId;
     final active = ctrl.conversations
         .where((c) => c.cascadeId == cascadeId)
@@ -500,6 +502,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 ],
               if (cascadeId != null || (showTools && compact))
                 ConversationActionsMenu(
+                  controller: ctrl,
                   showTools: showTools && compact,
                   hasConversation: cascadeId != null,
                   tools: tools,
@@ -534,6 +537,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           cascadeId,
                           active?.title ??
                               'This conversation will be permanently deleted.',
+                          isSourceCurrent: isCurrentController,
                         );
                       }
                     }

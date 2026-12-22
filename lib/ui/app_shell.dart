@@ -90,7 +90,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
         event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
-    if (widget.controller.lastError != null) {
+    if (ShellBanner.visibleError(widget.controller) != null) {
       widget.controller.clearError();
     } else if (searchOpen) {
       toggleSidebarSearch();
@@ -968,6 +968,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     AgyController ctrl,
     ConversationSummary item,
   ) async {
+    final isCurrent = ctrl.captureConversationContext();
     final textCtrl = TextEditingController(text: item.title);
     final result = await showManagedDialog<String>(
       context: context,
@@ -992,7 +993,12 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       ),
     );
     textCtrl.dispose();
-    if (result != null && result.isNotEmpty) {
+    if (result != null &&
+        result.isNotEmpty &&
+        context.mounted &&
+        mounted &&
+        identical(widget.controller, ctrl) &&
+        isCurrent()) {
       await ctrl.updateConversationAnnotations(item.cascadeId, title: result);
     }
   }

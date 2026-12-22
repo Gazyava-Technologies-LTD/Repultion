@@ -12,6 +12,12 @@ class ShellBanner extends StatelessWidget {
 
   final AgyController ctrl;
 
+  static bool _showsBackendInstall(AgyController ctrl) =>
+      ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty;
+
+  static String? visibleError(AgyController ctrl) =>
+      _showsBackendInstall(ctrl) ? null : ctrl.lastError;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -20,12 +26,12 @@ class ShellBanner extends StatelessWidget {
       builder: (context, _) {
         final appUpdateState = ctrl.appUpdater.state;
         final appUpdateLatest = appUpdateState.result?.latestVersion ?? '';
+        final error = visibleError(ctrl);
         return AgyAnimatedSize(
           alignment: Alignment.topCenter,
           duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
-          child:
-              ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty
+          child: _showsBackendInstall(ctrl)
               ? _ShellMessageBanner(
                   color: scheme.primary,
                   icon: Icons.downloading_rounded,
@@ -39,11 +45,11 @@ class ShellBanner extends StatelessWidget {
                     ),
                   ),
                 )
-              : ctrl.lastError != null
+              : error != null
               ? _ShellMessageBanner(
                   color: scheme.error,
                   icon: Icons.error_outline_rounded,
-                  message: ctrl.lastError!,
+                  message: error,
                   title: 'Error details',
                   onDismiss: ctrl.clearError,
                 )

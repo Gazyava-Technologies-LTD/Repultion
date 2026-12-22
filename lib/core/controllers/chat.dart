@@ -298,12 +298,28 @@ class ChatController {
     return (ok: true, project: created, error: null);
   }
 
-  Future<void> deleteProject(String projectId) async {
-    if (!_session.serverStatus.isRunning || projectId.isEmpty) return;
-    final context = _session.serverContext;
+  /// Validates delayed actions against the profile and server they started on.
+  bool Function() captureConversationContext() {
+    final serverContext = _session.serverContext;
+    final accountRevision = _state.conversationAccountRevision;
+    final accountId = _session.settings.activeAccountId;
+    final remoteId = _session.activeRemoteId;
+    return () =>
+        !_session.disposed &&
+        !_session.switchingProfile &&
+        serverContext == _session.serverContext &&
+        accountRevision == _state.conversationAccountRevision &&
+        accountId == _session.settings.activeAccountId &&
+        remoteId == _session.activeRemoteId;
+  }
+
+  Future<bool> deleteProject(String projectId) async {
+    if (!_session.serverStatus.isRunning || projectId.isEmpty) return false;
+    final isCurrent = captureConversationContext();
+    if (!isCurrent()) return false;
     try {
       await _rpc('DeleteProject', {'id': projectId});
-      if (_session.disposed || context != _session.serverContext) return;
+      if (!isCurrent()) return false;
       _state.conversationRefreshRequest++;
       _state.projects = _state.projects
           .where((project) => project.id != projectId)
@@ -312,11 +328,15 @@ class ChatController {
         _state.draftProject = null;
       }
       _notify({ChangeSlice.sidebar, ChangeSlice.mainConversation});
+      if (!isCurrent()) return false;
       await _refreshConversations();
+      return isCurrent();
     } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
+      if (isCurrent()) {
+        _session.lastError = e.toString();
+        _notify({});
+      }
+      return false;
     }
   }
 
@@ -636,7 +656,8 @@ class ChatController {
     bool? archived,
   }) async {
     if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
+    final isCurrent = captureConversationContext();
+    if (!isCurrent()) return;
     try {
       await _rpc('UpdateConversationAnnotations', {
         'cascadeId': cascadeId,
@@ -648,10 +669,10 @@ class ChatController {
           'archived': ?archived,
         },
       });
-      if (_session.disposed || context != _session.serverContext) return;
+      if (!isCurrent()) return;
       await _refreshConversations();
     } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
+      if (!isCurrent()) return;
       _session.lastError = e.toString();
       _notify({});
     }
@@ -687,15 +708,11 @@ class ChatController {
 
   Future<void> deleteConversation(String cascadeId) async {
     if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final account = _state.conversationAccountRevision;
+    final isCurrent = captureConversationContext();
+    if (!isCurrent()) return;
     try {
       await _rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          account != _state.conversationAccountRevision) {
-        return;
-      }
+      if (!isCurrent()) return;
       _state.streamedSummaries.remove(cascadeId);
       _state.sessionCloudConversations.remove(cascadeId);
       _state.trajectoryIdsByCascadeId.remove(cascadeId);
@@ -715,13 +732,9 @@ class ChatController {
         _callStartNewDraft(preserveDraft: true);
       }
       _notify({ChangeSlice.sidebar, ChangeSlice.conversation});
-      await _refreshConversations();
+      if (isCurrent()) await _refreshConversations();
     } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          account != _state.conversationAccountRevision) {
-        return;
-      }
+      if (!isCurrent()) return;
       _session.lastError = e.toString();
       _notify({});
     }

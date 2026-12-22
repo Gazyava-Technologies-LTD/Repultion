@@ -1,6 +1,7 @@
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
 import '../layout.dart';
@@ -8,6 +9,7 @@ import '../layout.dart';
 class SidebarProjectRow extends StatefulWidget {
   const SidebarProjectRow({
     super.key,
+    required this.controller,
     required this.project,
     required this.expanded,
     required this.conversationCount,
@@ -18,6 +20,7 @@ class SidebarProjectRow extends StatefulWidget {
     required this.onRefresh,
   });
 
+  final AgyController controller;
   final ProjectItem project;
   final bool expanded;
   final int conversationCount;
@@ -36,6 +39,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
 
   Future<void> openContextMenu(Offset globalPos) async {
     final target = widget;
+    final isCurrentContext = target.controller.captureConversationContext();
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
     final position = RelativeRect.fromRect(
@@ -114,7 +118,11 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
         ),
       ],
     );
-    if (!mounted) return;
+    if (!mounted ||
+        !identical(widget.controller, target.controller) ||
+        !isCurrentContext()) {
+      return;
+    }
     if (selected == 'new') target.onNewConversation();
     if (selected == 'files') target.onOpenFiles?.call();
     if (selected == 'explorer') target.onRevealInExplorer?.call();

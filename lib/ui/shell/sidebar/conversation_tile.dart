@@ -1,6 +1,7 @@
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
 import '../layout.dart';
@@ -8,6 +9,7 @@ import '../layout.dart';
 class SidebarConversationTile extends StatefulWidget {
   const SidebarConversationTile({
     super.key,
+    required this.controller,
     required this.item,
     required this.selected,
     required this.onTap,
@@ -19,6 +21,7 @@ class SidebarConversationTile extends StatefulWidget {
     required this.onDelete,
   });
 
+  final AgyController controller;
   final ConversationSummary item;
   final bool selected;
   final VoidCallback onTap;
@@ -27,7 +30,7 @@ class SidebarConversationTile extends StatefulWidget {
   final VoidCallback onRename;
   final VoidCallback onFork;
   final VoidCallback onCopyMarkdown;
-  final VoidCallback onDelete;
+  final void Function(bool Function() isCurrent) onDelete;
 
   @override
   State<SidebarConversationTile> createState() =>
@@ -39,6 +42,11 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
 
   Future<void> openContextMenu(Offset globalPos) async {
     final target = widget;
+    final isCurrentContext = target.controller.captureConversationContext();
+    bool isCurrent() =>
+        mounted &&
+        identical(widget.controller, target.controller) &&
+        isCurrentContext();
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
@@ -128,14 +136,14 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
         ),
       ],
     );
-    if (!mounted) return;
+    if (!isCurrent()) return;
     if (selected == 'open') target.onTap();
     if (selected == 'split') target.onOpenInSplit?.call();
     if (selected == 'pin') target.onTogglePin();
     if (selected == 'rename') target.onRename();
     if (selected == 'fork') target.onFork();
     if (selected == 'markdown') target.onCopyMarkdown();
-    if (selected == 'delete') target.onDelete();
+    if (selected == 'delete') target.onDelete(isCurrent);
   }
 
   @override

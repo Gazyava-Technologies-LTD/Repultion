@@ -167,7 +167,7 @@ class _Controller extends HermeticTestController {
 
 Future<void> _open(
   WidgetTester tester,
-  _Controller ctrl, {
+  HermeticTestController ctrl, {
   Size size = const Size(1100, 900),
   bool settings = false,
   bool account = false,
@@ -242,7 +242,413 @@ final _longMessage = List.filled(
   'A long language server message with details.\n',
 ).join();
 
+class _ProjectBackend extends _Backend {
+  bool localProjectExists = true;
+  bool holdRemoteList = false;
+  final remoteLists = <String>[];
+  final routedDeletes = <String>[];
+  final conversationDeleteTargets = <String>[];
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    final remote = service.startsWith('remote/');
+    if (method == 'DeleteProject') routedDeletes.add(service);
+    if (method == 'DeleteCascadeTrajectory') {
+      conversationDeleteTargets.add(service);
+    }
+    if (method == 'GetAllCascadeTrajectories') {
+      result(
+        requestId,
+        data: {
+          'trajectorySummaries': {
+            'B': {'summary': remote ? 'Remote chat' : 'Local chat'},
+          },
+        },
+      );
+      return;
+    }
+    if (method == 'ListProjects' && body.isEmpty) {
+      if (remote && holdRemoteList) {
+        remoteLists.add(requestId);
+        return;
+      }
+      result(
+        requestId,
+        data: {
+          'projectIds': [if (remote || localProjectExists) _projectA.id],
+        },
+      );
+      return;
+    }
+    if (method == 'ReadProjects') {
+      result(
+        requestId,
+        data: {
+          'projects': [
+            {
+              'id': _projectA.id,
+              'name': remote ? 'Remote project' : _projectA.name,
+            },
+          ],
+        },
+      );
+      return;
+    }
+    super.rpcAsync(requestId, service, method, body);
+  }
+
+  void result(
+    String id, {
+    Map<String, dynamic> data = const {},
+    String? error,
+  }) {
+    enqueueEvent(
+      CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': id,
+          'ok': error == null,
+          'data': data,
+          'error': error,
+        },
+      ),
+    );
+  }
+}
+
+class _RealProjectsController extends HermeticTestController {
+  _RealProjectsController(_ProjectBackend backend) : super(backend: backend);
+
+  @override
+  Future<void> checkBackendUpdates({bool silent = false}) async {}
+  @override
+  Future<void> loadGeminiUserSettings() async {}
+  @override
+  Future<void> refreshWslDistros() async {}
+}
+
 void main() {
+  testWidgets(
+    'A2: a sidebar chat delete cannot target the replacement SSH host',
+    (tester) async {
+      final backend = _ProjectBackend();
+      final ctrl = _RealProjectsController(backend);
+      await _open(tester, ctrl);
+      await ctrl.refreshConversations();
+      await tester.pumpAndSettle();
+      expect(ctrl.conversations.single.title, 'Local chat');
+      await _rightClick(tester, find.text('Local chat'));
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(_dialogText('Local chat'), findsOneWidget);
+      await ctrl.selectRemoteHost('test-ssh-target');
+      await tester.pumpAndSettle();
+      expect(ctrl.conversations.single.title, 'Remote chat');
+      await tester.tap(_dialogText('Delete'));
+      await tester.pumpAndSettle();
+      expect(backend.conversationDeleteTargets, isEmpty);
+    },
+  );
+
+  testWidgets('A2: delete RPC failure should leave the selected project open', (
+    tester,
+  ) async {
+    final backend = _ProjectBackend();
+    final ctrl = _RealProjectsController(backend);
+    await _open(tester, ctrl, settings: true);
+    await ctrl.refreshConversations();
+    await tester.pumpAndSettle();
+    await _openProject(tester, _projectA);
+    await tester.tap(find.text('Delete Project'));
+    await tester.pumpAndSettle();
+    await tester.tap(_dialogText('Delete'));
+    await tester.pump();
+    backend.result(
+      backend.calls('DeleteProject').single.id,
+      error: 'Test permission denied',
+    );
+    await tester.pumpAndSettle();
+    expect(ctrl.lastError, contains('Test permission denied'));
+    expect(find.text('Delete Project'), findsOneWidget);
+    expect(ctrl.visibleProjects.single.id, _projectA.id);
+
+    await tester.tap(find.text('Delete Project'));
+    await tester.pumpAndSettle();
+    await tester.tap(_dialogText('Delete'));
+    await tester.pump();
+    expect(backend.calls('DeleteProject'), hasLength(2));
+    backend.localProjectExists = false;
+    backend.complete(backend.calls('DeleteProject').last.id);
+    await tester.pumpAndSettle();
+
+    expect(ctrl.visibleProjects, isEmpty);
+    expect(
+      tester
+          .widget<SettingsNavigation>(find.byType(SettingsNavigation))
+          .activePage,
+      SettingsPageId.general,
+    );
+  });
+
+  testWidgets(
+    'A2: a completed deletion leaves projects on the replacement SSH host intact',
+    (tester) async {
+      final backend = _ProjectBackend();
+      final ctrl = _RealProjectsController(backend);
+      await _open(tester, ctrl, settings: true);
+      await ctrl.refreshConversations();
+      await tester.pumpAndSettle();
+      await _openProject(tester, _projectA);
+      await tester.tap(find.text('Delete Project'));
+      await tester.pumpAndSettle();
+      await tester.tap(_dialogText('Delete'));
+      await tester.pump();
+      await ctrl.selectRemoteHost('test-ssh-target');
+      await tester.pumpAndSettle();
+      expect(ctrl.visibleProjects.single.name, 'Remote project');
+      expect(backend.routedDeletes.single, isNot(startsWith('remote/')));
+      ctrl.startNewConversationInProject(ctrl.visibleProjects.single);
+      expect(ctrl.draftProject?.name, 'Remote project');
+      backend.holdRemoteList = true;
+      backend.complete(backend.calls('DeleteProject').single.id);
+      await tester.pumpAndSettle();
+      expect(ctrl.visibleProjects.map((p) => p.name), ['Remote project']);
+      expect(backend.remoteLists, isEmpty);
+      expect(ctrl.draftProject?.name, 'Remote project');
+    },
+  );
+
+  testWidgets('A2: Escape during install keeps the hidden error', (
+    tester,
+  ) async {
+    final ctrl = _Controller(_Backend())
+      ..bannerError = 'Previous error'
+      ..installStage = 'Installing test backend';
+    await _open(tester, ctrl);
+    expect(find.text('Installing test backend'), findsOneWidget);
+    expect(find.text('Previous error'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(ctrl.lastError, 'Previous error');
+    ctrl.installStage = '';
+    ctrl.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Previous error'), findsOneWidget);
+  });
+
+  testWidgets('A2: project menu action is ignored for a replacement SSH host', (
+    tester,
+  ) async {
+    final backend = _ProjectBackend();
+    final ctrl = _RealProjectsController(backend);
+    await _open(tester, ctrl);
+    await ctrl.refreshConversations();
+    await tester.pumpAndSettle();
+    await _rightClick(tester, find.text(_projectA.name));
+    await ctrl.selectRemoteHost('test-ssh-target');
+    await tester.pumpAndSettle();
+    expect(ctrl.visibleProjects.single.name, 'Remote project');
+    expect(find.text('New Conversation in Project'), findsOneWidget);
+    await tester.tap(find.text('New Conversation in Project'));
+    await tester.pumpAndSettle();
+    expect(ctrl.draftProject?.name, isNull);
+  });
+
+  testWidgets('A2: repeated project conversation IDs render a usable sidebar', (
+    tester,
+  ) async {
+    final ctrl = _Controller(_Backend())
+      ..sidebarConversations = [_b, _a]
+      ..sidebarProjects = [
+        ProjectItem.fromJson({
+          'id': 'group',
+          'name': 'Project group',
+          'projectConversations': {
+            'conversations': [
+              {'conversationId': 'B'},
+              {'conversationId': 'A'},
+              {'conversationId': 'B'},
+            ],
+          },
+        }),
+      ];
+    await _open(tester, ctrl);
+    expect(tester.takeException(), isNull);
+    expect(find.text(_b.title), findsOneWidget);
+    expect(find.text(_a.title), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text(_b.title)).dy,
+      lessThan(tester.getTopLeft(find.text(_a.title)).dy),
+    );
+  });
+
+  testWidgets('A2: chat menu ignores selection after switching SSH', (
+    tester,
+  ) async {
+    final backend = _ProjectBackend();
+    final ctrl = _RealProjectsController(backend);
+    await _open(tester, ctrl);
+    await ctrl.refreshConversations();
+    await tester.pumpAndSettle();
+    await _rightClick(tester, find.text('Local chat'));
+    await ctrl.selectRemoteHost('test-ssh-target');
+    await tester.pumpAndSettle();
+    expect(ctrl.conversations.single.cascadeId, 'B');
+    expect(ctrl.conversations.single.title, 'Remote chat');
+
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(backend.conversationDeleteTargets, isEmpty);
+  });
+
+  testWidgets(
+    'A2: delete project ignores a late RPC error after an SSH round trip',
+    (tester) async {
+      final backend = _ProjectBackend();
+      final ctrl = _RealProjectsController(backend);
+      await _open(tester, ctrl, settings: true);
+      await ctrl.refreshConversations();
+      await tester.pumpAndSettle();
+      await _openProject(tester, _projectA);
+      await tester.tap(find.text('Delete Project'));
+      await tester.pumpAndSettle();
+      await tester.tap(_dialogText('Delete'));
+      await tester.pump();
+
+      await ctrl.selectRemoteHost('test-ssh-target');
+      await ctrl.selectRemoteHost(null);
+      await tester.pumpAndSettle();
+      expect(ctrl.activeRemoteId, isNull);
+      expect(ctrl.visibleProjects.single.name, _projectA.name);
+
+      backend.result(
+        backend.calls('DeleteProject').single.id,
+        error: 'Old deletion failure',
+      );
+      await tester.pumpAndSettle();
+      expect(ctrl.lastError, isNull);
+      expect(find.text('Delete Project'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'A2: delete project rejects confirmation after an SSH round trip',
+    (tester) async {
+      final backend = _ProjectBackend();
+      final ctrl = _RealProjectsController(backend);
+      await _open(tester, ctrl, settings: true);
+      await ctrl.refreshConversations();
+      await tester.pumpAndSettle();
+      await _openProject(tester, _projectA);
+      await tester.tap(find.text('Delete Project'));
+      await tester.pumpAndSettle();
+
+      await ctrl.selectRemoteHost('test-ssh-target');
+      await ctrl.selectRemoteHost(null);
+      await tester.pumpAndSettle();
+      expect(ctrl.activeRemoteId, isNull);
+      expect(ctrl.visibleProjects.single.name, _projectA.name);
+
+      await tester.tap(_dialogText('Delete'));
+      await tester.pumpAndSettle();
+      expect(backend.calls('DeleteProject'), isEmpty);
+      expect(find.text('Delete Project'), findsOneWidget);
+    },
+  );
+
+  testWidgets('A2: chat header confirmation ignores replacement SSH chat', (
+    tester,
+  ) async {
+    final backend = _ProjectBackend();
+    final ctrl = _RealProjectsController(backend);
+    await _open(tester, ctrl);
+    await ctrl.refreshConversations();
+    await ctrl.selectConversation('B');
+    await tester.pumpAndSettle();
+    final menu = find.descendant(
+      of: find.byType(ChatPage),
+      matching: find.byTooltip('Conversation actions'),
+    );
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete conversation'));
+    await tester.pumpAndSettle();
+    expect(_dialogText('Local chat'), findsOneWidget);
+
+    await ctrl.selectRemoteHost('test-ssh-target');
+    await ctrl.selectConversation('B');
+    await tester.pumpAndSettle();
+    expect(ctrl.activeConversationSummary?.title, 'Remote chat');
+
+    await tester.tap(_dialogText('Delete'));
+    await tester.pumpAndSettle();
+    expect(backend.conversationDeleteTargets, isEmpty);
+  });
+
+  testWidgets('A2: chat header menu rejects actions after an SSH round trip', (
+    tester,
+  ) async {
+    final backend = _ProjectBackend();
+    final ctrl = _RealProjectsController(backend);
+    await _open(tester, ctrl);
+    await ctrl.refreshConversations();
+    await ctrl.selectConversation('B');
+    await tester.pumpAndSettle();
+    final menu = find.descendant(
+      of: find.byType(ChatPage),
+      matching: find.byTooltip('Conversation actions'),
+    );
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+
+    await ctrl.selectRemoteHost('test-ssh-target');
+    await ctrl.selectRemoteHost(null);
+    await ctrl.selectConversation('B');
+    await tester.pumpAndSettle();
+    expect(ctrl.activeConversationSummary?.title, 'Local chat');
+
+    await tester.tap(find.text('Delete conversation'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(backend.conversationDeleteTargets, isEmpty);
+  });
+
+  testWidgets('A2: rename dialog ignores replacement SSH chat', (tester) async {
+    final backend = _ProjectBackend();
+    final ctrl = _RealProjectsController(backend);
+    await _open(tester, ctrl);
+    await ctrl.refreshConversations();
+    await tester.pumpAndSettle();
+    await _rightClick(tester, find.text('Local chat'));
+    await tester.tap(find.text('Rename'));
+    await tester.pumpAndSettle();
+    expect(_dialogText('Rename conversation'), findsOneWidget);
+
+    await ctrl.selectRemoteHost('test-ssh-target');
+    await tester.pumpAndSettle();
+    expect(ctrl.conversations.single.cascadeId, 'B');
+    expect(ctrl.conversations.single.title, 'Remote chat');
+
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'New name for the local chat',
+    );
+    await tester.tap(_dialogText('Save'));
+    await tester.pumpAndSettle();
+    expect(backend.calls('UpdateConversationAnnotations'), isEmpty);
+  });
+
   testWidgets('context menu acts on the conversation it was opened for', (
     tester,
   ) async {

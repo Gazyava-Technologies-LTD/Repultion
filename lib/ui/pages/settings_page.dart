@@ -224,15 +224,11 @@ class _SettingsPageState extends State<SettingsPage> {
     AgyController ctrl,
     ProjectItem project,
   ) async {
-    final accountId = ctrl.activeAccount.id;
-    final remoteId = ctrl.activeRemoteId;
-    final server = ctrl.serverStatus;
+    final isCurrentContext = ctrl.captureConversationContext();
     bool isCurrentProject() =>
         mounted &&
         identical(widget.controller, ctrl) &&
-        ctrl.activeAccount.id == accountId &&
-        ctrl.activeRemoteId == remoteId &&
-        ctrl.serverStatus.sameRunningProcess(server) &&
+        isCurrentContext() &&
         _activePage == SettingsPageId.project &&
         _selectedProjectId == project.id;
 
@@ -246,8 +242,7 @@ class _SettingsPageState extends State<SettingsPage> {
             !ctrl.visibleProjects.any((p) => p.id == project.id)) {
           return false;
         }
-        await ctrl.deleteProject(project.id);
-        return true;
+        return ctrl.deleteProject(project.id);
       },
     );
     if (confirmed && isCurrentProject()) {

@@ -127,7 +127,7 @@ class SidebarProjects extends StatelessWidget {
     String query,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    final matchingConvs = proj.conversationIds
+    final matchingConvs = <String>{...proj.conversationIds}
         .map((id) => convById[id])
         .whereType<ConversationSummary>()
         .where((c) => query.isEmpty || c.title.toLowerCase().contains(query))
@@ -154,6 +154,7 @@ class SidebarProjects extends StatelessWidget {
     return [
       SidebarProjectRow(
         key: ValueKey(proj.id),
+        controller: ctrl,
         project: proj,
         expanded: expanded,
         conversationCount: matchingConvs.length,

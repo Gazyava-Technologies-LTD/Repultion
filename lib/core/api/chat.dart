@@ -180,7 +180,10 @@ mixin ChatApi {
     isRemote: isRemote,
   );
 
-  Future<void> deleteProject(String projectId) =>
+  bool Function() captureConversationContext() =>
+      chatController.captureConversationContext();
+
+  Future<bool> deleteProject(String projectId) =>
       chatController.deleteProject(projectId);
 
   void startNewConversationInProject(ProjectItem proj) =>

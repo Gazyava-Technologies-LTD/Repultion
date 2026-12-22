@@ -1,4 +1,5 @@
 import '../design/design.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -7,8 +8,10 @@ Future<void> confirmConversationDeletion(
   BuildContext context,
   AgyController controller,
   String cascadeId,
-  String title,
-) async {
+  String title, {
+  bool Function()? isSourceCurrent,
+}) async {
+  final isCurrentContext = controller.captureConversationContext();
   final scheme = Theme.of(context).colorScheme;
   final confirmed = await showDialog<bool>(
     context: context,
@@ -45,7 +48,10 @@ Future<void> confirmConversationDeletion(
       ],
     ),
   );
-  if (confirmed == true) {
+  if (confirmed == true &&
+      context.mounted &&
+      isCurrentContext() &&
+      (isSourceCurrent?.call() ?? true)) {
     await controller.deleteConversation(cascadeId);
   }
 }
