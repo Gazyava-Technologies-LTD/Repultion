@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/terminal_output.dart';
 import '../theme.dart' show kCodeFontFamily;
 
 bool isCodeInputFocusExit(KeyEvent event) {
@@ -532,11 +533,6 @@ Color _readableAnsiForeground(Color foreground, Color background) {
   return Color.lerp(foreground, endpoint, high)!;
 }
 
-final _ansiSequence = RegExp(
-  r'\x1B\[([0-?]*[ -/]*)([@-~])|\x1B\][\s\S]*?(?:\x07|\x1B\\)',
-);
-final _incompleteAnsiSequence = RegExp(r'\x1B(?:\[[0-?]*[ -/]*|\][\s\S]*)?$');
-
 /// Parses ANSI text for callers that need a single sequence of styled spans.
 List<TextSpan> parseAnsiToTextSpans(
   String raw, {
@@ -582,6 +578,7 @@ class _AnsiLineBuffer {
   List<TextSpan>? _tail;
   TextStyle? _style;
   String _pendingEscape = '';
+  int? _pendingOscBytes;
   int column = 0;
   bool progressUpdate = false;
   Color? fg;
@@ -589,7 +586,8 @@ class _AnsiLineBuffer {
   bool bold = false;
   bool dim = false;
   bool italic = false;
-  bool underline = false;
+  TextDecorationStyle? underline;
+  Color? underlineColor;
   bool inverse = false;
 
   TextStyle get _currentStyle => _style ??= currentStyle();
@@ -616,7 +614,11 @@ class _AnsiLineBuffer {
       backgroundColor: effBg,
       fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
       fontStyle: italic ? FontStyle.italic : FontStyle.normal,
-      decoration: underline ? TextDecoration.underline : TextDecoration.none,
+      decoration: underline == null
+          ? TextDecoration.none
+          : TextDecoration.underline,
+      decorationStyle: underline,
+      decorationColor: underlineColor,
     );
   }
 
@@ -713,27 +715,35 @@ class _AnsiLineBuffer {
     _pendingEscape = '';
     var offset = 0;
     while (offset < raw.length) {
-      final escape = raw.indexOf('\x1b', offset);
+      final escape = _pendingOscBytes == null
+          ? raw.indexOf('\x1b', offset)
+          : offset;
       if (escape < 0) {
         _writeText(raw.substring(offset));
         return;
       }
       if (escape > offset) _writeText(raw.substring(offset, escape));
-      final sequence = _ansiSequence.matchAsPrefix(raw, escape);
-      if (sequence == null) {
-        if (_incompleteAnsiSequence.matchAsPrefix(raw, escape) != null) {
-          _pendingEscape = raw.substring(escape);
-          return;
-        }
-        offset = escape + 1;
-      } else {
-        _control(sequence.group(2), sequence.group(1) ?? '');
-        offset = sequence.end;
+      final sequence = scanTerminalEscape(
+        raw,
+        escape,
+        oscBytes: _pendingOscBytes,
+      );
+      _pendingOscBytes = sequence.oscBytes;
+      if (sequence.incomplete) {
+        _pendingEscape = raw.substring(
+          _pendingOscBytes == null ? escape : sequence.end,
+        );
+        return;
       }
+      if (sequence.command case final String command) {
+        _control(command, sequence.params);
+      }
+      offset = sequence.end;
     }
   }
 
-  void _control(String? command, String paramsRaw) {
+  void _control(String command, String paramsRaw) {
+    if (paramsRaw.isNotEmpty && '<=>?'.contains(paramsRaw[0])) return;
     final param = int.tryParse(paramsRaw) ?? 0;
     final distance = math.max(1, param);
     switch (command) {
@@ -777,18 +787,23 @@ class _AnsiLineBuffer {
 
   void _applySgr(String paramsRaw) {
     _style = null;
-    final codes = paramsRaw.isEmpty
-        ? const [0]
-        : paramsRaw.split(';').map((s) => int.tryParse(s) ?? 0).toList();
-    for (var i = 0; i < codes.length; i++) {
-      final c = codes[i];
+    final params = paramsRaw.split(';');
+    for (var i = 0; i < params.length; i++) {
+      final param = params[i];
+      if (param.contains(':')) {
+        _applySgrSubparams(param.split(':'));
+        continue;
+      }
+      final c = param.isEmpty ? 0 : int.tryParse(param);
+      if (c == null) continue;
       if (c == 0) {
         fg = null;
         bg = null;
         bold = false;
         dim = false;
         italic = false;
-        underline = false;
+        underline = null;
+        underlineColor = null;
         inverse = false;
       } else if (c == 1) {
         bold = true;
@@ -797,7 +812,7 @@ class _AnsiLineBuffer {
       } else if (c == 3) {
         italic = true;
       } else if (c == 4) {
-        underline = true;
+        underline = TextDecorationStyle.solid;
       } else if (c == 7) {
         inverse = true;
       } else if (c == 22) {
@@ -806,7 +821,7 @@ class _AnsiLineBuffer {
       } else if (c == 23) {
         italic = false;
       } else if (c == 24) {
-        underline = false;
+        underline = null;
       } else if (c == 27) {
         inverse = false;
       } else if (c >= 30 && c <= 37) {
@@ -817,39 +832,77 @@ class _AnsiLineBuffer {
         bg = standard[c - 40].withValues(alpha: 0.35);
       } else if (c == 49) {
         bg = null;
+      } else if (c == 59) {
+        underlineColor = null;
       } else if (c >= 90 && c <= 97) {
         fg = bright[c - 90];
       } else if (c >= 100 && c <= 107) {
         bg = bright[c - 100].withValues(alpha: 0.35);
-      } else if (c == 38 || c == 48) {
-        final isFg = c == 38;
-        if (i + 2 < codes.length && codes[i + 1] == 5) {
-          final col = _ansi256Color(
-            codes[i + 2].clamp(0, 255),
-            standard,
-            bright,
-          );
-          if (isFg) {
-            fg = col;
-          } else {
-            bg = col.withValues(alpha: 0.35);
-          }
-          i += 2;
-        } else if (i + 4 < codes.length && codes[i + 1] == 2) {
-          final col = Color.fromARGB(
-            255,
-            codes[i + 2].clamp(0, 255),
-            codes[i + 3].clamp(0, 255),
-            codes[i + 4].clamp(0, 255),
-          );
-          if (isFg) {
-            fg = col;
-          } else {
-            bg = col.withValues(alpha: 0.35);
-          }
-          i += 4;
+      } else if ((c == 38 || c == 48 || c == 58) && i + 1 < params.length) {
+        final count = switch (params[i + 1]) {
+          '2' => 4,
+          '5' => 2,
+          _ => 0,
+        };
+        if (count > 0 && i + count < params.length) {
+          _applySgrColor(c, params.sublist(i + 1, i + count + 1));
+          i += count;
         }
       }
     }
   }
+
+  void _applySgrSubparams(List<String> params) {
+    switch (params.first) {
+      case '4':
+        if (params.length != 2) return;
+        underline = switch (params[1]) {
+          '0' => null,
+          '1' => TextDecorationStyle.solid,
+          '2' => TextDecorationStyle.double,
+          '3' => TextDecorationStyle.wavy,
+          '4' => TextDecorationStyle.dotted,
+          '5' => TextDecorationStyle.dashed,
+          _ => underline,
+        };
+      case '38':
+      case '48':
+      case '58':
+        // The colon form can include an empty or default RGB color space.
+        if (params.length == 6 &&
+            params[1] == '2' &&
+            (params[2].isEmpty || params[2] == '0')) {
+          params.removeAt(2);
+        }
+        _applySgrColor(int.parse(params.first), params.sublist(1));
+    }
+  }
+
+  void _applySgrColor(int code, List<String> params) {
+    Color color;
+    if (params.length == 2 && params[0] == '5') {
+      final index = _colorComponent(params[1]);
+      if (index == null) return;
+      color = _ansi256Color(index, standard, bright);
+    } else if (params.length == 4 && params[0] == '2') {
+      final r = _colorComponent(params[1]);
+      final g = _colorComponent(params[2]);
+      final b = _colorComponent(params[3]);
+      if (r == null || g == null || b == null) return;
+      color = Color.fromARGB(255, r, g, b);
+    } else {
+      return;
+    }
+    switch (code) {
+      case 38:
+        fg = color;
+      case 48:
+        bg = color.withValues(alpha: 0.35);
+      case 58:
+        underlineColor = color;
+    }
+  }
+
+  int? _colorComponent(String value) =>
+      value.isEmpty ? 0 : int.tryParse(value)?.clamp(0, 255);
 }

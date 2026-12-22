@@ -4,6 +4,7 @@ import 'dart:collection';
 import '../agy_ffi.dart';
 import '../chat/state.dart';
 import '../models.dart';
+import '../models/terminal_output.dart';
 import '../session.dart';
 
 class TerminalController {
@@ -27,6 +28,7 @@ class TerminalController {
   final Map<String, TerminalSession> sessionsById = {};
   final Map<String, String> _terminalDrafts = {};
   final Set<String> _terminalStreams = {};
+  final Map<String, TerminalOutputDecoder> _terminalDecoders = {};
   final Map<String, Completer<void>> _closingTerminals = {};
   final Map<
     String,
@@ -115,6 +117,9 @@ class TerminalController {
         method,
       );
       _backend.startStream('term_$id', service, method, {'terminalId': id});
+      _terminalDecoders
+          .putIfAbsent(id, TerminalOutputDecoder.new)
+          .expectReplay(session.output);
     } catch (e) {
       _terminalStreams.remove(id);
       _session.lastError = e.toString();
@@ -123,6 +128,7 @@ class TerminalController {
 
   void _removeTerminal(String terminalId) {
     _inputChains.remove(terminalId);
+    _terminalDecoders.remove(terminalId);
     _closingTerminals.remove(terminalId)?.complete();
     if (_terminalStreams.remove(terminalId)) {
       _backend.stopStream('term_$terminalId');
@@ -283,15 +289,8 @@ class TerminalController {
       final existing = sessionsById[tid];
       if (existing == null || !_terminalStreams.contains(tid)) return;
       var next = existing;
-      if (payload['output'] is String) {
-        final decoded = decodeBase64Utf8(payload['output'] as String);
-        if (decoded.isNotEmpty) _session.receivedTerminalOutput = true;
-        final combined = next.output + decoded;
-        next = next.copyWith(
-          output: combined.length > 100000
-              ? combined.substring(combined.length - 80000)
-              : combined,
-        );
+      if (payload['output'] case final String output) {
+        next = _appendTerminalOutput(next, _terminalDecoders[tid]!.add(output));
       }
       if (payload['title'] is String &&
           (payload['title'] as String).isNotEmpty) {
@@ -310,9 +309,21 @@ class TerminalController {
     }
   }
 
+  TerminalSession _appendTerminalOutput(TerminalSession session, String text) {
+    if (text.isEmpty) return session;
+    _session.receivedTerminalOutput = true;
+    return session.copyWith(output: trimTerminalBuffer(session.output + text));
+  }
+
   void onTerminalClosed(String streamId) {
     final terminalId = streamId.substring(5);
     if (_terminalStreams.remove(terminalId)) {
+      final session = sessionsById[terminalId]!;
+      final pending = _terminalDecoders[terminalId]!.finishReplay();
+      if (pending.isNotEmpty) {
+        sessionsById[terminalId] = _appendTerminalOutput(session, pending);
+        _notify({ChangeSlice.terminal});
+      }
       unawaited(_reconcileTerminals(restartStreams: false));
     }
   }

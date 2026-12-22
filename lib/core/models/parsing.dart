@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 DateTime? parseTimestamp(Object? value) {
@@ -36,14 +35,6 @@ String shortFileName(String uri) {
   final normalized = decoded.replaceAll('\\', '/');
   final parts = normalized.split('/').where((p) => p.isNotEmpty).toList();
   return parts.isEmpty ? uri : parts.last;
-}
-
-String decodeBase64Utf8(String b64) {
-  try {
-    return utf8.decode(base64Decode(b64), allowMalformed: true);
-  } catch (_) {
-    return b64;
-  }
 }
 
 String pathToFileUri(String fsPath) {
