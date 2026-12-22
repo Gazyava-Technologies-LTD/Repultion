@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +16,7 @@ class TrayLifecycle {
   Timer? _heartbeatTimer;
   bool _heartbeatReady = false;
   String _lastBreadcrumb = 'init';
+  String? _lastSentThemeMode;
 
   final _trayMode = ValueNotifier(false);
 
@@ -27,12 +27,22 @@ class TrayLifecycle {
 
   ValueListenable<bool> get mode => _trayMode;
 
-  void attach(void Function(bool) setInTray) {
+  void attach(
+    void Function(bool) setInTray, {
+    void Function(String)? onOpenWorkspace,
+  }) {
     if (defaultTargetPlatform == TargetPlatform.windows) {
       try {
         _trayChannel.setMethodCallHandler((call) async {
           if (call.method == 'onTrayStateChanged') {
             setInTray(call.arguments == true);
+          } else if (call.method == 'onOpenWorkspace') {
+            final uri = call.arguments is String
+                ? (call.arguments as String).trim()
+                : '';
+            if (uri.isNotEmpty) {
+              onOpenWorkspace?.call(uri);
+            }
           }
         });
         _trayOwner = this;
@@ -81,10 +91,24 @@ class TrayLifecycle {
   Future<void> hideToTray() => _invoke('hideToTray');
   Future<void> quitApp() => _invoke('quitApp');
 
-  Future<void> _invoke(String method) async {
-    if (!Platform.isWindows) return;
+  Future<void> setThemeMode(String mode) async {
+    if (_session.disposed) return;
+    final normalized = switch (mode.trim().toLowerCase()) {
+      'light' => 'light',
+      'dark' => 'dark',
+      _ => 'system',
+    };
+    if (_lastSentThemeMode == normalized) return;
+    _lastSentThemeMode = normalized;
+    await _invoke('setThemeMode', normalized);
+  }
+
+  Future<void> _invoke(String method, [Object? arguments]) async {
+    if (defaultTargetPlatform != TargetPlatform.windows) return;
     try {
-      await _trayChannel.invokeMethod<void>(method);
+      await _trayChannel.invokeMethod<void>(method, arguments);
+    } on MissingPluginException {
+      // Headless tests and non-runner hosts do not register the native tray channel.
     } catch (e) {
       _reportCaught('TRAY', e, null, 'DEBUG');
     }
@@ -95,6 +119,7 @@ class TrayLifecycle {
       _trayChannel.setMethodCallHandler(null);
       _trayOwner = null;
     }
+    _lastSentThemeMode = null;
     stopHeartbeat();
     _trayMode.dispose();
   }

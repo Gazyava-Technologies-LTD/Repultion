@@ -7,6 +7,7 @@ import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration;
 import 'agy_animated_size.dart';
+import 'ssh_host_dialog.dart';
 
 class CreateProjectDialogOutcome {
   const CreateProjectDialogOutcome._({this.project, this.skipped = false});
@@ -93,15 +94,25 @@ class _CreateProjectDialog extends StatefulWidget {
   State<_CreateProjectDialog> createState() => _CreateProjectDialogState();
 }
 
+enum _CreateProjectTarget { local, ssh, remote }
+
 class _CreateProjectDialogState extends State<_CreateProjectDialog> {
-  late bool _isRemote = widget.initialRemote;
+  late _CreateProjectTarget _target = widget.initialRemote
+      ? _CreateProjectTarget.remote
+      : (widget.controller.isSshRemoteActive
+            ? _CreateProjectTarget.ssh
+            : _CreateProjectTarget.local);
   final List<String> _folders = [];
   final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _sshPathCtrl = TextEditingController();
   bool _nameEdited = false;
   bool _picking = false;
   bool _submitting = false;
   String? _error;
   ProjectItem? _createdProject;
+
+  bool get _isRemote => _target == _CreateProjectTarget.remote;
+  bool get _isSsh => _target == _CreateProjectTarget.ssh;
 
   @override
   void didChangeDependencies() {
@@ -118,6 +129,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
   @override
   void dispose() {
     _nameCtrl.dispose();
+    _sshPathCtrl.dispose();
     super.dispose();
   }
 
@@ -181,11 +193,22 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
   Future<void> _submit() async {
     if (_submitting) return;
     final trimmedName = _nameCtrl.text.trim();
+    final trimmedSshPath = _sshPathCtrl.text.trim();
     if (_isRemote && trimmedName.isEmpty) {
       setState(() => _error = 'Enter a project name for the remote project.');
       return;
     }
-    if (!_isRemote && _folders.isEmpty) return;
+    if (_isSsh) {
+      if (!widget.controller.isSshRemoteActive) {
+        setState(() => _error = 'Connect to an SSH host first.');
+        return;
+      }
+      if (trimmedSshPath.isEmpty) {
+        setState(() => _error = 'Enter a remote folder path on the SSH host.');
+        return;
+      }
+    }
+    if (!_isRemote && !_isSsh && _folders.isEmpty) return;
 
     setState(() {
       _submitting = true;
@@ -193,8 +216,11 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     });
 
     final route = ModalRoute.of<Object?>(context);
+    final foldersToSend = _isRemote
+        ? const <String>[]
+        : (_isSsh ? [trimmedSshPath] : List<String>.of(_folders));
     final result = await widget.controller.createProject(
-      folderPathsOrUris: _isRemote ? const [] : List<String>.of(_folders),
+      folderPathsOrUris: foldersToSend,
       name: trimmedName.isEmpty ? null : trimmedName,
       isRemote: _isRemote,
     );
@@ -228,7 +254,10 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     final textTheme = Theme.of(context).textTheme;
     final canCreate = _isRemote
         ? _nameCtrl.text.trim().isNotEmpty
-        : _folders.isNotEmpty;
+        : (_isSsh
+              ? widget.controller.isSshRemoteActive &&
+                    _sshPathCtrl.text.trim().isNotEmpty
+              : _folders.isNotEmpty);
 
     return Dialog(
       insetPadding: const EdgeInsets.all(16),
@@ -277,9 +306,14 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
               duration: ExpressiveMotion.durationFast,
               curve: ExpressiveMotion.emphasizedDecelerate,
               alignment: Alignment.topCenter,
-              child: _isRemote
-                  ? _buildRemoteBody(context, scheme, textTheme)
-                  : _buildLocalBody(context, scheme, textTheme),
+              child: switch (_target) {
+                _CreateProjectTarget.remote =>
+                  _buildRemoteBody(context, scheme, textTheme),
+                _CreateProjectTarget.ssh =>
+                  _buildSshBody(context, scheme, textTheme),
+                _CreateProjectTarget.local =>
+                  _buildLocalBody(context, scheme, textTheme),
+              },
             ),
             if (_error != null) ...[
               const SizedBox(height: 12),
@@ -327,7 +361,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                             .pop(const CreateProjectDialogOutcome.skipped()),
                   child: const Text('Skip'),
                 ),
-                if (canCreate || _isRemote)
+                if (canCreate || _isRemote || _isSsh)
                   FilledButton(
                     onPressed: (!_submitting && canCreate) ? _submit : null,
                     child: _submitting
@@ -430,20 +464,29 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             segment(
-              selected: !_isRemote,
+              selected: _target == _CreateProjectTarget.local,
               icon: Icons.desktop_windows_outlined,
               label: 'This Computer',
               onTap: () => setState(() {
-                _isRemote = false;
+                _target = _CreateProjectTarget.local;
                 _error = null;
               }),
             ),
             segment(
-              selected: _isRemote,
+              selected: _target == _CreateProjectTarget.ssh,
+              icon: Icons.terminal_rounded,
+              label: 'SSH',
+              onTap: () => setState(() {
+                _target = _CreateProjectTarget.ssh;
+                _error = null;
+              }),
+            ),
+            segment(
+              selected: _target == _CreateProjectTarget.remote,
               icon: Icons.cloud_outlined,
               label: 'Remote',
               onTap: () => setState(() {
-                _isRemote = true;
+                _target = _CreateProjectTarget.remote;
                 _error = null;
               }),
             ),
@@ -604,6 +647,127 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildSshBody(
+    BuildContext context,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final activeRemote = widget.controller.activeRemote;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ExpressiveCard(
+          color: scheme.surfaceContainer,
+          corner: 10,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Icon(
+                Icons.terminal_rounded,
+                size: 16,
+                color: activeRemote != null
+                    ? scheme.primary
+                    : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      activeRemote != null
+                          ? activeRemote.displayName
+                          : 'No SSH host connected',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    Text(
+                      activeRemote != null
+                          ? activeRemote.hostTarget
+                          : 'Connect to an SSH host to open a remote folder.',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                onPressed: _submitting
+                    ? null
+                    : () async {
+                        await showSshHostConnectDialog(
+                          context,
+                          widget.controller,
+                        );
+                        if (mounted) setState(() => _error = null);
+                      },
+                child: Text(activeRemote != null ? 'Switch' : 'Connect…'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Remote Folder Path',
+          style: textTheme.bodyMedium?.copyWith(
+            color: scheme.onSurface,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _sshPathCtrl,
+          enabled: !_submitting && activeRemote != null,
+          onChanged: (v) {
+            setState(() {
+              if (!_nameEdited) {
+                final trimmed = v.trim();
+                _nameCtrl.text = trimmed.isEmpty ? '' : _folderLabel(trimmed);
+              }
+              _error = null;
+            });
+          },
+          onSubmitted: (_) => _submit(),
+          decoration: agyFieldDecoration(
+            context,
+            hintText: '/home/user/my-project',
+          ).copyWith(prefixIcon: const Icon(Icons.folder_outlined, size: 16)),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Project Name',
+          style: textTheme.bodyMedium?.copyWith(
+            color: scheme.onSurface,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _nameCtrl,
+          enabled: !_submitting,
+          onChanged: (_) => setState(() {
+            _nameEdited = true;
+            _error = null;
+          }),
+          onSubmitted: (_) => _submit(),
+          decoration: agyFieldDecoration(
+            context,
+            hintText: 'Project name (optional)…',
+          ),
+        ),
       ],
     );
   }

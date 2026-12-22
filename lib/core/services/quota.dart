@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import '../account_harness.dart';
@@ -20,7 +22,6 @@ class QuotaService {
     required this._backend,
     required this._readLoginInProgress,
     required this.harness,
-    required this._callRefreshAccountQuotas,
     required this._poolRpc,
     required this._readActiveAccount,
     required this._readAccounts,
@@ -31,6 +32,7 @@ class QuotaService {
     required this._readPrimaryProfileId,
     required this._scheduleNextPoll,
     required this._callQuotaForAccount,
+    this._resolveCacheFile,
   });
 
   final ServerSession _session;
@@ -41,8 +43,6 @@ class QuotaService {
   final AgyCoreBackend _backend;
   final bool Function() _readLoginInProgress;
   final AccountHarnessOrchestrator harness;
-  final Future<void> Function({bool force, bool probeSleeping})
-  _callRefreshAccountQuotas;
   final Future<Map<String, dynamic>> Function(
     String,
     String, [
@@ -60,9 +60,18 @@ class QuotaService {
   final String Function() _readPrimaryProfileId;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final AccountQuotaSnapshot? Function(AccountProfile) _callQuotaForAccount;
+  final File? Function()? _resolveCacheFile;
+
   static const int _quotaProbeConcurrency = 2;
   static const Duration _quotaProbeStartTimeout = Duration(seconds: 25);
+  static const int _cacheSchemaVersion = 1;
+  static const int _maxCacheFileBytes = 1024 * 1024;
+  static const Duration _failedAutoProbeCooldown = Duration(minutes: 5);
+  static const Duration _persistDebounce = Duration(milliseconds: 250);
+
   Timer? _quotaRefreshTimer;
+  Timer? _persistTimer;
+  bool _persistPending = false;
 
   DateTime? _lastQuotaRefreshAt;
 
@@ -76,9 +85,14 @@ class QuotaService {
   final Map<QuotaKey, ({AccountQuotaSnapshot snapshot, bool retry})>
   _accountQuotas = {};
 
+  final Set<QuotaKey> _dirtyAccounts = {};
+  final Map<QuotaKey, DateTime> _failedAutoProbeAt = {};
+
   final Map<QuotaKey, ({Object token, bool forced})> _quotaRequests = {};
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
+
+  bool get _hasPersistedCache => _resolveCacheFile?.call() != null;
 
   bool get refreshingQuota =>
       _quotaRequests.keys.any((key) => key.id == _session.serverProfileId);
@@ -88,6 +102,138 @@ class QuotaService {
 
   AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
       _accountQuotas[(id: account.id, email: account.email)]?.snapshot;
+
+  void markAccountQuotaDirty(AccountProfile account) {
+    final key = (id: account.id, email: account.email);
+    _failedAutoProbeAt.remove(key);
+    if (_dirtyAccounts.add(key)) {
+      _schedulePersistQuotas();
+    }
+  }
+
+  void markAccountQuotaDirtyById(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty) return;
+    final account = _readAccounts()
+        .where((a) => a.id == trimmed)
+        .firstOrNull;
+    if (account != null) {
+      markAccountQuotaDirty(account);
+    }
+  }
+
+  void loadPersistedQuotas() {
+    final file = _resolveCacheFile?.call();
+    if (file == null) return;
+    try {
+      if (!file.existsSync()) return;
+      if (file.lengthSync() > _maxCacheFileBytes) return;
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<String, dynamic> ||
+          decoded['version'] != _cacheSchemaVersion) {
+        return;
+      }
+      final entries = decoded['accounts'];
+      if (entries is! List) return;
+      final validProfiles = {
+        for (final a in _readAccounts()) (id: a.id, email: a.email),
+      };
+      final now = _quotaNow();
+      DateTime? latestFetched;
+      for (final rawEntry in entries) {
+        if (rawEntry is! Map<String, dynamic>) continue;
+        final id = rawEntry['id']?.toString() ?? '';
+        final email = rawEntry['email']?.toString() ?? '';
+        final key = (id: id, email: email);
+        if (!validProfiles.contains(key)) continue;
+        final snapshot = AccountQuotaSnapshot.tryFromCacheJson(rawEntry);
+        if (snapshot == null) continue;
+        final existing = _accountQuotas[key];
+        if (existing != null &&
+            !snapshot.fetchedAt.isAfter(existing.snapshot.fetchedAt)) {
+          continue;
+        }
+        _accountQuotas[key] = (snapshot: snapshot, retry: false);
+        if (rawEntry['dirty'] == true) {
+          _dirtyAccounts.add(key);
+        }
+        if (!snapshot.fetchedAt.isAfter(now) &&
+            (latestFetched == null || snapshot.fetchedAt.isAfter(latestFetched))) {
+          latestFetched = snapshot.fetchedAt;
+        }
+      }
+      if (latestFetched != null &&
+          (_lastQuotaRefreshAt == null ||
+              latestFetched.isAfter(_lastQuotaRefreshAt!))) {
+        _lastQuotaRefreshAt = latestFetched;
+      }
+      final active = _readActiveAccount();
+      final activeSnapshot = _accountQuotas[(id: active.id, email: active.email)]
+          ?.snapshot;
+      if (activeSnapshot != null && _quotaGroups.isEmpty) {
+        _quotaGroups = activeSnapshot.currentGroups(now);
+      }
+    } catch (e) {
+      _reportCaught('QUOTA_CACHE_LOAD', e, null, 'DEBUG');
+    }
+  }
+
+  void _schedulePersistQuotas() {
+    if (_session.disposed || !_hasPersistedCache) return;
+    _persistPending = true;
+    _persistTimer?.cancel();
+    _persistTimer = Timer(_persistDebounce, () {
+      _persistTimer = null;
+      if (!_persistPending) return;
+      _persistPending = false;
+      _writeCacheFileSync();
+    });
+  }
+
+  void flushPersistedQuotasSync() {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    if (!_persistPending) return;
+    _persistPending = false;
+    _writeCacheFileSync();
+  }
+
+  void _writeCacheFileSync() {
+    final file = _resolveCacheFile?.call();
+    if (file == null) return;
+    try {
+      final payload = jsonEncode({
+        'version': _cacheSchemaVersion,
+        'accounts': [
+          for (final entry in _accountQuotas.entries)
+            {
+              'id': entry.key.id,
+              'email': entry.key.email,
+              if (_dirtyAccounts.contains(entry.key)) 'dirty': true,
+              ...entry.value.snapshot.toJson(),
+            },
+        ],
+      });
+      final parent = file.parent;
+      if (!parent.existsSync()) {
+        parent.createSync(recursive: true);
+      }
+      final tmp = File('${file.path}.tmp');
+      try {
+        tmp.writeAsStringSync(payload, flush: true);
+        tmp.renameSync(file.path);
+      } catch (_) {
+        file.writeAsStringSync(payload, flush: true);
+        try {
+          if (tmp.existsSync()) tmp.deleteSync();
+        } catch (cleanupError) {
+          _reportCaught('QUOTA_CACHE_TMP_CLEANUP', cleanupError, null, 'DEBUG');
+        }
+      }
+    } catch (e) {
+      _reportCaught('QUOTA_CACHE_SAVE', e, null, 'DEBUG');
+    }
+  }
 
   AccountQuotaSnapshot? _cacheQuota(QuotaKey key, Map<String, dynamic> raw) {
     final snapshot = AccountQuotaSnapshot.fromJson(raw, fetchedAt: _quotaNow());
@@ -100,7 +246,10 @@ class QuotaService {
       return null;
     }
     _accountQuotas[key] = (snapshot: snapshot, retry: false);
+    _dirtyAccounts.remove(key);
+    _failedAutoProbeAt.remove(key);
     _lastQuotaRefreshAt = snapshot.fetchedAt;
+    _schedulePersistQuotas();
     return snapshot;
   }
 
@@ -135,7 +284,13 @@ class QuotaService {
         !_quotaAutoRefreshBlocked &&
         lastQuota != null &&
         _quotaNow().difference(lastQuota) >= _quotaRefreshInterval) {
-      unawaited(_callRefreshAccountQuotas(force: true, probeSleeping: true));
+      unawaited(
+        _refreshAccountQuotas(
+          force: true,
+          probeSleeping: true,
+          smartSleeping: true,
+        ),
+      );
     } else {
       scheduleQuotaRefreshTimer();
     }
@@ -165,7 +320,13 @@ class QuotaService {
       scheduleQuotaRefreshTimer(reset: true);
       return;
     }
-    unawaited(_callRefreshAccountQuotas(force: true, probeSleeping: true));
+    unawaited(
+      _refreshAccountQuotas(
+        force: true,
+        probeSleeping: true,
+        smartSleeping: true,
+      ),
+    );
   }
 
   /// Reuse the cluster's existing read even if the worker goes to sleep before
@@ -204,15 +365,51 @@ class QuotaService {
     return raw;
   }
 
+  bool _sleepingAccountNeedsProbe(
+    AccountProfile account,
+    DateTime now, {
+    required bool includeIntervalFallback,
+  }) {
+    final key = (id: account.id, email: account.email);
+    final failedAt = _failedAutoProbeAt[key];
+    if (failedAt != null &&
+        now.difference(failedAt) < _failedAutoProbeCooldown) {
+      return false;
+    }
+    final cached = _accountQuotas[key];
+    if (cached == null || cached.retry) return true;
+    if (_dirtyAccounts.contains(key)) return true;
+    final snapshot = cached.snapshot;
+    if (snapshot.hasExpiredBucket(now)) return true;
+    if (includeIntervalFallback &&
+        snapshot.hasUnfilledBucketWithoutReset &&
+        now.difference(snapshot.fetchedAt) >= _quotaRefreshInterval) {
+      return true;
+    }
+    return false;
+  }
+
   /// Refreshes account quotas.
   ///
-  /// By default (`force: false, probeSleeping: false`), queries only already-running
-  /// servers outside the 1-minute cooldown without spawning sleeping profiles.
+  /// By default (`force: false, probeSleeping: false`), queries already-running
+  /// servers outside the 1-minute cooldown (or marked dirty / expired) and, when
+  /// persistent caching is active, selectively probes only sleeping accounts
+  /// whose limits could have changed (missing cache, dirty, or expired reset).
   /// Passing `force: true` bypasses the cooldown; passing `probeSleeping: true`
   /// additionally probes sleeping profiles via ephemeral lightweight pool workers.
   Future<void> refreshAccountQuotas({
     bool force = false,
     bool probeSleeping = false,
+  }) => _refreshAccountQuotas(
+    force: force,
+    probeSleeping: probeSleeping,
+    smartSleeping: false,
+  );
+
+  Future<void> _refreshAccountQuotas({
+    required bool force,
+    required bool probeSleeping,
+    required bool smartSleeping,
   }) async {
     if (_session.disposed) return;
 
@@ -239,30 +436,34 @@ class QuotaService {
     }
 
     final now = _quotaNow();
-    bool needsUpdate(AccountProfile account) {
+    bool needsRunningUpdate(AccountProfile account) {
       if (force) return true;
-      final cached = _accountQuotas[(id: account.id, email: account.email)];
+      final key = (id: account.id, email: account.email);
+      final cached = _accountQuotas[key];
       if (cached == null || cached.retry) return true;
+      if (_dirtyAccounts.contains(key)) return true;
       final snapshot = cached.snapshot;
       if (now.difference(snapshot.fetchedAt) >= const Duration(minutes: 1)) {
         return true;
       }
-      return snapshot.groups.any(
-        (g) => g.buckets.any((bucket) {
-          final reset = bucket.resetTime;
-          return reset != null &&
-              reset.isAfter(snapshot.fetchedAt) &&
-              !reset.isAfter(now);
-        }),
-      );
+      return snapshot.hasExpiredBucket(now);
     }
 
-    final targets = [
-      for (final account in _readAccounts())
-        if (needsUpdate(account)) account,
+    final allAccounts = _readAccounts();
+    final runningTargets = [
+      for (final account in allAccounts)
+        if (needsRunningUpdate(account)) account,
     ];
-    final canProbeSleeping = probeSleeping && _canProbeSleepingAccounts;
-    final hasRunningTargets = targets.any((account) {
+    final autoProbeChangedSleeping =
+        !probeSleeping && !force && _hasPersistedCache;
+    final canProbeSleeping =
+        (probeSleeping || autoProbeChangedSleeping) &&
+        _canProbeSleepingAccounts;
+    final forceAllSleeping = probeSleeping && force && !smartSleeping;
+    if (forceAllSleeping) {
+      _failedAutoProbeAt.clear();
+    }
+    final hasRunningTargets = runningTargets.any((account) {
       final id = account.id;
       final active = id == _readActiveAccount().id;
       final server = _poolWorkerStatusFor(id);
@@ -276,7 +477,18 @@ class QuotaService {
       return _workers.poolWorkers[id]?.email == account.email;
     });
     final sleepingTargets = canProbeSleeping
-        ? targets.where(_isEligibleForSleepingProbe).toList()
+        ? allAccounts
+              .where(
+                (account) =>
+                    _isEligibleForSleepingProbe(account) &&
+                    (forceAllSleeping ||
+                        _sleepingAccountNeedsProbe(
+                          account,
+                          now,
+                          includeIntervalFallback: smartSleeping,
+                        )),
+              )
+              .toList()
         : const <AccountProfile>[];
     final hasWork =
         hasRunningTargets ||
@@ -297,11 +509,14 @@ class QuotaService {
     if (_activeQuotaRefreshCount == 1) _notify({ChangeSlice.server});
     try {
       final runningWork = Future.wait([
-        for (final account in targets)
+        for (final account in runningTargets)
           fetchAccountQuota(account, forceRefresh: true),
       ]);
       final probeWork = canProbeSleeping
-          ? _probeSleepingAccounts(sleepingTargets)
+          ? _probeSleepingAccounts(
+              sleepingTargets,
+              isAutoProbe: !forceAllSleeping,
+            )
           : Future<void>.value();
       await Future.wait([runningWork, probeWork]);
     } finally {
@@ -324,11 +539,17 @@ class QuotaService {
     return !status.isRunning && !status.isStarting;
   }
 
-  Future<void> _probeSleepingAccounts(List<AccountProfile> candidates) {
+  Future<void> _probeSleepingAccounts(
+    List<AccountProfile> candidates, {
+    required bool isAutoProbe,
+  }) {
     final existing = _activeSleepingProbe;
     if (existing != null) return existing;
     if (candidates.isEmpty) return Future<void>.value();
-    final future = _runSleepingAccountProbes(candidates);
+    final future = _runSleepingAccountProbes(
+      candidates,
+      isAutoProbe: isAutoProbe,
+    );
     _activeSleepingProbe = future;
     return future.whenComplete(() {
       if (identical(_activeSleepingProbe, future)) {
@@ -338,8 +559,9 @@ class QuotaService {
   }
 
   Future<void> _runSleepingAccountProbes(
-    List<AccountProfile> candidates,
-  ) async {
+    List<AccountProfile> candidates, {
+    required bool isAutoProbe,
+  }) async {
     final queue = Queue<AccountProfile>.from(
       candidates.where(_isEligibleForSleepingProbe),
     );
@@ -351,14 +573,21 @@ class QuotaService {
           while (queue.isNotEmpty) {
             if (!_canProbeSleepingAccounts) break;
             final account = queue.removeFirst();
-            await _probeSingleSleepingAccount(account);
+            await _probeSingleSleepingAccount(
+              account,
+              isAutoProbe: isAutoProbe,
+            );
           }
         }(),
     ]);
   }
 
-  Future<void> _probeSingleSleepingAccount(AccountProfile account) async {
+  Future<void> _probeSingleSleepingAccount(
+    AccountProfile account, {
+    required bool isAutoProbe,
+  }) async {
     final id = account.id;
+    final key = (id: id, email: account.email);
     if (!_canProbeSleepingAccounts || !_isEligibleForSleepingProbe(account)) {
       return;
     }
@@ -366,6 +595,7 @@ class QuotaService {
       return;
     }
 
+    final previousFetchedAt = _accountQuotas[key]?.snapshot.fetchedAt;
     if (_workers.poolWorkers.containsKey(id)) _workers.removePoolWorker(id);
     _workers.quotaProbeWorkers.add(id);
     try {
@@ -421,6 +651,12 @@ class QuotaService {
     } catch (e) {
       _reportCaught('QUOTA_PROBE', e);
     } finally {
+      final updatedFetchedAt = _accountQuotas[key]?.snapshot.fetchedAt;
+      final refreshed =
+          updatedFetchedAt != null && updatedFetchedAt != previousFetchedAt;
+      if (isAutoProbe && !refreshed && !_session.disposed) {
+        _failedAutoProbeAt[key] = _quotaNow();
+      }
       if (_workers.quotaProbeWorkers.remove(id) &&
           !_session.disposed &&
           id != _readPrimaryProfileId() &&
@@ -554,19 +790,38 @@ class QuotaService {
   void forgetActiveQuota() {
     final id = _readActiveAccount().id;
     _quotaRequests.removeWhere((key, _) => key.id == id);
+    final removedQuota = _accountQuotas.keys.any((key) => key.id == id);
+    final removedDirty = _dirtyAccounts.any((key) => key.id == id);
     _accountQuotas.removeWhere((key, _) => key.id == id);
+    _dirtyAccounts.removeWhere((key) => key.id == id);
+    _failedAutoProbeAt.removeWhere((key, _) => key.id == id);
     _quotaRaw = const {};
     _quotaGroups = const [];
+    if (removedQuota || removedDirty) {
+      _schedulePersistQuotas();
+    }
   }
 
   void syncQuotaProfiles(AccountProfile previous) {
-    if (_accountQuotas.isNotEmpty || _quotaRequests.isNotEmpty) {
+    var pruned = false;
+    if (_accountQuotas.isNotEmpty ||
+        _quotaRequests.isNotEmpty ||
+        _dirtyAccounts.isNotEmpty ||
+        _failedAutoProbeAt.isNotEmpty) {
       final profiles = {
         for (final a in _readAccounts()) (id: a.id, email: a.email),
       };
+      final beforeQuotas = _accountQuotas.length;
+      final beforeDirty = _dirtyAccounts.length;
       _accountQuotas.removeWhere((key, _) => !profiles.contains(key));
+      _dirtyAccounts.removeWhere((key) => !profiles.contains(key));
+      _failedAutoProbeAt.removeWhere((key, _) => !profiles.contains(key));
       _quotaRequests.removeWhere((key, _) => !profiles.contains(key));
+      pruned =
+          _accountQuotas.length != beforeQuotas ||
+          _dirtyAccounts.length != beforeDirty;
     }
+    if (pruned) _schedulePersistQuotas();
     final active = _readActiveAccount();
     if (previous.id != active.id || previous.email != active.email) {
       _quotaRaw = const {};

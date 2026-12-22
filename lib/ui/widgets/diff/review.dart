@@ -85,12 +85,38 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       math.max(36, MediaQuery.textScalerOf(context).scale(16) + 8);
   double get _collapsedBarHeight =>
       math.max(28, MediaQuery.textScalerOf(context).scale(16) + 10);
+  double get _hunkHeaderHeight =>
+      math.max(24, MediaQuery.textScalerOf(context).scale(11) + 12);
   static const double _kFileGap = 10.0;
 
   late final ScrollController scrollCtrl;
   bool _ownsScrollCtrl = false;
   final Map<String, Set<int>> _expandedHunksByUri = {};
   final Map<String, Map<int, ({int top, int bottom})>> _partialHunksByUri = {};
+  int _expansionRevision = 0;
+  final Map<
+    String,
+    ({
+      ComputedDiff diff,
+      bool collapsed,
+      bool expandAll,
+      int rev,
+      bool hasHunkRevert,
+      String lang,
+      List<DiffRow> visible,
+      Map<int, int> hunkStarts,
+    })
+  >
+  _fileLayoutCache = {};
+  ({
+    int filesCount,
+    int totalRows,
+    double fontSize,
+    double textScale,
+    double boxWidth,
+    double maxScroll,
+  })?
+  _hScrollCache;
   final Map<String, ({ComputedDiff diff, Set<int> indices})>
       _acceptedHunksByUri = {};
   ({
@@ -137,6 +163,12 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         !widget.expandAllHunks) {
       _expandedHunksByUri.clear();
       _partialHunksByUri.clear();
+      _expansionRevision++;
+    }
+    _hScrollCache = null;
+    if (_fileLayoutCache.length > widget.files.length + 16) {
+      final activeUris = {for (final f in widget.files) f.uri};
+      _fileLayoutCache.removeWhere((uri, _) => !activeUris.contains(uri));
     }
     if (commentTarget != null) {
       final target = commentTarget!;
@@ -167,16 +199,85 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     super.dispose();
   }
 
-  List<DiffRow> _visibleRowsFor(ReviewDiffFile f) {
-    if (f.collapsed) return const [];
-    if (widget.expandAllHunks) return f.diff.rawRows;
-    return f.diff.buildVisibleRows(
-      expandedHunks: _expandedHunksByUri[f.uri] ?? const {},
-      partialHunkExpansions: _partialHunksByUri[f.uri] ?? const {},
+  ({
+    String lang,
+    List<DiffRow> visible,
+    Map<int, int> hunkStarts,
+  })
+  _fileLayoutFor(ReviewDiffFile f) {
+    final hasHunkRevert = widget.onRevertHunk != null;
+    final cached = _fileLayoutCache[f.uri];
+    if (cached != null &&
+        identical(cached.diff, f.diff) &&
+        cached.collapsed == f.collapsed &&
+        cached.expandAll == widget.expandAllHunks &&
+        cached.rev == _expansionRevision &&
+        cached.hasHunkRevert == hasHunkRevert) {
+      return (
+        lang: cached.lang,
+        visible: cached.visible,
+        hunkStarts: cached.hunkStarts,
+      );
+    }
+    final lang = languageFromPath(f.filePath);
+    final List<DiffRow> visible;
+    if (f.collapsed) {
+      visible = const [];
+    } else if (widget.expandAllHunks) {
+      visible = f.diff.rawRows;
+    } else {
+      visible = f.diff.buildVisibleRows(
+        expandedHunks: _expandedHunksByUri[f.uri] ?? const {},
+        partialHunkExpansions: _partialHunksByUri[f.uri] ?? const {},
+      );
+    }
+    final hunkStarts = <int, int>{};
+    if (hasHunkRevert && visible.isNotEmpty) {
+      var hIdx = 0;
+      var inChange = false;
+      for (var vi = 0; vi < visible.length; vi++) {
+        final k = visible[vi].kind;
+        if (k == DiffRowKind.added || k == DiffRowKind.removed) {
+          if (!inChange) {
+            hunkStarts[vi] = hIdx++;
+            inChange = true;
+          }
+        } else {
+          inChange = false;
+        }
+      }
+    }
+    _fileLayoutCache[f.uri] = (
+      diff: f.diff,
+      collapsed: f.collapsed,
+      expandAll: widget.expandAllHunks,
+      rev: _expansionRevision,
+      hasHunkRevert: hasHunkRevert,
+      lang: lang,
+      visible: visible,
+      hunkStarts: hunkStarts,
     );
+    return (lang: lang, visible: visible, hunkStarts: hunkStarts);
   }
 
   double _maxHorizontalScroll(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final boxWidth =
+        (context.findRenderObject() as RenderBox?)?.size.width ?? -1.0;
+    var totalRows = 0;
+    for (final f in widget.files) {
+      if (!f.collapsed) totalRows += f.diff.rawRows.length;
+    }
+    final hit = _hScrollCache;
+    if (hit != null &&
+        hit.filesCount == widget.files.length &&
+        hit.totalRows == totalRows &&
+        hit.fontSize == widget.fontSize &&
+        hit.textScale == textScale &&
+        hit.boxWidth == boxWidth) {
+      return hit.maxScroll;
+    }
+
     var longest = '';
     for (final f in widget.files) {
       if (f.collapsed) continue;
@@ -186,32 +287,48 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         }
       }
     }
-    if (longest.isEmpty) return 0.0;
-    final baseStyle = DefaultTextStyle.of(context).style.merge(
-          TextStyle(
-            fontFamily: kCodeFontFamily,
-            fontSize: widget.fontSize,
-            height: codeHeight,
-          ),
-        );
-    final painter = TextPainter(
-      text: TextSpan(text: longest, style: baseStyle),
-      maxLines: 1,
-      textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
-      textScaler: MediaQuery.textScalerOf(context),
-    )..layout();
-    final contentWidth = painter.width;
-    painter.dispose();
+    double maxScroll;
+    if (longest.isEmpty) {
+      maxScroll = 0.0;
+    } else {
+      final baseStyle = DefaultTextStyle.of(context).style.merge(
+        TextStyle(
+          fontFamily: kCodeFontFamily,
+          fontSize: widget.fontSize,
+          height: codeHeight,
+        ),
+      );
+      final painter = TextPainter(
+        text: TextSpan(text: longest, style: baseStyle),
+        maxLines: 1,
+        textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final contentWidth = painter.width;
+      painter.dispose();
 
-    final boxWidth = (context.findRenderObject() as RenderBox?)?.size.width;
-    if (boxWidth == null || !boxWidth.isFinite) {
-      return math.max(1600.0, contentWidth);
+      if (boxWidth <= 0 || !boxWidth.isFinite) {
+        maxScroll = math.max(1600.0, contentWidth);
+      } else {
+        // Per row: horizontal padding (12), gutter, diff sign and code gap (4).
+        final rowInsets =
+            16 + _gutterWidth + diffSignWidth(context, widget.fontSize);
+        final viewportCodeWidth = math.max(
+          0.0,
+          boxWidth - widget.padding.horizontal - rowInsets,
+        );
+        maxScroll = math.max(0.0, contentWidth - viewportCodeWidth + 24.0);
+      }
     }
-    // Per row: horizontal padding (12), gutter, diff sign and code gap (4).
-    final rowInsets = 16 + _gutterWidth + diffSignWidth(context, widget.fontSize);
-    final viewportCodeWidth =
-        math.max(0.0, boxWidth - widget.padding.horizontal - rowInsets);
-    return math.max(0.0, contentWidth - viewportCodeWidth + 24.0);
+    _hScrollCache = (
+      filesCount: widget.files.length,
+      totalRows: totalRows,
+      fontSize: widget.fontSize,
+      textScale: textScale,
+      boxWidth: boxWidth,
+      maxScroll: maxScroll,
+    );
+    return maxScroll;
   }
 
   /// Smoothly scrolls to [uri] in O(N_files) using exact row/header heights
@@ -220,13 +337,21 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (!scrollCtrl.hasClients) return;
     double offset = widget.padding.top;
     final rowH = _rowHeight;
+    final hunkH = _hunkHeaderHeight;
+    final collapsedH = _collapsedBarHeight;
     for (final f in widget.files) {
       if (f.uri == uri) break;
       offset += _headerHeight;
       if (!f.collapsed) {
-        final rows = _visibleRowsFor(f);
-        for (final r in rows) {
-          offset += r.kind == DiffRowKind.collapsed ? _collapsedBarHeight : rowH;
+        final (:visible, :hunkStarts, lang: _) = _fileLayoutFor(f);
+        for (var i = 0; i < visible.length; i++) {
+          final r = visible[i];
+          if (r.kind == DiffRowKind.collapsed) {
+            offset += collapsedH;
+          } else {
+            offset += rowH;
+            if (hunkStarts.containsKey(i)) offset += hunkH;
+          }
         }
         offset += 8.0; // bottom card padding
       }
@@ -252,6 +377,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       map[hunkId] = fromTop
           ? (top: cur.top + step, bottom: cur.bottom)
           : (top: cur.top, bottom: cur.bottom + step);
+      _expansionRevision++;
     });
   }
 
@@ -390,6 +516,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                 borderRadius: BorderRadius.circular(6),
                 onTap: () => setState(() {
                   _expandedHunksByUri.putIfAbsent(uri, () => {}).add(row.hunkId);
+                  _expansionRevision++;
                 }),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -486,12 +613,19 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       Brightness brightness,
       Color added,
       Color removed,
+      Color addedFg,
+      Color removedFg,
+      Color addedWordHi,
+      Color removedWordHi,
     })
     colors,
     required double gutterWidth,
+    required double signWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
     required double rowH,
+    required double collapsedBarH,
+    required double hunkHeaderH,
   }) {
     final scheme = colors.scheme;
     if (f.customCardBuilder != null) {
@@ -504,26 +638,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
       return;
     }
-    final lang = languageFromPath(f.filePath);
-    final visible = _visibleRowsFor(f);
+    final (:lang, :visible, hunkStarts: hunkStartRowToIdx) = _fileLayoutFor(f);
     final acceptedHunkIndices = _acceptedHunksByUri[f.uri]?.indices;
-    // Map the first visible row index of each contiguous change block to its hunk index.
-    final hunkStartRowToIdx = <int, int>{};
-    if (widget.onRevertHunk != null && visible.isNotEmpty) {
-      var hIdx = 0;
-      var inChange = false;
-      for (var vi = 0; vi < visible.length; vi++) {
-        final k = visible[vi].kind;
-        if (k == DiffRowKind.added || k == DiffRowKind.removed) {
-          if (!inChange) {
-            hunkStartRowToIdx[vi] = hIdx++;
-            inChange = true;
-          }
-        } else {
-          inChange = false;
-        }
-      }
-    }
+    final hasActiveCommentInFile = commentTarget?.uri == f.uri;
     slivers.add(
       SliverPadding(
         padding: hPad,
@@ -567,33 +684,56 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         ),
       );
     } else if (!f.collapsed && visible.isNotEmpty) {
+      Widget buildItem(BuildContext context, int idx) {
+        final row = visible[idx];
+        if (row.kind == DiffRowKind.collapsed) {
+          return buildCollapsedBar(context, f.uri, row);
+        }
+        final hunk = hunkStartRowToIdx[idx];
+        return _reviewRow(
+          f,
+          row,
+          hunk: hunk,
+          hunkAccepted:
+              hunk != null && (acceptedHunkIndices?.contains(hunk) ?? false),
+          lang: lang,
+          colors: colors,
+          gutterWidth: gutterWidth,
+          signWidth: signWidth,
+          gutterStyle: gutterStyle,
+          codeStyle: codeStyle,
+          rowH: rowH,
+          hunkHeaderH: hunkHeaderH,
+        );
+      }
+
       slivers.add(
         SliverPadding(
           padding: hPad,
-          sliver: SliverList.builder(
-            itemCount: visible.length,
-            itemBuilder: (context, idx) {
-              final row = visible[idx];
-              if (row.kind == DiffRowKind.collapsed) {
-                return buildCollapsedBar(context, f.uri, row);
-              }
-              final hunk = hunkStartRowToIdx[idx];
-              return _reviewRow(
-                f,
-                row,
-                hunk: hunk,
-                hunkAccepted:
-                    hunk != null &&
-                    (acceptedHunkIndices?.contains(hunk) ?? false),
-                lang: lang,
-                colors: colors,
-                gutterWidth: gutterWidth,
-                gutterStyle: gutterStyle,
-                codeStyle: codeStyle,
-                rowH: rowH,
-              );
-            },
-          ),
+          sliver: hasActiveCommentInFile
+              ? SliverList.builder(
+                  itemCount: visible.length,
+                  addAutomaticKeepAlives: false,
+                  addRepaintBoundaries: false,
+                  itemBuilder: buildItem,
+                )
+              : SliverVariedExtentList.builder(
+                  itemCount: visible.length,
+                  addAutomaticKeepAlives: false,
+                  addRepaintBoundaries: false,
+                  itemExtentBuilder: (idx, _) {
+                    if (idx < 0 || idx >= visible.length) return null;
+                    final row = visible[idx];
+                    if (row.kind == DiffRowKind.collapsed) {
+                      return collapsedBarH;
+                    }
+                    final hasHunkHeader =
+                        widget.onRevertHunk != null &&
+                        hunkStartRowToIdx.containsKey(idx);
+                    return hasHunkHeader ? rowH + hunkHeaderH : rowH;
+                  },
+                  itemBuilder: buildItem,
+                ),
         ),
       );
       slivers.add(
@@ -627,12 +767,18 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       Brightness brightness,
       Color added,
       Color removed,
+      Color addedFg,
+      Color removedFg,
+      Color addedWordHi,
+      Color removedWordHi,
     })
     colors,
     required double gutterWidth,
+    required double signWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
     required double rowH,
+    required double hunkHeaderH,
   }) {
     final scheme = colors.scheme;
     final bg = switch (row.kind) {
@@ -646,19 +792,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       _ => ' ',
     };
     final signColor = switch (row.kind) {
-      DiffRowKind.added => diffAddedForeground(colors.brightness),
-      DiffRowKind.removed => diffRemovedForeground(colors.brightness),
+      DiffRowKind.added => colors.addedFg,
+      DiffRowKind.removed => colors.removedFg,
       _ => Colors.transparent,
     };
     final wordHiBg = switch (row.kind) {
-      DiffRowKind.added =>
-        colors.brightness == Brightness.dark
-            ? const Color(0xFF2EA043).withValues(alpha: 0.30)
-            : const Color(0xFF86EFAC).withValues(alpha: 0.72),
-      DiffRowKind.removed =>
-        colors.brightness == Brightness.dark
-            ? const Color(0xFFF85149).withValues(alpha: 0.30)
-            : const Color(0xFFFCA5A5).withValues(alpha: 0.72),
+      DiffRowKind.added => colors.addedWordHi,
+      DiffRowKind.removed => colors.removedWordHi,
       _ => null,
     };
     final lineNo = row.newLine ?? row.oldLine;
@@ -669,13 +809,57 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         commentTarget?.oldLine == row.oldLine &&
         commentTarget?.newLine == row.newLine;
 
+    final diffLineRow = DiffLineRow(
+      row: row,
+      bg: bg,
+      wordHighlightBg: wordHiBg,
+      hScrollOffset: _hScrollOffset,
+      sign: sign,
+      signColor: signColor,
+      lineNo: lineNo,
+      canComment: lineNo != null,
+      isCommenting: isCommenting,
+      brightness: colors.brightness,
+      lang: lang,
+      gutterWidth: gutterWidth,
+      signWidth: signWidth,
+      primaryColor: scheme.primary,
+      onPrimaryColor: scheme.onPrimary,
+      gutterStyle: gutterStyle,
+      codeStyle: codeStyle,
+      height: rowH,
+      onToggleComment: lineNo != null
+          ? () => setState(() {
+              if (isCommenting) {
+                commentTarget = null;
+              } else {
+                commentTarget = (
+                  uri: f.uri,
+                  kind: row.kind,
+                  oldLine: row.oldLine,
+                  newLine: row.newLine,
+                  lineNo: lineNo,
+                );
+                commentCtrl.clear();
+                widget.onStartLineComment?.call();
+              }
+            })
+          : null,
+    );
+
+    final showHunkHeader = hunk != null && widget.onRevertHunk != null;
+    if (!showHunkHeader && !isCommenting) {
+      return diffLineRow;
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (hunk != null && widget.onRevertHunk != null)
+        if (showHunkHeader)
           _ReviewHunkActions(
             index: hunk,
+            height: hunkHeaderH,
             hunkAccepted: hunkAccepted,
             onAccept: () => setState(() {
               final set = _acceptedHunksByUri
@@ -687,43 +871,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
             }),
             onRevert: () => widget.onRevertHunk!(f.uri, hunk),
           ),
-        ColoredBox(
-          color: scheme.surface,
-          child: DiffLineRow(
-            row: row,
-            bg: bg,
-            wordHighlightBg: wordHiBg,
-            hScrollOffset: _hScrollOffset,
-            sign: sign,
-            signColor: signColor,
-            lineNo: lineNo,
-            canComment: lineNo != null,
-            isCommenting: isCommenting,
-            brightness: colors.brightness,
-            lang: lang,
-            gutterWidth: gutterWidth,
-            gutterStyle: gutterStyle,
-            codeStyle: codeStyle,
-            height: rowH,
-            onToggleComment: lineNo != null
-                ? () => setState(() {
-                    if (isCommenting) {
-                      commentTarget = null;
-                    } else {
-                      commentTarget = (
-                        uri: f.uri,
-                        kind: row.kind,
-                        oldLine: row.oldLine,
-                        newLine: row.newLine,
-                        lineNo: lineNo,
-                      );
-                      commentCtrl.clear();
-                      widget.onStartLineComment?.call();
-                    }
-                  })
-                : null,
-          ),
-        ),
+        diffLineRow,
         if (isCommenting)
           ColoredBox(
             color: scheme.surface,
@@ -757,7 +905,10 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       height: codeHeight,
     );
     final rowH = _rowHeight;
+    final collapsedBarH = _collapsedBarHeight;
+    final hunkHeaderH = _hunkHeaderHeight;
     final gutterWidth = _gutterWidth;
+    final signWidth = diffSignWidth(context, widget.fontSize);
     final hPad = EdgeInsets.only(
       left: widget.padding.left,
       right: widget.padding.right,
@@ -773,6 +924,14 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       brightness: brightness,
       added: addedBg,
       removed: removedBg,
+      addedFg: diffAddedForeground(brightness),
+      removedFg: diffRemovedForeground(brightness),
+      addedWordHi: brightness == Brightness.dark
+          ? const Color(0xFF2EA043).withValues(alpha: 0.30)
+          : const Color(0xFF86EFAC).withValues(alpha: 0.72),
+      removedWordHi: brightness == Brightness.dark
+          ? const Color(0xFFF85149).withValues(alpha: 0.30)
+          : const Color(0xFFFCA5A5).withValues(alpha: 0.72),
     );
     for (final file in widget.files) {
       _appendReviewFile(
@@ -782,9 +941,12 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         hPad: hPad,
         colors: colors,
         gutterWidth: gutterWidth,
+        signWidth: signWidth,
         gutterStyle: gutterStyle,
         codeStyle: codeStyle,
         rowH: rowH,
+        collapsedBarH: collapsedBarH,
+        hunkHeaderH: hunkHeaderH,
       );
     }
 
@@ -917,12 +1079,14 @@ class _ReviewFileActions extends StatelessWidget {
 class _ReviewHunkActions extends StatelessWidget {
   const _ReviewHunkActions({
     required this.index,
+    required this.height,
     required this.hunkAccepted,
     required this.onAccept,
     required this.onRevert,
   });
 
   final int index;
+  final double height;
   final bool hunkAccepted;
   final VoidCallback onAccept;
   final VoidCallback onRevert;
@@ -934,66 +1098,88 @@ class _ReviewHunkActions extends StatelessWidget {
     final removed = diffRemovedForeground(scheme.brightness);
     return SelectionContainer.disabled(
       child: Container(
+        height: height,
         color: scheme.surfaceContainerLow,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 6,
-          runSpacing: 4,
-          children: [
-            Text(
-              'Hunk ${index + 1}',
-              style: Theme.of(context).textTheme.labelSmall
-                  ?.copyWith(fontSize: 10.5, color: scheme.onSurfaceVariant),
-            ),
-            InkWell(
-              borderRadius: BorderRadius.circular(5),
-              onTap: onAccept,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      hunkAccepted
-                          ? Icons.check_circle_rounded
-                          : Icons.check_rounded,
-                      size: 12,
-                      color: added,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.centerLeft,
+        child: LayoutBuilder(
+          builder: (context, constraints) => FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Hunk ${index + 1}',
+                    maxLines: 1,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontSize: 10.5,
+                      color: scheme.onSurfaceVariant,
                     ),
-                    const SizedBox(width: 3),
-                    Text(
-                      hunkAccepted ? 'Accepted' : 'Accept',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        fontSize: 10.5,
-                        color: added,
+                  ),
+                  const SizedBox(width: 8),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(5),
+                        onTap: onAccept,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                hunkAccepted
+                                    ? Icons.check_circle_rounded
+                                    : Icons.check_rounded,
+                                size: 12,
+                                color: added,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                hunkAccepted ? 'Accepted' : 'Accept',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(fontSize: 10.5, color: added),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(5),
+                        onTap: onRevert,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.undo_rounded, size: 12, color: removed),
+                              const SizedBox(width: 3),
+                              Text(
+                                'Revert',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(fontSize: 10.5, color: removed),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            InkWell(
-              borderRadius: BorderRadius.circular(5),
-              onTap: onRevert,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.undo_rounded, size: 12, color: removed),
-                    const SizedBox(width: 3),
-                    Text(
-                      'Revert',
-                      style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(fontSize: 10.5, color: removed),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

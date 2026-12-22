@@ -247,12 +247,28 @@ class EnvironmentPickerButton extends StatefulWidget {
     required this.onSelected,
     this.cloudAvailable = false,
     this.cloudUnavailableReason,
+    this.activeSshRemote,
+    this.connectedSshRemotes = const {},
+    this.availableSshRemotes = const [],
+    this.connectingSsh = false,
+    this.onSelectSshRemote,
+    this.onQuickConnectSsh,
+    this.onConnectSshHost,
+    this.onDisconnectSshRemote,
   });
 
   final bool isCloud;
   final ValueChanged<String> onSelected;
   final bool cloudAvailable;
   final String? cloudUnavailableReason;
+  final RemoteHostDescriptor? activeSshRemote;
+  final Map<String, RemoteHostDescriptor> connectedSshRemotes;
+  final List<RemoteHostDescriptor> availableSshRemotes;
+  final bool connectingSsh;
+  final ValueChanged<String?>? onSelectSshRemote;
+  final ValueChanged<RemoteHostDescriptor>? onQuickConnectSsh;
+  final VoidCallback? onConnectSshHost;
+  final ValueChanged<String>? onDisconnectSshRemote;
 
   @override
   State<EnvironmentPickerButton> createState() => _EnvironmentPickerButtonState();
@@ -280,7 +296,16 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final isCloud = widget.isCloud;
+    final activeSsh = widget.activeSshRemote;
+    final isSsh = activeSsh != null;
+    final isCloud = !isSsh && widget.isCloud;
+
+    final label = isSsh
+        ? activeSsh.displayName
+        : (isCloud ? 'Remote' : 'This Computer');
+    final icon = isSsh
+        ? Icons.terminal_rounded
+        : (isCloud ? Icons.cloud_outlined : Icons.desktop_windows_outlined);
 
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
@@ -289,7 +314,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
         child: _buildOverlay(context, layoutInfo),
       ),
       child: Material(
-        color: _portalCtrl.isShowing || isCloud
+        color: _portalCtrl.isShowing || isCloud || isSsh
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
         borderRadius: BorderRadius.circular(8),
@@ -301,21 +326,46 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  isCloud ? Icons.cloud_outlined : Icons.desktop_windows_outlined,
-                  size: 14,
-                  color: isCloud ? scheme.primary : scheme.onSurfaceVariant,
-                ),
+                if (widget.connectingSsh)
+                  SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: scheme.primary,
+                    ),
+                  )
+                else
+                  Icon(
+                    icon,
+                    size: 14,
+                    color: (isCloud || isSsh)
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                if (isSsh) ...[
+                  const SizedBox(width: 4),
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade400,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
                 const SizedBox(width: 5),
                 Flexible(
                   child: Text(
-                    isCloud ? 'Cloud' : 'This Computer',
+                    label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          fontWeight: FontWeight.w500,
-                          color: isCloud ? scheme.onSurface : scheme.onSurfaceVariant,
-                        ),
+                      fontWeight: FontWeight.w500,
+                      color: (isCloud || isSsh)
+                          ? scheme.onSurface
+                          : scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 2),
@@ -337,6 +387,20 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
     OverlayChildLayoutInfo layoutInfo,
   ) {
     final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final activeSsh = widget.activeSshRemote;
+    final isSsh = activeSsh != null;
+    final connected = widget.connectedSshRemotes;
+    final connectedHops = connected.values.map((v) => v.remoteMultiHop).toSet();
+    final quickHosts = widget.availableSshRemotes
+        .where((r) => !connectedHops.contains(r.remoteMultiHop))
+        .take(4)
+        .toList();
+    final showSshSection =
+        widget.onConnectSshHost != null ||
+        connected.isNotEmpty ||
+        quickHosts.isNotEmpty;
+
     return Stack(
       children: [
         Positioned.fill(
@@ -350,7 +414,11 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
           child: PopoverMotion(
             alignment: Alignment.bottomLeft,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 248, maxWidth: 268),
+              constraints: const BoxConstraints(
+                minWidth: 256,
+                maxWidth: 288,
+                maxHeight: 380,
+              ),
               child: Material(
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
@@ -368,23 +436,125 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                         icon: Icons.desktop_windows_outlined,
                         title: 'This Computer',
                         subtitle: 'Run locally with your files and tools.',
-                        selected: !widget.isCloud,
+                        selected: !isSsh && !widget.isCloud,
                         onTap: () {
                           _close();
+                          if (isSsh) {
+                            widget.onSelectSshRemote?.call(null);
+                          }
                           widget.onSelected('local');
                         },
                       ),
                       _envOption(
                         context,
                         icon: Icons.cloud_outlined,
-                        title: 'Cloud',
+                        title: 'Remote',
                         subtitle: 'Run in a remote sandbox environment.',
-                        selected: widget.isCloud,
+                        selected: !isSsh && widget.isCloud,
                         onTap: () {
                           _close();
+                          if (isSsh) {
+                            widget.onSelectSshRemote?.call(null);
+                          }
                           widget.onSelected('cloud');
                         },
                       ),
+                      if (showSshSection) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 4,
+                          ),
+                          child: Divider(
+                            height: 1,
+                            color: scheme.outlineVariant.withValues(
+                              alpha: 0.45,
+                            ),
+                          ),
+                        ),
+                        if (connected.isNotEmpty || quickHosts.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+                            child: Text(
+                              'SSH Hosts',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        for (final entry in connected.entries)
+                          _sshHostRow(
+                            context,
+                            title: entry.value.displayName,
+                            subtitle: entry.value.hostTarget,
+                            connected: true,
+                            selected:
+                                activeSsh?.remoteMultiHop ==
+                                entry.value.remoteMultiHop,
+                            onTap: () {
+                              _close();
+                              widget.onSelectSshRemote?.call(entry.key);
+                            },
+                            onDisconnect: widget.onDisconnectSshRemote == null
+                                ? null
+                                : () {
+                                    _close();
+                                    widget.onDisconnectSshRemote!(entry.key);
+                                  },
+                          ),
+                        for (final desc in quickHosts)
+                          _sshHostRow(
+                            context,
+                            title: desc.displayName,
+                            subtitle: desc.hostTarget,
+                            connected: false,
+                            selected: false,
+                            onTap: () {
+                              _close();
+                              widget.onQuickConnectSsh?.call(desc);
+                            },
+                          ),
+                        if (widget.onConnectSshHost != null)
+                          Material(
+                            color: Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: () {
+                                _close();
+                                widget.onConnectSshHost!();
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 7,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.add_rounded,
+                                      size: 16,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Connect to SSH Host…',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.labelMedium?.copyWith(
+                                          color: scheme.onSurface,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ],
                   ),
                 ),
@@ -393,6 +563,106 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _sshHostRow(
+    BuildContext context, {
+    required String title,
+    required String subtitle,
+    required bool connected,
+    required bool selected,
+    required VoidCallback onTap,
+    VoidCallback? onDisconnect,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Material(
+      color: selected ? scheme.secondaryContainer : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            children: [
+              Icon(
+                Icons.terminal_rounded,
+                size: 15,
+                color: selected
+                    ? scheme.onSecondaryContainer
+                    : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              if (connected) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade400,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: selected
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                      ),
+                    ),
+                    if (subtitle != title && subtitle.isNotEmpty)
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: selected
+                              ? scheme.onSecondaryContainer
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (onDisconnect != null)
+                Tooltip(
+                  message: 'Disconnect',
+                  child: InkResponse(
+                    radius: 14,
+                    onTap: onDisconnect,
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        Icons.link_off_rounded,
+                        size: 14,
+                        color: selected
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                )
+              else if (selected)
+                Icon(
+                  Icons.check_rounded,
+                  size: 15,
+                  color: scheme.onSecondaryContainer,
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

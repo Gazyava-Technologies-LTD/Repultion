@@ -490,10 +490,12 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           child: Material(
             key: const ValueKey('overview-floating-card'),
             color: scheme.surfaceContainerLow,
+            elevation: 4,
+            shadowColor: scheme.shadow.withValues(alpha: 0.28),
             shape: RoundedRectangleBorder(
               borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
               side: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
+                color: scheme.outlineVariant.withValues(alpha: 0.5),
               ),
             ),
             clipBehavior: Clip.antiAlias,
@@ -501,7 +503,14 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildHeader(context, ctrl),
+                OverviewCardHeader(
+                  hiddenSections: hiddenOverviewSections,
+                  onToggleSection: (id) => setState(() {
+                    if (!hiddenOverviewSections.remove(id)) {
+                      hiddenOverviewSections.add(id);
+                    }
+                  }),
+                ),
                 Flexible(
                   fit: FlexFit.loose,
                   child: InspectorOverviewTab(ctrl, this),

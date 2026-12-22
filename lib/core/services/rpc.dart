@@ -11,13 +11,21 @@ class RpcDispatcher {
     required this._backend,
     required this._scheduleNextPoll,
     required this._reportCaught,
+    this._onQuotaConsumingRpc,
   });
+
+  static const Set<String> _quotaConsumingMethods = {
+    'SendUserCascadeMessage',
+    'HandleCascadeUserInteraction',
+    'GenerateCommitMessage',
+  };
 
   final ServerSession _session;
   final AccountProfile Function() _readActiveAccount;
   final AgyCoreBackend _backend;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final ReportCaught _reportCaught;
+  final void Function(String profileId)? _onQuotaConsumingRpc;
   int _rpcSeq = 0;
 
   final Map<
@@ -70,20 +78,25 @@ class RpcDispatcher {
         );
       }
     });
+    final ownerProfileId = workerId ?? primaryProfileId;
     pendingRpcs[rid] = (
       completer: completer,
       timer: timer,
       owner: (
-        profileId: workerId ?? primaryProfileId,
+        profileId: ownerProfileId,
         serverContext: workerId == null ? _session.serverContext : null,
       ),
     );
 
     try {
       if (workerId == null) {
-        _backend.rpcAsync(rid, service, method, body);
+        final effectiveService = _session.resolveServiceForRpc(service, method);
+        _backend.rpcAsync(rid, effectiveService, method, body);
       } else {
         _backend.poolRpcAsync(rid, workerId, service, method, body);
+      }
+      if (_quotaConsumingMethods.contains(method)) {
+        _onQuotaConsumingRpc?.call(ownerProfileId);
       }
       if (pendingRpcs.length == 1 && !_backend.supportsEventWakeup) {
         _scheduleNextPoll(onlyIfFaster: true);

@@ -15,6 +15,83 @@ namespace {
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
+constexpr DWORD kDwmwaUseImmersiveDarkModeBefore20H1 = 19;
+
+enum class PreferredAppMode : int {
+  kDefault = 0,
+  kAllowDark = 1,
+  kForceDark = 2,
+  kForceLight = 3,
+  kMax = 4,
+};
+
+using RtlGetNtVersionNumbersFn = void(WINAPI*)(LPDWORD major, LPDWORD minor,
+                                               LPDWORD build);
+using AllowDarkModeForWindowFn = BOOL(WINAPI*)(HWND hwnd, BOOL allow);
+using AllowDarkModeForAppFn = BOOL(WINAPI*)(BOOL allow);
+using SetPreferredAppModeFn = PreferredAppMode(WINAPI*)(PreferredAppMode mode);
+using FlushMenuThemesFn = void(WINAPI*)();
+
+struct UxThemeDarkModeApi {
+  bool initialized = false;
+  DWORD nt_major = 0;
+  DWORD nt_build = 0;
+  AllowDarkModeForWindowFn allow_dark_mode_for_window = nullptr;
+  AllowDarkModeForAppFn allow_dark_mode_for_app = nullptr;
+  SetPreferredAppModeFn set_preferred_app_mode = nullptr;
+  FlushMenuThemesFn flush_menu_themes = nullptr;
+};
+
+UxThemeDarkModeApi& GetUxThemeDarkModeApi() {
+  static UxThemeDarkModeApi api;
+  if (api.initialized) {
+    return api;
+  }
+  api.initialized = true;
+
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (ntdll != nullptr) {
+    auto rtl_get_nt_version_numbers =
+        reinterpret_cast<RtlGetNtVersionNumbersFn>(
+            GetProcAddress(ntdll, "RtlGetNtVersionNumbers"));
+    if (rtl_get_nt_version_numbers != nullptr) {
+      DWORD minor = 0;
+      DWORD raw_build = 0;
+      rtl_get_nt_version_numbers(&api.nt_major, &minor, &raw_build);
+      api.nt_build = raw_build & ~0xF0000000u;
+    }
+  }
+
+  const bool supports_preferred_app_mode =
+      api.nt_major > 10 || (api.nt_major == 10 && api.nt_build >= 18362);
+  const bool supports_legacy_allow_dark =
+      api.nt_major == 10 && api.nt_build >= 17763 && api.nt_build < 18362;
+  if (!supports_preferred_app_mode && !supports_legacy_allow_dark) {
+    return api;
+  }
+
+  HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll");
+  if (uxtheme == nullptr) {
+    uxtheme = LoadLibraryExW(L"uxtheme.dll", nullptr,
+                             LOAD_LIBRARY_SEARCH_SYSTEM32);
+  }
+  if (uxtheme == nullptr) {
+    return api;
+  }
+
+  api.allow_dark_mode_for_window = reinterpret_cast<AllowDarkModeForWindowFn>(
+      GetProcAddress(uxtheme, MAKEINTRESOURCEA(133)));
+  if (supports_preferred_app_mode) {
+    api.set_preferred_app_mode = reinterpret_cast<SetPreferredAppModeFn>(
+        GetProcAddress(uxtheme, MAKEINTRESOURCEA(135)));
+  } else {
+    api.allow_dark_mode_for_app = reinterpret_cast<AllowDarkModeForAppFn>(
+        GetProcAddress(uxtheme, MAKEINTRESOURCEA(135)));
+  }
+  api.flush_menu_themes = reinterpret_cast<FlushMenuThemesFn>(
+      GetProcAddress(uxtheme, MAKEINTRESOURCEA(136)));
+  return api;
+}
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr UINT_PTR kResizeTimerId = 1;
@@ -25,8 +102,39 @@ constexpr UINT kResizeCoalesceIntervalMs = 16;
 /// A value of 0 indicates apps should use dark mode. A non-zero or missing
 /// value indicates apps should use light mode.
 constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
-  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
+
+bool QuerySystemDarkMode(bool* read_ok = nullptr) {
+  DWORD light_mode = 0;
+  DWORD light_mode_size = sizeof(light_mode);
+  LSTATUS result = RegGetValueW(HKEY_CURRENT_USER,
+                                kGetPreferredBrightnessRegKey,
+                                kGetPreferredBrightnessRegValue,
+                                RRF_RT_REG_DWORD, nullptr, &light_mode,
+                                &light_mode_size);
+  if (read_ok != nullptr) {
+    *read_ok = (result == ERROR_SUCCESS);
+  }
+  return (result == ERROR_SUCCESS) ? (light_mode == 0) : true;
+}
+
+void ApplyUxThemeDarkMode(HWND window, bool enable_dark_mode) {
+  auto& api = GetUxThemeDarkModeApi();
+  if (api.set_preferred_app_mode != nullptr) {
+    api.set_preferred_app_mode(enable_dark_mode
+                                   ? PreferredAppMode::kForceDark
+                                   : PreferredAppMode::kForceLight);
+  } else if (api.allow_dark_mode_for_app != nullptr) {
+    api.allow_dark_mode_for_app(enable_dark_mode ? TRUE : FALSE);
+  }
+  if (window != nullptr && api.allow_dark_mode_for_window != nullptr) {
+    api.allow_dark_mode_for_window(window, enable_dark_mode ? TRUE : FALSE);
+  }
+  if (api.flush_menu_themes != nullptr) {
+    api.flush_menu_themes();
+  }
+}
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -257,6 +365,15 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
+
+    case WM_SETTINGCHANGE:
+      if (theme_mode_ == AppThemeMode::kSystem &&
+          (lparam == 0 ||
+           CompareStringOrdinal(reinterpret_cast<const wchar_t*>(lparam), -1,
+                                L"ImmersiveColorSet", -1, TRUE) == CSTR_EQUAL)) {
+        UpdateTheme(hwnd);
+      }
+      break;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -331,22 +448,52 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode = 0;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
-
-  BOOL enable_dark_mode = (result == ERROR_SUCCESS) ? (light_mode == 0) : TRUE;
-  if (result == ERROR_SUCCESS) {
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
+void Win32Window::SetAppThemeMode(AppThemeMode mode) {
+  theme_mode_ = mode;
+  if (window_handle_ != nullptr) {
+    UpdateTheme(window_handle_);
   }
+}
+
+void Win32Window::RefreshTheme() {
+  if (window_handle_ != nullptr) {
+    UpdateTheme(window_handle_);
+  }
+}
+
+void Win32Window::UpdateTheme(HWND const window) {
+  bool enable_dark = true;
+  bool should_set_dwm = true;
+  switch (theme_mode_) {
+    case AppThemeMode::kDark:
+      enable_dark = true;
+      break;
+    case AppThemeMode::kLight:
+      enable_dark = false;
+      break;
+    case AppThemeMode::kSystem: {
+      bool read_ok = false;
+      enable_dark = QuerySystemDarkMode(&read_ok);
+      should_set_dwm = read_ok;
+      break;
+    }
+  }
+
+  dark_mode_active_ = enable_dark;
+  BOOL enable_dark_mode = enable_dark ? TRUE : FALSE;
+  if (should_set_dwm && window != nullptr) {
+    HRESULT hr = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                       &enable_dark_mode,
+                                       sizeof(enable_dark_mode));
+    if (FAILED(hr)) {
+      DwmSetWindowAttribute(window, kDwmwaUseImmersiveDarkModeBefore20H1,
+                            &enable_dark_mode, sizeof(enable_dark_mode));
+    }
+  }
+  ApplyUxThemeDarkMode(window, enable_dark);
   if (background_brush_) {
     DeleteObject(background_brush_);
   }
   background_brush_ = CreateSolidBrush(
-      enable_dark_mode ? RGB(14, 15, 18) : RGB(248, 249, 250));
+      enable_dark ? RGB(14, 15, 18) : RGB(248, 249, 250));
 }

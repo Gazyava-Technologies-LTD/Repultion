@@ -14,6 +14,17 @@ namespace {
 constexpr UINT kTrayIconMessage = WM_APP + 101;
 constexpr UINT kTrayMenuOpenId = 1001;
 constexpr UINT kTrayMenuQuitId = 1002;
+constexpr DWORD kMaxCopyDataWorkspaceBytes = 32768;
+
+Win32Window::AppThemeMode ParseThemeMode(const std::string& mode) {
+  if (mode == "dark") {
+    return Win32Window::AppThemeMode::kDark;
+  }
+  if (mode == "light") {
+    return Win32Window::AppThemeMode::kLight;
+  }
+  return Win32Window::AppThemeMode::kSystem;
+}
 
 std::string WideToUtf8(const std::wstring& wide) {
   if (wide.empty()) return {};
@@ -74,6 +85,14 @@ bool FlutterWindow::OnCreate() {
         } else if (call.method_name() == "showFromTray") {
           ShowFromTray();
           result->Success();
+        } else if (call.method_name() == "setThemeMode") {
+          const auto* mode = std::get_if<std::string>(call.arguments());
+          if (mode != nullptr) {
+            SetAppThemeMode(ParseThemeMode(*mode));
+            result->Success();
+          } else {
+            result->Error("INVALID_ARGS", "Expected string theme mode");
+          }
         } else if (call.method_name() == "quitApp") {
           force_quit_ = true;
           DestroyWindow(GetHandle());
@@ -82,6 +101,8 @@ bool FlutterWindow::OnCreate() {
           result->NotImplemented();
         }
       });
+  activate_instance_message_ =
+      RegisterWindowMessageW(kRepultionActivateInstanceMessageName);
   CreateTrayIcon();
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -149,6 +170,7 @@ void FlutterWindow::ShowFromTray() {
   if (IsIconic(GetHandle())) {
     ShowWindow(GetHandle(), SW_RESTORE);
   }
+  BringWindowToTop(GetHandle());
   SetForegroundWindow(GetHandle());
   if (in_tray_) {
     in_tray_ = false;
@@ -161,6 +183,7 @@ void FlutterWindow::ShowFromTray() {
 }
 
 void FlutterWindow::ShowTrayContextMenu() {
+  RefreshTheme();
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
   AppendMenuW(menu, MF_STRING, kTrayMenuOpenId, L"Open Repultion");
@@ -180,6 +203,35 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_SETTINGCHANGE &&
+      (lparam == 0 ||
+       CompareStringOrdinal(reinterpret_cast<const wchar_t*>(lparam), -1,
+                            L"ImmersiveColorSet", -1, TRUE) == CSTR_EQUAL)) {
+    RefreshTheme();
+  }
+
+  if (activate_instance_message_ != 0 &&
+      message == activate_instance_message_) {
+    ShowFromTray();
+    return 0;
+  }
+
+  if (message == WM_COPYDATA) {
+    const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (cds != nullptr && cds->dwData == kRepultionOpenWorkspaceCopyDataTag &&
+        cds->lpData != nullptr && cds->cbData > 0 &&
+        cds->cbData <= kMaxCopyDataWorkspaceBytes) {
+      std::string workspace(static_cast<const char*>(cds->lpData), cds->cbData);
+      ShowFromTray();
+      if (tray_channel_ && !workspace.empty()) {
+        tray_channel_->InvokeMethod(
+            "onOpenWorkspace",
+            std::make_unique<flutter::EncodableValue>(workspace));
+      }
+      return TRUE;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
