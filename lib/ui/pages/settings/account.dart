@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 
@@ -342,7 +343,21 @@ class AccountSettings extends StatelessWidget {
               IconButton(
                 tooltip: 'Remove profile',
                 visualDensity: VisualDensity.compact,
-                onPressed: () => ctrl.removeAccount(acct.id),
+                onPressed: () => showDestructiveActionDialog(
+                  context: context,
+                  title: 'Remove profile?',
+                  target: acct.displayTitle,
+                  actionLabel: 'Remove',
+                  onConfirm: () async {
+                    if (!context.mounted ||
+                        ctrl.activeAccount.id == acct.id ||
+                        !ctrl.accounts.any((a) => a.id == acct.id)) {
+                      return false;
+                    }
+                    await ctrl.removeAccount(acct.id);
+                    return true;
+                  },
+                ),
                 icon: Icon(
                   Icons.delete_outline_rounded,
                   size: 17,

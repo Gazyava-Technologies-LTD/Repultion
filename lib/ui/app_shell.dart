@@ -90,7 +90,9 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
         event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
-    if (searchOpen) {
+    if (widget.controller.lastError != null) {
+      widget.controller.clearError();
+    } else if (searchOpen) {
       toggleSidebarSearch();
     } else if (section != ShellSection.chat) {
       setState(() => section = ShellSection.chat);

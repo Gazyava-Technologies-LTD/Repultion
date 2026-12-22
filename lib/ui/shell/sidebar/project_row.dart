@@ -35,6 +35,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
   bool hovered = false;
 
   Future<void> openContextMenu(Offset globalPos) async {
+    final target = widget;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
     final position = RelativeRect.fromRect(
@@ -61,7 +62,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
             ],
           ),
         ),
-        if (widget.onOpenFiles != null)
+        if (target.onOpenFiles != null)
           const PopupMenuItem(
             value: 'files',
             child: Row(
@@ -78,7 +79,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
               ],
             ),
           ),
-        if (widget.onRevealInExplorer != null)
+        if (target.onRevealInExplorer != null)
           const PopupMenuItem(
             value: 'explorer',
             child: Row(
@@ -113,10 +114,11 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
         ),
       ],
     );
-    if (selected == 'new') widget.onNewConversation();
-    if (selected == 'files') widget.onOpenFiles?.call();
-    if (selected == 'explorer') widget.onRevealInExplorer?.call();
-    if (selected == 'refresh') widget.onRefresh();
+    if (!mounted) return;
+    if (selected == 'new') target.onNewConversation();
+    if (selected == 'files') target.onOpenFiles?.call();
+    if (selected == 'explorer') target.onRevealInExplorer?.call();
+    if (selected == 'refresh') target.onRefresh();
   }
 
   @override

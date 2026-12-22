@@ -153,6 +153,7 @@ class SidebarProjects extends StatelessWidget {
 
     return [
       SidebarProjectRow(
+        key: ValueKey(proj.id),
         project: proj,
         expanded: expanded,
         conversationCount: matchingConvs.length,
@@ -194,6 +195,7 @@ class SidebarProjects extends StatelessWidget {
         onRefresh: ctrl.refreshConversations,
       ),
       AgyAnimatedSize(
+        key: ValueKey((proj.id, 'conversations')),
         duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
@@ -247,6 +249,7 @@ class SidebarProjects extends StatelessWidget {
                   else
                     for (final c in matchingConvs.take(15))
                       Padding(
+                        key: ValueKey(c.cascadeId),
                         padding: const EdgeInsets.only(left: 14),
                         child: SidebarChatTile(shell, ctrl, c),
                       ),

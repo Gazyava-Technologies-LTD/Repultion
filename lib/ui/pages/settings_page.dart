@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../widgets/dialog_lifecycle.dart';
 
 import 'settings/controls.dart';
 import 'settings/categories.dart';
@@ -218,6 +219,42 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _confirmProjectDeletion(
+    BuildContext context,
+    AgyController ctrl,
+    ProjectItem project,
+  ) async {
+    final accountId = ctrl.activeAccount.id;
+    final remoteId = ctrl.activeRemoteId;
+    final server = ctrl.serverStatus;
+    bool isCurrentProject() =>
+        mounted &&
+        identical(widget.controller, ctrl) &&
+        ctrl.activeAccount.id == accountId &&
+        ctrl.activeRemoteId == remoteId &&
+        ctrl.serverStatus.sameRunningProcess(server) &&
+        _activePage == SettingsPageId.project &&
+        _selectedProjectId == project.id;
+
+    final confirmed = await showDestructiveActionDialog(
+      context: context,
+      title: 'Delete project?',
+      target: project.name,
+      actionLabel: 'Delete',
+      onConfirm: () async {
+        if (!isCurrentProject() ||
+            !ctrl.visibleProjects.any((p) => p.id == project.id)) {
+          return false;
+        }
+        await ctrl.deleteProject(project.id);
+        return true;
+      },
+    );
+    if (confirmed && isCurrentProject()) {
+      _selectPage(SettingsPageId.general);
+    }
+  }
+
   Widget _buildProjectPage(
     BuildContext context,
     AgyController ctrl,
@@ -282,15 +319,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             SettingsTile(
-              onTap: () async {
-                await ctrl.deleteProject(proj.id);
-                if (mounted) {
-                  setState(() {
-                    _activePage = SettingsPageId.general;
-                    _selectedProjectId = null;
-                  });
-                }
-              },
+              onTap: () => _confirmProjectDeletion(context, ctrl, proj),
               child: Row(
                 children: [
                   Icon(Icons.delete_outline_rounded, size: 18, color: scheme.error),

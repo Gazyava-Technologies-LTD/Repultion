@@ -58,7 +58,12 @@ class SidebarConversations extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (final c in unassignedConvs)
-                      SidebarChatTile(shell, ctrl, c),
+                      SidebarChatTile(
+                        shell,
+                        ctrl,
+                        c,
+                        key: ValueKey(c.cascadeId),
+                      ),
                   ],
                 )
               : const SizedBox.shrink(),
@@ -77,6 +82,7 @@ class SidebarChatTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SidebarConversationTile(
+    key: ValueKey(item.cascadeId),
     item: item,
     selected:
         shell.section == ShellSection.chat &&

@@ -38,6 +38,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
   bool hovered = false;
 
   Future<void> openContextMenu(Offset globalPos) async {
+    final target = widget;
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
@@ -59,7 +60,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             ],
           ),
         ),
-        if (widget.onOpenInSplit != null)
+        if (target.onOpenInSplit != null)
           const PopupMenuItem(
             value: 'split',
             child: Row(
@@ -75,13 +76,13 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           child: Row(
             children: [
               Icon(
-                widget.item.pinned
+                target.item.pinned
                     ? Icons.push_pin_outlined
                     : Icons.push_pin_rounded,
                 size: 15,
               ),
               const SizedBox(width: 8),
-              Flexible(child: Text(widget.item.pinned ? 'Unpin' : 'Pin')),
+              Flexible(child: Text(target.item.pinned ? 'Unpin' : 'Pin')),
             ],
           ),
         ),
@@ -127,13 +128,14 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
         ),
       ],
     );
-    if (selected == 'open') widget.onTap();
-    if (selected == 'split') widget.onOpenInSplit?.call();
-    if (selected == 'pin') widget.onTogglePin();
-    if (selected == 'rename') widget.onRename();
-    if (selected == 'fork') widget.onFork();
-    if (selected == 'markdown') widget.onCopyMarkdown();
-    if (selected == 'delete') widget.onDelete();
+    if (!mounted) return;
+    if (selected == 'open') target.onTap();
+    if (selected == 'split') target.onOpenInSplit?.call();
+    if (selected == 'pin') target.onTogglePin();
+    if (selected == 'rename') target.onRename();
+    if (selected == 'fork') target.onFork();
+    if (selected == 'markdown') target.onCopyMarkdown();
+    if (selected == 'delete') target.onDelete();
   }
 
   @override

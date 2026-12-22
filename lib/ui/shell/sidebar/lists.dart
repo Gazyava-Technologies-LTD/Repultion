@@ -81,7 +81,8 @@ class SidebarLists extends StatelessWidget {
             ),
           ),
         ),
-        for (final c in pinnedConvs) SidebarChatTile(shell, ctrl, c),
+        for (final c in pinnedConvs)
+          SidebarChatTile(shell, ctrl, c, key: ValueKey(c.cascadeId)),
         const SizedBox(height: ExpressiveSpacing.small),
       ],
       SidebarProjects(shell, ctrl, visibleProjects, convById, query),

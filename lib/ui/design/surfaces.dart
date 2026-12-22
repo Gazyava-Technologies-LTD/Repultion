@@ -53,6 +53,8 @@ class ExpressiveNotice extends StatelessWidget {
     this.outlined = false,
     this.textColor,
     this.action,
+    this.maxLines,
+    this.overflowAlignment = OverflowBarAlignment.start,
   });
 
   final Color color;
@@ -61,6 +63,8 @@ class ExpressiveNotice extends StatelessWidget {
   final bool outlined;
   final Color? textColor;
   final Widget? action;
+  final int? maxLines;
+  final OverflowBarAlignment overflowAlignment;
 
   static const double _fillOpacity = 0.12;
   static const double _outlineOpacity = 0.32;
@@ -82,7 +86,14 @@ class ExpressiveNotice extends StatelessWidget {
           ),
           const SizedBox(width: ExpressiveSpacing.small),
         ],
-        Flexible(child: Text(text, style: style)),
+        Flexible(
+          child: Text(
+            text,
+            style: style,
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
+          ),
+        ),
       ],
     );
 
@@ -101,6 +112,7 @@ class ExpressiveNotice extends StatelessWidget {
               alignment: MainAxisAlignment.spaceBetween,
               spacing: ExpressiveSpacing.medium,
               overflowSpacing: ExpressiveSpacing.extraSmall,
+              overflowAlignment: overflowAlignment,
               children: [message, action!],
             ),
     );

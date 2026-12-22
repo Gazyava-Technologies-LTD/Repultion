@@ -871,7 +871,22 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               ),
             if (modelInstalled && state.isIdle)
               TextButton(
-                onPressed: () => unawaited(ctrl.deleteLocalVoiceModel(modelId)),
+                onPressed: () => showDestructiveActionDialog(
+                  context: context,
+                  title: 'Delete model?',
+                  target: modelInfo?.displayName ?? modelId,
+                  actionLabel: 'Delete',
+                  onConfirm: () async {
+                    if (!mounted ||
+                        !identical(widget.ctrl, ctrl) ||
+                        ctrl.settings.voiceEngine == 'openai_compatible' ||
+                        ctrl.settings.voiceModelId != modelId ||
+                        !ctrl.voiceState.isIdle) {
+                      return false;
+                    }
+                    return ctrl.deleteLocalVoiceModel(modelId);
+                  },
+                ),
                 style: TextButton.styleFrom(
                   foregroundColor: scheme.error,
                   textStyle: textTheme.labelLarge,

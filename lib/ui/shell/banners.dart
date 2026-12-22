@@ -1,9 +1,11 @@
-import '../design/design.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../design/design.dart';
 import '../widgets/agy_animated_size.dart';
 import '../widgets/app_update_dialog.dart';
+import '../widgets/dialog_lifecycle.dart';
 
 class ShellBanner extends StatelessWidget {
   const ShellBanner(this.ctrl, {super.key});
@@ -22,47 +24,36 @@ class ShellBanner extends StatelessWidget {
           alignment: Alignment.topCenter,
           duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
-          child: ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty
-              ? Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                  child: ExpressiveNotice(
-                    color: scheme.primary,
-                    icon: Icons.downloading_rounded,
-                    text: ctrl.backendInstallStage,
-                    action: SizedBox(
-                      width: 120,
-                      child: LinearProgressIndicator(
-                        value: ctrl.backendInstallProgress,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
+          child:
+              ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty
+              ? _ShellMessageBanner(
+                  color: scheme.primary,
+                  icon: Icons.downloading_rounded,
+                  message: ctrl.backendInstallStage,
+                  title: 'Backend update',
+                  progress: SizedBox(
+                    width: 120,
+                    child: LinearProgressIndicator(
+                      value: ctrl.backendInstallProgress,
+                      borderRadius: BorderRadius.circular(4),
                     ),
                   ),
                 )
               : ctrl.lastError != null
-              ? Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                  child: ExpressiveNotice(
-                    color: scheme.error,
-                    icon: Icons.error_outline_rounded,
-                    text: ctrl.lastError!,
-                    action: TextButton(
-                      onPressed: ctrl.clearError,
-                      child: const Text('Dismiss'),
-                    ),
-                  ),
+              ? _ShellMessageBanner(
+                  color: scheme.error,
+                  icon: Icons.error_outline_rounded,
+                  message: ctrl.lastError!,
+                  title: 'Error details',
+                  onDismiss: ctrl.clearError,
                 )
               : ctrl.inAppNotice != null
-              ? Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                  child: ExpressiveNotice(
-                    color: scheme.primary,
-                    icon: Icons.notifications_active_outlined,
-                    text: ctrl.inAppNotice!,
-                    action: TextButton(
-                      onPressed: ctrl.clearInAppNotice,
-                      child: const Text('Dismiss'),
-                    ),
-                  ),
+              ? _ShellMessageBanner(
+                  color: scheme.primary,
+                  icon: Icons.notifications_active_outlined,
+                  message: ctrl.inAppNotice!,
+                  title: 'Notice details',
+                  onDismiss: ctrl.clearInAppNotice,
                 )
               : ctrl.appUpdater.shouldShowBanner && appUpdateLatest.isNotEmpty
               ? Padding(
@@ -83,7 +74,9 @@ class ShellBanner extends StatelessWidget {
                         ),
                         const SizedBox(width: ExpressiveSpacing.extraSmall),
                         IconButton(
-                          key: const ValueKey('shell_app_update_dismiss_button'),
+                          key: const ValueKey(
+                            'shell_app_update_dismiss_button',
+                          ),
                           tooltip: 'Dismiss',
                           onPressed: ctrl.appUpdater.dismissBanner,
                           icon: const Icon(Icons.close_rounded, size: 18),
@@ -135,4 +128,64 @@ class ShellBanner extends StatelessWidget {
       },
     );
   }
+}
+
+class _ShellMessageBanner extends StatelessWidget {
+  const _ShellMessageBanner({
+    required this.color,
+    required this.icon,
+    required this.message,
+    required this.title,
+    this.onDismiss,
+    this.progress,
+  });
+
+  final Color color;
+  final IconData icon;
+  final String message;
+  final String title;
+  final VoidCallback? onDismiss;
+  final Widget? progress;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+    child: ExpressiveNotice(
+      color: color,
+      icon: icon,
+      text: message,
+      maxLines: 3,
+      overflowAlignment: OverflowBarAlignment.end,
+      action: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          ?progress,
+          TextButton(
+            onPressed: () => Clipboard.setData(ClipboardData(text: message)),
+            child: const Text('Copy'),
+          ),
+          TextButton(
+            onPressed: () => showManagedDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                scrollable: true,
+                title: Text(title),
+                content: SelectableText(message),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Close'),
+                  ),
+                ],
+              ),
+            ),
+            child: const Text('Details'),
+          ),
+          if (onDismiss != null)
+            TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+        ],
+      ),
+    ),
+  );
 }
