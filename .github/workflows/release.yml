@@ -38,16 +38,57 @@ jobs:
         id: version
         shell: bash
         run: |
-          count=0
-          tag=v0.2
-          if git rev-parse --verify --quiet refs/tags/v0.2 >/dev/null; then
-            git merge-base --is-ancestor v0.2 HEAD
-            count=$(git rev-list --first-parent --count v0.2..HEAD)
-            if (( count > 0 )); then tag="v0.2.$count"; fi
+          series="0.2"
+          tag=""
+          patch=0
+
+          pointed_tags=$(git tag --points-at HEAD "v${series}" "v${series}.*")
+          while IFS= read -r t; do
+            t=${t%$'\r'}
+            if [[ "$t" == "v${series}" ]]; then
+              if [[ -z "$tag" ]]; then
+                tag="$t"
+                patch=0
+              fi
+            elif [[ "$t" =~ ^v0\.2\.([0-9]+)$ ]]; then
+              p=$((10#${BASH_REMATCH[1]}))
+              if [[ -z "$tag" ]] || (( p > patch )); then
+                tag="$t"
+                patch="$p"
+              fi
+            fi
+          done <<< "$pointed_tags"
+
+          if [[ -z "$tag" ]]; then
+            has_series_tag=false
+            max_patch=0
+            all_tags=$(git tag -l "v${series}" "v${series}.*")
+            while IFS= read -r t; do
+              t=${t%$'\r'}
+              if [[ "$t" == "v${series}" ]]; then
+                has_series_tag=true
+              elif [[ "$t" =~ ^v0\.2\.([0-9]+)$ ]]; then
+                has_series_tag=true
+                p=$((10#${BASH_REMATCH[1]}))
+                if (( p > max_patch )); then
+                  max_patch="$p"
+                fi
+              fi
+            done <<< "$all_tags"
+
+            if [[ "$has_series_tag" == true ]]; then
+              patch=$((max_patch + 1))
+              tag="v${series}.${patch}"
+            else
+              patch=0
+              tag="v${series}"
+            fi
           fi
+
+          echo "Resolved desktop version: tag=$tag name=${series}.${patch} number=$((patch + 1))"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "name=0.2.$count" >> "$GITHUB_OUTPUT"
-          echo "number=$((count + 1))" >> "$GITHUB_OUTPUT"
+          echo "name=${series}.${patch}" >> "$GITHUB_OUTPUT"
+          echo "number=$((patch + 1))" >> "$GITHUB_OUTPUT"
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
