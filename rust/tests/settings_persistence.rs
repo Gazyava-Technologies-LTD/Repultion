@@ -270,34 +270,47 @@ fn blank_data_dir_normalizes_to_default_settings_path() {
     );
 }
 
+fn check_blank_data_dir_init(service: &AgyService, data_dir: Option<&Path>) {
+    for raw in ["", "   "] {
+        let loaded = service
+            .init(InitOptions {
+                data_dir: Some(raw.to_string()),
+            })
+            .unwrap();
+        assert_eq!(service.read_settings().unwrap().theme_mode, loaded.theme_mode);
+    }
+    assert_eq!(
+        agy_core::diag_log::current_log_path(),
+        Some(resolve_data_dir(data_dir).join("logs").join("agy_client.log")),
+    );
+    let current = service.get_settings();
+    let updated = ClientSettings {
+        theme_mode: "dark".to_string(),
+        ..current.clone()
+    };
+    let saved = service.save_settings(Some(current), updated).unwrap();
+    assert_eq!(saved.theme_mode, "dark");
+    assert_eq!(load_settings(data_dir).unwrap().theme_mode, "dark");
+}
+
 #[test]
 fn service_init_with_blank_data_dir_avoids_relative_path_failure() {
     if let Some(isolated_home) = std::env::var_os("AGY_INIT_BLANK_CONFIG_HOME") {
         let isolated_home = Path::new(&isolated_home);
-        let service = AgyService::new_with_data_dir(isolated_home.to_path_buf());
-        for raw in ["", "   "] {
-            let loaded = service
-                .init(InitOptions {
-                    data_dir: Some(raw.to_string()),
-                })
-                .unwrap();
-            assert_eq!(service.read_settings().unwrap().theme_mode, loaded.theme_mode);
+        let injected_dir = isolated_home.join("injected");
+        let service = AgyService::new_with_data_dir(injected_dir.clone());
+        check_blank_data_dir_init(&service, Some(&injected_dir));
+
+        #[cfg(unix)]
+        {
+            let default_settings = settings_file_path(None);
+            assert!(
+                default_settings.starts_with(isolated_home),
+                "default settings escaped the subprocess home: {default_settings:?}"
+            );
+            let service = AgyService::new().unwrap();
+            check_blank_data_dir_init(&service, None);
         }
-        assert_eq!(
-            agy_core::diag_log::current_log_path(),
-            Some(isolated_home.join("logs").join("agy_client.log")),
-        );
-        let current = service.get_settings();
-        let updated = ClientSettings {
-            theme_mode: "dark".to_string(),
-            ..current.clone()
-        };
-        let saved = service.save_settings(Some(current), updated).unwrap();
-        assert_eq!(saved.theme_mode, "dark");
-        assert_eq!(
-            load_settings(Some(isolated_home)).unwrap().theme_mode,
-            "dark"
-        );
         return;
     }
 
