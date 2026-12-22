@@ -314,4 +314,94 @@ void main() {
       expect(_output(controller), 'new');
     });
   }
+
+  test('a completed retry recovers an interrupted replay', () async {
+    final backend = _TerminalBackend();
+    final controller = await _controller(backend);
+    backend.emitText('first line\n');
+    await _drain(controller);
+
+    backend.closeStream('one');
+    await _drain(controller);
+    controller.selectTerminal('one');
+    backend.emitText('first');
+    await _drain(controller);
+    expect(_output(controller), 'first line\nfirst');
+
+    backend.closeStream('one');
+    await _drain(controller);
+    controller.selectTerminal('one');
+    backend.emitText('first line\nnew');
+    await _drain(controller);
+    expect(_output(controller), 'first line\nnew');
+    expect(backend.subscriptions.where((id) => id == 'term_one'), hasLength(3));
+  });
+
+  test('a mismatch keeps output from all interrupted subscriptions', () async {
+    final backend = _TerminalBackend();
+    final controller = await _controller(backend);
+    const history = 'first line\n';
+    backend.emitText(history);
+    await _drain(controller);
+
+    var provisional = history;
+    for (final prefix in ['first', 'fi']) {
+      backend.closeStream('one');
+      await _drain(controller);
+      controller.selectTerminal('one');
+      backend.emitText(prefix);
+      await _drain(controller);
+      provisional += prefix;
+      expect(_output(controller), provisional);
+    }
+
+    backend.closeStream('one');
+    await _drain(controller);
+    controller.selectTerminal('one');
+    backend.emitText('fir');
+    backend.emitText('e\n');
+    await _drain(controller);
+    final continued = '${provisional}fire\n';
+    expect(_output(controller), continued);
+
+    backend.closeStream('one');
+    await _drain(controller);
+    controller.selectTerminal('one');
+    backend.emitText('${continued}done');
+    await _drain(controller);
+    expect(_output(controller), '${continued}done');
+  });
+
+  test('interrupted replays keep the byte limit and the UTF-8 tail', () async {
+    final backend = _TerminalBackend();
+    final controller = await _controller(backend);
+    final history = '€' * 100000;
+    final bytes = [0xef, 0xbb, 0xbf, ...utf8.encode(history), 0xf0, 0x9f, 0x99];
+    backend.emitBytes(bytes);
+    await _drain(controller);
+    expect(_output(controller) == history, isTrue);
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      backend.closeStream('one');
+      await _drain(controller);
+      controller.selectTerminal('one');
+      backend.emitBytes(bytes.sublist(0, 6));
+      await _drain(controller);
+      expect(_output(controller).length, lessThanOrEqualTo(100000));
+      expect(_output(controller).endsWith('€'), isTrue);
+    }
+
+    backend.closeStream('one');
+    await _drain(controller);
+    controller.selectTerminal('one');
+    backend.emitBytes(bytes.sublist(0, 6));
+    backend.emitBytes(bytes.sublist(6));
+    await _drain(controller);
+    expect(_output(controller).length, 100000);
+    expect(_output(controller) == history, isTrue);
+
+    backend.emitBytes([0x82]);
+    await _drain(controller);
+    expect(_output(controller) == '${'€' * 79998}🙂', isTrue);
+  });
 }

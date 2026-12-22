@@ -37,7 +37,7 @@ Uint8List? _decodeChunk(String base64Chunk) {
 /// Preserves output across subscriptions to the same terminal.
 class TerminalOutputBuffer {
   // At most three UTF-8 bytes per retained UTF-16 unit, plus an initial BOM
-  // and a partial trailing character. Larger histories use plain append.
+  // and a partial trailing character. Larger histories cannot start a replay.
   static const _maxReplayBytes = 3 * _maxTerminalBuffer + 6;
   BytesBuilder? _history = BytesBuilder();
   TerminalOutputDecoder _decoder = TerminalOutputDecoder();
@@ -45,6 +45,7 @@ class TerminalOutputBuffer {
   int _matched = 0;
 
   void expectReplay(String output) {
+    if (_replay != null) return;
     final history = _history;
     if (history != null && history.isNotEmpty) {
       _replay = (bytes: history.toBytes(), output: output);
@@ -64,8 +65,9 @@ class TerminalOutputBuffer {
       }
       if (_matched + offset == replay.bytes.length) {
         // Rebuild the decoder at the replay boundary, including a possible
-        // partial UTF-8 character, and replace the provisional display.
+        // partial UTF-8 character, and discard provisional bytes and display.
         _decoder = TerminalOutputDecoder().._addBytes(replay.bytes);
+        _history = BytesBuilder()..add(replay.bytes);
         _clearReplay();
         _remember(Uint8List.sublistView(bytes, offset));
         return trimTerminalBuffer(
@@ -75,20 +77,19 @@ class TerminalOutputBuffer {
       if (offset == bytes.length) {
         _matched += offset;
         // Show a possible prompt immediately while the replay is ambiguous.
+        _remember(bytes);
         return trimTerminalBuffer(output + _decoder._addBytes(bytes));
       }
-      finishReplay();
+      // The bytes already shown were part of a continuation.
+      _clearReplay();
     }
     _remember(bytes);
     return trimTerminalBuffer(output + _decoder._addBytes(bytes));
   }
 
   void finishReplay() {
-    final replay = _replay;
-    if (replay != null && _matched > 0) {
-      _remember(Uint8List.sublistView(replay.bytes, 0, _matched));
-    }
-    _clearReplay();
+    // The next subscription compares from the start of the same snapshot.
+    _matched = 0;
   }
 
   void _remember(Uint8List bytes) {
