@@ -16,13 +16,82 @@ bool isCodeInputFocusExit(KeyEvent event) {
       !keyboard.isMetaPressed;
 }
 
-/// Native interactive ANSI PTY terminal surface (zero WebView):
-/// - Full SGR ANSI color & style parser (16-color, bright, 256-color, 24-bit RGB,
-///   bold, dim, italic, underline, inverse, reset).
-/// - VT100 carriage-return (`\r`) line overwrite & clear-screen (`\x1b[2J`) handling.
-/// - Direct keyboard forwarding: printable text, Enter, Backspace, Tab completion,
-///   Arrow keys (`\x1b[A/B/C/D`), Home/End/Esc, `Ctrl+C` (`\x03`), `Ctrl+D` (`\x04`),
-///   `Ctrl+L` (`\x0c`), `Ctrl+Z` (`\x1a`), and `Ctrl+V` clipboard paste.
+/// Encodes one key press for the PTY. Clipboard and focus stay in the widget.
+String? terminalBytesForKey(
+  KeyEvent event, {
+  required bool ctrl,
+  required bool alt,
+  required bool shift,
+}) {
+  if (event is! KeyDownEvent && event is! KeyRepeatEvent) return null;
+  final key = event.logicalKey;
+  final character = event.character;
+  final printable =
+      character != null &&
+          character.isNotEmpty &&
+          character.codeUnitAt(0) >= 0x20
+      ? character
+      : null;
+
+  // AltGr can appear as Control + Alt. Keep the composed character intact.
+  if (ctrl && alt) return printable;
+
+  if (ctrl) {
+    if (shift) return null;
+    final code = key.keyId;
+    if (code >= LogicalKeyboardKey.keyA.keyId &&
+        code <= LogicalKeyboardKey.keyZ.keyId) {
+      return String.fromCharCode(code & 0x1f);
+    }
+    return switch (key) {
+      LogicalKeyboardKey.bracketLeft => '\x1b',
+      LogicalKeyboardKey.space => '\x00',
+      LogicalKeyboardKey.arrowUp => '\x1b[1;5A',
+      LogicalKeyboardKey.arrowDown => '\x1b[1;5B',
+      LogicalKeyboardKey.arrowRight => '\x1b[1;5C',
+      LogicalKeyboardKey.arrowLeft => '\x1b[1;5D',
+      _ => null,
+    };
+  }
+
+  final code = key.keyId;
+  final altCharacter = alt && code >= 0x20 && code <= 0x10ffff
+      ? String.fromCharCode(code)
+      : null;
+  final bytes = switch (key) {
+    LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter => '\r',
+    LogicalKeyboardKey.backspace => '\x7f',
+    LogicalKeyboardKey.tab => shift ? '\x1b[Z' : '\t',
+    LogicalKeyboardKey.escape => '\x1b',
+    LogicalKeyboardKey.arrowUp => '\x1b[A',
+    LogicalKeyboardKey.arrowDown => '\x1b[B',
+    LogicalKeyboardKey.arrowRight => '\x1b[C',
+    LogicalKeyboardKey.arrowLeft => '\x1b[D',
+    LogicalKeyboardKey.home => '\x1b[H',
+    LogicalKeyboardKey.end => '\x1b[F',
+    LogicalKeyboardKey.insert => '\x1b[2~',
+    LogicalKeyboardKey.delete => '\x1b[3~',
+    LogicalKeyboardKey.pageUp => '\x1b[5~',
+    LogicalKeyboardKey.pageDown => '\x1b[6~',
+    LogicalKeyboardKey.f1 => '\x1bOP',
+    LogicalKeyboardKey.f2 => '\x1bOQ',
+    LogicalKeyboardKey.f3 => '\x1bOR',
+    LogicalKeyboardKey.f4 => '\x1bOS',
+    LogicalKeyboardKey.f5 => '\x1b[15~',
+    LogicalKeyboardKey.f6 => '\x1b[17~',
+    LogicalKeyboardKey.f7 => '\x1b[18~',
+    LogicalKeyboardKey.f8 => '\x1b[19~',
+    LogicalKeyboardKey.f9 => '\x1b[20~',
+    LogicalKeyboardKey.f10 => '\x1b[21~',
+    LogicalKeyboardKey.f11 => '\x1b[23~',
+    LogicalKeyboardKey.f12 => '\x1b[24~',
+    _ => printable ?? (shift ? altCharacter?.toUpperCase() : altCharacter),
+  };
+  return alt && bytes != null ? '\x1b$bytes' : bytes;
+}
+
+/// Interactive ANSI PTY surface with 16-color, 256-color and truecolor SGR,
+/// VT100 carriage-return overwrite, clear-screen handling and keyboard input.
 class AnsiTerminalView extends StatefulWidget {
   const AnsiTerminalView({
     super.key,
@@ -154,100 +223,33 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     }
     final keyboard = HardwareKeyboard.instance;
     final ctrl = keyboard.isControlPressed;
-    final alt =
-        keyboard.isAltPressed ||
-        keyboard.isLogicalKeyPressed(LogicalKeyboardKey.altGraph);
+    final alt = keyboard.isAltPressed;
+    final altGraph = keyboard.isLogicalKeyPressed(LogicalKeyboardKey.altGraph);
     final shift = keyboard.isShiftPressed;
     final key = event.logicalKey;
 
-    // Windows AltGr reports Control + Alt simultaneously; bypass the Ctrl
-    // control-byte branch so AltGr characters (@, {, [, }, etc.) fall through.
-    if (ctrl && !alt) {
-      if (shift) {
-        if (key == LogicalKeyboardKey.keyC &&
-            (_selectedText?.isNotEmpty ?? false)) {
-          if (event is KeyDownEvent) _copySelection();
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      }
-      if (key == LogicalKeyboardKey.keyC) {
-        sendInput('\x03');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyD) {
-        sendInput('\x04');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyL) {
-        sendInput('\x0c');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyZ) {
-        sendInput('\x1a');
-        return KeyEventResult.handled;
-      }
+    if (ctrl && !alt && !altGraph && !keyboard.isMetaPressed) {
       if (key == LogicalKeyboardKey.keyV) {
         _paste();
         return KeyEventResult.handled;
       }
-      return KeyEventResult.ignored;
-    }
-
-    if (!ctrl) {
-      if (key == LogicalKeyboardKey.enter ||
-          key == LogicalKeyboardKey.numpadEnter) {
-        sendInput('\r');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.backspace) {
-        sendInput('\x7f');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.tab) {
-        sendInput('\t');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.escape) {
-        sendInput('\x1b');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowUp) {
-        sendInput('\x1b[A');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowDown) {
-        sendInput('\x1b[B');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowRight) {
-        sendInput('\x1b[C');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowLeft) {
-        sendInput('\x1b[D');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.home) {
-        sendInput('\x1b[H');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.end) {
-        sendInput('\x1b[F');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.delete) {
-        sendInput('\x1b[3~');
+      if (shift &&
+          key == LogicalKeyboardKey.keyC &&
+          (_selectedText?.isNotEmpty ?? false)) {
+        if (event is KeyDownEvent) _copySelection();
         return KeyEventResult.handled;
       }
     }
 
-    final ch = event.character;
-    if (ch != null && ch.isNotEmpty && ch.codeUnitAt(0) >= 0x20) {
-      sendInput(ch);
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
+    final bytes = terminalBytesForKey(
+      event,
+      ctrl: ctrl || altGraph,
+      alt: alt || altGraph,
+      shift: shift,
+    );
+    if (bytes == null) return KeyEventResult.ignored;
+    sendInput(bytes);
+    return KeyEventResult.handled;
   }
 
   Future<void> _copySelection() async {

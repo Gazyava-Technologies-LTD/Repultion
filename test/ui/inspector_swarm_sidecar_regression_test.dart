@@ -5,7 +5,6 @@ import 'dart:ui' show SemanticsAction;
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
-import 'package:agy_client/ui/pages/terminal_page.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
 import 'package:agy_client/ui/widgets/swarm_panel.dart';
@@ -297,14 +296,14 @@ void main() {
     expect(find.text('Create Branch'), findsNothing);
   });
 
-  testWidgets('TerminalPage preserves and clears drafts by session', (
+  testWidgets('Inspector terminal preserves and clears drafts by session', (
     tester,
   ) async {
     final controller = _Controller()..startServer();
     addTearDown(controller.dispose);
     await controller.refreshTerminals();
     controller.selectTerminal('one');
-    await _pumpPage(tester, TerminalPage(controller: controller));
+    await _pumpInspector(tester, controller, InspectorTab.terminal);
     final command = find.byType(TextField);
     String draft() => tester.widget<TextField>(command).controller!.text;
 
@@ -319,9 +318,9 @@ void main() {
     await tester.enterText(command, 'echo second');
     await select('First shell');
     expect(draft(), 'echo first');
-    await tester.tap(find.text('Run'));
+    await tester.tap(find.byTooltip('Run command'));
     await tester.pump();
-    expect(controller.sent, [('one', 'echo first\r\n')]);
+    expect(controller.sent, [('one', 'echo first\r')]);
     expect(draft(), isEmpty);
     await select('Second shell');
     expect(draft(), 'echo second');

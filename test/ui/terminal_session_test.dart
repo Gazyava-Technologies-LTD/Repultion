@@ -245,7 +245,7 @@ void main() {
       expect(tester.widget<TextField>(_command).controller!.text, isEmpty);
       await tester.enterText(_command, 'second command');
       await _tap(tester, find.byTooltip('Run command'));
-      expect(controller.inputs, [('two', 'second command\r\n')]);
+      expect(controller.inputs, [('two', 'second command\r')]);
       await _tap(tester, find.text('First'));
       await _tap(tester, find.byTooltip('Close panel'));
       await _tap(tester, find.text('Reopen terminal'));
@@ -254,7 +254,14 @@ void main() {
         'first command',
       );
       await _tap(tester, find.byTooltip('Run command'));
-      expect(controller.inputs.last, ('one', 'first command\r\n'));
+      final sent = [('two', 'second command\r'), ('one', 'first command\r')];
+      expect(controller.inputs, sent);
+      expect(
+        controller.inputs.map((entry) => entry.$2),
+        everyElement(isNot(contains('\n'))),
+      );
+      await _tap(tester, find.byTooltip('Run command'));
+      expect(controller.inputs, sent);
     },
   );
 

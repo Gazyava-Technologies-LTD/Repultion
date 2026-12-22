@@ -244,9 +244,12 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
     text: widget.controller.terminalDraft(widget.terminalId),
   );
 
+  final _focus = FocusNode();
+
   @override
   void dispose() {
     _input.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -255,7 +258,8 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
     if (text.isEmpty || !widget.canSend()) return;
     widget.controller.setTerminalDraft(widget.terminalId, '');
     _input.clear();
-    widget.controller.sendTerminalInput(widget.terminalId, '$text\r\n');
+    _focus.requestFocus();
+    widget.controller.sendTerminalInput(widget.terminalId, '$text\r');
   }
 
   @override
@@ -281,6 +285,7 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
             Expanded(
               child: TextField(
                 controller: _input,
+                focusNode: _focus,
                 enabled: enabled,
                 onChanged: (text) {
                   if (widget.canSend()) {

@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
-import 'package:agy_client/ui/pages/terminal_page.dart';
 import 'package:agy_client/ui/pages/workspace_page.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -189,12 +189,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('smoke: TerminalPage', (tester) async {
+  testWidgets('smoke: inspector terminal without sessions', (tester) async {
     final ctrl = _InspectorController();
     addTearDown(ctrl.dispose);
-    await _pumpPage(tester, TerminalPage(controller: ctrl));
-    expect(find.text('New terminal'), findsOneWidget);
-    expect(find.text('No active terminal sessions'), findsOneWidget);
+    await _pumpPage(tester, _inspector(ctrl, InspectorTab.terminal, 560));
+    expect(find.text('New'), findsOneWidget);
+    expect(
+      find.text('Tap New to open an interactive ANSI PTY terminal'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('smoke: WorkspacePage', (tester) async {
@@ -509,24 +512,29 @@ void main() {
           TerminalSession(terminalId: 'one', title: 'Checks', output: 'ready'),
         ]);
       addTearDown(ctrl.dispose);
-      await _pumpPage(tester, TerminalPage(controller: ctrl));
+      await _pumpPage(tester, _inspector(ctrl, InspectorTab.terminal, 560));
 
-      final output = find.widgetWithText(SelectableText, 'ready');
+      final output = find.descendant(
+        of: find.byType(AnsiTerminalView),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Text && widget.textSpan?.toPlainText() == 'ready',
+        ),
+      );
       final command = find.widgetWithText(
         TextField,
-        'Type command and press Enter…',
+        'Run command or click terminal above for direct TTY…',
       );
       final fontSize = ctrl.settings.codeFontSize + 2;
       ctrl.updateClientSettings(ctrl.settings.copyWith(codeFontSize: fontSize));
       await tester.pumpAndSettle();
-      expect(tester.widget<SelectableText>(output).style?.fontSize, fontSize);
-      expect(tester.widget<TextField>(command).style?.fontSize, fontSize);
+      expect(tester.widget<Text>(output).style?.fontSize, fontSize - 0.5);
+      expect(tester.widget<TextField>(command).style?.fontSize, fontSize - 0.5);
 
       await tester.enterText(command, 'pwd');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       final field = tester.widget<TextField>(command);
-      expect(ctrl.terminalInputs, [('one', 'pwd\r\n')]);
+      expect(ctrl.terminalInputs, [('one', 'pwd\r')]);
       expect(field.controller!.text, isEmpty);
       expect(field.focusNode!.hasFocus, isTrue);
       expect(tester.takeException(), isNull);
@@ -640,6 +648,13 @@ class _WorkspaceGitController extends _InspectorController {
     generationRequests++;
     return generatedResult.future;
   }
+
+  @override
+  String? get activeTerminalId => activeTerminal?.terminalId;
+
+  @override
+  bool canSendTerminalInput(String terminalId) =>
+      serverRunning && activeTerminalId == terminalId;
 
   @override
   Future<void> sendTerminalInput(String terminalId, String input) async {
