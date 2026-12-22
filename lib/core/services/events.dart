@@ -185,57 +185,63 @@ class EventPoller {
     _recordBatch(events.length);
 
     final slices = <ChangeSlice>{};
-    for (final ev in events) {
-      switch (ev.type) {
-        case 'serverStatus':
-          final rawStatus =
-              ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
-          harness.onWorkerStatusChanged();
+    try {
+      for (final ev in events) {
+        try {
+          switch (ev.type) {
+            case 'serverStatus':
+              final rawStatus =
+                  ev.raw['status'] as Map<String, dynamic>? ?? const {};
+              _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
+              harness.onWorkerStatusChanged();
 
-        case 'poolWorkerStatus':
-          final profileId = ev.raw['profileId']?.toString() ?? '';
-          final rawStatus =
-              ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          if (profileId != _rpc.primaryProfileId &&
-              _readAccounts().any((account) => account.id == profileId)) {
-            final next = ServerStatus.fromJson(rawStatus);
-            _workers.updatePoolWorker(profileId, next);
-            harness.onWorkerStatusChanged();
+            case 'poolWorkerStatus':
+              final profileId = ev.raw['profileId']?.toString() ?? '';
+              final rawStatus =
+                  ev.raw['status'] as Map<String, dynamic>? ?? const {};
+              if (profileId != _rpc.primaryProfileId &&
+                  _readAccounts().any((account) => account.id == profileId)) {
+                final next = ServerStatus.fromJson(rawStatus);
+                _workers.updatePoolWorker(profileId, next);
+                harness.onWorkerStatusChanged();
+              }
+
+            case 'rpcResult':
+              _rpc.completeRpc(ev);
+
+            case 'streamMessage':
+            case 'streamClosed':
+              _streams.handleEvent(
+                ev,
+                streamGenerations,
+                slices,
+                onMessage: _handleStreamMessage,
+                onTerminalClosed: _terminal.onTerminalClosed,
+              );
+
+            case 'openExternalUrl':
+              _handleLoginUrl(ev.raw['url']?.toString() ?? '', slices);
+
+            case 'voiceState':
+              _handleVoiceState?.call(ev.raw);
+
+            case 'voiceTranscript':
+              _handleVoiceTranscript?.call(ev.raw);
+
+            case 'logLine':
+              final line = ev.raw['line']?.toString() ?? '';
+              if (line.isNotEmpty) _appendLog(line);
           }
-
-        case 'rpcResult':
-          _rpc.completeRpc(ev);
-
-        case 'streamMessage':
-        case 'streamClosed':
-          _streams.handleEvent(
-            ev,
-            streamGenerations,
-            slices,
-            onMessage: _handleStreamMessage,
-            onTerminalClosed: _terminal.onTerminalClosed,
-          );
-
-        case 'openExternalUrl':
-          _handleLoginUrl(ev.raw['url']?.toString() ?? '', slices);
-
-        case 'voiceState':
-          _handleVoiceState?.call(ev.raw);
-
-        case 'voiceTranscript':
-          _handleVoiceTranscript?.call(ev.raw);
-
-        case 'logLine':
-          final line = ev.raw['line']?.toString() ?? '';
-          if (line.isNotEmpty) _appendLog(line);
+        } catch (e, stack) {
+          _reportCaught('APPLY_EVENT', e, stack);
+        }
       }
-    }
-
-    if (_readInTray()) {
-      _dirtyWhileInTray.addAll(slices);
-    } else if (slices.isNotEmpty) {
-      _notify(slices);
+    } finally {
+      if (_readInTray()) {
+        _dirtyWhileInTray.addAll(slices);
+      } else if (slices.isNotEmpty) {
+        _notify(slices);
+      }
     }
   }
 

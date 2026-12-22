@@ -547,7 +547,8 @@ class ChatStep {
 
     if (json['userInput'] is Map<String, dynamic>) {
       final ui = json['userInput'] as Map<String, dynamic>;
-      final items = ui['items'] as List<dynamic>? ?? const [];
+      final rawItems = ui['items'];
+      final items = rawItems is List ? rawItems : const [];
       final buf = StringBuffer();
       for (final item in items) {
         if (item is Map<String, dynamic> && item['text'] != null) {
@@ -573,8 +574,9 @@ class ChatStep {
 
     if (json['plannerResponse'] is Map<String, dynamic>) {
       final pr = json['plannerResponse'] as Map<String, dynamic>;
-      final resp = (pr['modifiedResponse'] as String?)?.isNotEmpty == true
-          ? pr['modifiedResponse'] as String
+      final modifiedResponse = pr['modifiedResponse'];
+      final resp = modifiedResponse is String && modifiedResponse.isNotEmpty
+          ? modifiedResponse
           : (pr['response']?.toString() ?? '');
       final thinking = pr['thinking']?.toString() ?? pr['rawThinking']?.toString() ?? '';
       final thinkDur = _parseProtoDuration(pr['thinkingDuration']);
@@ -631,9 +633,10 @@ class ChatStep {
 
     if (json['notifyUser'] is Map<String, dynamic>) {
       final nu = json['notifyUser'] as Map<String, dynamic>;
-      final uris = (nu['reviewAbsoluteUris'] as List<dynamic>? ?? const [])
-          .map((e) => e.toString())
-          .toList();
+      final rawUris = nu['reviewAbsoluteUris'];
+      final uris = rawUris is List
+          ? rawUris.map((uri) => uri.toString()).toList()
+          : const <String>[];
       return ChatStep(
         index: index,
         kind: ChatStepKind.notifyUser,
@@ -860,8 +863,11 @@ class ChatStep {
     if (json['listDirectory'] is Map<String, dynamic>) {
       final ld = json['listDirectory'] as Map<String, dynamic>;
       final uri = ld['directoryPathUri']?.toString() ?? '';
-      final count = (ld['results'] as List<dynamic>? ?? ld['children'] as List<dynamic>? ?? const [])
-          .length;
+      final count = switch ((ld['results'], ld['children'])) {
+        (final List results, _) => results.length,
+        (_, final List children) => children.length,
+        _ => 0,
+      };
       return ChatStep(
         index: index,
         kind: ChatStepKind.search,

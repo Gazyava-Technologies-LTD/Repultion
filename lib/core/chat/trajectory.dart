@@ -373,55 +373,66 @@ class TrajectoryController {
     }
   }
 
+  static Iterable<({int index, Map<String, dynamic> raw})> _indexedSteps(
+    Object? update,
+  ) sync* {
+    if (update is! Map<String, dynamic>) return;
+    final steps = update['steps'];
+    final indices = update['indices'] ?? const [];
+    if (steps is! List || indices is! List) return;
+    for (var i = 0; i < steps.length; i++) {
+      final index = i < indices.length ? indices[i] : i;
+      final raw = steps[i];
+      if (index is num && index.isFinite && raw is Map<String, dynamic>) {
+        yield (index: index.toInt(), raw: raw);
+      }
+    }
+  }
+
   void applySplitEvent(
     String streamId,
     Map<String, dynamic> payload,
     Set<ChangeSlice> slices,
   ) {
     if (streamId == 'agent_state_split') {
-      final update = payload['update'] as Map<String, dynamic>?;
+      final update = payload['update'];
       final splitId = _state.splitCascadeId;
-      if (update == null || splitId == null) return;
+      if (update is! Map<String, dynamic> || splitId == null) return;
       final cid = update['conversationId']?.toString();
       if (cid != null && cid != splitId) return;
       final previousRun = _state.stateFor(splitId);
-      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      final rawMainUpdate = update['mainTrajectoryUpdate'];
+      final mainUpd = rawMainUpdate is Map<String, dynamic>
+          ? rawMainUpdate
+          : null;
       _state.recordTrajectoryId(
         splitId,
         extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
       );
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
-      final stepsUpd = mainUpd?['stepsUpdate'] as Map<String, dynamic>?;
       var newUserStep = false;
       var waitingStep = false;
-      if (stepsUpd != null) {
-        final indices = stepsUpd['indices'] as List<dynamic>? ?? const [];
-        final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
-        for (var i = 0; i < steps.length; i++) {
-          final stepMap = steps[i];
-          if (stepMap is! Map<String, dynamic>) continue;
-          final stepIdx = i < indices.length ? (indices[i] as num).toInt() : i;
-          final previousStep = _state.splitStepsByIndex[stepIdx];
-          if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
-            waitingStep |= previousStep.waitingForInteraction;
-            continue;
-          }
-          var step = ChatStep.fromJson(stepIdx, stepMap);
-          final alreadyKnownUser =
-              _queue.knownSteps[splitId]?.userInputs[stepIdx] ==
-              step.text.trim();
-          if (step.kind == ChatStepKind.userInput &&
-              _state.splitStepsByIndex[stepIdx]?.kind !=
-                  ChatStepKind.userInput) {
-            if (!alreadyKnownUser) newUserStep = true;
-            step = _queue.confirmUserStep(step, split: true);
-          }
-          _state.splitStepsByIndex[stepIdx] = step;
-          _state.invalidateSteps(split: true);
-          _queue.recordKnownStepUpdate(splitId, stepIdx, step);
-          waitingStep |= step.waitingForInteraction;
+      for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
+        mainUpd?['stepsUpdate'],
+      )) {
+        final previousStep = _state.splitStepsByIndex[stepIdx];
+        if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
+          waitingStep |= previousStep.waitingForInteraction;
+          continue;
         }
+        var step = ChatStep.fromJson(stepIdx, stepMap);
+        final alreadyKnownUser =
+            _queue.knownSteps[splitId]?.userInputs[stepIdx] == step.text.trim();
+        if (step.kind == ChatStepKind.userInput &&
+            _state.splitStepsByIndex[stepIdx]?.kind != ChatStepKind.userInput) {
+          if (!alreadyKnownUser) newUserStep = true;
+          step = _queue.confirmUserStep(step, split: true);
+        }
+        _state.splitStepsByIndex[stepIdx] = step;
+        _state.invalidateSteps(split: true);
+        _queue.recordKnownStepUpdate(splitId, stepIdx, step);
+        waitingStep |= step.waitingForInteraction;
       }
       final state = ConversationState.runState(
         runStatus,
@@ -457,8 +468,8 @@ class TrajectoryController {
     Set<ChangeSlice> slices,
   ) {
     if (streamId == 'agent_state') {
-      final update = payload['update'] as Map<String, dynamic>?;
-      if (update == null) return;
+      final update = payload['update'];
+      if (update is! Map<String, dynamic>) return;
       final cid = update['conversationId']?.toString();
       final activeId = _state.activeCascadeId;
       if (activeId == null || (cid != null && cid != activeId)) {
@@ -467,7 +478,10 @@ class TrajectoryController {
       final previousRun = _state.stateFor(activeId);
       final hadPendingTurns =
           _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
-      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      final rawMainUpdate = update['mainTrajectoryUpdate'];
+      final mainUpd = rawMainUpdate is Map<String, dynamic>
+          ? rawMainUpdate
+          : null;
       _state.recordTrajectoryId(
         activeId,
         extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
@@ -508,54 +522,42 @@ class TrajectoryController {
       var newUserStep = false;
       var waitingStep = false;
       if (mainUpd != null) {
-        final stepsUpd = mainUpd['stepsUpdate'] as Map<String, dynamic>?;
-        if (stepsUpd != null) {
-          final indices = (stepsUpd['indices'] as List<dynamic>? ?? const [])
-              .map((e) => (e as num).toInt())
-              .toList();
-          final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
-          for (var i = 0; i < steps.length; i++) {
-            final stepMap = steps[i];
-            if (stepMap is Map<String, dynamic>) {
-              final stepIdx = i < indices.length ? indices[i] : i;
-              final previousStep = _state.activeStepsByIndex[stepIdx];
-              if (previousStep != null &&
-                  jsonEquals(previousStep.raw, stepMap)) {
-                waitingStep |= previousStep.waitingForInteraction;
-                continue;
-              }
-              var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
-              final alreadyKnownUser =
-                  _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
-                  parsedStep.text.trim();
-              if (parsedStep.kind == ChatStepKind.userInput &&
-                  _state.activeStepsByIndex[stepIdx]?.kind !=
-                      ChatStepKind.userInput) {
-                if (!alreadyKnownUser) newUserStep = true;
-                parsedStep = _queue.confirmUserStep(parsedStep);
-              }
-              _state.activeStepsByIndex[stepIdx] = parsedStep;
-              _state.invalidateSteps(split: false);
-              _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
-              waitingStep |= parsedStep.waitingForInteraction;
-              if (_state.loadingConversation) {
-                _state.loadingConversation = false;
-              }
-              if (_state.activeExecutionStatus.toLowerCase().contains(
-                    'resuming',
-                  ) &&
-                  parsedStep.kind != ChatStepKind.userInput) {
-                _state.activeExecutionStatus = '';
-              }
-              if (parsedStep.waitingForInteraction &&
-                  stepIdx > _state.lastWaitingStepIndex) {
-                _state.lastWaitingStepIndex = stepIdx;
-                _desktop.triggerNotification(
-                  isPermission: true,
-                  message: 'Agent is waiting for your confirmation',
-                );
-              }
-            }
+        for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
+          mainUpd['stepsUpdate'],
+        )) {
+          final previousStep = _state.activeStepsByIndex[stepIdx];
+          if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
+            waitingStep |= previousStep.waitingForInteraction;
+            continue;
+          }
+          var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
+          final alreadyKnownUser =
+              _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
+              parsedStep.text.trim();
+          if (parsedStep.kind == ChatStepKind.userInput &&
+              _state.activeStepsByIndex[stepIdx]?.kind !=
+                  ChatStepKind.userInput) {
+            if (!alreadyKnownUser) newUserStep = true;
+            parsedStep = _queue.confirmUserStep(parsedStep);
+          }
+          _state.activeStepsByIndex[stepIdx] = parsedStep;
+          _state.invalidateSteps(split: false);
+          _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
+          waitingStep |= parsedStep.waitingForInteraction;
+          if (_state.loadingConversation) {
+            _state.loadingConversation = false;
+          }
+          if (_state.activeExecutionStatus.toLowerCase().contains('resuming') &&
+              parsedStep.kind != ChatStepKind.userInput) {
+            _state.activeExecutionStatus = '';
+          }
+          if (parsedStep.waitingForInteraction &&
+              stepIdx > _state.lastWaitingStepIndex) {
+            _state.lastWaitingStepIndex = stepIdx;
+            _desktop.triggerNotification(
+              isPermission: true,
+              message: 'Agent is waiting for your confirmation',
+            );
           }
         }
         final genUpd =
