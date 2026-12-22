@@ -15,20 +15,6 @@ import '../git_action_feedback.dart';
 import 'git_actions.dart';
 import 'git_scope.dart';
 
-sealed class _BranchMenuAction {
-  const _BranchMenuAction();
-}
-
-final class _CreateBranch extends _BranchMenuAction {
-  const _CreateBranch();
-}
-
-final class _SwitchBranch extends _BranchMenuAction {
-  const _SwitchBranch(this.name);
-
-  final String name;
-}
-
 class InspectorGitTab extends StatelessWidget {
   const InspectorGitTab(this.ctrl, this.state, {super.key});
 
@@ -49,14 +35,12 @@ class InspectorGitTab extends StatelessWidget {
     final vcs = ctrl.vcsState;
     final scope = state.gitScope!;
     if (!scope.matches(ctrl)) return const SizedBox.shrink();
-    if (vcs.repoPath.isNotEmpty &&
-        !state.gitMetaRequested &&
-        !state.gitBusy) {
+    if (state.needsGitMeta(vcs) && !state.gitBusy) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (state.isGitScopeCurrent(scope) &&
-            !state.gitMetaRequested &&
+            state.needsGitMeta(ctrl.vcsState) &&
             !state.gitBusy) {
-          state.refreshGitMeta(scope);
+          unawaited(state.refreshGitMeta(scope));
         }
       });
     }
@@ -93,58 +77,49 @@ class InspectorGitTab extends StatelessWidget {
           color: scheme.onSurfaceVariant,
         ),
         Expanded(
-          child: PopupMenuButton<_BranchMenuAction>(
-            tooltip: 'Switch or manage branches',
-            position: PopupMenuPosition.under,
-            enabled: vcs.currentRef.isNotEmpty && !state.gitBusy,
-            onSelected: (val) async {
-              if (!context.mounted ||
-                  !state.isGitScopeCurrent(scope) ||
-                  state.gitBusy ||
-                  ctrl.vcsState.currentRef.isEmpty) {
-                return;
-              }
-              switch (val) {
-                case _CreateBranch():
-                  await state.showCreateBranchDialog(context, scope);
-                case _SwitchBranch(:final name):
-                  await state.runGitAction(
+          child: MenuAnchor(
+            onOpen: () =>
+                unawaited(state.refreshGitMeta(scope, clearBranches: true)),
+            menuChildren: [
+              MenuItemButton(
+                leadingIcon: const Icon(Icons.add_rounded, size: 16),
+                onPressed: () => state.showCreateBranchDialog(context, scope),
+                child: const Text('New branch…'),
+              ),
+              if (state.gitBranches.isNotEmpty) const Divider(height: 1),
+              for (final branch in state.gitBranches)
+                MenuItemButton(
+                  leadingIcon: Icon(
+                    branch.isCurrent
+                        ? Icons.check_rounded
+                        : Icons.account_tree_outlined,
+                    size: 15,
+                  ),
+                  onPressed: () => state.runGitAction(
                     context,
                     scope,
-                    'Checkout $name',
-                    (_) => ctrl.gitCheckoutBranch(name),
-                  );
-              }
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(
-                value: _CreateBranch(),
-                child: Row(
-                  children: [
-                    Icon(Icons.add_rounded, size: 16),
-                    SizedBox(width: 8),
-                    Expanded(child: Text('New branch…')),
-                  ],
-                ),
-              ),
-              const PopupMenuDivider(),
-              for (final b in state.gitBranches)
-                PopupMenuItem(
-                  value: _SwitchBranch(b.name),
-                  child: Row(
-                    children: [
-                      Icon(
-                        b.isCurrent
-                            ? Icons.check_rounded
-                            : Icons.account_tree_outlined,
-                        size: 15,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(child: Text(b.name)),
-                    ],
+                    'Checkout ${branch.name}',
+                    (_) => ctrl.gitCheckoutBranch(branch.name),
+                  ),
+                  child: Text(
+                    branch.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
             ],
+            style: const MenuStyle(
+              maximumSize: WidgetStatePropertyAll(Size(280, double.infinity)),
+            ),
+            builder: (context, menu, child) => Tooltip(
+              message: 'Switch or manage branches',
+              child: InkWell(
+                onTap: vcs.currentRef.isEmpty || state.gitBusy
+                    ? null
+                    : () => menu.isOpen ? menu.close() : menu.open(),
+                child: child,
+              ),
+            ),
             child: Container(
               constraints: const BoxConstraints(minHeight: 32),
               child: Row(

@@ -538,7 +538,10 @@ class WorkspaceController {
 
   Future<void> saveOpenedFile() async {
     final uri = openedFileUri;
-    if (uri == null || !_session.serverStatus.isRunning || gitWorkingTreeBusy) {
+    if (uri == null || !_session.serverStatus.isRunning) return;
+    if (gitWorkingTreeBusy) {
+      _session.lastError = 'Git operation in progress, try again when it finishes.';
+      _notify({});
       return;
     }
     final key = fileKey(uri);

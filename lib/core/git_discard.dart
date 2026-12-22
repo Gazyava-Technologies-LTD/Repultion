@@ -7,6 +7,8 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
+import 'services/git_process.dart';
+
 // A hard link pins the original file identity even if its name is reused.
 // Publishing a link is also atomic and always fails if the destination exists.
 // dart:io's rename can silently replace the destination on desktop systems.
@@ -180,20 +182,15 @@ Future<bool> discardGitFile({
     throw StateError('Only regular files can be discarded');
   }
 
-  String output(ProcessResult result) {
-    if (result.exitCode != 0) throw StateError(result.stderr.toString().trim());
-    return result.stdout as String;
-  }
-
-  Future<String> git(List<String> args) async => output(
-    await Process.run(
-      'git',
+  Future<String> git(List<String> args) async {
+    final result = await runGitProcess(
       ['--literal-pathspecs', ...args],
       workingDirectory: repo,
       environment: gitEnvironment,
-      stdoutEncoding: utf8,
-    ),
-  );
+    );
+    if (!result.ok) throw StateError(result.stderr.trim());
+    return result.stdout;
+  }
 
   // Keep temporary names outside the working tree during confirmation.
   final paths = const LineSplitter().convert(

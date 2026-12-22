@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' show FileSystemException;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../../core/agy_controller.dart';
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
+import '../../../core/services/git_process.dart';
 import '../../theme.dart' show agyFieldDecoration;
 import '../../widgets/code_syntax.dart';
 import '../../widgets/dialog_lifecycle.dart';
@@ -33,7 +34,7 @@ class InspectorGitActions {
   List<({String name, bool isCurrent})> gitBranches = const [];
   List<({String hash, String subject, String author, String when})> gitCommits =
       const [];
-  bool gitMetaRequested = false;
+  ({String repo, String ref, int ahead})? _gitMetaSnapshot;
   String? gitInlineDiffPath;
   String gitInlineDiffOrig = '';
   String gitInlineDiffMod = '';
@@ -56,7 +57,7 @@ class InspectorGitActions {
       invalidateGitInlineDiff();
       gitCommits = const [];
       gitBranches = const [];
-      gitMetaRequested = false;
+      _gitMetaSnapshot = null;
       _gitMetaRequest++;
       _worktreesRequest++;
       worktreesRepoPath = null;
@@ -155,7 +156,10 @@ class InspectorGitActions {
           if (commitCtrl.text == initialDraft) commitCtrl.clear();
           Navigator.of(dialog).pop();
           try {
-            await ctrl.refreshActiveDiffs();
+            await Future.wait([
+              ctrl.refreshActiveDiffs(),
+              refreshGitMeta(scope),
+            ]);
           } catch (error) {
             reportCaughtError('DIFFS', error);
           }
@@ -265,12 +269,12 @@ class InspectorGitActions {
     worktreesRepoPath = repoPath;
     loadingWorktrees = true;
     try {
-      final res = await Process.run('git', [
+      final res = await runGitProcess([
         'worktree',
         'list',
         '--porcelain',
       ], workingDirectory: root);
-      if (res.exitCode != 0 ||
+      if (!res.ok ||
           !isGitScopeCurrent(scope) ||
           request != _worktreesRequest ||
           repoPath != scope.controller.vcsState.repoPath) {
@@ -279,7 +283,7 @@ class InspectorGitActions {
       final parsed = <({String path, String branch})>[];
       String? curPath;
       String curBranch = '';
-      for (final raw in const LineSplitter().convert(res.stdout.toString())) {
+      for (final raw in const LineSplitter().convert(res.stdout)) {
         final line = raw.trim();
         if (line.startsWith('worktree ')) {
           if (curPath != null) {
@@ -361,7 +365,7 @@ class InspectorGitActions {
       bool isCurrentRepo() => isCurrent() && ctrl.vcsState.repoPath == repoPath;
       String error;
       try {
-        final result = await Process.run('git', [
+        final result = await runGitProcess([
           'worktree',
           'add',
           '-b',
@@ -369,12 +373,12 @@ class InspectorGitActions {
           targetDir,
         ], workingDirectory: root);
         if (!isCurrentRepo()) return;
-        if (result.exitCode == 0) {
+        if (result.ok) {
           await loadGitWorktrees(scope, repoPath, force: true);
           if (isCurrentRepo()) await ctrl.openWorkspace(targetDir);
           return;
         }
-        error = result.stderr.toString().trim();
+        error = result.stderr.trim();
       } catch (exception) {
         error = exception.toString();
       }
@@ -386,22 +390,33 @@ class InspectorGitActions {
     });
   }
 
-  Future<void> refreshGitMeta(GitScope scope) async {
-    if (!isGitScopeCurrent(scope)) return;
-    gitMetaRequested = true;
-    final request = ++_gitMetaRequest;
-    final ctrl = scope.controller;
+  static ({String repo, String ref, int ahead}) _gitMetaKey(VcsState vcs) =>
+      (repo: vcs.repoPath, ref: vcs.currentRef, ahead: vcs.commitsAhead);
 
-    bool isCurrent() => isGitScopeCurrent(scope) && request == _gitMetaRequest;
+  bool needsGitMeta(VcsState vcs) =>
+      vcs.repoPath.isNotEmpty && _gitMetaSnapshot != _gitMetaKey(vcs);
+
+  Future<void> refreshGitMeta(
+    GitScope scope, {
+    bool clearBranches = false,
+  }) async {
+    if (!isGitScopeCurrent(scope)) return;
+    final ctrl = scope.controller;
+    final snapshot = _gitMetaSnapshot = _gitMetaKey(ctrl.vcsState);
+    final request = ++_gitMetaRequest;
+    if (clearBranches) updatePanel(() => gitBranches = const []);
+
+    bool isCurrent() =>
+        isGitScopeCurrent(scope) &&
+        request == _gitMetaRequest &&
+        snapshot == _gitMetaKey(ctrl.vcsState);
     try {
       final branches = await ctrl.gitListBranches();
       if (!isCurrent()) return;
+      updatePanel(() => gitBranches = branches);
       final commits = await ctrl.gitLog(limit: 12);
       if (!isCurrent()) return;
-      updatePanel(() {
-        gitBranches = branches;
-        gitCommits = commits;
-      });
+      updatePanel(() => gitCommits = commits);
     } catch (error) {
       reportCaughtError('GIT_META', error, null, 'DEBUG');
     }
