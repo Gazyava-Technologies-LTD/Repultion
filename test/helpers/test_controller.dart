@@ -87,6 +87,10 @@ class HermeticTestController extends AgyController {
   @override
   Map<String, String> get gitEnvironment => hermeticGitEnvironment;
 
+  // Use an empty WSL fixture on every host.
+  @override
+  Future<void> refreshWslDistros() async {}
+
   @override
   Future<void> initialize({String? dataDir}) =>
       super.initialize(dataDir: dataDir ?? _tempDir.path);

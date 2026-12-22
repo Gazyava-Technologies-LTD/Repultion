@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:agy_client/core/services/desktop.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -27,7 +28,38 @@ class _RecordingClient implements HttpClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _RecordingDesktopService extends Fake implements DesktopService {
+  int wslRefreshes = 0;
+
+  @override
+  Future<void> refreshWslDistros() async {
+    wslRefreshes++;
+  }
+
+  @override
+  void cancelNotice() {}
+}
+
+class _RecordingDesktopController extends HermeticTestController {
+  _RecordingDesktopController(this._desktop);
+
+  final DesktopService _desktop;
+
+  @override
+  DesktopService get desktopService => _desktop;
+}
+
 void main() {
+  test('hermetic initialization does not enumerate WSL distros', () async {
+    final desktop = _RecordingDesktopService();
+    final ctrl = _RecordingDesktopController(desktop);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+
+    expect(desktop.wslRefreshes, 0);
+  });
+
   test('initialize with native fake backend opens no sockets', () async {
     final calls = <Uri>[];
     final backend = FakeNativeBackend();
