@@ -366,6 +366,39 @@ fn elapsed_ms_for_samples(samples_len: usize) -> u64 {
     (samples_len as u64).saturating_mul(1000) / u64::from(VOICE_SAMPLE_RATE)
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Default)]
+struct BufferState {
+    done: bool,
+    consumed: bool,
+    bytes: usize,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn drain_done_buffers(headers: &mut [BufferState], next_idx: usize, stopping: bool) -> Vec<usize> {
+    if headers.is_empty() {
+        return Vec::new();
+    }
+    let next_idx = next_idx % headers.len();
+    let mut done = Vec::new();
+    for idx in (next_idx..headers.len()).chain(0..next_idx) {
+        let header = &mut headers[idx];
+        if header.consumed {
+            continue;
+        }
+        if !header.done {
+            // During capture, leave buffers behind a pending one in queue order.
+            if !stopping {
+                break;
+            }
+            continue;
+        }
+        header.consumed = true;
+        done.push(idx);
+    }
+    done
+}
+
 #[cfg(target_os = "windows")]
 mod winmm {
     use super::*;
@@ -713,71 +746,67 @@ mod winmm {
         let mut hit_max_duration = false;
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
         let mut next_idx = 0usize;
+        let mut buffer_states = [BufferState::default(); BUFFER_COUNT];
 
-        while !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-            unsafe {
-                WaitForSingleObject(event, 50);
-            }
-            for step in 0..BUFFER_COUNT {
-                let idx = (next_idx + step) % BUFFER_COUNT;
-                let flags = headers[idx].dw_flags;
-                if flags & WHDR_DONE == 0 {
-                    continue;
+        loop {
+            let stopping =
+                stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) || hit_max_duration;
+            if stopping {
+                unsafe {
+                    waveInStop(hwi);
+                    waveInReset(hwi);
                 }
-                let recorded = headers[idx].dw_bytes_recorded as usize;
-                let valid_bytes = recorded.min(buffers[idx].len()) & !1;
-                if valid_bytes > 0 {
-                    let prev_len = samples.len();
-                    let mut carry = None;
-                    decode_pcm16_le_bytes(
-                        &buffers[idx][..valid_bytes],
-                        &mut carry,
-                        &mut samples,
-                        VOICE_MAX_SAMPLES,
-                    );
-                    if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
-                        let level = compute_rms_level(&samples[prev_len..]);
-                        on_progress(level, elapsed_ms_for_samples(samples.len()));
-                        last_progress = Instant::now();
-                    }
-                    if samples.len() >= VOICE_MAX_SAMPLES {
-                        hit_max_duration = true;
-                        break;
-                    }
+                if cancel.load(Ordering::Acquire) || hit_max_duration {
+                    break;
                 }
-                if !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-                    headers[idx].dw_bytes_recorded = 0;
-                    headers[idx].dw_flags &= !WHDR_DONE;
-                    let _ = unsafe { waveInAddBuffer(hwi, headers[idx].as_mut(), hdr_size) };
+            } else {
+                unsafe {
+                    WaitForSingleObject(event, 50);
                 }
-                next_idx = (idx + 1) % BUFFER_COUNT;
             }
-            if hit_max_duration {
-                break;
-            }
-        }
 
-        unsafe {
-            waveInStop(hwi);
-            waveInReset(hwi);
-        }
-
-        if !cancel.load(Ordering::Acquire) && !hit_max_duration {
-            for step in 0..BUFFER_COUNT {
-                let idx = (next_idx + step) % BUFFER_COUNT;
-                let flags = headers[idx].dw_flags;
-                if flags & WHDR_DONE == 0 {
-                    continue;
+            for (state, header) in buffer_states.iter_mut().zip(&headers) {
+                state.done = header.dw_flags & WHDR_DONE != 0;
+                if state.done {
+                    state.bytes = header.dw_bytes_recorded as usize;
                 }
-                let recorded = headers[idx].dw_bytes_recorded as usize;
-                let valid_bytes = recorded.min(buffers[idx].len()) & !1;
-                let mut carry = None;
+            }
+            for idx in drain_done_buffers(&mut buffer_states, next_idx, stopping) {
+                let prev_len = samples.len();
+                let valid_bytes = buffer_states[idx].bytes.min(buffers[idx].len()) & !1;
                 decode_pcm16_le_bytes(
                     &buffers[idx][..valid_bytes],
-                    &mut carry,
+                    &mut None,
                     &mut samples,
                     VOICE_MAX_SAMPLES,
                 );
+                headers[idx].dw_bytes_recorded = 0;
+                headers[idx].dw_flags &= !WHDR_DONE;
+                next_idx = (idx + 1) % BUFFER_COUNT;
+
+                if stopping {
+                    continue;
+                }
+                if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
+                    let level = compute_rms_level(&samples[prev_len..]);
+                    on_progress(level, elapsed_ms_for_samples(samples.len()));
+                    last_progress = Instant::now();
+                }
+                if samples.len() >= VOICE_MAX_SAMPLES {
+                    hit_max_duration = true;
+                    break;
+                }
+                if !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+                    let add = unsafe { waveInAddBuffer(hwi, headers[idx].as_mut(), hdr_size) };
+                    if add != MMSYSERR_NOERROR {
+                        cleanup(hwi, &mut headers, &prepared);
+                        return Err(CoreError::InvalidInput(mm_error_message(add)));
+                    }
+                    buffer_states[idx].consumed = false;
+                }
+            }
+            if stopping {
+                break;
             }
         }
 
@@ -1783,6 +1812,49 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_drain_after_stop_never_repeats_a_consumed_buffer() {
+        let mut headers = vec![
+            BufferState {
+                done: true,
+                consumed: false,
+                bytes: 3200,
+            };
+            4
+        ];
+        let first = drain_done_buffers(&mut headers, 0, true);
+        assert!(!first.is_empty());
+        let final_pass = drain_done_buffers(&mut headers, 0, true);
+        assert!(
+            first.iter().all(|i| !final_pass.contains(i)),
+            "first pass: {first:?}, final pass: {final_pass:?}"
+        );
+        assert_eq!(first, vec![0, 1, 2, 3]);
+        assert!(headers.iter().all(|header| header.consumed));
+    }
+
+    #[test]
+    fn drain_done_buffers_keeps_cyclic_order_and_partial_tail() {
+        let mut headers = [
+            BufferState {
+                done: true,
+                consumed: false,
+                bytes: 8,
+            };
+            4
+        ];
+        headers[1].done = false;
+        let normal_pass = drain_done_buffers(&mut headers, 2, false);
+        assert_eq!(normal_pass, vec![2, 3, 0]);
+
+        // Reset returns the final, partially filled buffer.
+        headers[1].done = true;
+        headers[1].bytes = 2;
+        let final_pass = drain_done_buffers(&mut headers, 1, true);
+        assert_eq!(final_pass, vec![1]);
+        assert_eq!(headers[final_pass[0]].bytes, 2);
+    }
 
     #[test]
     fn compute_rms_level_bounds_and_distinguishes_silence_from_speech() {
