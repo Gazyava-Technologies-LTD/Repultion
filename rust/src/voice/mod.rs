@@ -70,22 +70,12 @@ pub struct VoiceStatus {
     pub state: VoiceState,
 }
 
+#[derive(Default)]
 struct Inner {
     state: VoiceState,
     generation: u64,
     active_capture: Option<CaptureHandle>,
     cancel_task: Option<watch::Sender<bool>>,
-}
-
-impl Default for Inner {
-    fn default() -> Self {
-        Self {
-            state: VoiceState::default(),
-            generation: 0,
-            active_capture: None,
-            cancel_task: None,
-        }
-    }
 }
 
 pub struct VoiceController {
@@ -224,9 +214,8 @@ impl VoiceController {
                             .active_capture
                             .as_mut()
                             .and_then(CaptureHandle::take_result)
-                            .map(|res| {
+                            .inspect(|_| {
                                 inner.active_capture = None;
-                                res
                             })
                     }
                 };

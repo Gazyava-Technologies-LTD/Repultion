@@ -428,7 +428,7 @@ mod winmm {
     }
 
     #[repr(C, packed(1))]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     struct WaveInCapsW {
         w_mid: u16,
         w_pid: u16,
@@ -437,20 +437,6 @@ mod winmm {
         dw_formats: u32,
         w_channels: u16,
         w_reserved1: u16,
-    }
-
-    impl Default for WaveInCapsW {
-        fn default() -> Self {
-            Self {
-                w_mid: 0,
-                w_pid: 0,
-                v_driver_version: 0,
-                sz_pname: [0u16; 32],
-                dw_formats: 0,
-                w_channels: 0,
-                w_reserved1: 0,
-            }
-        }
     }
 
     #[link(name = "winmm")]
@@ -742,11 +728,13 @@ mod winmm {
                 let valid_bytes = recorded.min(buffers[idx].len()) & !1;
                 if valid_bytes > 0 {
                     let prev_len = samples.len();
-                    let pairs = valid_bytes / 2;
-                    let take = pairs.min(VOICE_MAX_SAMPLES.saturating_sub(samples.len()));
-                    for pair in buffers[idx][..take * 2].chunks_exact(2) {
-                        samples.push(i16::from_le_bytes([pair[0], pair[1]]));
-                    }
+                    let mut carry = None;
+                    decode_pcm16_le_bytes(
+                        &buffers[idx][..valid_bytes],
+                        &mut carry,
+                        &mut samples,
+                        VOICE_MAX_SAMPLES,
+                    );
                     if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
                         let level = compute_rms_level(&samples[prev_len..]);
                         on_progress(level, elapsed_ms_for_samples(samples.len()));
@@ -783,11 +771,13 @@ mod winmm {
                 }
                 let recorded = headers[idx].dw_bytes_recorded as usize;
                 let valid_bytes = recorded.min(buffers[idx].len()) & !1;
-                let pairs = valid_bytes / 2;
-                let take = pairs.min(VOICE_MAX_SAMPLES.saturating_sub(samples.len()));
-                for pair in buffers[idx][..take * 2].chunks_exact(2) {
-                    samples.push(i16::from_le_bytes([pair[0], pair[1]]));
-                }
+                let mut carry = None;
+                decode_pcm16_le_bytes(
+                    &buffers[idx][..valid_bytes],
+                    &mut carry,
+                    &mut samples,
+                    VOICE_MAX_SAMPLES,
+                );
             }
         }
 
@@ -1620,10 +1610,8 @@ mod macos {
             if byte_size >= 2 && !data_ptr.is_null() && !guard.stopping {
                 let bytes = std::slice::from_raw_parts(data_ptr, byte_size & !1);
                 let prev = guard.samples.len();
-                let take = (bytes.len() / 2).min(VOICE_MAX_SAMPLES.saturating_sub(prev));
-                for pair in bytes[..take * 2].chunks_exact(2) {
-                    guard.samples.push(i16::from_le_bytes([pair[0], pair[1]]));
-                }
+                let mut carry = None;
+                decode_pcm16_le_bytes(bytes, &mut carry, &mut guard.samples, VOICE_MAX_SAMPLES);
                 if guard.samples.len() > prev {
                     guard.last_level = compute_rms_level(&guard.samples[prev..]);
                 }
