@@ -97,7 +97,7 @@ mixin InspectorSession implements OverviewHost {
   final Set<String> hiddenOverviewSections = {};
   @override
   void updatePanel(VoidCallback update);
-  void ensureEditorSynced(AgyController ctrl);
+  void ensureEditorSynced(AgyController ctrl, {bool preserveDirty = false});
   RenderViewport? reviewViewport();
   void scrollToDiffFile(String uri);
   Future<void> pickFolder();

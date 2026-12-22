@@ -113,6 +113,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   // Keep editor and review state when AnimatedSwitcher unmounts a tab.
 
   String? _lastSyncedFileUri;
+  String? _editorSyncedUri;
   int _fileViewRevision = 0;
 
   bool _filenameSearching = false;
@@ -246,15 +247,17 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 
   @override
-  void ensureEditorSynced(AgyController ctrl) {
+  void ensureEditorSynced(AgyController ctrl, {bool preserveDirty = false}) {
     final uri = ctrl.openedFileUri;
     final lang = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
     if (editorCtrl.language != lang) editorCtrl.language = lang;
     syncFileEditorText(
       editorCtrl,
       ctrl.openedFileContent,
-      sameFile: _lastSyncedFileUri == uri,
+      sameFile: _editorSyncedUri == uri,
+      preserveDirty: preserveDirty,
     );
+    _editorSyncedUri = uri;
   }
 
   void _syncOpenedFileIntoEditor({bool notify = true}) {
@@ -266,7 +269,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     }
     if (uri == null) openFileTabs.remove(_lastSyncedFileUri);
     if (editMode || uri == null) {
-      ensureEditorSynced(ctrl);
+      ensureEditorSynced(ctrl, preserveDirty: ctrl.openedFileDirty);
     }
     _lastSyncedFileUri = uri;
     if (uri != null && uri.isNotEmpty && !openFileTabs.contains(uri)) {

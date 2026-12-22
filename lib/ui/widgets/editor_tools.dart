@@ -16,28 +16,30 @@ void syncFileEditorText(
   TextEditingController editor,
   String text, {
   required bool sameFile,
+  bool preserveDirty = false,
 }) {
   final value = editor.value;
   if (value.text == text) return;
-  if (!sameFile ||
-      !value.text.startsWith('\uFEFF') ||
-      value.text.substring(1) != text) {
-    editor.text = text;
+  if (sameFile &&
+      value.text.startsWith('\uFEFF') &&
+      value.text.substring(1) == text) {
+    int shift(int offset) => offset > 0 ? offset - 1 : offset;
+    final selection = value.selection;
+    final composing = value.composing;
+    editor.value = value.copyWith(
+      text: text,
+      selection: selection.copyWith(
+        baseOffset: shift(selection.baseOffset),
+        extentOffset: shift(selection.extentOffset),
+      ),
+      composing: value.isComposingRangeValid
+          ? TextRange(start: shift(composing.start), end: shift(composing.end))
+          : TextRange.empty,
+    );
     return;
   }
-  int shift(int offset) => offset > 0 ? offset - 1 : offset;
-  final selection = value.selection;
-  final composing = value.composing;
-  editor.value = value.copyWith(
-    text: text,
-    selection: selection.copyWith(
-      baseOffset: shift(selection.baseOffset),
-      extentOffset: shift(selection.extentOffset),
-    ),
-    composing: value.isComposingRangeValid
-        ? TextRange(start: shift(composing.start), end: shift(composing.end))
-        : TextRange.empty,
-  );
+  if (sameFile && preserveDirty) return;
+  editor.text = text;
 }
 
 // =============================================================================

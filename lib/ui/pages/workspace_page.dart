@@ -106,6 +106,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
       _editorCtrl,
       ctrl.openedFileContent,
       sameFile: _lastSyncedFileUri == uri,
+      preserveDirty: ctrl.openedFileDirty,
     );
     _lastSyncedFileUri = uri;
   }

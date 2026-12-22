@@ -93,6 +93,11 @@ class _Controller extends HermeticTestController {
   @override
   Future<List<({String hash, String subject, String author, String when})>>
   gitLog({int limit = 20}) async => [];
+
+  void refreshOpenedFile(String content) {
+    workspaceController.openedFileContent = content;
+    notifyListeners();
+  }
 }
 
 class _EmptyGitProcess extends Fake implements Process {
@@ -470,4 +475,49 @@ void main() {
     expect(ctrl.isFileDirty(file.uri.toString()), isFalse);
     expect(file.readAsStringSync(), 'initial');
   });
+
+  testWidgets(
+    'InspectorPanel same-file refresh preserves dirty edits without breaking BOM shift or View-to-Edit',
+    (tester) async {
+      file.writeAsStringSync('initial');
+      await tester.runAsync(() => ctrl.openFile(file.uri.toString()));
+      await pumpPanel(tester, InspectorTab.files);
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+
+      await tester.enterText(codeEditor(), '\uFEFFunsaved edit');
+      final editor = tester.widget<TextField>(codeEditor()).controller!;
+      editor.selection = const TextSelection.collapsed(offset: 4);
+      expect(ctrl.openedFileDirty, isTrue);
+
+      (ctrl as _Controller).refreshOpenedFile('another refresh');
+      await tester.pump();
+      expect(editor.text, '\uFEFFunsaved edit');
+      expect(editor.selection, const TextSelection.collapsed(offset: 4));
+
+      (ctrl as _Controller).refreshOpenedFile('unsaved edit');
+      await tester.pump();
+      expect(editor.text, 'unsaved edit');
+      expect(editor.selection, const TextSelection.collapsed(offset: 3));
+
+      await tester.enterText(codeEditor(), '\uFEFFhello');
+      editor.selection = const TextSelection.collapsed(offset: 3);
+      await tester.tap(find.text('View'));
+      await tester.pump();
+
+      final other = File.fromUri(workspace.uri.resolve('other.txt'))
+        ..writeAsStringSync('base');
+      await tester.runAsync(() async {
+        await ctrl.openFile(other.uri.toString());
+        ctrl.updateOpenedFileContent('hello');
+      });
+      await tester.pump();
+      expect(ctrl.openedFileDirty, isTrue);
+
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+      expect(editor.text, 'hello');
+      expect(editor.selection, const TextSelection.collapsed(offset: -1));
+    },
+  );
 }
