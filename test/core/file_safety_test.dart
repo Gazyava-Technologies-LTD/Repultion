@@ -333,8 +333,8 @@ void main() {
 
       await gitOp;
       expect(ctrl.gitWorkingTreeBusy, isFalse);
-      expect(await ctrl.revertFileDiff(diff), isFalse);
-      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.single), isTrue);
+      expect(identical(diff, ctrl.activeDiffs.single), isFalse);
+      expect(await ctrl.revertFileDiff(diff), isTrue);
       expect(f.readAsStringSync(), '  original\n');
     });
   });

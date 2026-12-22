@@ -350,7 +350,9 @@ class GitService {
     if (_session.disposed || workspace == null) {
       return (ok: false, output: 'No active Git repository');
     }
-    if (_workspace.gitWorkingTreeBusy || _workspace.savingTargets.isNotEmpty) {
+    final wsKey = WorkspaceController.fileKey(workspace);
+    if (_workspace.isGitWorkingTreeBusyFor(workspace) ||
+        _workspace.savingTargets.isNotEmpty) {
       return (
         ok: false,
         output: 'Wait for the current file or Git operation to finish',
@@ -365,7 +367,7 @@ class GitService {
         workspaceGeneration == _workspace.workspaceGeneration &&
         workspace == activeRepoFsPath &&
         op == _workspace.gitWorkingTreeOp;
-    _workspace.gitWorkingTreeBusy = true;
+    _workspace.activeWorkingTreeOps[op] = (workspaceKey: wsKey, repoKey: null);
     _notify({ChangeSlice.workspace});
     try {
       final repo = await _resolveGitRoot(workspace);
@@ -380,20 +382,44 @@ class GitService {
       if (!isCurrentRepo()) {
         return (ok: false, output: 'The Git repository changed');
       }
+      final repoKey = WorkspaceController.fileKey(repo);
+      final repoBusy = _workspace.activeWorkingTreeOps.entries.any(
+        (entry) =>
+            entry.key != op &&
+            (entry.value.repoKey == repoKey ||
+                (entry.value.repoKey == null &&
+                    (entry.value.workspaceKey == repoKey ||
+                        p.isWithin(repoKey, entry.value.workspaceKey)))),
+      );
+      if (repoBusy) {
+        return (
+          ok: false,
+          output: 'Wait for the current file or Git operation to finish',
+        );
+      }
+      _workspace.activeWorkingTreeOps[op] = (
+        workspaceKey: wsKey,
+        repoKey: repoKey,
+      );
       final result = debugGitRunner != null
           ? await debugGitRunner!(args, repo)
           : await _runGitAction(args, repo: repo, network: network);
-      if (!isCurrent() || !isCurrentRepo()) {
+      final current = isCurrent() && isCurrentRepo();
+      if (!_session.disposed) {
+        if (current ||
+            (_workspace.lastOpenKey != null &&
+                p.isWithin(repoKey, _workspace.lastOpenKey!))) {
+          _workspace.currentWorkingTreeRevision++;
+        }
+        await _refreshFileAfterGit(repo);
+      }
+      if (!current) {
         return (ok: false, output: 'The Git repository changed');
       }
-      _workspace.currentWorkingTreeRevision++;
-      await _refreshFileAfterGit(repo);
       await _refreshActiveDiffs();
       return result;
     } finally {
-      if (op == _workspace.gitWorkingTreeOp) {
-        _workspace.gitWorkingTreeBusy = false;
-      }
+      _workspace.activeWorkingTreeOps.remove(op);
       if (!_session.disposed) _notify({ChangeSlice.workspace});
     }
   }

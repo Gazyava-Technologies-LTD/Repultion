@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
+import '../git_discard.dart';
 import '../models.dart';
 import '../session.dart';
 
@@ -107,6 +108,7 @@ class WorkspaceController {
   int _directoryRequest = 0;
   int workspaceGeneration = 0;
   final gitRoots = <String, String>{};
+  final _sweptReviewRoots = <String>{};
   String? _vcsStreamId;
   String? _vcsWorkspaceUri;
   String? openedFileUri;
@@ -136,12 +138,39 @@ class WorkspaceController {
   static const maxImagePreviewBytes = 16 * 1024 * 1024;
   final savingFiles = <String>{};
   final savingTargets = <String>{};
-  bool gitWorkingTreeBusy = false;
+  final activeWorkingTreeOps = <int, ({String workspaceKey, String? repoKey})>{};
   int gitWorkingTreeOp = 0;
   int currentWorkingTreeRevision = 0;
   int _fileRevision = 0;
   int openRequest = 0;
   String? lastOpenKey;
+
+  bool get gitWorkingTreeBusy =>
+      isGitWorkingTreeBusyFor(_session.settings.activeWorkspaceUri);
+
+  bool isGitWorkingTreeBusyFor(String? workspaceUriOrPath) {
+    if (activeWorkingTreeOps.isEmpty) return false;
+    if (workspaceUriOrPath == null || workspaceUriOrPath.isEmpty) return false;
+    final wsKey = fileKey(workspaceUriOrPath);
+    String? repoKey;
+    for (final entry in gitRoots.entries) {
+      if (fileKey(entry.key) == wsKey) {
+        repoKey = fileKey(entry.value);
+        break;
+      }
+    }
+    for (final op in activeWorkingTreeOps.values) {
+      final opKey = op.repoKey ?? op.workspaceKey;
+      if (wsKey == op.workspaceKey ||
+          (op.repoKey != null &&
+              (wsKey == op.repoKey || p.isWithin(op.repoKey!, wsKey))) ||
+          (repoKey != null &&
+              (repoKey == opKey || p.isWithin(opKey, repoKey)))) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   FilePreviewKind openedFileKind = FilePreviewKind.text;
 
@@ -286,7 +315,6 @@ class WorkspaceController {
 
   void invalidateWorkingTreeOperation() {
     gitWorkingTreeOp++;
-    gitWorkingTreeBusy = false;
   }
 
   void resetWorkspaceWatch() {
@@ -304,39 +332,51 @@ class WorkspaceController {
   Future<void> openWorkspace(String fsPathOrUri) async {
     if (_session.disposed) return;
     final uri = pathToFileUri(fsPathOrUri);
-    final workspaceChanged = _session.settings.activeWorkspaceUri != uri;
-    resetWorkspaceWatch();
+    final activeUri = _session.settings.activeWorkspaceUri;
+    final workspaceChanged =
+        activeUri == null || fileKey(activeUri) != fileKey(uri);
+    final targetUri = workspaceChanged ? uri : activeUri;
+    final fsPath = fileUriToPath(targetUri);
+    if (fsPath.isNotEmpty && _sweptReviewRoots.add(fileKey(targetUri))) {
+      unawaited(sweepLeftoverReviewFiles(fsPath));
+    }
+    if (workspaceChanged) {
+      resetWorkspaceWatch();
+      openRequest++;
+      _dirEntries = const [];
+      _fileSearchRequestId++;
+      _searchResults = const [];
+    }
     final context = _session.serverContext;
     final generation = workspaceGeneration;
     _directoryRequest++;
-    if (workspaceChanged) openRequest++;
-    currentDirUri = uri;
-    _dirEntries = const [];
-    _fileSearchRequestId++;
-    _searchResults = const [];
+    currentDirUri = targetUri;
     final recent = [
-      uri,
-      ..._session.settings.recentWorkspaces.where((w) => w != uri),
+      targetUri,
+      ..._session.settings.recentWorkspaces.where(
+        (w) => fileKey(w) != fileKey(targetUri),
+      ),
     ].take(12).toList();
     _updateClientSettings(
       _session.settings.copyWith(
-        activeWorkspaceUri: uri,
+        activeWorkspaceUri: targetUri,
         recentWorkspaces: recent,
       ),
     );
-    if (!trackedWorkspaces.contains(uri)) {
-      trackedWorkspaces = [uri, ...trackedWorkspaces];
+    if (!trackedWorkspaces.any((w) => fileKey(w) == fileKey(targetUri))) {
+      trackedWorkspaces = [targetUri, ...trackedWorkspaces];
     }
 
     if (!_session.disposed &&
         context == _session.serverContext &&
         generation == workspaceGeneration &&
         _session.serverStatus.isRunning) {
-      final trackWorkspace = _rpc('AddTrackedWorkspace', {'workspace': uri})
-          .catchError((Object e) {
-            _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
-            return <String, dynamic>{};
-          });
+      final trackWorkspace = _rpc('AddTrackedWorkspace', {
+        'workspace': targetUri,
+      }).catchError((Object e) {
+        _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
+        return <String, dynamic>{};
+      });
       if (workspaceChanged) {
         _watchPlugins();
         unawaited(_refreshPlugins());
@@ -353,20 +393,22 @@ class WorkspaceController {
       } else {
         unawaited(trackWorkspace);
       }
-      await _callLoadDirectory(uri);
+      await _callLoadDirectory(targetUri);
       if (_session.disposed ||
           context != _session.serverContext ||
           generation != workspaceGeneration ||
-          _session.settings.activeWorkspaceUri != uri ||
+          _session.settings.activeWorkspaceUri != targetUri ||
           !_session.serverStatus.isRunning) {
         return;
       }
-      final stream = 'vcs_state_$generation';
-      _vcsStreamId = stream;
-      _vcsWorkspaceUri = uri;
-      _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
-        'workspaceUri': uri,
-      });
+      if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
+        final stream = 'vcs_state_$generation';
+        _vcsStreamId = stream;
+        _vcsWorkspaceUri = targetUri;
+        _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
+          'workspaceUri': targetUri,
+        });
+      }
     }
     _notify({ChangeSlice.workspace});
   }
@@ -913,9 +955,31 @@ class WorkspaceController {
     _notify({ChangeSlice.workspace});
   }
 
+  static bool _vcsChangesEqual(List<VcsChangeItem> a, List<VcsChangeItem> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].path != b[i].path ||
+          a[i].status != b[i].status ||
+          a[i].staged != b[i].staged) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _vcsStatesEqual(VcsState a, VcsState b) =>
+      identical(a, b) ||
+      (a.vcsType == b.vcsType &&
+          a.currentRef == b.currentRef &&
+          a.repoPath == b.repoPath &&
+          a.commitsAhead == b.commitsAhead &&
+          a.commitsBehind == b.commitsBehind &&
+          _vcsChangesEqual(a.stagedChanges, b.stagedChanges) &&
+          _vcsChangesEqual(a.workingChanges, b.workingChanges));
+
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
       !_session.disposed &&
-      identical(snapshot, _vcsState) &&
+      _vcsStatesEqual(snapshot, _vcsState) &&
       _vcsWorkspaceUri != null &&
       _vcsWorkspaceUri == _session.settings.activeWorkspaceUri;
 

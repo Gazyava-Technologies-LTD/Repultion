@@ -5,73 +5,368 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'diag_reporter.dart';
 import 'services/git_process.dart';
+
+typedef FileLinker = void Function(File source, File destination);
+
+@visibleForTesting
+FileLinker? debugLinkFileExclusive;
+
+final _leftoverReviewFilePattern = RegExp(
+  r'^\.agy-review-\d+-[0-9a-f]+\.(?:original|tmp)$',
+);
+
+/// Runs file ops in a background isolate in production, or in-place when
+/// [debugLinkFileExclusive] is set so tests can intercept link calls.
+Future<T> runDiscardFileOp<T>(FutureOr<T> Function() action) =>
+    debugLinkFileExclusive != null ? Future.sync(action) : Isolate.run(action);
+
+bool isHardLinkUnsupportedError(FileSystemException error) {
+  final code = error.osError?.errorCode;
+  if (code == null) return false;
+  if (Platform.isWindows) {
+    return code == 1 || // ERROR_INVALID_FUNCTION
+        code == 5 || // ERROR_ACCESS_DENIED
+        code == 17 || // ERROR_NOT_SAME_DEVICE
+        code == 50; // ERROR_NOT_SUPPORTED
+  }
+  if (Platform.isMacOS || Platform.isIOS) {
+    return code == 1 || // EPERM
+        code == 18 || // EXDEV
+        code == 45 || // ENOTSUP
+        code == 102; // EOPNOTSUPP
+  }
+  return code == 1 || // EPERM
+      code == 18 || // EXDEV
+      code == 95; // ENOTSUP / EOPNOTSUPP
+}
+
+bool _isCrossDeviceError(FileSystemException error) {
+  final code = error.osError?.errorCode;
+  if (code == null) return false;
+  return Platform.isWindows ? code == 17 : code == 18;
+}
+
+int _callPosixLink(File source, File destination) => using((arena) {
+  final lib = DynamicLibrary.process();
+  final link = lib
+      .lookupFunction<
+        Int32 Function(Pointer<Utf8>, Pointer<Utf8>),
+        int Function(Pointer<Utf8>, Pointer<Utf8>)
+      >('link');
+  final errnoLocation = lib
+      .lookupFunction<Pointer<Int32> Function(), Pointer<Int32> Function()>(
+        Platform.isMacOS || Platform.isIOS ? '__error' : '__errno_location',
+      );
+  final rc = link(
+    source.path.toNativeUtf8(allocator: arena),
+    destination.path.toNativeUtf8(allocator: arena),
+  );
+  return rc == 0 ? 0 : errnoLocation().value;
+});
+
+int _callWindowsLink(File source, File destination) => using((arena) {
+  final kernel = DynamicLibrary.open('kernel32.dll');
+  final link = kernel
+      .lookupFunction<
+        Int32 Function(Pointer<Utf16>, Pointer<Utf16>, Pointer<Void>),
+        int Function(Pointer<Utf16>, Pointer<Utf16>, Pointer<Void>)
+      >('CreateHardLinkW');
+  final getLastError = kernel.lookupFunction<Uint32 Function(), int Function()>(
+    'GetLastError',
+  );
+  final ok = link(
+    destination.path.toNativeUtf16(allocator: arena),
+    source.path.toNativeUtf16(allocator: arena),
+    nullptr,
+  );
+  return ok != 0 ? 0 : getLastError();
+});
 
 // A hard link pins the original file identity even if its name is reused.
 // Publishing a link is also atomic and always fails if the destination exists.
 // dart:io's rename can silently replace the destination on desktop systems.
 void linkFileExclusive(File source, File destination) {
-  final ok = using((arena) {
-    if (Platform.isWindows) {
-      final link = DynamicLibrary.open('kernel32.dll')
-          .lookupFunction<
-            Int32 Function(Pointer<Utf16>, Pointer<Utf16>, Pointer<Void>),
-            int Function(Pointer<Utf16>, Pointer<Utf16>, Pointer<Void>)
-          >('CreateHardLinkW');
-      return link(
-            destination.path.toNativeUtf16(allocator: arena),
-            source.path.toNativeUtf16(allocator: arena),
-            nullptr,
-          ) !=
-          0;
-    }
-    final link = DynamicLibrary.process()
-        .lookupFunction<
-          Int32 Function(Pointer<Utf8>, Pointer<Utf8>),
-          int Function(Pointer<Utf8>, Pointer<Utf8>)
-        >('link');
-    return link(
-          source.path.toNativeUtf8(allocator: arena),
-          destination.path.toNativeUtf8(allocator: arena),
-        ) ==
-        0;
-  });
-  if (!ok) {
+  final override = debugLinkFileExclusive;
+  if (override != null) {
+    override(source, destination);
+    return;
+  }
+  final errCode = Platform.isWindows
+      ? _callWindowsLink(source, destination)
+      : _callPosixLink(source, destination);
+  if (errCode != 0) {
     throw FileSystemException(
       'Cannot create an exclusive hard link',
       destination.path,
+      OSError('link failed', errCode),
     );
   }
+}
+
+bool filesHaveIdenticalBytesSync(File a, File b) {
+  if (FileSystemEntity.typeSync(a.path, followLinks: false) !=
+          FileSystemEntityType.file ||
+      FileSystemEntity.typeSync(b.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+    return false;
+  }
+  final first = a.openSync();
+  try {
+    final second = b.openSync();
+    try {
+      final length = first.lengthSync();
+      if (length != second.lengthSync()) return false;
+      const chunkSize = 64 * 1024;
+      var offset = 0;
+      while (offset < length) {
+        final remaining = length - offset;
+        final toRead = remaining < chunkSize ? remaining : chunkSize;
+        final left = first.readSync(toRead);
+        final right = second.readSync(toRead);
+        if (left.isEmpty || left.length != right.length) return false;
+        for (var i = 0; i < left.length; i++) {
+          if (left[i] != right[i]) return false;
+        }
+        offset += left.length;
+      }
+      return first.readByteSync() == -1 && second.readByteSync() == -1;
+    } finally {
+      second.closeSync();
+    }
+  } finally {
+    first.closeSync();
+  }
+}
+
+void copyFileExclusiveSync(
+  File source,
+  File destination, {
+  bool preserveMode = true,
+}) {
+  final beforeSource = stampDiscardFile(source.path);
+  if (beforeSource.type != FileSystemEntityType.file) {
+    throw FileSystemException('Source is not a regular file', source.path);
+  }
+  destination.createSync(exclusive: true);
+  try {
+    if (FileSystemEntity.typeSync(destination.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw FileSystemException(
+        'Destination is not a regular file',
+        destination.path,
+      );
+    }
+    final input = source.openSync();
+    try {
+      final output = destination.openSync(mode: FileMode.write);
+      try {
+        const chunkSize = 64 * 1024;
+        while (true) {
+          final chunk = input.readSync(chunkSize);
+          if (chunk.isEmpty) break;
+          output.writeFromSync(chunk);
+        }
+        output.flushSync();
+      } finally {
+        output.closeSync();
+      }
+    } finally {
+      input.closeSync();
+    }
+    if (FileSystemEntity.typeSync(destination.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        !filesHaveIdenticalBytesSync(source, destination)) {
+      throw StateError('Copied file verification failed: ${destination.path}');
+    }
+    if (preserveMode && !Platform.isWindows) {
+      final sourceMode = beforeSource.mode & 0x1ff;
+      final destMode = FileStat.statSync(destination.path).mode & 0x1ff;
+      if (sourceMode != destMode) {
+        final permissions = Process.runSync('chmod', [
+          sourceMode.toRadixString(8),
+          destination.path,
+        ]);
+        if (permissions.exitCode != 0) {
+          throw FileSystemException(
+            'Cannot preserve file permissions',
+            destination.path,
+          );
+        }
+      }
+    }
+  } catch (_) {
+    if (FileSystemEntity.typeSync(destination.path, followLinks: false) ==
+        FileSystemEntityType.file) {
+      try {
+        destination.deleteSync();
+      } on PathNotFoundException {
+        // ignore-silent-catch: destination disappeared during cleanup.
+      }
+    }
+    rethrow;
+  }
+}
+
+/// Pins [source] at [destination]. Returns true when pinned by a hard link,
+/// or false when it fell back to a verified exclusive copy.
+bool pinFileExclusiveSync(File source, File destination) {
+  try {
+    linkFileExclusive(source, destination);
+    return true;
+  } on FileSystemException catch (e) {
+    if (!isHardLinkUnsupportedError(e)) rethrow;
+    final before = stampDiscardFile(source.path);
+    if (before.type != FileSystemEntityType.file) {
+      throw StateError('Only regular files can be pinned');
+    }
+    try {
+      copyFileExclusiveSync(source, destination, preserveMode: true);
+      if (stampDiscardFile(source.path) != before) {
+        if (FileSystemEntity.typeSync(destination.path, followLinks: false) ==
+            FileSystemEntityType.file) {
+          destination.deleteSync();
+        }
+        throw StateError('File changed while creating a safe copy');
+      }
+      return false;
+    } on FileSystemException catch (copyError) {
+      throw FileSystemException(
+        'Hard links are unsupported on this filesystem and safe copy fallback failed: ${copyError.message}',
+        destination.path,
+        copyError.osError ?? e.osError,
+      );
+    }
+  }
+}
+
+/// Publishes [source] at [destination] without replacing existing entries.
+void publishFileExclusiveSync(
+  File source,
+  File destination, {
+  bool preserveMode = true,
+}) {
+  try {
+    linkFileExclusive(source, destination);
+    return;
+  } on FileSystemException catch (e) {
+    if (!isHardLinkUnsupportedError(e)) rethrow;
+    try {
+      copyFileExclusiveSync(source, destination, preserveMode: preserveMode);
+    } on FileSystemException catch (copyError) {
+      throw FileSystemException(
+        'Hard links are unsupported on this filesystem and safe copy fallback failed: ${copyError.message}',
+        destination.path,
+        copyError.osError ?? e.osError,
+      );
+    }
+  }
+}
+
+/// Removes leftover `.agy-review-<pid>-<hex>.(original|tmp)` regular files
+/// under [rootPath] without following symlinks inside the workspace tree.
+Future<int> sweepLeftoverReviewFiles(String rootPath) async {
+  final result = await Isolate.run(() {
+    var deleted = 0;
+    final errors = <String>[];
+    final String resolvedRoot;
+    try {
+      resolvedRoot = p.normalize(
+        Directory(rootPath).resolveSymbolicLinksSync(),
+      );
+    } on FileSystemException {
+      return (deleted: 0, errors: errors);
+    }
+    if (FileSystemEntity.typeSync(resolvedRoot, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return (deleted: 0, errors: errors);
+    }
+    final pending = <Directory>[Directory(resolvedRoot)];
+    while (pending.isNotEmpty) {
+      final dir = pending.removeLast();
+      final List<FileSystemEntity> entries;
+      try {
+        entries = dir.listSync(recursive: false, followLinks: false);
+      } on PathNotFoundException {
+        continue;
+      } on FileSystemException catch (e) {
+        errors.add('${dir.path}: $e');
+        continue;
+      }
+      for (final entry in entries) {
+        final FileSystemEntityType type;
+        try {
+          type = FileSystemEntity.typeSync(entry.path, followLinks: false);
+        } on PathNotFoundException {
+          continue;
+        } on FileSystemException catch (e) {
+          errors.add('${entry.path}: $e');
+          continue;
+        }
+        if (type == FileSystemEntityType.link) continue;
+        final name = p.basename(entry.path);
+        if (type == FileSystemEntityType.directory) {
+          if (name == '.git') continue;
+          pending.add(Directory(entry.path));
+        } else if (type == FileSystemEntityType.file &&
+            _leftoverReviewFilePattern.hasMatch(name)) {
+          try {
+            File(entry.path).deleteSync();
+            deleted++;
+          } on PathNotFoundException {
+            continue;
+          } on FileSystemException catch (e) {
+            errors.add('${entry.path}: $e');
+          }
+        }
+      }
+    }
+    return (deleted: deleted, errors: errors);
+  });
+  for (final error in result.errors) {
+    reportCaughtError('REVIEW_SWEEP', error, null, 'DEBUG');
+  }
+  return result.deleted;
 }
 
 Future<FileSystemEntityType> _type(String path) =>
     FileSystemEntity.type(path, followLinks: false);
 
-Future<void> _linkInBackground(File source, File destination) =>
-    Isolate.run(() => linkFileExclusive(source, destination));
+Future<void> _publishInBackground(File source, File destination) =>
+    runDiscardFileOp(() => publishFileExclusiveSync(source, destination));
 
-Future<DiscardFileStamp> _pinDiscardFile(
+Future<({DiscardFileStamp pinned, bool hardLinked})> _pinDiscardFile(
   File target,
   File pin,
   DiscardFileStamp before,
-) => Isolate.run(() {
+) => runDiscardFileOp(() {
   if (stampDiscardFile(target.path) != before) {
     throw StateError('File changed during discard');
   }
-  if (before.type != FileSystemEntityType.file) return before;
-  linkFileExclusive(target, pin);
+  if (before.type != FileSystemEntityType.file) {
+    return (pinned: before, hardLinked: true);
+  }
+  final hardLinked = pinFileExclusiveSync(target, pin);
   final pinned = stampDiscardFile(pin.path);
-  if (pinned.modified != before.modified || pinned.size != before.size ||
-      !FileSystemEntity.identicalSync(target.path, pin.path)) {
+  if (hardLinked) {
+    if (pinned.modified != before.modified ||
+        pinned.size != before.size ||
+        !FileSystemEntity.identicalSync(target.path, pin.path)) {
+      throw StateError('File changed during discard');
+    }
+  } else if (stampDiscardFile(target.path) != before ||
+      !filesHaveIdenticalBytesSync(target, pin)) {
     throw StateError('File changed during discard');
   }
-  return pinned;
+  return (pinned: pinned, hardLinked: hardLinked);
 });
 
 Future<DiscardFileStamp> _readStamp(String path) =>
-    Isolate.run(() => stampDiscardFile(path));
+    runDiscardFileOp(() => stampDiscardFile(path));
 
 typedef DiscardFileStamp = ({
   FileSystemEntityType type,
@@ -230,24 +525,49 @@ Future<bool> discardGitFile({
     return entry;
   }
 
-  Future<void> checkIdentity(File file) async {
-    if (await _type(file.path) != FileSystemEntityType.file ||
-        !await FileSystemEntity.identical(file.path, pin.path)) {
+  var hardLinked = true;
+  Future<void> checkIdentity(File file, DiscardFileStamp expectedStamp) async {
+    if (hardLinked) {
+      if (await _type(file.path) != FileSystemEntityType.file ||
+          !await FileSystemEntity.identical(file.path, pin.path)) {
+        throw StateError('File was replaced during discard');
+      }
+      return;
+    }
+    final valid = await runDiscardFileOp(
+      () =>
+          FileSystemEntity.typeSync(file.path, followLinks: false) ==
+              FileSystemEntityType.file &&
+          (stampDiscardFile(file.path) == expectedStamp) &&
+          filesHaveIdenticalBytesSync(file, pin),
+    );
+    if (!valid) {
       throw StateError('File was replaced during discard');
     }
   }
 
   try {
     await checkCommit();
-    final pinned = await _pinDiscardFile(target, pin, before);
+    final pinResult = await _pinDiscardFile(target, pin, before);
+    final pinned = pinResult.pinned;
+    hardLinked = pinResult.hardLinked;
     if (exists) {
-      await checkIdentity(target);
+      await checkIdentity(target, before);
     }
     // A hard link tracks identity but also sees writes to the same inode.
-    final hashArgs = ['hash-object', '--no-filters', '--', pin.path];
+    // Without a hard link, hash the live target path directly.
+    final hashArgs = [
+      'hash-object',
+      '--no-filters',
+      '--',
+      hardLinked ? pin.path : target.path,
+    ];
     final digest = exists ? await git(hashArgs) : null;
     if (exists && await _readStamp(pin.path) != pinned) {
       throw StateError('File changed while discard was reading it');
+    }
+    if (exists && !hardLinked) {
+      await checkIdentity(target, before);
     }
     if (beforeIndexCheck != null) await beforeIndexCheck();
     final entry = await indexEntry();
@@ -278,14 +598,32 @@ Future<bool> discardGitFile({
       }
       await checkCommit();
       if (exists) {
-        await checkIdentity(target);
+        await checkIdentity(target, before);
         if (!await canCommit()) throw StateError('Workspace or editor changed');
-        await target.rename(backup.path);
+        try {
+          await target.rename(backup.path);
+        } on FileSystemException catch (e) {
+          if (_isCrossDeviceError(e)) {
+            throw FileSystemException(
+              'Cannot move file across filesystems (e.g. --separate-git-dir): ${e.message}',
+              target.path,
+              e.osError,
+            );
+          }
+          rethrow;
+        }
       }
       try {
         DiscardFileStamp? movedStamp;
         if (exists) {
-          await checkIdentity(backup);
+          if (hardLinked) {
+            await checkIdentity(backup, before);
+          } else if (await _type(backup.path) != FileSystemEntityType.file ||
+              !await runDiscardFileOp(
+                () => filesHaveIdenticalBytesSync(backup, pin),
+              )) {
+            throw StateError('File contents changed during discard');
+          }
           movedStamp = await _readStamp(backup.path);
           if (await git(['hash-object', '--no-filters', '--', backup.path]) !=
               digest) {
@@ -294,12 +632,12 @@ Future<bool> discardGitFile({
         }
         await checkCommit();
         if (movedStamp != null) {
-          await checkIdentity(backup);
+          await checkIdentity(backup, movedStamp);
           if (await _readStamp(backup.path) != movedStamp) {
             throw StateError('File changed during discard');
           }
         }
-        if (!delete) await _linkInBackground(restored, target);
+        if (!delete) await _publishInBackground(restored, target);
         if (delete && await _type(target.path) != FileSystemEntityType.notFound) {
           throw StateError('A file still exists at the requested path');
         }
@@ -307,7 +645,7 @@ Future<bool> discardGitFile({
         if (exists) {
           try {
             await checkPath();
-            await _linkInBackground(backup, target);
+            await _publishInBackground(backup, target);
             await backup.delete();
           } catch (_) {
             throw StateError('$error. Original retained at ${backup.path}');
