@@ -443,4 +443,71 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  test('buildChatTimelineEntries handles multi-turn interleaving with waitingForInteraction', () {
+    final entries = buildChatTimelineEntries([
+      const ChatStep(
+        index: 0,
+        kind: ChatStepKind.userInput,
+        rawType: 'USER_INPUT',
+        status: 'DONE',
+        text: 'Turn 1',
+      ),
+      const ChatStep(
+        index: 1,
+        kind: ChatStepKind.updateSteps,
+        rawType: 'UPDATE_STEPS',
+        status: 'DONE',
+        checklistItems: [
+          AgentChecklistItem(title: 'T1 step', status: 'in_progress'),
+        ],
+      ),
+      const ChatStep(
+        index: 2,
+        kind: ChatStepKind.updateFocus,
+        rawType: 'UPDATE_FOCUS',
+        status: 'DONE',
+        text: 'Working on turn 1',
+      ),
+      const ChatStep(
+        index: 3,
+        kind: ChatStepKind.runCommand,
+        rawType: 'RUN_COMMAND',
+        status: 'WAITING',
+        title: 'Approve command',
+        waitingForInteraction: true,
+      ),
+      const ChatStep(
+        index: 4,
+        kind: ChatStepKind.plannerResponse,
+        rawType: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        text: 'Turn 1 summary',
+      ),
+      const ChatStep(
+        index: 5,
+        kind: ChatStepKind.userInput,
+        rawType: 'USER_INPUT',
+        status: 'DONE',
+        text: 'Turn 2',
+      ),
+      const ChatStep(
+        index: 6,
+        kind: ChatStepKind.updateSteps,
+        rawType: 'UPDATE_STEPS',
+        status: 'DONE',
+        checklistItems: [
+          AgentChecklistItem(title: 'T2 step', status: 'pending'),
+        ],
+      ),
+    ]);
+
+    expect(
+      entries.where((e) => e.step?.kind == ChatStepKind.updateSteps).length,
+      2,
+    );
+    expect(entries.any((e) => e.step?.waitingForInteraction == true), isTrue);
+    expect(entries.any((e) => e.step?.text == 'Turn 1 summary'), isTrue);
+    expect(entries.last.step?.checklistItems.first.title, 'T2 step');
+  });
 }

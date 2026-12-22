@@ -182,6 +182,12 @@ pub async fn transcribe_local_with_sherpa(
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
+    if *cancel_rx.borrow() {
+        return Err(CoreError::InvalidInput(
+            "Transcription cancelled".to_string(),
+        ));
+    }
+
     let output = tokio::select! {
         biased;
         _ = cancel_rx.changed() => {
@@ -409,6 +415,11 @@ pub async fn transcribe_openai_compatible(
         req = req.bearer_auth(trimmed_key);
     }
 
+    if *cancel_rx.borrow() {
+        return Err(CoreError::InvalidInput(
+            "Transcription cancelled".to_string(),
+        ));
+    }
     let response = tokio::select! {
         biased;
         _ = cancel_rx.changed() => {
@@ -420,6 +431,11 @@ pub async fn transcribe_openai_compatible(
     };
 
     let status = response.status();
+    if *cancel_rx.borrow() {
+        return Err(CoreError::InvalidInput(
+            "Transcription cancelled".to_string(),
+        ));
+    }
     let text = tokio::select! {
         biased;
         _ = cancel_rx.changed() => {

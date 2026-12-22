@@ -398,10 +398,11 @@ pub fn delete_local_model(model_id: &str, voice_root: &Path) -> CoreResult<bool>
         )));
     };
     let dir = model_dir(voice_root, spec.id);
-    if !dir.exists() {
-        return Ok(false);
-    }
-    let meta = fs::symlink_metadata(&dir)?;
+    let meta = match fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(CoreError::Io(err)),
+    };
     if meta.file_type().is_symlink() {
         return Err(CoreError::InvalidInput(
             "Refusing to delete symlinked voice model directory".to_string(),
@@ -572,6 +573,9 @@ async fn download_and_install_archive(
         .build()
         .map_err(|e| CoreError::Transport(format!("HTTP client error: {e}")))?;
 
+    if *cancel_rx.borrow() {
+        return Err(CoreError::InvalidInput("Cancelled".to_string()));
+    }
     let response = tokio::select! {
         biased;
         _ = cancel_rx.changed() => return Err(CoreError::InvalidInput("Cancelled".to_string())),
@@ -602,6 +606,9 @@ async fn download_and_install_archive(
     let mut stream = response.bytes_stream();
 
     loop {
+        if *cancel_rx.borrow() {
+            return Err(CoreError::InvalidInput("Cancelled".to_string()));
+        }
         let next = tokio::select! {
             biased;
             _ = cancel_rx.changed() => return Err(CoreError::InvalidInput("Cancelled".to_string())),
@@ -669,14 +676,17 @@ async fn download_and_install_archive(
         fs::create_dir_all(parent)?;
     }
     let backup = staging.join("old-dest");
-    if dest.exists() {
-        let meta = fs::symlink_metadata(dest)?;
-        if meta.file_type().is_symlink() {
-            return Err(CoreError::InvalidInput(
-                "Refusing to replace symlinked voice directory".to_string(),
-            ));
+    match fs::symlink_metadata(dest) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(CoreError::InvalidInput(
+                    "Refusing to replace symlinked voice directory".to_string(),
+                ));
+            }
+            fs::rename(dest, &backup)?;
         }
-        fs::rename(dest, &backup)?;
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(CoreError::Io(err)),
     }
     if let Err(err) = fs::rename(&extract_dir, dest) {
         if backup.exists() {
@@ -794,7 +804,9 @@ fn find_seven_zip_windows() -> Option<PathBuf> {
     find_in_path("7z.exe")
 }
 
-/// Walks an extracted directory rejecting symlinks and any path traversal components.
+/// Walks an extracted directory rejecting unsafe path traversal components and
+/// allowing only safe in-tree relative symbolic links targeting regular files
+/// (required for versioned `.so` links in Linux sherpa-onnx archives).
 pub fn validate_extracted_tree(root: &Path) -> CoreResult<()> {
     let canonical_root = fs::canonicalize(root)?;
     let mut stack = vec![root.to_path_buf()];
@@ -817,9 +829,32 @@ pub fn validate_extracted_tree(root: &Path) -> CoreResult<()> {
             }
             let meta = fs::symlink_metadata(&path)?;
             if meta.file_type().is_symlink() {
-                return Err(CoreError::InvalidInput(
-                    "Archive contains disallowed symbolic link".to_string(),
-                ));
+                let target = fs::read_link(&path)?;
+                if target.is_absolute() {
+                    return Err(CoreError::InvalidInput(
+                        "Archive contains absolute symbolic link".to_string(),
+                    ));
+                }
+                let joined = path
+                    .parent()
+                    .ok_or_else(|| {
+                        CoreError::InvalidInput("Invalid symlink parent directory".to_string())
+                    })?
+                    .join(&target);
+                let resolved = fs::canonicalize(&joined).map_err(|_| {
+                    CoreError::InvalidInput("Archive contains dangling symbolic link".to_string())
+                })?;
+                if !resolved.starts_with(&canonical_root) {
+                    return Err(CoreError::InvalidInput(
+                        "Archive symbolic link escapes destination root".to_string(),
+                    ));
+                }
+                if !fs::metadata(&resolved)?.is_file() {
+                    return Err(CoreError::InvalidInput(
+                        "Archive symbolic link must target a regular file".to_string(),
+                    ));
+                }
+                continue;
             }
             if meta.is_dir() {
                 let canon = fs::canonicalize(&path)?;
@@ -1045,11 +1080,56 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn validate_extracted_tree_rejects_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real.txt");
+    fn validate_extracted_tree_allows_safe_relative_file_symlinks_only() {
+        // Valid relative .so symlink inside tree.
+        let ok = tempfile::tempdir().unwrap();
+        let lib_dir = ok.path().join("lib");
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::write(lib_dir.join("libonnxruntime.so.1.20"), b"so").unwrap();
+        std::os::unix::fs::symlink("libonnxruntime.so.1.20", lib_dir.join("libonnxruntime.so"))
+            .unwrap();
+        assert!(validate_extracted_tree(ok.path()).is_ok());
+
+        // Absolute symlink rejected.
+        let abs = tempfile::tempdir().unwrap();
+        let real = abs.path().join("real.txt");
         fs::write(&real, b"ok").unwrap();
-        std::os::unix::fs::symlink(&real, dir.path().join("link.txt")).unwrap();
-        assert!(validate_extracted_tree(dir.path()).is_err());
+        std::os::unix::fs::symlink(&real, abs.path().join("abs.txt")).unwrap();
+        assert!(validate_extracted_tree(abs.path()).is_err());
+
+        // Escaping relative symlink rejected.
+        let esc = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("secret.txt");
+        fs::write(&outside_file, b"no").unwrap();
+        let esc_link = esc.path().join("escape.txt");
+        let rel_target = PathBuf::from("..")
+            .join(outside.path().file_name().unwrap())
+            .join("secret.txt");
+        std::os::unix::fs::symlink(rel_target, &esc_link).unwrap();
+        assert!(validate_extracted_tree(esc.path()).is_err());
+
+        // Dangling symlink rejected.
+        let dang = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("missing.so", dang.path().join("link.so")).unwrap();
+        assert!(validate_extracted_tree(dang.path()).is_err());
+
+        // Directory symlink rejected.
+        let dir_link = tempfile::tempdir().unwrap();
+        let sub = dir_link.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        std::os::unix::fs::symlink("sub", dir_link.path().join("sub_link")).unwrap();
+        assert!(validate_extracted_tree(dir_link.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_local_model_refuses_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let mdir = model_dir(dir.path(), "whisper-tiny");
+        fs::create_dir_all(mdir.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/voice-target", &mdir).unwrap();
+        assert!(delete_local_model("whisper-tiny", dir.path()).is_err());
+        assert!(fs::symlink_metadata(&mdir).is_ok());
     }
 }

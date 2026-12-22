@@ -139,19 +139,26 @@ impl VoiceController {
         validate_engine_ready(&settings, &root)?;
 
         let generation = {
-            let inner = lock_or_recover(&self.inner);
+            let mut inner = lock_or_recover(&self.inner);
             if inner.state.phase != "idle" {
                 return Err(CoreError::InvalidInput(format!(
                     "Voice input is currently busy ({}).",
                     inner.state.phase
                 )));
             }
-            inner.generation.wrapping_add(1)
+            inner.generation = inner.generation.wrapping_add(1);
+            let generation = inner.generation;
+            inner.state = VoiceState {
+                phase: "starting".to_string(),
+                target_key: Some(normalized_target.clone()),
+                ..VoiceState::default()
+            };
+            generation
         };
 
         let inner_for_progress = Arc::clone(&self.inner);
         let events_for_progress = Arc::clone(&events);
-        let capture = spawn_capture(
+        let capture = match spawn_capture(
             settings.voice_input_device.clone(),
             move |level, elapsed_ms| {
                 let next_state = {
@@ -165,17 +172,22 @@ impl VoiceController {
                 };
                 emit_state(&events_for_progress, next_state);
             },
-        )?;
+        ) {
+            Ok(capture) => capture,
+            Err(err) => {
+                set_idle_if_gen(&self.inner, generation, None);
+                return Err(err);
+            }
+        };
 
         let next_state = {
             let mut inner = lock_or_recover(&self.inner);
-            if inner.state.phase != "idle" {
+            if inner.generation != generation || inner.state.phase != "starting" {
                 capture.cancel_and_join();
                 return Err(CoreError::InvalidInput(
-                    "Voice input is already active.".to_string(),
+                    "Voice input start was cancelled.".to_string(),
                 ));
             }
-            inner.generation = generation;
             inner.active_capture = Some(capture);
             inner.state = VoiceState {
                 phase: "recording".to_string(),
@@ -703,4 +715,73 @@ fn emit_state(events: &Mutex<EventQueue>, state: VoiceState) {
 fn emit_event(events: &Mutex<EventQueue>, event: CoreEvent) {
     let wakeup = lock_or_recover(events).push_owned(EventOwner::Global, event);
     EventQueue::notify_wakeup(events, wakeup);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_engine_ready_checks_local_and_api_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = ClientSettings {
+            voice_engine: "local".to_string(),
+            ..ClientSettings::default()
+        };
+        assert!(validate_engine_ready(&settings, dir.path()).is_err());
+
+        // Set up dummy runtime binary and ready marker + required model files.
+        let bin = dir.path().join(models::sherpa_exe_name());
+        std::fs::write(&bin, b"bin").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+        }
+        settings.voice_runtime_path = Some(bin.to_string_lossy().into_owned());
+        settings.voice_model_id = "whisper-tiny".to_string();
+        assert!(validate_engine_ready(&settings, dir.path()).is_err());
+
+        let mdir = model_dir(dir.path(), "whisper-tiny");
+        std::fs::create_dir_all(&mdir).unwrap();
+        std::fs::write(mdir.join("tiny-encoder.int8.onnx"), b"e").unwrap();
+        std::fs::write(mdir.join("tiny-decoder.int8.onnx"), b"d").unwrap();
+        std::fs::write(mdir.join("tiny-tokens.txt"), b"t").unwrap();
+        std::fs::write(mdir.join(".ready"), b"ok\n").unwrap();
+        assert!(validate_engine_ready(&settings, dir.path()).is_ok());
+
+        settings.voice_engine = "openai_compatible".to_string();
+        settings.voice_api_url = "http://example.com/v1/audio/transcriptions".to_string();
+        assert!(validate_engine_ready(&settings, dir.path()).is_err());
+        settings.voice_api_url = "https://api.groq.com/openai/v1/audio/transcriptions".to_string();
+        assert!(validate_engine_ready(&settings, dir.path()).is_ok());
+    }
+
+    #[test]
+    fn cancel_is_idempotent_and_delete_model_rejects_active_phase() {
+        let controller = VoiceController::new();
+        let events = Mutex::new(EventQueue::default());
+        let s1 = controller.cancel(&events);
+        let s2 = controller.cancel(&events);
+        assert_eq!(s1.phase, "idle");
+        assert_eq!(s2.phase, "idle");
+
+        {
+            let mut inner = lock_or_recover(&controller.inner);
+            inner.state.phase = "recording".to_string();
+            inner.state.target_key = Some("main".to_string());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(controller
+            .delete_model("whisper-tiny", Some(dir.path()))
+            .is_err());
+
+        let after_cancel = controller.cancel(&events);
+        assert_eq!(after_cancel.phase, "idle");
+        assert!(!controller
+            .delete_model("whisper-tiny", Some(dir.path()))
+            .unwrap());
+    }
 }

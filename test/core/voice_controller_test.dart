@@ -262,4 +262,57 @@ void main() {
       expect(trayVoice.inMilliseconds, 350);
     },
   );
+
+  test('Rapid toggle, cancel during installing/transcribing, empty transcript, and error clearing', () async {
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+
+    // Empty/whitespace transcript is ignored and does not dirty draft.
+    ctrl.setDraftText('conv-1', 'Keep');
+    final received = <String>[];
+    final unregister = ctrl.registerVoiceTranscriptHandler('main', (text) {
+      received.add(text);
+      return true;
+    });
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': '   '});
+    expect(received, isEmpty);
+    expect(ctrl.getDraftText('conv-1'), 'Keep');
+
+    // Second toggle while recording stops and enters transcribing; third cancels.
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(backend.stopVoiceCalls, 1);
+    expect(ctrl.voiceState.isTranscribing, isTrue);
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(backend.cancelVoiceCalls, 1);
+    expect(ctrl.voiceState.isIdle, isTrue);
+
+    // Installing ignores toggleVoiceInput and can be cancelled explicitly.
+    await ctrl.installLocalVoiceEngine();
+    expect(ctrl.voiceState.isInstalling, isTrue);
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(backend.startVoiceCalls, 1);
+    ctrl.cancelVoiceInput();
+    expect(backend.cancelVoiceCalls, 2);
+    expect(ctrl.voiceState.isIdle, isTrue);
+
+    // Error state clears on next toggleVoiceInput.
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(
+        phase: VoicePhase.idle,
+        error: 'No speech recognized.',
+      ).toJson(),
+    });
+    expect(ctrl.voiceError, 'No speech recognized.');
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(ctrl.voiceError, isNull);
+    expect(ctrl.voiceState.isRecording, isTrue);
+    unregister();
+  });
 }
