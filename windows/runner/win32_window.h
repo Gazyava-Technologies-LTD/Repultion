@@ -25,6 +25,12 @@ class Win32Window {
         : width(width), height(height) {}
   };
 
+  enum class AppThemeMode {
+    kSystem,
+    kLight,
+    kDark,
+  };
+
   Win32Window();
   virtual ~Win32Window();
 
@@ -54,6 +60,13 @@ class Win32Window {
 
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
+
+  // Sets the application theme mode used for native window frame and popup
+  // menus (such as the system tray context menu).
+  void SetAppThemeMode(AppThemeMode mode);
+
+  // Re-applies the native theme (re-reading the OS preference when in kSystem).
+  void RefreshTheme();
 
  protected:
   // Processes and route salient window messages for mouse handling,
@@ -87,11 +100,13 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Update the window frame's theme to match the system theme.
+  // Update the window frame and native menu theme to match the active mode.
   void UpdateTheme(HWND const window);
 
   void SyncChildContentSize(bool repaint);
 
+  AppThemeMode theme_mode_ = AppThemeMode::kSystem;
+  bool dark_mode_active_ = true;
   bool quit_on_close_ = false;
   bool in_size_move_ = false;
   bool pending_resize_ = false;

@@ -180,7 +180,8 @@ class StreamSubscriptions {
     _retryDelays.remove(id);
     void subscribe() {
       _streamGenerations[id] = ++_nextStreamGeneration;
-      _backend.startStream(id, service, method, body);
+      final effectiveService = _session.resolveServiceForRpc(service, method);
+      _backend.startStream(id, effectiveService, method, body);
     }
 
     _watches[id] = subscribe;

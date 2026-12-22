@@ -15,8 +15,37 @@ export 'review_cache.dart' show reviewPathKey;
 
 enum InspectorTab { overview, swarm, files, diffs, git, terminal, sidecars }
 
-mixin InspectorSession {
+abstract interface class OverviewHost {
+  ReviewDiffStore get diffs;
+  bool get subagentsExpanded;
+  set subagentsExpanded(bool value);
+  bool get pullRequestsExpanded;
+  set pullRequestsExpanded(bool value);
+  bool get sideQuestionsExpanded;
+  set sideQuestionsExpanded(bool value);
+  bool get sideQuestionsShowAll;
+  set sideQuestionsShowAll(bool value);
+  bool get bgTasksExpanded;
+  set bgTasksExpanded(bool value);
+  bool get bgTasksShowAll;
+  set bgTasksShowAll(bool value);
+  bool get goalsExpanded;
+  set goalsExpanded(bool value);
+  bool get artifactsExpanded;
+  set artifactsExpanded(bool value);
+  bool get artifactsShowAll;
+  set artifactsShowAll(bool value);
+  Set<String> get hiddenOverviewSections;
+  void updatePanel(VoidCallback update);
+  void Function(InspectorTab) get onTabChanged;
+  void Function()? get onOpenPlugins;
+  void Function(String)? get onOpenSideQuestion;
+  void Function()? get onNewSideQuestion;
+}
+
+mixin InspectorSession implements OverviewHost {
   InspectorGitActions get git;
+  @override
   ReviewDiffStore get diffs;
   FilePreviews get previews;
   final CodeEditingController editorCtrl = CodeEditingController();
@@ -46,14 +75,27 @@ mixin InspectorSession {
   bool reviewVisibilityCheckScheduled = false;
   ChatDraftTarget? fileCommentTarget;
   ChatDraftTarget? reviewCommentTarget;
+  @override
   bool subagentsExpanded = false;
+  @override
+  bool pullRequestsExpanded = true;
+  @override
   bool sideQuestionsExpanded = true;
+  @override
   bool sideQuestionsShowAll = false;
+  @override
   bool bgTasksExpanded = false;
+  @override
   bool bgTasksShowAll = false;
+  @override
   bool goalsExpanded = false;
+  @override
   bool artifactsExpanded = false;
+  @override
   bool artifactsShowAll = false;
+  @override
+  final Set<String> hiddenOverviewSections = {};
+  @override
   void updatePanel(VoidCallback update);
   void ensureEditorSynced(AgyController ctrl);
   RenderViewport? reviewViewport();
@@ -91,8 +133,12 @@ mixin InspectorSession {
   InspectorTab get activeTab;
   AgyController get controller;
   bool Function()? get isTerminalVisible;
+  @override
   void Function()? get onNewSideQuestion;
+  @override
   void Function()? get onOpenPlugins;
+  @override
   void Function(String)? get onOpenSideQuestion;
+  @override
   void Function(InspectorTab) get onTabChanged;
 }

@@ -47,12 +47,49 @@ class ConversationHeading extends StatelessWidget {
     required this.active,
     required this.contextUsage,
     required this.showFullContext,
+    this.onTapProject,
+    this.onTapTitle,
+    this.activeSshRemote,
+    this.onTapSshRemote,
   });
 
   final String projectName;
   final ConversationSummary? active;
   final ContextUsage? contextUsage;
   final bool showFullContext;
+  final VoidCallback? onTapProject;
+  final VoidCallback? onTapTitle;
+  final RemoteHostDescriptor? activeSshRemote;
+  final VoidCallback? onTapSshRemote;
+
+  Widget _breadcrumbSegment(
+    BuildContext context, {
+    required String label,
+    required String tooltip,
+    required TextStyle? style,
+    VoidCallback? onTap,
+  }) {
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      ),
+    );
+    if (onTap == null) {
+      return Tooltip(message: tooltip, child: content);
+    }
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: content,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -60,26 +97,27 @@ class ConversationHeading extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final active = this.active;
     final contextUsage = this.contextUsage;
+    final sshRemote = activeSshRemote;
     return Row(
       children: [
         if (projectName.isNotEmpty)
           Flexible(
-            child: Tooltip(
-              message: projectName,
-              child: Text(
-                projectName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w500,
-                ),
+            child: _breadcrumbSegment(
+              context,
+              label: projectName,
+              tooltip: onTapProject != null
+                  ? 'New conversation in $projectName'
+                  : projectName,
+              style: textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
               ),
+              onTap: onTapProject,
             ),
           ),
         if (projectName.isNotEmpty && active != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Text(
               '/',
               style: textTheme.bodyMedium?.copyWith(
@@ -90,18 +128,70 @@ class ConversationHeading extends StatelessWidget {
         if (active != null)
           Flexible(
             flex: 2,
-            child: Tooltip(
-              message: active.title,
-              child: Text(
-                active.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+            child: _breadcrumbSegment(
+              context,
+              label: active.title,
+              tooltip: onTapTitle != null
+                  ? '${active.title} — click to rename'
+                  : active.title,
+              style: textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+              onTap: onTapTitle,
+            ),
+          ),
+        if (sshRemote != null) ...[
+          const SizedBox(width: 6),
+          Tooltip(
+            message: 'SSH: ${sshRemote.hostTarget}',
+            child: Material(
+              color: scheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(999),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onTapSshRemote,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: Colors.green.shade400,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Icon(
+                        Icons.terminal_rounded,
+                        size: 12,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 4),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 110),
+                        child: Text(
+                          sshRemote.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurface,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
+        ],
         if (active?.isCloud == true) ...[
           const SizedBox(width: 6),
           Tooltip(

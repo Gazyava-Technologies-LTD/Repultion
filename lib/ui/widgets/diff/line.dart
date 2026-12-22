@@ -9,6 +9,13 @@ import 'computation.dart';
 const _diffTokenColorCacheMax = 256;
 final _diffTokenColors = <(Color, Color), Color>{};
 
+const _diffHighlightCacheMax = 2048;
+final _diffHighlightCache = <Object, TextSpan>{};
+
+void clearDiffHighlightCache() {
+  _diffHighlightCache.clear();
+}
+
 Color _contrastingDiffToken(Color foreground, Color background) {
   final key = (foreground, background);
   final cached = _diffTokenColors[key];
@@ -97,8 +104,69 @@ List<TextSpan> _applyDiffHighlight(
   return out;
 }
 
+TextSpan _cachedDiffCodeSpan({
+  required DiffRow row,
+  required Brightness brightness,
+  required TextStyle codeStyle,
+  required String lang,
+  required Color? rowBg,
+  required Color? wordHighlightBg,
+}) {
+  final baseSpans = highlightCodeLineCached(
+    row.text,
+    brightness: brightness,
+    baseStyle: codeStyle,
+    language: lang,
+  );
+  if (row.kind != DiffRowKind.added && row.kind != DiffRowKind.removed) {
+    return TextSpan(children: baseSpans);
+  }
+  if (row.text.length <= 512) {
+    final key = (
+      row.kind,
+      row.text,
+      row.changedStart,
+      row.changedEnd,
+      brightness,
+      codeStyle.fontSize,
+      lang,
+      rowBg,
+      wordHighlightBg,
+    );
+    final cached = _diffHighlightCache.remove(key);
+    if (cached != null) {
+      _diffHighlightCache[key] = cached;
+      return cached;
+    }
+    final highlighted = TextSpan(
+      children: _applyDiffHighlight(
+        baseSpans,
+        row.changedStart,
+        row.changedEnd,
+        rowBg!,
+        wordHighlightBg,
+      ),
+    );
+    if (_diffHighlightCache.length >= _diffHighlightCacheMax) {
+      _diffHighlightCache.remove(_diffHighlightCache.keys.first);
+    }
+    _diffHighlightCache[key] = highlighted;
+    return highlighted;
+  }
+  return TextSpan(
+    children: _applyDiffHighlight(
+      baseSpans,
+      row.changedStart,
+      row.changedEnd,
+      rowBg!,
+      wordHighlightBg,
+    ),
+  );
+}
+
 /// Single diff code row with isolated hover state and zero nested Scrollables.
-/// Hovering a row rebuilds ONLY this single row, keeping 60-120 FPS on huge diffs.
+/// Hovering a row only updates the tiny gutter sign cell — never rebuilding the
+/// code `Text.rich` or re-registering spans in `SelectionArea` during wheel scroll.
 class DiffLineRow extends StatefulWidget {
   const DiffLineRow({
     super.key,
@@ -114,6 +182,9 @@ class DiffLineRow extends StatefulWidget {
     required this.gutterWidth,
     required this.gutterStyle,
     required this.codeStyle,
+    this.signWidth,
+    this.primaryColor,
+    this.onPrimaryColor,
     this.wordHighlightBg,
     this.hScrollOffset,
     this.height,
@@ -132,6 +203,9 @@ class DiffLineRow extends StatefulWidget {
   final double gutterWidth;
   final TextStyle gutterStyle;
   final TextStyle codeStyle;
+  final double? signWidth;
+  final Color? primaryColor;
+  final Color? onPrimaryColor;
   final Color? wordHighlightBg;
   final ValueNotifier<double>? hScrollOffset;
   final double? height;
@@ -142,120 +216,139 @@ class DiffLineRow extends StatefulWidget {
 }
 
 class _DiffLineRowState extends State<DiffLineRow> {
-  bool _hovered = false;
+  final ValueNotifier<bool> _hovered = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _hovered.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final showAddBtn = widget.canComment && (_hovered || widget.isCommenting);
-    final baseSpans = highlightCodeLineCached(
-      widget.row.text,
+    final primaryColor =
+        widget.primaryColor ?? Theme.of(context).colorScheme.primary;
+    final onPrimaryColor =
+        widget.onPrimaryColor ?? Theme.of(context).colorScheme.onPrimary;
+    final signWidth =
+        widget.signWidth ?? diffSignWidth(context, widget.codeStyle.fontSize!);
+
+    final codeSpan = _cachedDiffCodeSpan(
+      row: widget.row,
       brightness: widget.brightness,
-      baseStyle: widget.codeStyle,
-      language: widget.lang,
+      codeStyle: widget.codeStyle,
+      lang: widget.lang,
+      rowBg: widget.bg,
+      wordHighlightBg: widget.wordHighlightBg,
     );
-    final spans = switch (widget.row.kind) {
-      DiffRowKind.added || DiffRowKind.removed => _applyDiffHighlight(
-        baseSpans,
-        widget.row.changedStart,
-        widget.row.changedEnd,
-        widget.bg!,
-        widget.wordHighlightBg,
-      ),
-      _ => baseSpans,
-    };
 
     final codeWidget = Text.rich(
-      TextSpan(children: spans),
+      codeSpan,
       maxLines: 1,
       softWrap: false,
       overflow: TextOverflow.clip,
     );
 
-    return MouseRegion(
-      onEnter: widget.canComment ? (_) => setState(() => _hovered = true) : null,
-      onExit: widget.canComment ? (_) => setState(() => _hovered = false) : null,
-      child: Container(
-        height: widget.height,
-        color: widget.bg,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        alignment: Alignment.centerLeft,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            SelectionContainer.disabled(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: widget.gutterWidth,
-                    child: Text(
-                      widget.lineNo?.toString() ?? '',
-                      maxLines: 1,
-                      textAlign: TextAlign.right,
-                      style: widget.gutterStyle,
-                    ),
+    final signText = Text(
+      widget.sign,
+      textAlign: TextAlign.center,
+      style: widget.gutterStyle.copyWith(
+        color: widget.signColor,
+        fontWeight: FontWeight.w700,
+      ),
+    );
+
+    final rowContent = Container(
+      height: widget.height,
+      color: widget.bg,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      alignment: Alignment.centerLeft,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SelectionContainer.disabled(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: widget.gutterWidth,
+                  child: Text(
+                    widget.lineNo?.toString() ?? '',
+                    maxLines: 1,
+                    textAlign: TextAlign.right,
+                    style: widget.gutterStyle,
                   ),
-                  SizedBox(
-                    width: diffSignWidth(context, widget.codeStyle.fontSize!),
-                    child: showAddBtn
-                        ? Tooltip(
-                            message: 'Comment on line ${widget.lineNo}',
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(4),
-                              onTap: widget.onToggleComment,
-                              child: Center(
-                                child: Container(
-                                  width: 15,
-                                  height: 15,
-                                  decoration: BoxDecoration(
-                                    color: scheme.primary,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Icon(
-                                    Icons.add_rounded,
-                                    size: 12,
-                                    color: scheme.onPrimary,
+                ),
+                SizedBox(
+                  width: signWidth,
+                  child: widget.canComment
+                      ? ValueListenableBuilder<bool>(
+                          valueListenable: _hovered,
+                          child: signText,
+                          builder: (_, hovered, fallback) {
+                            if (!hovered && !widget.isCommenting) {
+                              return fallback!;
+                            }
+                            return Tooltip(
+                              message: 'Comment on line ${widget.lineNo}',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: widget.onToggleComment,
+                                child: Center(
+                                  child: Container(
+                                    width: 15,
+                                    height: 15,
+                                    decoration: BoxDecoration(
+                                      color: primaryColor,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Icon(
+                                      Icons.add_rounded,
+                                      size: 12,
+                                      color: onPrimaryColor,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          )
-                        : Text(
-                            widget.sign,
-                            textAlign: TextAlign.center,
-                            style: widget.gutterStyle.copyWith(
-                              color: widget.signColor,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: ClipRect(
-                child: UnconstrainedBox(
-                  alignment: Alignment.centerLeft,
-                  constrainedAxis: Axis.vertical,
-                  clipBehavior: Clip.hardEdge,
-                  child: widget.hScrollOffset == null
-                      ? codeWidget
-                      : ValueListenableBuilder<double>(
-                          valueListenable: widget.hScrollOffset!,
-                          child: codeWidget,
-                          builder: (_, dx, child) => Transform.translate(
-                            offset: Offset(-dx, 0),
-                            child: child,
-                          ),
-                        ),
+                            );
+                          },
+                        )
+                      : signText,
                 ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: ClipRect(
+              child: OverflowBox(
+                alignment: Alignment.centerLeft,
+                minWidth: 0,
+                maxWidth: double.infinity,
+                child: widget.hScrollOffset == null
+                    ? codeWidget
+                    : ValueListenableBuilder<double>(
+                        valueListenable: widget.hScrollOffset!,
+                        child: codeWidget,
+                        builder: (_, dx, child) => dx == 0.0
+                            ? child!
+                            : Transform.translate(
+                                offset: Offset(-dx, 0),
+                                child: child,
+                              ),
+                      ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+
+    if (!widget.canComment) return rowContent;
+    return MouseRegion(
+      onEnter: (_) => _hovered.value = true,
+      onExit: (_) => _hovered.value = false,
+      child: rowContent,
     );
   }
 }

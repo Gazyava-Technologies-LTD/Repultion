@@ -22,8 +22,9 @@ class InspectorReviewTab extends StatelessWidget {
   final AgyController ctrl;
   final InspectorSession state;
 
-  void _scheduleVisibleDiffs() {
+  void _scheduleVisibleDiffs({bool fromScroll = false}) {
     if (state.reviewVisibilityCheckScheduled) return;
+    if (fromScroll && !state.diffs.needsVisibilityScheduling()) return;
     state.reviewVisibilityCheckScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       state.reviewVisibilityCheckScheduled = false;
@@ -62,7 +63,9 @@ class InspectorReviewTab extends StatelessWidget {
       final changed = state.diffs.scheduleVisible(wanted);
       if (changed) state.updatePanel(() {});
     });
-    WidgetsBinding.instance.ensureVisualUpdate();
+    if (!fromScroll) {
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
   }
 
   @override
@@ -270,7 +273,7 @@ class InspectorReviewTab extends StatelessWidget {
       onNotification: (notification) {
         if (notification is ScrollNotification ||
             notification is ScrollMetricsNotification) {
-          _scheduleVisibleDiffs();
+          _scheduleVisibleDiffs(fromScroll: true);
         }
         return false;
       },

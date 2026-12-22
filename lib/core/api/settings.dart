@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../controllers/preferences.dart';
+import '../controllers/remote.dart';
 import '../controllers/settings.dart';
 import '../models.dart';
 import '../services/desktop.dart';
@@ -21,6 +22,9 @@ mixin SettingsApi {
 
   @protected
   DesktopService get desktopService;
+
+  @protected
+  RemoteController get remoteController;
 
   @visibleForTesting
   Stream<FileSystemEvent> Function(Directory)? get debugSettingsWatcher =>
@@ -167,4 +171,49 @@ mixin SettingsApi {
   /// Launches a new independent AgyClient window, optionally opening [workspaceUri].
   Future<void> openNewWindow({String? workspaceUri}) =>
       desktopService.openNewWindow(workspaceUri: workspaceUri);
+
+  List<RemoteHostDescriptor> get availableRemotes =>
+      remoteController.availableRemotes;
+
+  Map<String, RemoteHostDescriptor> get connectedRemotes =>
+      remoteController.connectedRemotes;
+
+  String? get activeRemoteId => remoteController.activeRemoteId;
+
+  RemoteHostDescriptor? get activeRemote => remoteController.activeRemote;
+
+  bool get isSshRemoteActive => remoteController.isSshRemoteActive;
+
+  bool get loadingRemotes => remoteController.loadingRemotes;
+
+  String? get connectingRemoteHop => remoteController.connectingRemoteHop;
+
+  bool get isConnectingRemote => remoteController.isConnectingRemote;
+
+  RemoteConnectionPrompt? get pendingRemotePrompt =>
+      remoteController.pendingPrompt;
+
+  String? get remoteConnectError => remoteController.connectError;
+
+  String? connectedRemoteIdForHop(String remoteMultiHop) =>
+      remoteController.connectedRemoteIdForHop(remoteMultiHop);
+
+  Future<void> refreshRemotes() => remoteController.refreshRemotes();
+
+  Future<({bool ok, String? remoteId, String? error})> connectRemote(
+    String hostOrMultiHop, {
+    String? name,
+    bool save = false,
+  }) => remoteController.connectRemote(hostOrMultiHop, name: name, save: save);
+
+  Future<bool> respondToRemotePrompt(String response) =>
+      remoteController.respondToPrompt(response);
+
+  void cancelRemoteConnect() => remoteController.cancelConnect();
+
+  Future<bool> disconnectRemote(String remoteId) =>
+      remoteController.disconnectRemote(remoteId);
+
+  Future<void> selectRemoteHost(String? remoteId) =>
+      remoteController.selectRemoteHost(remoteId);
 }

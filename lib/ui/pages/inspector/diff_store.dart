@@ -82,6 +82,27 @@ class ReviewDiffStore {
   bool wasRequested(String uri) => _reviewDiffRequests.contains(uri);
   void allowRetry(String uri) => _reviewDiffRequests.remove(uri);
 
+  /// Fast check used during scroll so frames where every expanded large diff is
+  /// already cached (or failed/oversized) skip viewport sliver walks entirely.
+  bool needsVisibilityScheduling() {
+    if (_diffJobs.isNotEmpty) return true;
+    for (final diff in readController().activeDiffs) {
+      if (collapsedDiffUris.contains(diff.uri)) continue;
+      if (diff.originalContent.length + diff.modifiedContent.length <
+          asyncInspectorDiffThreshold) {
+        continue;
+      }
+      if (_oversizedDiffUris.contains(diff.uri)) continue;
+      final cached = _diffCache[diff.uri] ?? _visibleDiffs[diff.uri];
+      if (cached == null ||
+          (cached.diff == null && !cached.failed) ||
+          cached.snapshot != snapshotOf(diff)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void pruneJobs(int? turn) {
     if (turn != selectedTurnStepIndex) {
       _diffJobs.clear();

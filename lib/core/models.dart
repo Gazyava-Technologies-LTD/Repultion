@@ -9,6 +9,7 @@ export 'models/parsing.dart' hide parseTimestamp, shortFileName;
 export 'models/plugin.dart' hide PluginJson, jsonString, finiteDouble;
 export 'models/project.dart';
 export 'models/quota.dart';
+export 'models/remote.dart';
 export 'models/server.dart';
 export 'models/settings.dart';
 export 'models/terminal.dart';

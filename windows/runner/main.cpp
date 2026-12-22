@@ -2,8 +2,214 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
 #include "flutter_window.h"
 #include "utils.h"
+
+namespace {
+
+std::string ExtractWorkspaceArg(const std::vector<std::string>& args) {
+  for (size_t i = 0; i + 1 < args.size(); ++i) {
+    if (args[i] == "--workspace" && !args[i + 1].empty()) {
+      return args[i + 1];
+    }
+  }
+  return {};
+}
+
+HWND FindPrimaryInstanceWindow(DWORD* out_pid) {
+  const DWORD current_pid = ::GetCurrentProcessId();
+  HANDLE mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE,
+                                      kRepultionSingleInstanceMappingName);
+  if (mapping != nullptr) {
+    const auto* state = static_cast<const RepultionSingleInstanceState*>(
+        ::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0,
+                        sizeof(RepultionSingleInstanceState)));
+    if (state != nullptr) {
+      const DWORD state_pid = state->pid;
+      MemoryBarrier();
+      const std::uint64_t raw_hwnd = state->hwnd;
+      ::UnmapViewOfFile(state);
+      ::CloseHandle(mapping);
+      if (state_pid != 0 && state_pid != current_pid && raw_hwnd != 0) {
+        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw_hwnd));
+        DWORD window_pid = 0;
+        if (::IsWindow(hwnd) &&
+            ::GetWindowThreadProcessId(hwnd, &window_pid) != 0 &&
+            window_pid == state_pid) {
+          if (out_pid != nullptr) {
+            *out_pid = state_pid;
+          }
+          return hwnd;
+        }
+      }
+    } else {
+      ::CloseHandle(mapping);
+    }
+  }
+
+  HWND fallback = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Repultion");
+  if (fallback != nullptr) {
+    DWORD window_pid = 0;
+    if (::GetWindowThreadProcessId(fallback, &window_pid) != 0 &&
+        window_pid != 0 && window_pid != current_pid) {
+      if (out_pid != nullptr) {
+        *out_pid = window_pid;
+      }
+      return fallback;
+    }
+  }
+  return nullptr;
+}
+
+bool ActivateExistingInstance(const std::vector<std::string>& args) {
+  DWORD target_pid = 0;
+  HWND target_hwnd = FindPrimaryInstanceWindow(&target_pid);
+  if (target_hwnd == nullptr) {
+    return false;
+  }
+
+  if (target_pid != 0) {
+    ::AllowSetForegroundWindow(target_pid);
+  }
+
+  const std::string workspace = ExtractWorkspaceArg(args);
+  if (!workspace.empty() && workspace.size() <= 32768) {
+    COPYDATASTRUCT cds{};
+    cds.dwData = kRepultionOpenWorkspaceCopyDataTag;
+    cds.cbData = static_cast<DWORD>(workspace.size());
+    cds.lpData = const_cast<char*>(workspace.data());
+    DWORD_PTR ignored = 0;
+    ::SendMessageTimeoutW(target_hwnd, WM_COPYDATA, 0,
+                          reinterpret_cast<LPARAM>(&cds),
+                          SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, &ignored);
+    return true;
+  }
+
+  const UINT activate_msg =
+      ::RegisterWindowMessageW(kRepultionActivateInstanceMessageName);
+  if (activate_msg != 0) {
+    ::PostMessageW(target_hwnd, activate_msg, 0, 0);
+  }
+  return true;
+}
+
+class SingleInstanceGuard {
+ public:
+  SingleInstanceGuard() = default;
+  ~SingleInstanceGuard() { Release(); }
+
+  SingleInstanceGuard(const SingleInstanceGuard&) = delete;
+  SingleInstanceGuard& operator=(const SingleInstanceGuard&) = delete;
+
+  // Returns true if this process is the primary instance and may continue
+  // launching; returns false if an existing instance was detected/activated.
+  bool AcquireOrActivateExisting(const std::vector<std::string>& args) {
+    mutex_ = ::CreateMutexW(nullptr, TRUE, kRepultionSingleInstanceMutexName);
+    const DWORD last_err = ::GetLastError();
+
+    if (mutex_ == nullptr) {
+      if (last_err == ERROR_ACCESS_DENIED) {
+        // Another instance is likely running at a higher integrity level.
+        ActivateExistingInstance(args);
+        return false;
+      }
+      return true;
+    }
+
+    if (last_err == ERROR_ALREADY_EXISTS) {
+      // Wait briefly in case the primary instance is either still creating its
+      // window or is in the middle of shutting down.
+      for (int attempt = 0; attempt < 30; ++attempt) {
+        if (ActivateExistingInstance(args)) {
+          ::CloseHandle(mutex_);
+          mutex_ = nullptr;
+          return false;
+        }
+        const DWORD wait_res = ::WaitForSingleObject(mutex_, 50);
+        if (wait_res == WAIT_OBJECT_0 || wait_res == WAIT_ABANDONED) {
+          owns_mutex_ = true;
+          InitializeSharedState();
+          return true;
+        }
+      }
+      ActivateExistingInstance(args);
+      ::CloseHandle(mutex_);
+      mutex_ = nullptr;
+      return false;
+    }
+
+    owns_mutex_ = true;
+    InitializeSharedState();
+    return true;
+  }
+
+  void PublishWindow(HWND hwnd) {
+    if (shared_state_ == nullptr || hwnd == nullptr) {
+      return;
+    }
+    shared_state_->hwnd = static_cast<std::uint64_t>(
+        reinterpret_cast<uintptr_t>(hwnd));
+    MemoryBarrier();
+    shared_state_->pid = ::GetCurrentProcessId();
+  }
+
+  void ClearWindow() {
+    if (shared_state_ == nullptr) {
+      return;
+    }
+    shared_state_->pid = 0;
+    MemoryBarrier();
+    shared_state_->hwnd = 0;
+  }
+
+ private:
+  void InitializeSharedState() {
+    mapping_ = ::CreateFileMappingW(
+        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+        static_cast<DWORD>(sizeof(RepultionSingleInstanceState)),
+        kRepultionSingleInstanceMappingName);
+    if (mapping_ != nullptr) {
+      shared_state_ = static_cast<RepultionSingleInstanceState*>(
+          ::MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0,
+                          sizeof(RepultionSingleInstanceState)));
+      if (shared_state_ != nullptr) {
+        shared_state_->pid = 0;
+        shared_state_->hwnd = 0;
+      }
+    }
+  }
+
+  void Release() {
+    ClearWindow();
+    if (shared_state_ != nullptr) {
+      ::UnmapViewOfFile(shared_state_);
+      shared_state_ = nullptr;
+    }
+    if (mapping_ != nullptr) {
+      ::CloseHandle(mapping_);
+      mapping_ = nullptr;
+    }
+    if (mutex_ != nullptr) {
+      if (owns_mutex_) {
+        ::ReleaseMutex(mutex_);
+        owns_mutex_ = false;
+      }
+      ::CloseHandle(mutex_);
+      mutex_ = nullptr;
+    }
+  }
+
+  HANDLE mutex_ = nullptr;
+  bool owns_mutex_ = false;
+  HANDLE mapping_ = nullptr;
+  RepultionSingleInstanceState* shared_state_ = nullptr;
+};
+
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -13,14 +219,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  std::vector<std::string> command_line_arguments =
+      GetCommandLineArguments();
+
+  SingleInstanceGuard single_instance;
+  if (!single_instance.AcquireOrActivateExisting(command_line_arguments)) {
+    return EXIT_SUCCESS;
+  }
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
-
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
@@ -28,8 +239,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"Repultion", origin, size)) {
+    ::CoUninitialize();
     return EXIT_FAILURE;
   }
+  single_instance.PublishWindow(window.GetHandle());
   window.SetQuitOnClose(true);
 
   ::MSG msg;
@@ -38,6 +251,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
+  single_instance.ClearWindow();
   ::CoUninitialize();
   return EXIT_SUCCESS;
 }

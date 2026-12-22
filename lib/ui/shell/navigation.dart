@@ -23,6 +23,7 @@ mixin ShellNavigation {
   bool sortProjectsAlpha = false;
   bool hideEmptyProjects = false;
   bool inspectorOpen = false;
+  bool overviewOpen = false;
   String? inspectorPreferredSplitId;
   InspectorTab inspectorTab = InspectorTab.files;
   bool inspectorExpanded = false;

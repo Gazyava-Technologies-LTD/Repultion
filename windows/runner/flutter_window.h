@@ -9,9 +9,23 @@
 
 #include <shellapi.h>
 
+#include <cstdint>
 #include <memory>
 
 #include "win32_window.h"
+
+constexpr const wchar_t kRepultionSingleInstanceMutexName[] =
+    L"Local\\Repultion_SingleInstance_Mutex_{8F3B4D92-6C1E-4A7B-9E25-3D7A1C4E8B6F}";
+constexpr const wchar_t kRepultionSingleInstanceMappingName[] =
+    L"Local\\Repultion_SingleInstance_State_{8F3B4D92-6C1E-4A7B-9E25-3D7A1C4E8B6F}";
+constexpr const wchar_t kRepultionActivateInstanceMessageName[] =
+    L"Repultion_ActivateInstance_{8F3B4D92-6C1E-4A7B-9E25-3D7A1C4E8B6F}";
+constexpr ULONG_PTR kRepultionOpenWorkspaceCopyDataTag = 0x52455057u;
+
+struct RepultionSingleInstanceState {
+  DWORD pid;
+  std::uint64_t hwnd;
+};
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -50,6 +64,7 @@ class FlutterWindow : public Win32Window {
   bool tray_icon_added_ = false;
   bool force_quit_ = false;
   bool in_tray_ = false;
+  UINT activate_instance_message_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

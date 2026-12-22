@@ -4,8 +4,10 @@ import 'package:agy_client/core/account_harness.dart';
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/diag_reporter.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/main.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
@@ -337,6 +339,61 @@ void main() {
     },
   );
 
+  testWidgets(
+    'tray channel syncs theme mode changes and forwards onOpenWorkspace',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      const channel = MethodChannel('agy_client/tray');
+      final sentThemes = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setThemeMode') {
+          sentThemes.add(call.arguments);
+        }
+        return null;
+      });
+
+      final controller = _TestRaceController(_RaceBackend());
+      try {
+        await controller.initialize();
+        await controller.setTrayThemeMode('DARK');
+        await controller.setTrayThemeMode('dark');
+        await controller.setTrayThemeMode('light');
+        await controller.setTrayThemeMode('unknown');
+        await controller.setTrayThemeMode('system');
+        expect(sentThemes, ['dark', 'light', 'system']);
+
+        final openMsg = channel.codec.encodeMethodCall(
+          const MethodCall('onOpenWorkspace', 'file:///second-instance-repo'),
+        );
+        final blankMsg = channel.codec.encodeMethodCall(
+          const MethodCall('onOpenWorkspace', '   '),
+        );
+        await messenger.handlePlatformMessage(channel.name, blankMsg, null);
+        await messenger.handlePlatformMessage(channel.name, openMsg, null);
+        expect(controller.openedWorkspaces, ['file:///second-instance-repo']);
+
+        sentThemes.clear();
+        await tester.pumpWidget(AgyClientApp(controller: controller));
+        await tester.pump();
+        controller.updateClientSettings(
+          controller.settings.copyWith(themeMode: 'dark'),
+        );
+        await tester.pump();
+        controller.updateClientSettings(
+          controller.settings.copyWith(themeMode: 'light'),
+        );
+        await tester.pump();
+        expect(sentThemes, ['dark', 'light']);
+      } finally {
+        messenger.setMockMethodCallHandler(channel, null);
+        await tester.pumpWidget(const SizedBox.shrink());
+        controller.dispose();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
   testWidgets('disposing during worker startup stops the async continuation', (
     tester,
   ) async {
@@ -407,8 +464,15 @@ typedef _Call = ({
 class _TestRaceController extends AgyController {
   _TestRaceController(_RaceBackend backend) : super(backend: backend);
 
+  final openedWorkspaces = <String>[];
+
   @override
   Future<void> refreshWslDistros() async {}
+
+  @override
+  Future<void> openWorkspace(String pathOrUri) async {
+    openedWorkspaces.add(pathOrUri);
+  }
 }
 
 class _RaceBackend extends FakeNativeBackend {
