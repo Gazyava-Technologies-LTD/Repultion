@@ -1,0 +1,250 @@
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../pages/inspector_panel.dart';
+import '../../widgets/account_switcher_popover.dart';
+import '../../widgets/agy_animated_size.dart';
+import '../../widgets/agy_search_field.dart';
+
+import '../navigation.dart';
+import 'lists.dart';
+import 'controls.dart';
+
+class AppSidebar extends StatelessWidget {
+  const AppSidebar(this.shell, this.ctrl, {super.key});
+
+  final ShellNavigation shell;
+  final AgyController ctrl;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      ctrl.sidebarChanges,
+      ctrl.serverChanges,
+      ctrl.settingsChanges,
+    ]),
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, constraints) => _buildSidebar(context, constraints),
+    ),
+  );
+
+  Widget _buildSidebar(BuildContext context, BoxConstraints constraints) {
+    final top = Column(
+      children: [
+        SidebarToolbar(shell, ctrl),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Column(
+            children: [
+              navRow(
+                context,
+                icon: Icons.add_rounded,
+                label: 'New Conversation',
+                primary: true,
+                selected:
+                    shell.section == ShellSection.chat &&
+                    ctrl.activeCascadeId == null &&
+                    ctrl.draftProject == null,
+                onTap: () {
+                  shell.updateShell(() => shell.section = ShellSection.chat);
+                  ctrl.startNewDraft(preserveDraft: true);
+                },
+              ),
+              const SizedBox(height: ExpressiveSpacing.small),
+              navRow(
+                context,
+                icon: Icons.schedule_rounded,
+                label: 'Automations',
+                selected:
+                    shell.section == ShellSection.tools &&
+                    shell.extensionsTab == 3,
+                onTap: () => shell.updateShell(() {
+                  shell.extensionsTab = 3;
+                  shell.section = ShellSection.tools;
+                }),
+              ),
+              const SizedBox(height: ExpressiveSpacing.hairline),
+              navRow(
+                context,
+                icon: Icons.extension_outlined,
+                label: 'Plugins',
+                selected:
+                    shell.section == ShellSection.tools &&
+                    shell.extensionsTab != 3,
+                onTap: () => shell.updateShell(() {
+                  shell.extensionsTab = 1;
+                  shell.section = ShellSection.tools;
+                }),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: ExpressiveSpacing.medium),
+      ],
+    );
+    final bottom = Padding(
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+      child: Column(
+        children: [
+          navRow(
+            context,
+            icon: Icons.settings_outlined,
+            label: 'Settings',
+            selected: shell.settingsOpen,
+            onTap: shell.openSettings,
+          ),
+          const SizedBox(height: ExpressiveSpacing.extraSmall),
+          AccountSwitcherPill(
+            controller: ctrl,
+            onOpenSettings: () => shell.openSettings(openAccount: true),
+            onOpenCluster: () => shell.openInspectorTab(InspectorTab.swarm),
+          ),
+        ],
+      ),
+    );
+    Widget scrollWhenConstrained(Widget child, double heightFraction) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: constraints.maxHeight * heightFraction,
+        ),
+        child: SingleChildScrollView(primary: false, child: child),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        scrollWhenConstrained(top, 0.55),
+        Expanded(child: SidebarLists(shell, ctrl)),
+        scrollWhenConstrained(bottom, 0.3),
+      ],
+    );
+  }
+}
+
+class SidebarToolbar extends StatelessWidget {
+  const SidebarToolbar(this.shell, this.ctrl, {super.key});
+
+  final ShellNavigation shell;
+  final AgyController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: 'Collapse sidebar (Ctrl+B)',
+                visualDensity: VisualDensity.compact,
+                onPressed: shell.toggleSidebar,
+                icon: Icon(
+                  Icons.view_sidebar_outlined,
+                  size: ExpressiveIconSize.small,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: 'New Window (Ctrl+Shift+N)',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => ctrl.openNewWindow(
+                  workspaceUri: ctrl.settings.activeWorkspaceUri,
+                ),
+                icon: Icon(
+                  Icons.open_in_new_rounded,
+                  size: ExpressiveIconSize.small,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              if (ctrl.serverStatus.isRunning)
+                IconButton(
+                  tooltip: 'Refresh',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: ctrl.refreshConversations,
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    size: ExpressiveIconSize.small,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              PopupMenuButton<String>(
+                popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                    ? AnimationStyle.noAnimation
+                    : null,
+                tooltip: 'Filter conversations',
+                icon: Icon(
+                  Icons.filter_list_rounded,
+                  size: ExpressiveIconSize.small,
+                  color: shell.sidebarFilter == 'all'
+                      ? scheme.onSurfaceVariant
+                      : scheme.primary,
+                ),
+                onSelected: (v) =>
+                    shell.updateShell(() => shell.sidebarFilter = v),
+                itemBuilder: (_) => [
+                  CheckedPopupMenuItem(
+                    value: 'all',
+                    checked: shell.sidebarFilter == 'all',
+                    child: const Text('All conversations'),
+                  ),
+                  CheckedPopupMenuItem(
+                    value: 'pinned',
+                    checked: shell.sidebarFilter == 'pinned',
+                    child: const Text('Pinned only'),
+                  ),
+                  CheckedPopupMenuItem(
+                    value: 'active',
+                    checked: shell.sidebarFilter == 'active',
+                    child: const Text('Active / Waiting'),
+                  ),
+                ],
+              ),
+              IconButton(
+                tooltip: shell.searchOpen
+                    ? 'Close search'
+                    : 'Search conversations',
+                visualDensity: VisualDensity.compact,
+                onPressed: shell.toggleSidebarSearch,
+                icon: Icon(
+                  shell.searchOpen
+                      ? Icons.close_rounded
+                      : Icons.search_rounded,
+                  size: ExpressiveIconSize.small,
+                  color: shell.searchOpen
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Smooth collapsible search field
+        AgyAnimatedSize(
+          duration: ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.topCenter,
+          child: shell.searchOpen
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+                  child: AgySearchField(
+                    controller: shell.searchCtrl,
+                    focusNode: shell.sidebarSearchFocus,
+                    hintText: 'Search conversations…',
+                    onChanged: (v) => shell.updateShell(
+                      () => shell.searchQuery = v.trim(),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
+}

@@ -1,0 +1,166 @@
+import 'dart:async';
+
+import '../models.dart';
+import '../services/desktop.dart';
+import '../session.dart';
+import 'responses.dart';
+
+class PluginMcp {
+  PluginMcp({
+    required this._session,
+    required this._rpc,
+    required this._notify,
+    required this._reportCaught,
+    required this._desktop,
+    required this._extensionRpc,
+    required this._callRefreshMcpServers,
+  });
+
+  final ServerSession _session;
+  final RpcCall _rpc;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
+  final DesktopService _desktop;
+  final ExtensionRpc _extensionRpc;
+  final Future<void> Function() _callRefreshMcpServers;
+
+  List<McpServerItem> _mcpServers = const [];
+
+  List<McpServerItem> get mcpServers => _mcpServers;
+
+  List<McpServerItem> get mcpServersNeedingAuth =>
+      _mcpServers.where((m) => m.needsAuth).toList();
+
+  Future<void> refreshMcpServers() async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('GetMcpServerStates');
+      if (_session.disposed || context != _session.serverContext) return;
+      final states = resp['states'] as List<dynamic>? ?? const [];
+      _mcpServers = states
+          .whereType<Map<String, dynamic>>()
+          .map(McpServerItem.fromJson)
+          .toList();
+      _notify({ChangeSlice.extensions});
+    } catch (e) {
+      _reportCaught('MCP', e);
+    }
+  }
+
+  Future<void> reloadMcpServers() async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      await _rpc('RefreshMcpServers');
+      if (_session.disposed || context != _session.serverContext) return;
+      await _callRefreshMcpServers();
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<void> startMcpOAuthSignIn(McpServerItem server) async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      if (server.authUrl.isNotEmpty) {
+        await _desktop.launchExternalUrl(server.authUrl);
+        return;
+      }
+      final resp = await _rpc('StartMcpOAuthSignIn', {
+        'serverName': server.name,
+      });
+      if (_session.disposed || context != _session.serverContext) return;
+      final url = (resp['authUrl'] ?? resp['url'] ?? '').toString().trim();
+      if (url.isNotEmpty) {
+        await _desktop.launchExternalUrl(url);
+        if (_session.disposed || context != _session.serverContext) return;
+      }
+      await _callRefreshMcpServers();
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<void> toggleMcpServer(String serverName, bool enable) async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      await _rpc('ToggleMcpServer', {
+        'serverName': serverName,
+        'enable': enable,
+      });
+      if (_session.disposed || context != _session.serverContext) return;
+      await _callRefreshMcpServers();
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<({String html, String mimeType, String metaJson})?>
+  fetchMcpAppResource(String serverName, String uri) async {
+    final context = _session.serverContext;
+    final resp = await _extensionRpc('GetMcpAppResource', {
+      'serverName': serverName,
+      'uri': uri,
+    });
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        resp == null) {
+      return null;
+    }
+    return (
+      html: resp['html']?.toString() ?? '',
+      mimeType: resp['mimeType']?.toString() ?? '',
+      metaJson: resp['metaJson']?.toString() ?? '',
+    );
+  }
+
+  Future<Map<String, dynamic>?> launchMcpApp(
+    String serverName,
+    String toolName, {
+    String argumentsJson = '{}',
+    String? cascadeId,
+  }) => _extensionRpc('LaunchMcpApp', {
+    'serverName': serverName,
+    'toolName': toolName,
+    'argumentsJson': argumentsJson,
+    'cascadeId': ?cascadeId,
+  });
+
+  Future<Map<String, dynamic>?> callMcpAppTool(
+    String serverName,
+    String toolName,
+    String argumentsJson, {
+    String? appResourceUri,
+    String? cascadeId,
+  }) => _extensionRpc('CallMcpAppTool', {
+    'serverName': serverName,
+    'toolName': toolName,
+    'argumentsJson': argumentsJson,
+    'appResourceUri': ?appResourceUri,
+    'cascadeId': ?cascadeId,
+  });
+
+  void applyStates(Map<String, dynamic> payload, Set<ChangeSlice> slices) {
+    final states = payload['states'] as List<dynamic>?;
+    if (states != null) {
+      _mcpServers = states
+          .whereType<Map<String, dynamic>>()
+          .map(McpServerItem.fromJson)
+          .toList();
+      slices.add(ChangeSlice.extensions);
+    }
+  }
+
+  void reset() {
+    _mcpServers = const [];
+  }
+}

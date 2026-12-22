@@ -1,0 +1,284 @@
+use crate::config::{
+    apply_prevent_sleep, discover_language_server_binary_in, load_settings, save_settings,
+    ClientSettings,
+};
+use crate::connect::MAX_CONNECT_FRAME_BYTES;
+use crate::error::{CoreError, CoreResult};
+use crate::lock_or_recover;
+use crate::server::{RunningServer, ServerStatus};
+use events::{EventQueue, WakeupCallback};
+use rpc::RpcRegistry;
+use serde::Deserialize;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex, Weak};
+use tokio::runtime::Runtime;
+use tokio::sync::{
+    oneshot, watch, Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore,
+};
+use tokio::task::AbortHandle;
+
+mod events;
+mod lifecycle;
+mod rpc;
+mod streams;
+mod workers;
+
+pub use events::CoreEvent;
+
+const MAX_EVENT_QUEUE: usize = 1024;
+const MAX_BATCH_EVENTS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RPC_BYTES: usize = 32 * 1024 * 1024;
+const RPC_RESULT_RESERVE: usize = 256;
+const MAX_POOL_WORKERS: usize = 16;
+const MAX_ACTIVE_STREAMS: usize = 32;
+const MAX_OPEN_URLS: usize = 32;
+const MAX_STREAM_EVENTS: usize =
+    MAX_EVENT_QUEUE - MAX_PENDING_RPCS - MAX_ACTIVE_STREAMS - MAX_OPEN_URLS - MAX_POOL_WORKERS - 2;
+const MAX_PENDING_RPCS: usize = 96;
+const MAX_STREAM_EVENTS_PER_ID: usize = MAX_EVENT_QUEUE / 2;
+// Let each subscription queue at least one full frame while reserving space for others.
+const MAX_STREAM_BYTES_PER_ID: usize = MAX_CONNECT_FRAME_BYTES;
+const MAX_STREAM_BYTES: usize = MAX_STREAM_BYTES_PER_ID * 2;
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InitOptions {
+    pub data_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StartServerOptions {
+    pub binary_path: Option<String>,
+    pub app_data_dir: Option<String>,
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub isolated: bool,
+    #[serde(default)]
+    pub disable_sidecars: bool,
+}
+
+#[derive(Default)]
+struct ServerState {
+    pool_profile: Option<String>,
+    generation: u64,
+    next_subscription: u64,
+    subscriptions: HashMap<String, Subscription>,
+    status: ServerStatus,
+    starting: Option<PendingStart>,
+    running: Option<RunningServer>,
+    stop_monitor: Option<oneshot::Sender<()>>,
+    process_lease: Option<OwnedMutexGuard<()>>,
+    terminating: Option<watch::Receiver<bool>>,
+}
+
+struct Subscription {
+    generation: u64,
+    task: AbortHandle,
+    close_slot: OwnedSemaphorePermit,
+}
+
+struct PendingStart {
+    cancel: watch::Sender<bool>,
+    done: watch::Receiver<bool>,
+}
+
+pub struct AgyService {
+    rt: Runtime,
+    data_dir: Mutex<Option<PathBuf>>,
+    settings: Mutex<ClientSettings>,
+    active_profile_id: Mutex<String>,
+    server: Arc<Mutex<ServerState>>,
+    pool: Mutex<HashMap<String, Arc<Mutex<ServerState>>>>,
+    lifecycle: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
+    next_generation: Arc<AtomicU64>,
+    logs: Arc<Mutex<VecDeque<String>>>,
+    events: Arc<Mutex<EventQueue>>,
+    has_pending: Arc<AtomicBool>,
+    wakeup_cb: WakeupCallback,
+    rpc_slots: Arc<Semaphore>,
+    rpc_bytes: Arc<Semaphore>,
+    rpcs: Arc<Mutex<RpcRegistry>>,
+    stream_slots: Arc<Semaphore>,
+}
+
+impl AgyService {
+    pub fn new() -> CoreResult<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(4)
+            .thread_name("agy-core")
+            .build()
+            .map_err(|e| CoreError::Transport(format!("tokio runtime: {e}")))?;
+
+        let settings = load_settings(None).unwrap_or_default();
+        let active_profile_id = if settings.active_account_id.trim().is_empty() {
+            "default".to_string()
+        } else {
+            settings.active_account_id.clone()
+        };
+        let events = EventQueue::default();
+        Ok(Self {
+            rt,
+            data_dir: Mutex::new(None),
+            settings: Mutex::new(settings),
+            active_profile_id: Mutex::new(active_profile_id),
+            server: Arc::new(Mutex::new(ServerState::default())),
+            pool: Mutex::new(HashMap::new()),
+            lifecycle: Mutex::new(HashMap::new()),
+            next_generation: Arc::new(AtomicU64::new(1)),
+            logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
+            has_pending: Arc::clone(&events.has_pending),
+            wakeup_cb: Arc::clone(&events.wakeup_cb),
+            events: Arc::new(Mutex::new(events)),
+            rpc_slots: Arc::new(Semaphore::new(MAX_PENDING_RPCS)),
+            rpc_bytes: Arc::new(Semaphore::new(MAX_RPC_BYTES)),
+            rpcs: Arc::new(Mutex::new(RpcRegistry::default())),
+            stream_slots: Arc::new(Semaphore::new(MAX_ACTIVE_STREAMS)),
+        })
+    }
+
+    pub fn init(&self, opts: InitOptions) -> CoreResult<ClientSettings> {
+        let dir = opts
+            .data_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let loaded = load_settings(dir.as_deref())?;
+        let log_path = crate::diag_log::init_log_path(dir.as_deref());
+        crate::diag_log::log_line(
+            "INFO",
+            "CORE",
+            &format!(
+                "init pid={} log={} active_account={} planner_mode={}",
+                std::process::id(),
+                log_path.display(),
+                loaded.active_account_id,
+                loaded.planner_mode
+            ),
+        );
+        let mut data_dir = lock_or_recover(&self.data_dir);
+        let mut settings = lock_or_recover(&self.settings);
+        apply_prevent_sleep(loaded.prevent_sleep);
+        *data_dir = dir;
+        *settings = loaded.clone();
+        Ok(loaded)
+    }
+
+    pub fn get_settings(&self) -> ClientSettings {
+        lock_or_recover(&self.settings).clone()
+    }
+
+    pub fn read_settings(&self) -> CoreResult<ClientSettings> {
+        let dir = lock_or_recover(&self.data_dir);
+        let mut current = lock_or_recover(&self.settings);
+        let loaded = load_settings(dir.as_deref())?;
+        if current.prevent_sleep != loaded.prevent_sleep {
+            apply_prevent_sleep(loaded.prevent_sleep);
+        }
+        *current = loaded.clone();
+        Ok(loaded)
+    }
+
+    pub fn save_settings(
+        &self,
+        before: Option<ClientSettings>,
+        next: ClientSettings,
+    ) -> CoreResult<ClientSettings> {
+        let dir = lock_or_recover(&self.data_dir);
+        let mut current = lock_or_recover(&self.settings);
+        let merged = save_settings(dir.as_deref(), before.as_ref().unwrap_or(&current), &next)?;
+        apply_prevent_sleep(merged.prevent_sleep);
+        *current = merged.clone();
+        Ok(merged)
+    }
+
+    pub fn get_status(&self) -> ServerStatus {
+        lock_or_recover(&self.server).status.clone()
+    }
+
+    pub fn get_logs(&self) -> Vec<String> {
+        lock_or_recover(&self.logs).iter().cloned().collect()
+    }
+
+    pub fn discover_binary(&self) -> Option<String> {
+        let settings = self.get_settings();
+        discover_language_server_binary_in(
+            settings.language_server_path.as_deref(),
+            settings.managed_backends_dir.as_deref(),
+        )
+        .map(|p| p.to_string_lossy().to_string())
+    }
+
+    pub fn get_alpha_gate_status(&self) -> crate::alpha_patch::AlphaGateStatus {
+        let settings = self.get_settings();
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        let binary = discover_language_server_binary_in(
+            settings.language_server_path.as_deref(),
+            settings.managed_backends_dir.as_deref(),
+        );
+        crate::alpha_patch::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
+    }
+
+    /// Non-blocking snapshot used by the native UI-freeze watchdog.
+    /// Uses `try_lock` everywhere so a mutex deadlock is reported instead of hanging the watchdog.
+    pub fn diagnostic_snapshot(&self) -> String {
+        let mut out = String::new();
+        match self.server.try_lock() {
+            Ok(s) => {
+                out.push_str(&format!(
+                    "server: state={} port={} pid={:?} gen={} streams={} starting={} running={}\n",
+                    s.status.state,
+                    s.status.port,
+                    s.status.pid,
+                    s.generation,
+                    s.subscriptions.len(),
+                    s.starting.is_some(),
+                    s.running.is_some(),
+                ));
+            }
+            Err(_) => out.push_str("server: MUTEX_LOCKED\n"),
+        }
+        match self.pool.try_lock() {
+            Ok(pool) => {
+                out.push_str(&format!("pool_workers: {}\n", pool.len()));
+            }
+            Err(_) => out.push_str("pool_workers: MUTEX_LOCKED\n"),
+        }
+        match self.events.try_lock() {
+            Ok(q) => {
+                out.push_str(&format!(
+                    "events: total={} logs={} stream_msgs={} stream_bytes={} rpc_permits_free={}/{}\n",
+                    q.events.len(),
+                    q.log_count,
+                    q.streams.count,
+                    q.streams.bytes,
+                    self.rpc_slots.available_permits(),
+                    MAX_PENDING_RPCS,
+                ));
+            }
+            Err(_) => out.push_str("events: MUTEX_LOCKED\n"),
+        }
+        match self.logs.try_lock() {
+            Ok(buf) => {
+                let tail: Vec<&String> = buf.iter().rev().take(15).collect();
+                if !tail.is_empty() {
+                    out.push_str("last_ls_logs:\n");
+                    for line in tail.into_iter().rev() {
+                        out.push_str("  ");
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
+            }
+            Err(_) => out.push_str("logs: MUTEX_LOCKED\n"),
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

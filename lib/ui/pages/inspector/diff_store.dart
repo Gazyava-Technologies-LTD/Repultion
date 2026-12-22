@@ -1,0 +1,492 @@
+import 'dart:async';
+import 'dart:isolate';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/diag_reporter.dart';
+import '../../../core/models.dart';
+import '../../widgets/code_syntax.dart';
+import 'images.dart';
+import 'review_cache.dart';
+
+typedef ReviewDiffComputer = Future<ComputedDiff> Function(String, String);
+
+class ReviewDiffStore {
+  ReviewDiffStore({
+    required this.readController,
+    required this.isMounted,
+    required this.showsDiffs,
+    required this.showsOverview,
+    required this.readDiffComputer,
+    required this.onChanged,
+  });
+
+  final AgyController Function() readController;
+  final bool Function() isMounted;
+  final bool Function() showsDiffs;
+  final bool Function() showsOverview;
+  final ReviewDiffComputer? Function() readDiffComputer;
+  final VoidCallback onChanged;
+
+  String? selectedDiffUri;
+  int? selectedTurnStepIndex;
+  final Set<String> collapsedDiffUris = {};
+  final Map<String, ReviewDiffSnapshot> acceptedDiffsByUri = {};
+  GlobalKey<VirtualizedReviewDiffListState> reviewListKey = GlobalKey();
+  ({String? cascadeId, int added, int removed})? lastStableOverviewTotals;
+  final reviewImageCache = ReviewImageCache();
+  final _diffJobs = <String, ReviewDiffCacheEntry>{};
+  final _reviewDiffRequests = <String>{};
+  // Avoid recomputing evicted results on every frame of the same view.
+  final _oversizedDiffUris = <String>{};
+  (AgyController, int, String?, String?)? _reviewScope;
+  static const _diffCacheMaxEntries = 64;
+  static const _diffCacheMaxBytes = 8 * 1024 * 1024;
+  static const _diffStatsMaxEntries = 2048;
+  static const _visibleDiffMaxEntries = 16;
+  static const _visibleDiffMaxBytes = 8 * 1024 * 1024;
+  static const _diffConcurrency = 2;
+  final _diffCache = <String, ReviewDiffCacheEntry>{};
+  final _diffStatsCache =
+      <String, ({ReviewDiffSnapshot snapshot, int added, int removed})>{};
+  final _diffStatsJobs = <String, ReviewDiffSnapshot>{};
+  final _runningDiffStatsUris = <String>{};
+  final _oversizedStatsUris = <String>{};
+
+  final _addedLinesCache =
+      <String, ({ReviewDiffSnapshot snapshot, Set<int> lines})>{};
+
+  int _diffCacheBytes = 0;
+  List<FileDiffItem>? _diffInputs;
+  bool _asyncDiffsFitInCache = true;
+  final _visibleDiffs = <String, ReviewDiffCacheEntry>{};
+  int _visibleDiffBytes = 0;
+
+  final _runningDiffUris = <String>{};
+
+  (AgyController, int, String?, String?)? get scope => _reviewScope;
+
+  ({int entries, int bytes}) get cacheStats =>
+      (entries: _diffCache.length, bytes: _diffCacheBytes);
+
+  ({int entries, int bytes, int queued, int running}) get jobStats => (
+    entries: _visibleDiffs.length,
+    bytes: _visibleDiffBytes,
+    queued: _diffJobs.values.where((job) => !job.started).length,
+    running: _runningDiffUris.length,
+  );
+
+  bool isPending(String uri) => _diffJobs.containsKey(uri);
+  bool isOversized(String uri) => _oversizedDiffUris.contains(uri);
+  bool wasRequested(String uri) => _reviewDiffRequests.contains(uri);
+  void allowRetry(String uri) => _reviewDiffRequests.remove(uri);
+
+  void pruneJobs(int? turn) {
+    if (turn != selectedTurnStepIndex) {
+      _diffJobs.clear();
+      _reviewDiffRequests.clear();
+    } else {
+      _diffJobs.removeWhere((uri, _) => collapsedDiffUris.contains(uri));
+      _reviewDiffRequests.removeWhere(collapsedDiffUris.contains);
+    }
+  }
+
+  bool scheduleVisible(Set<String> wanted) {
+    final pendingBefore = _diffJobs.length;
+    final oversizedBefore = _oversizedDiffUris.length;
+    _diffJobs.removeWhere((uri, job) => !job.started && !wanted.contains(uri));
+    _reviewDiffRequests.retainAll(wanted);
+    _oversizedDiffUris.retainAll(wanted);
+    var changed =
+        pendingBefore != _diffJobs.length ||
+        oversizedBefore != _oversizedDiffUris.length;
+    for (final diff in readController().activeDiffs) {
+      if (!wanted.contains(diff.uri) ||
+          diff.originalContent.length + diff.modifiedContent.length <
+              asyncInspectorDiffThreshold ||
+          AgyController.classifyFilePreviewKind(fileUriToPath(diff.uri)) ==
+              FilePreviewKind.image ||
+          !_reviewDiffRequests.add(diff.uri)) {
+        continue;
+      }
+      if (cachedDiffOrScheduleAsync(diff) == null) changed = true;
+    }
+    return changed;
+  }
+
+  void resetVisibleJobs() {
+    _clearVisibleDiffs();
+    _diffJobs.clear();
+    _diffStatsJobs.clear();
+    _reviewDiffRequests.clear();
+    _oversizedDiffUris.clear();
+  }
+
+  void syncScope() {
+    final ctrl = readController();
+    final reviewScope = (
+      ctrl,
+      ctrl.workspaceGeneration,
+      ctrl.activeCascadeId,
+      ctrl.settings.activeWorkspaceUri,
+    );
+    if (reviewScope != _reviewScope) {
+      _reviewScope = reviewScope;
+      selectedTurnStepIndex = null;
+      selectedDiffUri = null;
+      collapsedDiffUris.clear();
+      acceptedDiffsByUri.clear();
+      clear();
+      reviewListKey = GlobalKey();
+    }
+    final diffs = ctrl.activeDiffs;
+    if (identical(diffs, _diffInputs)) return;
+    final previousDiffs = _diffInputs;
+    _diffInputs = diffs;
+    final snapshots = {for (final diff in diffs) diff.uri: snapshotOf(diff)};
+    for (final uri in _diffCache.keys.toList()) {
+      if (_diffCache[uri]!.snapshot != snapshots[uri]) _removeCachedDiff(uri);
+    }
+    for (final uri in _visibleDiffs.keys.toList()) {
+      if (_visibleDiffs[uri]!.snapshot != snapshots[uri]) {
+        _removeVisibleDiff(uri);
+      }
+    }
+    _diffJobs.removeWhere((uri, entry) => entry.snapshot != snapshots[uri]);
+    _diffStatsCache.removeWhere(
+      (uri, entry) => entry.snapshot != snapshots[uri],
+    );
+    _diffStatsJobs.removeWhere((uri, snap) => snap != snapshots[uri]);
+    _addedLinesCache.removeWhere(
+      (uri, entry) => entry.snapshot != snapshots[uri],
+    );
+    for (final diff in previousDiffs ?? const <FileDiffItem>[]) {
+      if (snapshotOf(diff) == snapshots[diff.uri]) continue;
+      _reviewDiffRequests.remove(diff.uri);
+      _oversizedDiffUris.remove(diff.uri);
+      _oversizedStatsUris.remove(diff.uri);
+    }
+    acceptedDiffsByUri.removeWhere((uri, snapshot) {
+      if (snapshot == snapshots[uri]) return false;
+      collapsedDiffUris.remove(uri);
+      return true;
+    });
+
+    // Keep large results out of the main cache when the full set won't fit.
+    _asyncDiffsFitInCache = snapshots.length <= _diffCacheMaxEntries;
+    if (_asyncDiffsFitInCache) {
+      var bytes = 0;
+      for (final entry in snapshots.entries) {
+        bytes +=
+            _diffCache[entry.key]?.bytes ??
+            estimatedDiffBytes(entry.key, entry.value);
+        if (bytes > _diffCacheMaxBytes) {
+          _asyncDiffsFitInCache = false;
+          break;
+        }
+      }
+    }
+  }
+
+  void clear() {
+    _diffCache.clear();
+    _diffStatsCache.clear();
+    _diffStatsJobs.clear();
+    _oversizedStatsUris.clear();
+    lastStableOverviewTotals = null;
+    _addedLinesCache.clear();
+    _clearVisibleDiffs();
+    _diffJobs.clear();
+    _reviewDiffRequests.clear();
+    _oversizedDiffUris.clear();
+    reviewImageCache.clear();
+    _diffCacheBytes = 0;
+    _diffInputs = null;
+  }
+
+  void _removeCachedDiff(String uri) {
+    _diffCacheBytes -= _diffCache.remove(uri)?.bytes ?? 0;
+  }
+
+  void _clearVisibleDiffs() {
+    _visibleDiffs.clear();
+    _visibleDiffBytes = 0;
+  }
+
+  void _removeVisibleDiff(String uri) {
+    _visibleDiffBytes -= _visibleDiffs.remove(uri)?.bytes ?? 0;
+  }
+
+  ComputedDiff? cachedDiffOrScheduleAsync(
+    FileDiffItem d, {
+    bool schedule = true,
+  }) {
+    if (readController().isInTray) return null;
+    final snapshot = snapshotOf(d);
+    final hit = _diffCache.remove(d.uri);
+    if (hit != null && hit.snapshot == snapshot) {
+      _diffCache[d.uri] = hit;
+      return hit.diff;
+    }
+    if (hit != null) _diffCacheBytes -= hit.bytes;
+    final visible = _visibleDiffs[d.uri];
+    if (visible?.snapshot == snapshot) return visible!.diff;
+    final isLarge =
+        snapshot.original.length + snapshot.modified.length >=
+        asyncInspectorDiffThreshold;
+    if (isLarge &&
+        (!schedule ||
+            _diffJobs[d.uri]?.snapshot == snapshot ||
+            _oversizedDiffUris.contains(d.uri))) {
+      return null;
+    }
+    final entry = ReviewDiffCacheEntry(
+      snapshot,
+      estimatedDiffBytes(d.uri, snapshot),
+    );
+    if (!isLarge) {
+      entry.diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+      _storeDiff(d.uri, entry, overflow: false);
+      _recordDiffStats(
+        d.uri,
+        snapshot,
+        entry.diff!.addedCount,
+        entry.diff!.removedCount,
+      );
+      return entry.diff;
+    }
+    if (entry.bytes > _visibleDiffMaxBytes) {
+      _oversizedDiffUris.add(d.uri);
+      return null;
+    }
+    _diffJobs[d.uri] = entry;
+    _pumpDiffQueue();
+    return null;
+  }
+
+  void _storeDiff(
+    String uri,
+    ReviewDiffCacheEntry entry, {
+    required bool overflow,
+  }) {
+    if (overflow) {
+      _removeVisibleDiff(uri);
+      final selectedBytes = _visibleDiffs[selectedDiffUri]?.bytes ?? 0;
+      if (selectedBytes + entry.bytes > _visibleDiffMaxBytes) return;
+      while (_visibleDiffs.length >= _visibleDiffMaxEntries ||
+          _visibleDiffBytes + entry.bytes > _visibleDiffMaxBytes) {
+        final oldest = _visibleDiffs.keys.firstWhere(
+          (key) => key != selectedDiffUri,
+        );
+        _removeVisibleDiff(oldest);
+      }
+      _visibleDiffs[uri] = entry;
+      _visibleDiffBytes += entry.bytes;
+      return;
+    }
+    _removeCachedDiff(uri);
+    while (_diffCache.length >= _diffCacheMaxEntries ||
+        _diffCacheBytes + entry.bytes > _diffCacheMaxBytes) {
+      _removeCachedDiff(_diffCache.keys.first);
+    }
+    _diffCache[uri] = entry;
+    _diffCacheBytes += entry.bytes;
+  }
+
+  void _pumpDiffQueue() {
+    if (!isMounted() || readController().isInTray || !showsDiffs()) return;
+    while (_runningDiffUris.length < _diffConcurrency) {
+      final next = _diffJobs.entries
+          .where(
+            (job) => !job.value.started && !_runningDiffUris.contains(job.key),
+          )
+          .firstOrNull;
+      if (next == null) return;
+      next.value.started = true;
+      _runningDiffUris.add(next.key);
+      unawaited(_runDiffJob(next.key, next.value));
+    }
+  }
+
+  Future<void> _runDiffJob(String uri, ReviewDiffCacheEntry entry) async {
+    try {
+      try {
+        final compute = readDiffComputer() ?? computeInspectorDiff;
+        final snapshot = entry.snapshot;
+        entry.diff = await compute(snapshot.original, snapshot.modified);
+      } catch (error, stack) {
+        reportCaughtError('REVIEW_DIFF', error, stack);
+        entry.failed = true;
+      }
+      if (isMounted() &&
+          !readController().isInTray &&
+          identical(_diffJobs[uri], entry)) {
+        if (entry.diff != null) {
+          _recordDiffStats(
+            uri,
+            entry.snapshot,
+            entry.diff!.addedCount,
+            entry.diff!.removedCount,
+          );
+        }
+        final overflow =
+            !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
+        _storeDiff(uri, entry, overflow: overflow);
+        onChanged();
+      }
+    } finally {
+      if (identical(_diffJobs[uri], entry)) _diffJobs.remove(uri);
+      _runningDiffUris.remove(uri);
+      _pumpDiffQueue();
+    }
+  }
+
+  void _recordDiffStats(
+    String uri,
+    ReviewDiffSnapshot snapshot,
+    int added,
+    int removed,
+  ) {
+    _diffStatsCache.remove(uri);
+    while (_diffStatsCache.length >= _diffStatsMaxEntries) {
+      _diffStatsCache.remove(_diffStatsCache.keys.first);
+    }
+    _diffStatsCache[uri] = (snapshot: snapshot, added: added, removed: removed);
+  }
+
+  /// Lightweight `(added, removed)` lookup for Overview that never evicts or
+  /// re-queues heavy `ComputedDiff` rows, eliminating random Review count jumps.
+  ({int added, int removed})? diffStatsOrScheduleAsync(FileDiffItem d) {
+    if (readController().isInTray) return null;
+    final snapshot = snapshotOf(d);
+    final statsHit = _diffStatsCache[d.uri];
+    if (statsHit != null && statsHit.snapshot == snapshot) {
+      return (added: statsHit.added, removed: statsHit.removed);
+    }
+    final cached = _diffCache[d.uri];
+    if (cached != null && cached.snapshot == snapshot && cached.diff != null) {
+      _recordDiffStats(
+        d.uri,
+        snapshot,
+        cached.diff!.addedCount,
+        cached.diff!.removedCount,
+      );
+      return (
+        added: cached.diff!.addedCount,
+        removed: cached.diff!.removedCount,
+      );
+    }
+    final visible = _visibleDiffs[d.uri];
+    if (visible != null &&
+        visible.snapshot == snapshot &&
+        visible.diff != null) {
+      _recordDiffStats(
+        d.uri,
+        snapshot,
+        visible.diff!.addedCount,
+        visible.diff!.removedCount,
+      );
+      return (
+        added: visible.diff!.addedCount,
+        removed: visible.diff!.removedCount,
+      );
+    }
+    final isLarge =
+        snapshot.original.length + snapshot.modified.length >=
+        asyncInspectorDiffThreshold;
+    if (!isLarge) {
+      final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+      _recordDiffStats(d.uri, snapshot, diff.addedCount, diff.removedCount);
+      return (added: diff.addedCount, removed: diff.removedCount);
+    }
+    if (_oversizedStatsUris.contains(d.uri)) {
+      return (added: 0, removed: 0);
+    }
+    if (estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes * 2) {
+      _oversizedStatsUris.add(d.uri);
+      return (added: 0, removed: 0);
+    }
+    if (_diffStatsJobs[d.uri] != snapshot &&
+        !_runningDiffStatsUris.contains(d.uri)) {
+      _diffStatsJobs[d.uri] = snapshot;
+      _pumpDiffStatsQueue();
+    }
+    return null;
+  }
+
+  void _pumpDiffStatsQueue() {
+    if (!isMounted() || readController().isInTray || !showsOverview()) {
+      return;
+    }
+    while (_runningDiffStatsUris.length < _diffConcurrency) {
+      final next = _diffStatsJobs.entries
+          .where((job) => !_runningDiffStatsUris.contains(job.key))
+          .firstOrNull;
+      if (next == null) return;
+      _runningDiffStatsUris.add(next.key);
+      unawaited(_runDiffStatsJob(next.key, next.value));
+    }
+  }
+
+  Future<void> _runDiffStatsJob(String uri, ReviewDiffSnapshot snapshot) async {
+    ({int added, int removed})? counts;
+    try {
+      final customCompute = readDiffComputer();
+      if (customCompute != null) {
+        final diff = await customCompute(snapshot.original, snapshot.modified);
+        counts = (added: diff.addedCount, removed: diff.removedCount);
+      } else {
+        counts = await Isolate.run(() {
+          final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+          return (added: diff.addedCount, removed: diff.removedCount);
+        });
+      }
+    } catch (error, stack) {
+      reportCaughtError('REVIEW_DIFF_STATS', error, stack);
+    } finally {
+      final stillCurrent = _diffStatsJobs[uri] == snapshot;
+      if (stillCurrent) _diffStatsJobs.remove(uri);
+      _runningDiffStatsUris.remove(uri);
+      if (isMounted() &&
+          !readController().isInTray &&
+          stillCurrent &&
+          counts != null) {
+        _recordDiffStats(uri, snapshot, counts.added, counts.removed);
+      }
+      _pumpDiffStatsQueue();
+      // Batch UI rebuild until the stats batch finishes so the Overview counter
+      // transitions atomically without intermediate jumps.
+      if (isMounted() &&
+          !readController().isInTray &&
+          _diffStatsJobs.isEmpty &&
+          _runningDiffStatsUris.isEmpty) {
+        onChanged();
+      }
+    }
+  }
+
+  bool diffFailed(String uri) =>
+      (_visibleDiffs[uri] ?? _diffCache[uri])?.failed ?? false;
+
+  Set<int> addedLinesForUri(AgyController ctrl, String uri) {
+    final norm = reviewPathKey(fileUriToPath(uri));
+    final match = ctrl.activeDiffs
+        .where((d) => reviewPathKey(fileUriToPath(d.uri)) == norm)
+        .firstOrNull;
+    if (match == null) return const {};
+    final snapshot = snapshotOf(match);
+    final hit = _addedLinesCache[match.uri];
+    if (hit != null && hit.snapshot == snapshot) return hit.lines;
+    final diff = cachedDiffOrScheduleAsync(match);
+    if (diff == null) return const {};
+    final out = <int>{};
+    for (final r in diff.rawRows) {
+      if (r.kind == DiffRowKind.added && r.newLine != null) {
+        out.add(r.newLine!);
+      }
+    }
+    _addedLinesCache[match.uri] = (snapshot: snapshot, lines: out);
+    return out;
+  }
+}

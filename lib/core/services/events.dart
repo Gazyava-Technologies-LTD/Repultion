@@ -1,0 +1,227 @@
+import 'dart:async';
+
+import '../account_harness.dart';
+import '../agy_ffi.dart';
+import '../chat/state.dart';
+import '../cluster/workers.dart';
+import '../controllers/terminal.dart';
+import '../models.dart';
+import '../session.dart';
+import 'rpc.dart';
+import 'stream.dart';
+
+class EventPoller {
+  EventPoller({
+    required this._session,
+    required this._backend,
+    required this._readInTray,
+    required this._readActiveIsRunning,
+    required this.harness,
+    required this._rpc,
+    required this._workers,
+    required this._state,
+    required this._terminal,
+    required this._streams,
+    required this._applyServerStatus,
+    required this._readAccounts,
+    required this._handleStreamMessage,
+    required this._handleLoginUrl,
+    required this._appendLog,
+    required this._recordBatch,
+    required this._notify,
+    required this._reportCaught,
+  });
+
+  final ServerSession _session;
+  final AgyCoreBackend _backend;
+  final bool Function() _readInTray;
+  final bool Function() _readActiveIsRunning;
+  final AccountHarnessOrchestrator harness;
+  final RpcDispatcher _rpc;
+  final WorkerPool _workers;
+  final ConversationState _state;
+  final TerminalController _terminal;
+  final StreamSubscriptions _streams;
+  final void Function(ServerStatus, Set<ChangeSlice>) _applyServerStatus;
+  final List<AccountProfile> Function() _readAccounts;
+  final void Function(String, Map<String, dynamic>, Set<ChangeSlice>)
+  _handleStreamMessage;
+  final void Function(String, Set<ChangeSlice>) _handleLoginUrl;
+  final void Function(String) _appendLog;
+  final void Function(int) _recordBatch;
+  final NotifyChanges _notify;
+  final _dirtyWhileInTray = <ChangeSlice>{};
+  final ReportCaught _reportCaught;
+  Timer? _pollTimer;
+  bool _pollInFlight = false;
+  bool _pollQueued = false;
+
+  /// Computes the adaptive FFI event-poll interval (slowed down dramatically
+  /// when hidden in the Windows system tray to keep idle CPU near 0%).
+  static Duration computePollInterval({
+    required bool inTray,
+    required bool activeIsRunning,
+    required bool hasPendingRpcs,
+    required bool isStarting,
+    required bool loadingConversation,
+    required bool hasTerminals,
+    bool hasTerminalOutput = false,
+    bool supportsEventWakeup = false,
+  }) {
+    if (supportsEventWakeup) return Duration(seconds: inTray ? 15 : 5);
+    if (inTray) {
+      return Duration(
+        milliseconds: (activeIsRunning || hasPendingRpcs) ? 350 : 1500,
+      );
+    }
+    final needsFastPoll =
+        activeIsRunning ||
+        hasPendingRpcs ||
+        isStarting ||
+        loadingConversation ||
+        (hasTerminals && hasTerminalOutput);
+    return Duration(milliseconds: needsFastPoll ? 33 : 200);
+  }
+
+  Duration? _pollTimerInterval;
+
+  void scheduleNextPoll({bool onlyIfFaster = false}) {
+    if (_session.disposed || _pollInFlight || _pollQueued) return;
+    final supportsEventWakeup = _backend.supportsEventWakeup;
+    if (supportsEventWakeup && _pollTimer?.isActive == true) return;
+    final interval = computePollInterval(
+      inTray: _readInTray(),
+      activeIsRunning: _readActiveIsRunning() || harness.isRunning,
+      hasPendingRpcs: _rpc.pendingRpcs.isNotEmpty,
+      isStarting:
+          _session.serverStatus.isStarting ||
+          _workers.poolWorkers.values.any((worker) => worker.status.isStarting),
+      loadingConversation: _state.loadingConversation,
+      hasTerminals: _terminal.sessionsById.isNotEmpty,
+      hasTerminalOutput: _session.receivedTerminalOutput,
+      supportsEventWakeup: supportsEventWakeup,
+    );
+    if (onlyIfFaster &&
+        _pollTimer?.isActive == true &&
+        _pollTimerInterval != null &&
+        interval >= _pollTimerInterval!) {
+      return;
+    }
+    _pollTimer?.cancel();
+    _pollTimerInterval = interval;
+    _pollTimer = Timer(interval, () => unawaited(_pollEvents()));
+  }
+
+  void onBackendEventWakeup() {
+    if (_session.disposed || _pollQueued || !_backend.hasPendingEvents()) {
+      return;
+    }
+    _pollQueued = true;
+    if (!_pollInFlight) scheduleMicrotask(() => unawaited(_pollEvents()));
+  }
+
+  Future<void> _pollEvents() async {
+    if (_session.disposed || _pollInFlight) return;
+    _pollTimer?.cancel();
+    _pollInFlight = true;
+    try {
+      do {
+        _pollQueued = false;
+        final context = _session.serverContext;
+        final streamGenerations = _streams.snapshotGenerations();
+        _session.receivedTerminalOutput = false;
+        final events = await _backend.pollEventsAsync();
+        if (_session.disposed) return;
+        if (context == _session.serverContext) {
+          _applyPolledEvents(events, streamGenerations);
+        } else {
+          final ownerEvents = events.where(
+            (event) =>
+                event.type == 'rpcResult' || event.type == 'poolWorkerStatus',
+          );
+          _applyPolledEvents(ownerEvents.toList(), streamGenerations);
+        }
+        if (_session.disposed ||
+            !_backend.supportsEventWakeup ||
+            !_backend.hasPendingEvents()) {
+          break;
+        }
+        // Give the UI event loop a turn during a sustained burst.
+        await Future<void>.delayed(Duration.zero);
+      } while (!_session.disposed);
+    } catch (e, stack) {
+      _reportCaught('POLL_EVENTS', e, stack);
+    } finally {
+      _pollQueued = false;
+      _pollInFlight = false;
+      scheduleNextPoll();
+    }
+  }
+
+  Set<ChangeSlice> takePendingChanges() {
+    final pending = Set<ChangeSlice>.of(_dirtyWhileInTray);
+    _dirtyWhileInTray.clear();
+    return pending;
+  }
+
+  void _applyPolledEvents(
+    List<CoreEvent> events,
+    Map<String, int> streamGenerations,
+  ) {
+    if (events.isEmpty) return;
+    _recordBatch(events.length);
+
+    final slices = <ChangeSlice>{};
+    for (final ev in events) {
+      switch (ev.type) {
+        case 'serverStatus':
+          final rawStatus =
+              ev.raw['status'] as Map<String, dynamic>? ?? const {};
+          _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
+          harness.onWorkerStatusChanged();
+
+        case 'poolWorkerStatus':
+          final profileId = ev.raw['profileId']?.toString() ?? '';
+          final rawStatus =
+              ev.raw['status'] as Map<String, dynamic>? ?? const {};
+          if (profileId != _rpc.primaryProfileId &&
+              _readAccounts().any((account) => account.id == profileId)) {
+            final next = ServerStatus.fromJson(rawStatus);
+            _workers.updatePoolWorker(profileId, next);
+            harness.onWorkerStatusChanged();
+          }
+
+        case 'rpcResult':
+          _rpc.completeRpc(ev);
+
+        case 'streamMessage':
+        case 'streamClosed':
+          _streams.handleEvent(
+            ev,
+            streamGenerations,
+            slices,
+            onMessage: _handleStreamMessage,
+            onTerminalClosed: _terminal.onTerminalClosed,
+          );
+
+        case 'openExternalUrl':
+          _handleLoginUrl(ev.raw['url']?.toString() ?? '', slices);
+
+        case 'logLine':
+          final line = ev.raw['line']?.toString() ?? '';
+          if (line.isNotEmpty) _appendLog(line);
+      }
+    }
+
+    if (_readInTray()) {
+      _dirtyWhileInTray.addAll(slices);
+    } else if (slices.isNotEmpty) {
+      _notify(slices);
+    }
+  }
+
+  void cancelPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+}

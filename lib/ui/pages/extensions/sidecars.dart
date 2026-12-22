@@ -1,0 +1,156 @@
+import 'dart:async';
+
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
+
+import 'badges.dart';
+
+List<SidecarStatusItem> matchSidecars(AgyController ctrl, PluginItem plugin) {
+  final ids = {for (final s in plugin.sidecars) s.sidecarId};
+  final prefix = '${plugin.effectiveDirName}/';
+  final namePrefix = '${plugin.name}/';
+  return ctrl.sidecarItems
+      .where(
+        (s) =>
+            ids.contains(s.sidecarId) ||
+            s.sidecarId.startsWith(prefix) ||
+            s.sidecarId.startsWith(namePrefix) ||
+            (plugin.path.isNotEmpty && s.pluginPath == plugin.path),
+      )
+      .toList();
+}
+
+Widget buildSidecarsSection(
+  BuildContext context,
+  AgyController ctrl,
+  PluginItem plugin,
+  List<SidecarStatusItem> liveSidecars, {
+  required void Function(String, String)? onOpenSidecar,
+  required ValueChanged<SidecarStatusItem> showLogs,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  final entries = liveSidecars.isNotEmpty
+      ? liveSidecars
+      : [
+          for (final s in plugin.sidecars)
+            SidecarStatusItem(
+              sidecarId: s.sidecarId,
+              displayName: s.effectiveDisplayName,
+              description: s.description,
+              status: s.disabled ? 'STOPPED' : 'UNSPECIFIED',
+              hasWebUi: s.hasWebUi,
+              enabled: !s.disabled,
+              views: s.views,
+            ),
+        ];
+
+  return ExpressiveGroup(
+    outerCorner: 8,
+    children: [
+      for (final sidecar in entries)
+        ExpressiveGroupTile(
+          color: scheme.surfaceContainerLow,
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        sidecar.effectiveDisplayName,
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      BadgeChip(
+                        sidecar.shortStatus,
+                        background: sidecar.isRunning
+                            ? scheme.primaryContainer
+                            : (sidecar.isErrored
+                                  ? scheme.errorContainer
+                                  : scheme.surfaceContainerHigh),
+                        foreground: sidecar.isRunning
+                            ? scheme.onPrimaryContainer
+                            : (sidecar.isErrored
+                                  ? scheme.onErrorContainer
+                                  : scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: [
+                      if (onOpenSidecar != null && sidecar.hasWebUi)
+                        FilledButton.tonal(
+                          onPressed: () {
+                            final view =
+                                sidecar.views
+                                    .where((v) => v.isAuxPane)
+                                    .firstOrNull
+                                    ?.path ??
+                                '/';
+                            onOpenSidecar(sidecar.sidecarId, view);
+                          },
+                          child: const Text('Open Panel'),
+                        ),
+                      if (sidecar.resolvedViewUrl() != null)
+                        TextButton(
+                          onPressed: () => unawaited(
+                            ctrl.openExternalPluginUrl(
+                              sidecar.resolvedViewUrl()!,
+                            ),
+                          ),
+                          child: const Text('Web UI'),
+                        ),
+                      TextButton(
+                        onPressed: () => unawaited(
+                          ctrl.manageSidecar(
+                            sidecar.sidecarId,
+                            'SIDECAR_ACTION_RESTART',
+                          ),
+                        ),
+                        child: const Text('Restart'),
+                      ),
+                      TextButton(
+                        onPressed: () => showLogs(sidecar),
+                        child: const Text('Logs'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              if (sidecar.description.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  sidecar.description,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (sidecar.lastError.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  sidecar.lastError,
+                  style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                ),
+              ],
+            ],
+          ),
+        ),
+    ],
+  );
+}

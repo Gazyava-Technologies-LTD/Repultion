@@ -1,0 +1,1003 @@
+import 'dart:async';
+import 'dart:collection';
+
+import 'package:flutter/foundation.dart';
+
+import '../agy_ffi.dart';
+import '../models.dart';
+import '../session.dart';
+import 'drafts.dart';
+import 'state.dart';
+
+class QueuedChatMessage {
+  QueuedChatMessage._(
+    this._cascadeId,
+    this._text,
+    this.attachments,
+    this._request,
+  );
+
+  final String _cascadeId;
+  String _text;
+  final List<PendingAttachment> attachments;
+  final Map<String, dynamic> _request;
+  bool _sending = false;
+  bool _editing = false;
+  String? _error;
+  PendingTurn? _unconfirmedTurn;
+
+  String get text => _text;
+  bool get sending => _sending;
+  bool get editing => _editing;
+  String? get error => _error;
+}
+
+typedef AttachmentIdentity = ({String mimeType, String data});
+
+class PendingTurn {
+  PendingTurn({
+    required this.text,
+    required this.attachments,
+    required this.baselineMatchingUserInputs,
+    required this.baselineSummaryStepCount,
+    required this.createdAgentStateEpoch,
+  });
+
+  final String text;
+  final List<AttachmentIdentity> attachments;
+  final int baselineMatchingUserInputs;
+  final int baselineSummaryStepCount;
+  final int createdAgentStateEpoch;
+  bool matchesStep(ChatStep step) => _matchesStep(step, text, attachments);
+
+  static bool _matchesStep(
+    ChatStep step,
+    String text,
+    List<AttachmentIdentity> attachments,
+  ) =>
+      step.kind == ChatStepKind.userInput &&
+      step.text.trim() == text &&
+      (text.isNotEmpty || attachments.isNotEmpty) &&
+      listEquals(_stepAttachments(step), attachments);
+
+  static List<AttachmentIdentity>? _stepAttachments(ChatStep step) {
+    // Displayed steps can contain media copied from the optimistic message.
+    final input = step.raw['userInput'];
+    if (input is! Map) return null;
+    final items = input['items'];
+    if (items is List &&
+        items.any(
+          (item) => item is! Map || item.keys.any((key) => key != 'text'),
+        )) {
+      return null;
+    }
+    final media = <AttachmentIdentity>[];
+    for (final fields in [input, step.raw]) {
+      for (final key in ['media', 'images', 'attachments']) {
+        final list = fields[key];
+        if (list == null) continue;
+        if (list is! List) return null;
+        for (final item in list) {
+          if (item is! Map) return null;
+          final data = item['inlineData'] ?? item['base64Data'] ?? item['data'];
+          final mime = item['mimeType'] ?? 'image/png';
+          if (data is! String || data.isEmpty || mime is! String) return null;
+          media.add((mimeType: mime.toLowerCase(), data: data));
+        }
+      }
+    }
+    return media;
+  }
+
+  bool isObservedInSteps(Iterable<ChatStep> steps) =>
+      steps.where(matchesStep).length > baselineMatchingUserInputs;
+}
+
+class KnownStepSnapshot {
+  int stepCount = 0;
+  final Map<int, String> userInputs = {};
+}
+
+class ConversationMessageQueue {
+  final List<QueuedChatMessage> messages = [];
+  bool ready = false;
+  final Set<PendingTurn> pendingTurns = {};
+  bool readyBeforeSend = false;
+  int inFlight = 0;
+}
+
+class MessageQueue {
+  MessageQueue({
+    required this._readActiveAccount,
+    required this._session,
+    required this._state,
+    required this._drafts,
+    required this._readActiveRunStatus,
+    required this._readActiveBackgroundTaskCount,
+    required this._readActiveHasRunningSubagents,
+    required this._buildMessageRequest,
+    required this._notify,
+    required this._captureChatDraft,
+    required this._readActiveGenerating,
+    required this._readActiveIsCloud,
+    required this._readSelectedModelOption,
+    required this._createNewConversation,
+    required this._readAccounts,
+    required this._setDraftText,
+    required this._setDraftAttachments,
+    required this._callRetryQueuedMessage,
+    required this._rpc,
+    required this._refreshConversations,
+    required this._reportCaught,
+    required this._ensureCloudSyncTimer,
+    required this._scheduleNextPoll,
+  });
+
+  final AccountProfile Function() _readActiveAccount;
+  final ServerSession _session;
+  final ConversationState _state;
+  final ChatDrafts _drafts;
+  final String Function() _readActiveRunStatus;
+  final int Function() _readActiveBackgroundTaskCount;
+  final bool Function() _readActiveHasRunningSubagents;
+  final Map<String, dynamic> Function({
+    required bool isCloud,
+    required ModelOption? model,
+  })
+  _buildMessageRequest;
+  final NotifyChanges _notify;
+  final ChatDraftTarget Function() _captureChatDraft;
+  final bool Function() _readActiveGenerating;
+  final bool Function() _readActiveIsCloud;
+  final ModelOption? Function() _readSelectedModelOption;
+  final Future<String?> Function({String? workspaceUri}) _createNewConversation;
+  final List<AccountProfile> Function() _readAccounts;
+  final void Function(String?, String, {bool split}) _setDraftText;
+  final void Function(String?, List<PendingAttachment>) _setDraftAttachments;
+  final void Function(QueuedChatMessage) _callRetryQueuedMessage;
+  final RpcCall _rpc;
+  final Future<void> Function() _refreshConversations;
+  final ReportCaught _reportCaught;
+  final void Function(String) _ensureCloudSyncTimer;
+  final void Function({bool onlyIfFaster}) _scheduleNextPoll;
+
+  final _profileMessageQueues =
+      <String, Map<String, ConversationMessageQueue>>{};
+
+  Map<String, ConversationMessageQueue> get messageQueues =>
+      _profileMessageQueues.putIfAbsent(_readActiveAccount().id, () => {});
+
+  final Map<String, KnownStepSnapshot> knownSteps = {};
+  final Map<String, int> agentStateEpochs = {};
+
+  bool get splitIsRunning {
+    if (!_session.serverStatus.isRunning) return false;
+    final id = _state.splitCascadeId;
+    if (id == null) return false;
+    final run = _state.stateFor(id);
+    return messageQueues[id]?.pendingTurns.isNotEmpty == true ||
+        !run.idle ||
+        (run.status.isEmpty &&
+            _state.splitStepsByIndex.values.lastOrNull?.isRunning == true);
+  }
+
+  List<QueuedChatMessage> get queuedMessages =>
+      _messagesFor(_state.activeCascadeId);
+
+  List<QueuedChatMessage> get splitQueuedMessages =>
+      _messagesFor(_state.splitCascadeId);
+
+  List<QueuedChatMessage> _messagesFor(String? id) =>
+      List.unmodifiable(messageQueues[id]?.messages ?? const []);
+
+  bool get creatingConversation =>
+      _state.activeCascadeId == null &&
+      _state.startingConversations.contains(_drafts.draftKey(null));
+
+  /// True while the foreground turn is running or waiting for the user.
+  bool get activeGenerating =>
+      _session.serverStatus.isRunning &&
+      (messageQueues[_state.activeCascadeId]?.pendingTurns.isNotEmpty == true ||
+          _readActiveRunStatus().contains('RUNNING') ||
+          _state.activeWaitingForInteraction ||
+          (!_state.activeFullyIdle &&
+              _readActiveBackgroundTaskCount() == 0 &&
+              !_readActiveHasRunningSubagents()));
+
+  /// True when the conversation is busy (generating, running background tasks, or subagents).
+  bool get activeIsRunning =>
+      _session.serverStatus.isRunning &&
+      (messageQueues[_state.activeCascadeId]?.pendingTurns.isNotEmpty == true ||
+          !_state.activeFullyIdle ||
+          _readActiveRunStatus().contains('RUNNING') ||
+          _readActiveBackgroundTaskCount() > 0 ||
+          _readActiveHasRunningSubagents());
+
+  bool isConversationGenerating(String cascadeId) {
+    if (messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true) {
+      return true;
+    }
+    final run = _state.stateFor(cascadeId);
+    if (run.status.contains('RUNNING') || run.status.contains('WAITING')) {
+      return true;
+    }
+    final summary = _state.summaryFor(cascadeId);
+    if (!run.idle &&
+        (summary?.backgroundTaskCount ?? 0) == 0 &&
+        summary?.hasRunningSubagents != true) {
+      return true;
+    }
+    if (run.status.isEmpty) {
+      if (cascadeId == _state.activeCascadeId &&
+          _state.activeStepsByIndex.values.lastOrNull?.isRunning == true) {
+        return true;
+      }
+      if (cascadeId == _state.splitCascadeId &&
+          _state.splitStepsByIndex.values.lastOrNull?.isRunning == true) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> sendSplitMessageForId(
+    String cascadeId,
+    String text,
+    ModelOption? model, {
+    bool forceImmediate = false,
+  }) async {
+    if (_session.disposed ||
+        _session.switchingProfile ||
+        text.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return;
+    }
+    if (_retryUnconfirmedSend(cascadeId, text, const [])) return;
+    final request = _buildMessageRequest(
+      isCloud: _state.isCloudConversation(cascadeId),
+      model: model,
+    );
+    if (!forceImmediate &&
+        _session.settings.queuedMessageDelivery != 'immediate' &&
+        (isConversationGenerating(cascadeId) ||
+            messageQueues.containsKey(cascadeId))) {
+      final queue = messageQueues.putIfAbsent(
+        cascadeId,
+        ConversationMessageQueue.new,
+      );
+      queue.messages.add(
+        QueuedChatMessage._(cascadeId, text, const [], request),
+      );
+      _notify(_state.conversationSlicesFor(cascadeId));
+      unawaited(_dispatchQueuedMessage(cascadeId));
+      return;
+    }
+    await _sendDirectMessage(cascadeId, text, const [], request);
+  }
+
+  void dismissQueuedMessage(QueuedChatMessage message) {
+    final id = message._cascadeId;
+    final queue = messageQueues[id];
+    if (queue == null ||
+        message.sending ||
+        message._editing ||
+        !queue.messages.remove(message)) {
+      return;
+    }
+    _pruneMessageQueue(id, queue);
+    _notify(_state.conversationSlicesFor(id));
+    unawaited(_dispatchQueuedMessage(id));
+  }
+
+  void retryQueuedMessage(QueuedChatMessage message) {
+    final id = message._cascadeId;
+    final queue = messageQueues[id];
+    if (queue == null ||
+        message.sending ||
+        message._editing ||
+        message.error == null ||
+        !queue.messages.contains(message)) {
+      return;
+    }
+    message._error = null;
+    _notify(_state.conversationSlicesFor(id));
+    unawaited(_dispatchQueuedMessage(id));
+  }
+
+  void _pruneMessageQueue(String id, ConversationMessageQueue queue) {
+    if (queue.ready &&
+        queue.pendingTurns.isEmpty &&
+        queue.inFlight == 0 &&
+        queue.messages.isEmpty) {
+      messageQueues.remove(id);
+    }
+  }
+
+  int agentStateEpochFor(String cascadeId) => agentStateEpochs[cascadeId] ?? 0;
+
+  void bumpAgentStateEpoch(String cascadeId) {
+    agentStateEpochs[cascadeId] = (agentStateEpochs[cascadeId] ?? 0) + 1;
+  }
+
+  void recordKnownSteps(String cascadeId, SplayTreeMap<int, ChatStep> steps) {
+    final snap = knownSteps[cascadeId] ??= KnownStepSnapshot();
+    snap.stepCount = steps.isEmpty ? 0 : steps.keys.last + 1;
+    snap.userInputs
+      ..clear()
+      ..addEntries([
+        for (final entry in steps.entries)
+          if (entry.value.kind == ChatStepKind.userInput)
+            MapEntry(entry.key, entry.value.text.trim()),
+      ]);
+  }
+
+  void recordKnownStepUpdate(String cascadeId, int stepIdx, ChatStep step) {
+    final snap = knownSteps[cascadeId] ??= KnownStepSnapshot();
+    if (stepIdx + 1 > snap.stepCount) {
+      snap.stepCount = stepIdx + 1;
+    }
+    if (step.kind == ChatStepKind.userInput) {
+      snap.userInputs[stepIdx] = step.text.trim();
+    } else {
+      snap.userInputs.remove(stepIdx);
+    }
+  }
+
+  PendingTurn _createPendingTurn(
+    String cascadeId,
+    String text,
+    List<PendingAttachment> attachments,
+    ConversationMessageQueue queue,
+  ) {
+    final trimmed = text.trim();
+    final media = [
+      for (final attachment in attachments)
+        (
+          mimeType: attachment.mimeType.toLowerCase(),
+          data: attachment.base64Data,
+        ),
+    ];
+    var baselineMatchingUserInputs = 0;
+    var knownStepCount = 0;
+    final steps =
+        cascadeId == _state.activeCascadeId && !_state.loadingConversation
+        ? _state.activeStepsByIndex
+        : (cascadeId == _state.splitCascadeId &&
+                  _state.splitStepsByIndex.isNotEmpty
+              ? _state.splitStepsByIndex
+              : null);
+    if (steps != null) {
+      knownStepCount = steps.isEmpty ? 0 : steps.keys.last + 1;
+      baselineMatchingUserInputs = steps.values
+          .where((step) => PendingTurn._matchesStep(step, trimmed, media))
+          .length;
+    } else {
+      final snap = knownSteps[cascadeId];
+      if (snap != null) {
+        knownStepCount = snap.stepCount;
+        baselineMatchingUserInputs = snap.userInputs.values
+            .where((text) => text == trimmed)
+            .length;
+      }
+    }
+
+    for (final existing in queue.pendingTurns) {
+      if (existing.text == trimmed && listEquals(existing.attachments, media)) {
+        baselineMatchingUserInputs++;
+      }
+    }
+
+    final summaryStepCount = _state.summaryFor(cascadeId)?.stepCount ?? 0;
+    final baselineSummaryStepCount = summaryStepCount > knownStepCount
+        ? summaryStepCount
+        : knownStepCount;
+
+    return PendingTurn(
+      text: trimmed,
+      attachments: media,
+      baselineMatchingUserInputs: baselineMatchingUserInputs,
+      baselineSummaryStepCount: baselineSummaryStepCount,
+      createdAgentStateEpoch: agentStateEpochFor(cascadeId),
+    );
+  }
+
+  bool hasObservedPendingTurn(String cascadeId, Iterable<ChatStep> steps) {
+    final queue = messageQueues[cascadeId];
+    if (queue == null || queue.pendingTurns.isEmpty) return false;
+    for (final turn in queue.pendingTurns) {
+      if (turn.isObservedInSteps(steps)) return true;
+    }
+    return false;
+  }
+
+  bool hasObservedIdleAfterPendingTurns(String cascadeId, int startEpoch) {
+    final currentEpoch = agentStateEpochFor(cascadeId);
+    if (currentEpoch <= startEpoch || !_state.stateFor(cascadeId).idle) {
+      return false;
+    }
+    final queue = messageQueues[cascadeId];
+    if (queue == null || queue.pendingTurns.isEmpty) return false;
+    for (final turn in queue.pendingTurns) {
+      if (currentEpoch <= turn.createdAgentStateEpoch) return false;
+    }
+    return true;
+  }
+
+  bool hasObservedSummaryStepCount(String cascadeId, int stepCount) {
+    final queue = messageQueues[cascadeId];
+    if (queue == null || queue.pendingTurns.isEmpty) return false;
+    for (final turn in queue.pendingTurns) {
+      if (stepCount > turn.baselineSummaryStepCount) return true;
+    }
+    return false;
+  }
+
+  bool _isPendingTurnObservedAfterSend(
+    String cascadeId,
+    PendingTurn turn,
+    Map<String, dynamic> rpcResponse,
+  ) {
+    final rawSteps =
+        rpcResponse['steps'] ??
+        (rpcResponse['trajectory'] is Map<String, dynamic>
+            ? (rpcResponse['trajectory'] as Map<String, dynamic>)['steps']
+            : null);
+    if (rawSteps is List<dynamic> && rawSteps.isNotEmpty) {
+      final parsed = <ChatStep>[];
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic>) {
+          parsed.add(ChatStep.fromJson(i, item));
+        }
+      }
+      if (turn.isObservedInSteps(parsed)) return true;
+    }
+    final singleStep = rpcResponse['step'];
+    if (singleStep is Map<String, dynamic>) {
+      final parsed = ChatStep.fromJson(
+        (rpcResponse['stepIndex'] as num?)?.toInt() ?? 0,
+        singleStep,
+      );
+      if (turn.matchesStep(parsed)) return true;
+    }
+    if (cascadeId == _state.activeCascadeId &&
+        !_state.loadingConversation &&
+        turn.isObservedInSteps(_state.activeStepsByIndex.values)) {
+      return true;
+    }
+    if (cascadeId == _state.splitCascadeId &&
+        _state.splitStepsByIndex.isNotEmpty &&
+        turn.isObservedInSteps(_state.splitStepsByIndex.values)) {
+      return true;
+    }
+    final summary = _state.summaryFor(cascadeId);
+    if (summary != null && summary.stepCount > turn.baselineSummaryStepCount) {
+      return true;
+    }
+    return false;
+  }
+
+  void updateQueueReadiness(
+    String id, {
+    required bool ready,
+    bool turnObserved = false,
+  }) {
+    if (_session.switchingProfile) return;
+    final profileId = _readActiveAccount().id;
+    final queue = messageQueues[id];
+    if (queue == null) return;
+    if (turnObserved) queue.pendingTurns.clear();
+    if (ready && queue.pendingTurns.isNotEmpty) return;
+    queue.ready = ready;
+    if (ready) {
+      _pruneMessageQueue(id, queue);
+      // Apply every event in the current backend batch before sending.
+      scheduleMicrotask(() {
+        if (profileId == _readActiveAccount().id) {
+          unawaited(_dispatchQueuedMessage(id));
+        }
+      });
+    }
+  }
+
+  Future<void> _dispatchQueuedMessage(String id) async {
+    if (_session.disposed ||
+        _session.switchingProfile ||
+        !_session.serverStatus.isRunning) {
+      return;
+    }
+    final queues = messageQueues;
+    final queue = queues[id];
+    final message = queue?.messages.firstOrNull;
+    if (queue == null ||
+        !queue.ready ||
+        message == null ||
+        message.sending ||
+        message._editing ||
+        message.error != null) {
+      return;
+    }
+    message._sending = true;
+    final error = await _transmitMessage(message, queue);
+    if (_session.disposed || !identical(queues[id], queue)) return;
+    message._sending = false;
+    if (error == null) {
+      queue.messages.remove(message);
+    } else {
+      message._error = error.toString();
+    }
+    if (!identical(messageQueues, queues)) return;
+    _pruneMessageQueue(id, queue);
+    _notify(_state.conversationSlicesFor(id));
+    if (error == null) unawaited(_dispatchQueuedMessage(id));
+  }
+
+  Future<void> sendMessage(
+    String text, {
+    List<PendingAttachment> attachments = const [],
+    bool forceImmediate = false,
+  }) async {
+    final trimmed = text.trim();
+    if (_session.disposed ||
+        _session.switchingProfile ||
+        (trimmed.isEmpty && attachments.isEmpty) ||
+        !_session.serverStatus.isRunning) {
+      return;
+    }
+
+    final context = _session.serverContext;
+    final sourceDraft = _captureChatDraft();
+    final selectedId = _state.activeCascadeId;
+    final wasActivelyGenerating = selectedId != null && _readActiveGenerating();
+    final isCloudConv = _readActiveIsCloud();
+    final model = _readSelectedModelOption();
+    final request = _buildMessageRequest(isCloud: isCloudConv, model: model);
+    final staged = List<PendingAttachment>.unmodifiable(attachments);
+
+    var cascadeId = selectedId;
+    if (cascadeId == null) {
+      if (!_state.startingConversations.add(sourceDraft.key)) return;
+      _notify({ChangeSlice.mainConversation});
+      try {
+        cascadeId = await _createNewConversation();
+      } finally {
+        _state.startingConversations.remove(sourceDraft.key);
+        if (sourceDraft.key.$1 == _readActiveAccount().id) {
+          _notify({ChangeSlice.mainConversation});
+        }
+      }
+      if (_session.disposed) return;
+      if (cascadeId == null ||
+          context != _session.serverContext ||
+          sourceDraft.accountRevision != _state.conversationAccountRevision) {
+        if ((_drafts.draftRevisions[sourceDraft.key] ?? 0) ==
+                sourceDraft.revision &&
+            _readAccounts().any(
+              (account) => account.id == sourceDraft.key.$1,
+            )) {
+          final current = _drafts.draftTexts[sourceDraft.key] ?? '';
+          _drafts.writeDraftText(
+            sourceDraft.key,
+            [trimmed, current].where((text) => text.isNotEmpty).join('\n'),
+          );
+          _drafts.writeDraftAttachments(sourceDraft.key, [
+            ...?_drafts.draftAttachments[sourceDraft.key],
+            ...staged,
+          ]);
+        }
+        return;
+      }
+    }
+    if (_retryUnconfirmedSend(cascadeId, trimmed, staged)) return;
+
+    final cached = _state.sessionCloudConversations[cascadeId];
+    if (trimmed.isNotEmpty && cached?.title == 'Cloud Conversation') {
+      final shortTitle = trimmed.length > 48
+          ? '${trimmed.substring(0, 48)}…'
+          : trimmed;
+      _state.sessionCloudConversations[cascadeId] = ConversationSummary(
+        cascadeId: cached!.cascadeId,
+        trajectoryId: cached.trajectoryId,
+        title: shortTitle,
+        snippet: trimmed,
+        lastModifiedTime: DateTime.now(),
+        createdTime: cached.createdTime,
+        isCloud: true,
+      );
+    }
+    if (!forceImmediate &&
+        _session.settings.queuedMessageDelivery != 'immediate' &&
+        (wasActivelyGenerating || messageQueues.containsKey(cascadeId))) {
+      final queue = messageQueues.putIfAbsent(
+        cascadeId,
+        ConversationMessageQueue.new,
+      );
+      queue.messages.add(
+        QueuedChatMessage._(cascadeId, trimmed, staged, request),
+      );
+      _notify(_state.conversationSlicesFor(cascadeId));
+      unawaited(_dispatchQueuedMessage(cascadeId));
+      return;
+    }
+
+    await _sendDirectMessage(
+      cascadeId,
+      trimmed,
+      staged,
+      request,
+      recoveryDraft: selectedId == null ? null : sourceDraft,
+    );
+  }
+
+  Future<void> _sendDirectMessage(
+    String cascadeId,
+    String text,
+    List<PendingAttachment> attachments,
+    Map<String, dynamic> request, {
+    ChatDraftTarget? recoveryDraft,
+  }) async {
+    final queues = messageQueues;
+    final queue = queues.putIfAbsent(
+      cascadeId,
+      () =>
+          ConversationMessageQueue()
+            ..ready = !isConversationGenerating(cascadeId),
+    );
+    final message = QueuedChatMessage._(cascadeId, text, attachments, request);
+    final error = await _transmitMessage(message, queue);
+    if (_session.disposed || !identical(queues[cascadeId], queue)) return;
+    final current =
+        identical(messageQueues, queues) && !_session.switchingProfile;
+    if (error != null) {
+      if (current && cascadeId == _state.activeCascadeId) {
+        _session.lastError = error.toString();
+      }
+      if (current &&
+          message._unconfirmedTurn == null &&
+          recoveryDraft != null &&
+          cascadeId == _state.activeCascadeId &&
+          queue.messages.isEmpty &&
+          _drafts.isCurrentDraft(recoveryDraft) &&
+          !_drafts.draftTexts.containsKey(recoveryDraft.key) &&
+          !_drafts.draftAttachments.containsKey(recoveryDraft.key)) {
+        _setDraftText(cascadeId, text);
+        _setDraftAttachments(cascadeId, attachments);
+      } else {
+        queue.messages.add(message.._error = error.toString());
+      }
+    }
+    if (!current) return;
+    _pruneMessageQueue(cascadeId, queue);
+    _notify(_state.conversationSlicesFor(cascadeId));
+    if (error == null) unawaited(_dispatchQueuedMessage(cascadeId));
+  }
+
+  ChatStep _optimisticMessage(
+    String text,
+    List<PendingAttachment> attachments,
+  ) {
+    final now = DateTime.now();
+    return ChatStep(
+      index: -1,
+      kind: ChatStepKind.userInput,
+      rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      text: text,
+      title: 'You',
+      startedAt: now,
+      completedAt: now,
+      mediaBase64: attachments,
+    );
+  }
+
+  ChatStep confirmUserStep(ChatStep step, {bool split = false}) {
+    final optimistic = split
+        ? _state.optimisticSplitStep
+        : _state.optimisticUserStep;
+    if (optimistic == null || optimistic.text.trim() != step.text.trim()) {
+      return step;
+    }
+    if (split) {
+      _state.optimisticSplitStep = null;
+    } else {
+      _state.optimisticUserStep = null;
+    }
+    if (step.mediaBase64.isNotEmpty || optimistic.mediaBase64.isEmpty) {
+      return step;
+    }
+    return ChatStep(
+      index: step.index,
+      kind: step.kind,
+      rawType: step.rawType,
+      status: step.status,
+      text: step.text,
+      thinking: step.thinking,
+      thinkingDuration: step.thinkingDuration,
+      startedAt: step.startedAt,
+      completedAt: step.completedAt,
+      title: step.title,
+      subtitle: step.subtitle,
+      fileUri: step.fileUri,
+      codeOrOutput: step.codeOrOutput,
+      exitCode: step.exitCode,
+      messageId: step.messageId,
+      modelLabel: step.modelLabel,
+      isArtifact: step.isArtifact,
+      waitingForInteraction: step.waitingForInteraction,
+      requestedInteraction: step.requestedInteraction,
+      mediaBase64: optimistic.mediaBase64,
+      checklistItems: step.checklistItems,
+      raw: step.raw,
+    );
+  }
+
+  bool _retryUnconfirmedSend(
+    String cascadeId,
+    String text,
+    List<PendingAttachment> attachments,
+  ) {
+    final message = messageQueues[cascadeId]?.messages
+        .where(
+          (item) =>
+              item._unconfirmedTurn?.text == text &&
+              listEquals(item.attachments, attachments),
+        )
+        .firstOrNull;
+    if (message == null) return false;
+    _callRetryQueuedMessage(message);
+    return true;
+  }
+
+  Future<bool> _reconcileSend(
+    String cascadeId,
+    PendingTurn turn,
+    bool Function() current,
+  ) async {
+    final params = {'cascadeId': cascadeId};
+    Future<Map<String, dynamic>> readSteps() => _rpc(
+      'GetCascadeTrajectorySteps',
+      params,
+      kLanguageServerService,
+      const Duration(seconds: 12),
+    );
+    Object? stepsOf(Map<String, dynamic> response) {
+      final trajectory = response['trajectory'];
+      return response['steps'] ??
+          (trajectory is Map ? trajectory['steps'] : null);
+    }
+
+    var response = await readSteps();
+    var rawSteps = stepsOf(response);
+    if ((rawSteps == null || (rawSteps is List && rawSteps.isEmpty)) &&
+        current()) {
+      await _rpc(
+        'LoadTrajectory',
+        params,
+        kLanguageServerService,
+        const Duration(seconds: 12),
+      );
+      if (current()) {
+        response = await readSteps();
+        rawSteps = stepsOf(response);
+      }
+    }
+    if (!current()) {
+      throw StateError('Account changed while checking the previous send.');
+    }
+    if (rawSteps is! List || rawSteps.length < turn.baselineSummaryStepCount) {
+      throw StateError(
+        'Could not verify the previous send from the conversation history.',
+      );
+    }
+    var earlierMatches = 0;
+    var newMatches = 0;
+    var ambiguous = false;
+    for (var index = 0; index < rawSteps.length; index++) {
+      final raw = rawSteps[index];
+      if (raw is! Map<String, dynamic>) {
+        throw StateError(
+          'Could not read the conversation step at index $index.',
+        );
+      }
+      final step = ChatStep.fromJson(index, raw);
+      if (step.kind != ChatStepKind.userInput ||
+          step.text.trim() != turn.text) {
+        continue;
+      }
+      if (turn.matchesStep(step)) {
+        if (index < turn.baselineSummaryStepCount) {
+          earlierMatches++;
+        } else {
+          newMatches++;
+        }
+      } else if (index >= turn.baselineSummaryStepCount) {
+        final media = PendingTurn._stepAttachments(step);
+        ambiguous |=
+            media == null || (media.isEmpty && turn.attachments.isNotEmpty);
+      }
+    }
+    if (ambiguous ||
+        newMatches > 1 ||
+        (newMatches == 1 &&
+            earlierMatches + newMatches <= turn.baselineMatchingUserInputs)) {
+      throw StateError(
+        'Could not confirm the previous send from the conversation history.',
+      );
+    }
+    if (newMatches == 1) return true;
+    final trajectory = response['trajectory'];
+    final status =
+        (response['status'] ??
+                (trajectory is Map ? trajectory['status'] : null))
+            ?.toString()
+            .toUpperCase();
+    if (status?.contains('RUNNING') == true ||
+        status?.contains('WAITING') == true) {
+      throw StateError(
+        'The conversation is still active. Check the previous send again when it is idle.',
+      );
+    }
+    return false;
+  }
+
+  Future<Object?> _transmitMessage(
+    QueuedChatMessage message,
+    ConversationMessageQueue queue,
+  ) async {
+    final cascadeId = message._cascadeId;
+    final context = _session.serverContext;
+    bool current() =>
+        !_session.disposed &&
+        !_session.switchingProfile &&
+        context == _session.serverContext &&
+        identical(messageQueues[cascadeId], queue);
+    final unconfirmed = message._unconfirmedTurn;
+    if (unconfirmed != null) {
+      try {
+        final landed = await _reconcileSend(cascadeId, unconfirmed, current);
+        if (!current()) {
+          return StateError(
+            'Account changed while checking the previous send.',
+          );
+        }
+        if (landed) {
+          queue.ready = false;
+          unawaited(_refreshConversations());
+          return null;
+        }
+        message._unconfirmedTurn = null;
+      } catch (e) {
+        _reportCaught('RECONCILE_SEND', e);
+        return e;
+      }
+    }
+
+    final text = message.text;
+    final attachments = message.attachments;
+    final turn = _createPendingTurn(cascadeId, text, attachments, queue);
+    if (queue.pendingTurns.isEmpty) queue.readyBeforeSend = queue.ready;
+    queue.ready = false;
+    queue.pendingTurns.add(turn);
+    queue.inFlight++;
+    final optimistic = _optimisticMessage(text, attachments);
+    if (_state.activeCascadeId == cascadeId) {
+      _state.optimisticUserStep = optimistic;
+      _state.invalidateSteps(split: false);
+    }
+    if (_state.splitCascadeId == cascadeId) {
+      _state.optimisticSplitStep = optimistic;
+      _state.invalidateSteps(split: true);
+    }
+
+    try {
+      if (_state.activeCascadeId == cascadeId && _readActiveIsCloud()) {
+        _ensureCloudSyncTimer(cascadeId);
+      }
+      final response = _rpc('SendUserCascadeMessage', {
+        ...message._request,
+        'cascadeId': cascadeId,
+        'items': [
+          if (text.isNotEmpty) {'text': text},
+        ],
+        if (attachments.isNotEmpty)
+          'media': [
+            for (final attachment in attachments) attachment.toMediaJson(),
+          ],
+      });
+      _notify(_state.conversationSlicesFor(cascadeId));
+      _scheduleNextPoll();
+      final rpcResp = await response;
+      if (current()) {
+        if (queue.pendingTurns.contains(turn) &&
+            _isPendingTurnObservedAfterSend(cascadeId, turn, rpcResp)) {
+          updateQueueReadiness(cascadeId, ready: false, turnObserved: true);
+        }
+        unawaited(_refreshConversations());
+      }
+      return null;
+    } catch (e) {
+      final timedOut =
+          e is TimeoutException ||
+          RegExp(
+            r'timed out|deadline[_ ]exceeded',
+            caseSensitive: false,
+          ).hasMatch('$e');
+      if (timedOut || !current()) {
+        message._unconfirmedTurn = turn;
+        if (current()) {
+          try {
+            final landed = await _reconcileSend(cascadeId, turn, current);
+            if (current() && landed) {
+              queue.pendingTurns.remove(turn);
+              unawaited(_refreshConversations());
+              return null;
+            }
+          } catch (error) {
+            _reportCaught('RECONCILE_SEND', error);
+          }
+        }
+      }
+      if (queue.pendingTurns.remove(turn) && queue.pendingTurns.isEmpty) {
+        queue.ready = queue.readyBeforeSend;
+      }
+      if (!current()) return e;
+      if (identical(_state.optimisticUserStep, optimistic)) {
+        _state.optimisticUserStep = null;
+        _state.invalidateSteps(split: false);
+      }
+      if (identical(_state.optimisticSplitStep, optimistic)) {
+        _state.optimisticSplitStep = null;
+        _state.invalidateSteps(split: true);
+      }
+      return e;
+    } finally {
+      queue.inFlight--;
+    }
+  }
+
+  bool beginQueuedMessageEdit(QueuedChatMessage message) {
+    if (message.sending ||
+        message._editing ||
+        message._unconfirmedTurn != null ||
+        messageQueues[_state.activeCascadeId]?.messages.contains(message) !=
+            true) {
+      return false;
+    }
+    message._editing = true;
+    _notify(_state.conversationSlicesFor(message._cascadeId));
+    return true;
+  }
+
+  void finishQueuedMessageEdit(QueuedChatMessage message, String? newText) {
+    final id = message._cascadeId;
+    final queue = messageQueues[id];
+    if (!message._editing || queue?.messages.contains(message) != true) {
+      message._editing = false;
+      return;
+    }
+    final trimmed = newText?.trim();
+    if (trimmed != null &&
+        (trimmed.isNotEmpty || message.attachments.isNotEmpty)) {
+      message._text = trimmed;
+      message._error = null;
+    }
+    message._editing = false;
+    _notify(_state.conversationSlicesFor(id));
+    unawaited(_dispatchQueuedMessage(id));
+  }
+
+  void removeAccountQueues(String accountId) {
+    _profileMessageQueues.remove(accountId)?.clear();
+  }
+
+  void resetPendingTurns() {
+    for (final entry in messageQueues.entries.toList()) {
+      final queue = entry.value;
+      queue.pendingTurns.clear();
+      queue.ready = false;
+      if (queue.inFlight == 0 && queue.messages.isEmpty) {
+        messageQueues.remove(entry.key);
+      }
+    }
+  }
+}

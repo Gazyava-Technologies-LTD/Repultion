@@ -1,0 +1,170 @@
+import 'parsing.dart';
+import 'project.dart';
+
+class ConversationSummary {
+  const ConversationSummary({
+    required this.cascadeId,
+    required this.trajectoryId,
+    required this.title,
+    this.snippet = '',
+    this.workspaceName = '',
+    this.stepCount = 0,
+    this.status = '',
+    this.lastModifiedTime,
+    this.createdTime,
+    this.workspaceUris = const [],
+    this.notFullyIdle = false,
+    this.waitingStepCount = 0,
+    this.backgroundTaskCount = 0,
+    this.hasRunningSubagents = false,
+    this.pinned = false,
+    this.starred = false,
+    this.archived = false,
+    this.isCloud = false,
+    this.projectId = '',
+    this.parentConversationId = '',
+    this.isSubagent = false,
+    this.trajectoryType = '',
+  });
+
+  final String cascadeId;
+  final String trajectoryId;
+  final String title;
+  final String snippet;
+  final String workspaceName;
+  final int stepCount;
+  final String status;
+  final DateTime? lastModifiedTime;
+  final DateTime? createdTime;
+  final List<String> workspaceUris;
+  final bool notFullyIdle;
+  final int waitingStepCount;
+  final int backgroundTaskCount;
+  final bool hasRunningSubagents;
+  final bool pinned;
+  final bool starred;
+  final bool archived;
+  final bool isCloud;
+  final String projectId;
+  final String parentConversationId;
+  final bool isSubagent;
+  final String trajectoryType;
+
+  /// True for child subagent trajectories (`image-generator`, `research`,
+  /// `browser`, `swarm`) and internal helper trajectories (`/btw`, commit msg,
+  /// brain update) that Antigravity 2.0 hides from the sidebar.
+  bool get isHiddenFromSidebar {
+    if (archived || isSubagent || parentConversationId.isNotEmpty) return true;
+    final t = trajectoryType.toUpperCase();
+    if (t.isNotEmpty &&
+        !t.contains('CASCADE') &&
+        !t.contains('UNSPECIFIED') &&
+        !t.contains('USER_MAINLINE')) {
+      return true;
+    }
+    if (isInternalAntigravityPath(workspaceName) ||
+        isInternalAntigravityPath(projectId) ||
+        workspaceUris.any(isInternalAntigravityPath)) {
+      return true;
+    }
+    return false;
+  }
+
+  bool get isRunning =>
+      status.contains('RUNNING') || notFullyIdle || hasRunningSubagents;
+
+  bool get isWaitingForUser =>
+      status.contains('WAITING') || waitingStepCount > 0;
+
+  String get shortAgeLabel {
+    final dt = lastModifiedTime ?? createdTime;
+    if (dt == null) return '';
+    final diff = DateTime.now().toUtc().difference(dt.toUtc());
+    if (diff.isNegative || diff.inMinutes < 1) return 'now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m';
+    if (diff.inHours < 24) return '${diff.inHours}h';
+    if (diff.inDays < 30) return '${diff.inDays}d';
+    final months = (diff.inDays / 30).floor().clamp(1, 99);
+    return '${months}mo';
+  }
+
+  factory ConversationSummary.fromSearchResult(Map<String, dynamic> json) {
+    final id = json['cascadeId']?.toString() ?? '';
+    final rawTitle = (json['title'] as String?)?.trim() ?? '';
+    final snippet = (json['snippet'] as String?)?.trim() ?? '';
+    return ConversationSummary(
+      cascadeId: id,
+      trajectoryId: id,
+      title: rawTitle.isNotEmpty
+          ? rawTitle
+          : (snippet.isNotEmpty ? snippet : 'Conversation'),
+      snippet: snippet,
+      workspaceName: (json['workspaceName'] as String?)?.trim() ?? '',
+      lastModifiedTime: parseTimestamp(json['lastModifiedTime']),
+      isCloud: json['cloud'] == true ||
+          json['isCloud'] == true ||
+          json['remoteControlDetails'] != null,
+      projectId: json['projectId']?.toString() ?? '',
+    );
+  }
+
+  factory ConversationSummary.fromMapEntry(String id, Map<String, dynamic> json) {
+    final workspaces = <String>[];
+    final rawWs = json['workspaces'] as List<dynamic>? ?? const [];
+    for (final w in rawWs) {
+      if (w is Map<String, dynamic>) {
+        final uri = w['workspaceFolderAbsoluteUri'] ??
+            w['uri'] ??
+            w['gitRootAbsoluteUri'];
+        if (uri != null && uri.toString().isNotEmpty) {
+          workspaces.add(uri.toString());
+        }
+      }
+    }
+    final ann = json['annotations'] as Map<String, dynamic>?;
+    final annTitle = (ann?['title'] as String?)?.trim() ?? '';
+    final summary = (json['summary'] as String?)?.trim() ?? '';
+    final effectiveTitle = annTitle.isNotEmpty
+        ? annTitle
+        : (summary.isNotEmpty ? summary : 'New Conversation');
+    final wsName = workspaces.isNotEmpty ? shortFileName(workspaces.first) : '';
+    final trajMeta = json['trajectoryMetadata'] as Map<String, dynamic>?;
+    final projId = trajMeta?['projectId']?.toString() ??
+        json['projectId']?.toString() ??
+        '';
+    final parentConvId = trajMeta?['parentConversationId']?.toString().trim() ??
+        json['parentConversationId']?.toString().trim() ??
+        '';
+    final isSubagent = parentConvId.isNotEmpty ||
+        trajMeta?['subagentSpec'] != null ||
+        json['subagentSpec'] != null;
+    final trajType = json['trajectoryType']?.toString().trim() ?? '';
+    final isCloud = json['cloud'] == true ||
+        json['cloudOptions'] != null ||
+        json['remoteControlDetails'] != null ||
+        json['isCloud'] == true;
+    return ConversationSummary(
+      cascadeId: id,
+      trajectoryId: json['trajectoryId']?.toString() ?? id,
+      title: effectiveTitle,
+      workspaceName: wsName,
+      stepCount: (json['stepCount'] as num?)?.toInt() ?? 0,
+      status: json['status']?.toString() ?? '',
+      lastModifiedTime: parseTimestamp(json['lastModifiedTime']),
+      createdTime: parseTimestamp(json['createdTime']),
+      workspaceUris: workspaces,
+      notFullyIdle: json['notFullyIdle'] == true,
+      waitingStepCount: (json['waitingSteps'] as List<dynamic>? ?? const []).length,
+      backgroundTaskCount: (json['backgroundTaskCount'] as num?)?.toInt() ?? 0,
+      hasRunningSubagents: json['hasRunningSubagents'] == true,
+      pinned: ann?['pinned'] == true,
+      starred: ann?['starred'] == true,
+      archived: ann?['archived'] == true,
+      isCloud: isCloud,
+      projectId: projId,
+      parentConversationId: parentConvId,
+      isSubagent: isSubagent,
+      trajectoryType: trajType,
+    );
+  }
+}

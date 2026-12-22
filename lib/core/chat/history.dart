@@ -1,0 +1,681 @@
+import 'dart:async';
+import 'dart:collection';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+import '../agy_ffi.dart';
+import '../models.dart';
+import '../session.dart';
+import 'queue.dart';
+import 'state.dart';
+
+class ConversationHistory {
+  ConversationHistory({
+    required this._session,
+    required this._state,
+    required this._rpc,
+    required this._queue,
+    required this._reportCaught,
+    required this._readActiveConversationSummary,
+    required this._notify,
+  });
+
+  final ServerSession _session;
+  final ConversationState _state;
+  final RpcCall _rpc;
+  final MessageQueue _queue;
+  final ReportCaught _reportCaught;
+  final ConversationSummary? Function() _readActiveConversationSummary;
+  final NotifyChanges _notify;
+
+  Future<void> refreshConversations() async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    final request = ++_state.conversationRefreshRequest;
+    bool current() =>
+        !_session.disposed &&
+        context == _session.serverContext &&
+        request == _state.conversationRefreshRequest;
+    try {
+      final resp = await _rpc('GetAllCascadeTrajectories', {
+        'excludeSubtrajectories': true,
+      });
+      if (!current()) return;
+      final summaries = resp['trajectorySummaries'];
+      final byId = <String, ConversationSummary>{
+        for (final entry in _state.streamedSummaries.entries)
+          if (!entry.value.isHiddenFromSidebar) entry.key: entry.value,
+      };
+      final summaryUpdates =
+          <
+            String,
+            ({
+              ConversationSummary summary,
+              ({String status, bool idle})? state,
+              int prevStepCount,
+            })
+          >{};
+      if (summaries is Map<String, dynamic>) {
+        summaries.forEach((id, val) {
+          if (val is Map<String, dynamic>) {
+            final parsed = ConversationSummary.fromMapEntry(id, val);
+            if (parsed.isCloud) _state.sessionCloudConversations.remove(id);
+            if (parsed.isHiddenFromSidebar) {
+              byId.remove(id);
+              return;
+            }
+            if (_queue.messageQueues.containsKey(id)) {
+              final notIdle = val['notFullyIdle'];
+              final state = ConversationState.runState(
+                val.containsKey('status') ? parsed.status : null,
+                notIdle is bool ? !notIdle : null,
+              );
+              summaryUpdates[id] = (
+                summary: parsed,
+                state: state,
+                prevStepCount: _state.summaryFor(id)?.stepCount ?? 0,
+              );
+            }
+            final prev = byId[id];
+            byId[id] = prev != null && prev.isCloud && !parsed.isCloud
+                ? ConversationSummary(
+                    cascadeId: parsed.cascadeId,
+                    trajectoryId: parsed.trajectoryId,
+                    title: parsed.title,
+                    snippet: parsed.snippet,
+                    workspaceName: parsed.workspaceName,
+                    stepCount: parsed.stepCount,
+                    status: parsed.status,
+                    lastModifiedTime: parsed.lastModifiedTime,
+                    createdTime: parsed.createdTime,
+                    workspaceUris: parsed.workspaceUris,
+                    notFullyIdle: parsed.notFullyIdle,
+                    waitingStepCount: parsed.waitingStepCount,
+                    backgroundTaskCount: parsed.backgroundTaskCount,
+                    hasRunningSubagents: parsed.hasRunningSubagents,
+                    pinned: parsed.pinned,
+                    starred: parsed.starred,
+                    archived: parsed.archived,
+                    isCloud: true,
+                    projectId: parsed.projectId.isNotEmpty
+                        ? parsed.projectId
+                        : prev.projectId,
+                  )
+                : parsed;
+          }
+        });
+      }
+
+      // Load full conversation index (all historical on-disk conversations + workspaceName).
+      try {
+        final searchResp = await _rpc('SearchConversations', {
+          'query': '',
+          'limit': 200,
+        });
+        if (!current()) return;
+        final results = searchResp['results'] as List<dynamic>? ?? const [];
+        for (final r in results.whereType<Map<String, dynamic>>()) {
+          final item = ConversationSummary.fromSearchResult(r);
+          if (item.cascadeId.isEmpty) continue;
+          final existing = byId[item.cascadeId];
+          if (existing == null) {
+            byId[item.cascadeId] = item;
+          } else if ((!existing.isCloud && item.isCloud) ||
+              (existing.workspaceName.isEmpty &&
+                  item.workspaceName.isNotEmpty)) {
+            byId[item.cascadeId] = ConversationSummary(
+              cascadeId: existing.cascadeId,
+              trajectoryId: existing.trajectoryId,
+              title: existing.title != 'New Conversation'
+                  ? existing.title
+                  : item.title,
+              snippet: item.snippet.isNotEmpty
+                  ? item.snippet
+                  : existing.snippet,
+              workspaceName: existing.workspaceName.isNotEmpty
+                  ? existing.workspaceName
+                  : item.workspaceName,
+              stepCount: existing.stepCount,
+              status: existing.status,
+              lastModifiedTime:
+                  existing.lastModifiedTime ?? item.lastModifiedTime,
+              createdTime: existing.createdTime,
+              workspaceUris: existing.workspaceUris,
+              notFullyIdle: existing.notFullyIdle,
+              waitingStepCount: existing.waitingStepCount,
+              backgroundTaskCount: existing.backgroundTaskCount,
+              hasRunningSubagents: existing.hasRunningSubagents,
+              pinned: existing.pinned,
+              starred: existing.starred,
+              archived: existing.archived,
+              isCloud: existing.isCloud || item.isCloud,
+              projectId: existing.projectId.isNotEmpty
+                  ? existing.projectId
+                  : item.projectId,
+              parentConversationId: existing.parentConversationId,
+              isSubagent: existing.isSubagent,
+              trajectoryType: existing.trajectoryType,
+            );
+          }
+        }
+      } catch (e) {
+        _reportCaught('CLOUD_SUMMARIES', e, null, 'DEBUG');
+      }
+
+      // Also load projects from Antigravity 2.0 Hub (both local and Cloud)
+      // and link conversations by project ID or exact workspace.
+      if (!current()) return;
+      try {
+        final localIds = <String>{};
+        final cloudIds = <String>{};
+        var localListed = false;
+        var cloudListed = false;
+        try {
+          final listResp = await _rpc('ListProjects');
+          if (!current()) return;
+          for (final e
+              in (listResp['projectIds'] as List<dynamic>? ?? const [])) {
+            final s = e.toString();
+            if (s.isNotEmpty) localIds.add(s);
+          }
+          localListed = true;
+        } catch (e) {
+          _reportCaught('PROJECTS', e);
+        }
+        try {
+          final cloudListResp = await _rpc(
+            'ListProjects',
+            {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
+            kLanguageServerService,
+            const Duration(seconds: 8),
+          );
+          if (!current()) return;
+          for (final e
+              in (cloudListResp['projectIds'] as List<dynamic>? ?? const [])) {
+            final s = e.toString();
+            if (s.isNotEmpty) cloudIds.add(s);
+          }
+          cloudListed = true;
+        } catch (e) {
+          _reportCaught('CLOUD_PROJECTS', e, null, 'DEBUG');
+        }
+
+        final ids = {...localIds, ...cloudIds}.toList();
+        if (!current()) return;
+        if (localListed || cloudListed) {
+          final readResp = ids.isEmpty
+              ? const <String, dynamic>{}
+              : await _rpc('ReadProjects', {'ids': ids});
+          if (!current()) return;
+          final rawProjects =
+              readResp['projects'] as List<dynamic>? ?? const [];
+          final fetched = rawProjects
+              .whereType<Map<String, dynamic>>()
+              .map(ProjectItem.fromJson)
+              .where((project) => ids.contains(project.id))
+              .toList();
+          final parsedProjects = [
+            for (final project in _state.projects)
+              if (!ids.contains(project.id) &&
+                  (project.isCloud ? !cloudListed : !localListed))
+                project,
+          ];
+          bool isCloud(ProjectItem project) =>
+              project.isCloud ||
+              (cloudIds.contains(project.id) && !localIds.contains(project.id));
+          final projectNames = <String, Set<String>>{};
+          for (final project in [...fetched, ...parsedProjects]) {
+            if (isCloud(project) || project.archived) continue;
+            final keys = {
+              project.name.toLowerCase(),
+              for (final uri in project.workspaceUris)
+                p.basename(p.normalize(fileUriToPath(uri))).toLowerCase(),
+            };
+            for (final key in keys) {
+              if (key.isNotEmpty) (projectNames[key] ??= {}).add(project.id);
+            }
+          }
+          for (final proj in fetched) {
+            final isCloudProj = isCloud(proj);
+            if (isCloudProj) {
+              for (final cid in proj.conversationIds) {
+                if (cid.isEmpty) continue;
+                final ex = byId[cid];
+                if (ex == null) {
+                  byId[cid] = ConversationSummary(
+                    cascadeId: cid,
+                    trajectoryId: cid,
+                    title: 'Cloud Conversation',
+                    lastModifiedTime: proj.updatedAt,
+                    isCloud: true,
+                    projectId: proj.id,
+                  );
+                } else if (!ex.isCloud || ex.projectId.isEmpty) {
+                  byId[cid] = ConversationSummary(
+                    cascadeId: ex.cascadeId,
+                    trajectoryId: ex.trajectoryId,
+                    title: ex.title,
+                    snippet: ex.snippet,
+                    workspaceName: ex.workspaceName,
+                    stepCount: ex.stepCount,
+                    status: ex.status,
+                    lastModifiedTime: ex.lastModifiedTime,
+                    createdTime: ex.createdTime,
+                    workspaceUris: ex.workspaceUris,
+                    notFullyIdle: ex.notFullyIdle,
+                    waitingStepCount: ex.waitingStepCount,
+                    backgroundTaskCount: ex.backgroundTaskCount,
+                    hasRunningSubagents: ex.hasRunningSubagents,
+                    pinned: ex.pinned,
+                    starred: ex.starred,
+                    archived: ex.archived,
+                    isCloud: true,
+                    projectId: ex.projectId.isNotEmpty ? ex.projectId : proj.id,
+                  );
+                }
+              }
+            }
+            if (proj.archived) continue;
+            final matchedIds = <String>[...proj.conversationIds];
+            for (final conv in byId.values) {
+              final matchesByProject =
+                  conv.projectId.isNotEmpty && conv.projectId == proj.id;
+              final matchesByWorkspace =
+                  conv.projectId.isEmpty &&
+                  !isCloudProj &&
+                  (conv.workspaceUris.any(
+                        (uri) => proj.workspaceUris.any(
+                          (workspace) => _state.sameWorkspace(uri, workspace),
+                        ),
+                      ) ||
+                      (conv.workspaceUris.isEmpty &&
+                          projectNames[conv.workspaceName.toLowerCase()]
+                                  ?.singleOrNull ==
+                              proj.id));
+              if ((matchesByProject || matchesByWorkspace) &&
+                  !matchedIds.contains(conv.cascadeId)) {
+                matchedIds.add(conv.cascadeId);
+              }
+            }
+            // Sort conversations within each project by recency.
+            matchedIds.sort((a, b) {
+              final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
+              final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
+              return tb.compareTo(ta);
+            });
+            parsedProjects.add(
+              ProjectItem(
+                id: proj.id,
+                name: proj.name,
+                conversationIds: matchedIds,
+                workspaceUris: proj.workspaceUris,
+                archived: proj.archived,
+                isCloud: isCloudProj,
+                updatedAt: matchedIds.isNotEmpty
+                    ? (byId[matchedIds.first]?.lastModifiedTime ??
+                          proj.updatedAt)
+                    : proj.updatedAt,
+              ),
+            );
+          }
+          parsedProjects.sort((a, b) {
+            final ta = a.updatedAt ?? DateTime(1970);
+            final tb = b.updatedAt ?? DateTime(1970);
+            return tb.compareTo(ta);
+          });
+          _state.projects = parsedProjects;
+        }
+      } catch (e) {
+        _reportCaught('PROJECTS', e);
+      }
+      if (!current()) return;
+
+      // Keep cloud conversations created in this session visible with the cloud badge
+      // even if the remote backend has not indexed them yet or ended in an error.
+      _state.sessionCloudConversations.removeWhere(
+        (id, _) => byId[id]?.isCloud == true,
+      );
+      for (final entry in _state.sessionCloudConversations.entries) {
+        final existing = byId[entry.key];
+        if (existing == null) {
+          byId[entry.key] = entry.value;
+        } else if (!existing.isCloud) {
+          byId[entry.key] = ConversationSummary(
+            cascadeId: existing.cascadeId,
+            trajectoryId: existing.trajectoryId,
+            title: existing.title != 'New Conversation'
+                ? existing.title
+                : entry.value.title,
+            snippet: existing.snippet,
+            workspaceName: existing.workspaceName,
+            stepCount: existing.stepCount,
+            status: existing.status,
+            lastModifiedTime:
+                existing.lastModifiedTime ?? entry.value.lastModifiedTime,
+            createdTime: existing.createdTime ?? entry.value.createdTime,
+            workspaceUris: existing.workspaceUris,
+            notFullyIdle: existing.notFullyIdle,
+            waitingStepCount: existing.waitingStepCount,
+            backgroundTaskCount: existing.backgroundTaskCount,
+            hasRunningSubagents: existing.hasRunningSubagents,
+            pinned: existing.pinned,
+            starred: existing.starred,
+            archived: existing.archived,
+            isCloud: true,
+          );
+        }
+      }
+
+      final parsed = byId.values.toList()
+        ..sort((a, b) {
+          final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
+          final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
+          return tb.compareTo(ta);
+        });
+      final previousActive = _readActiveConversationSummary();
+      final previousListedActive = _state.listedSummary(_state.activeCascadeId);
+      final previousSplit = _state.splitSummaryState;
+      _state.conversations = parsed;
+      for (final entry in summaryUpdates.entries) {
+        final id = entry.key;
+        if (id == _state.activeCascadeId || id == _state.splitCascadeId) {
+          continue;
+        }
+        final queue = _queue.messageQueues[id];
+        if (queue == null) continue;
+        final info = entry.value;
+        final streamedStepCount = _state.streamedSummaries[id]?.stepCount ?? 0;
+        final knownStepCount = _queue.knownSteps[id]?.stepCount ?? 0;
+        final minFreshStepCount = streamedStepCount > knownStepCount
+            ? streamedStepCount
+            : knownStepCount;
+        if (info.summary.stepCount < minFreshStepCount) continue;
+        final newStep = queue.pendingTurns.isNotEmpty
+            ? _queue.hasObservedSummaryStepCount(id, info.summary.stepCount)
+            : info.summary.stepCount > info.prevStepCount;
+        final state = info.state;
+        if (state != null || newStep) {
+          if (state != null) _state.conversationRunStates[id] = state;
+          _queue.updateQueueReadiness(
+            id,
+            ready: state?.idle == true,
+            turnObserved: state?.idle == false || newStep,
+          );
+        }
+      }
+      _notify({
+        ChangeSlice.sidebar,
+        ChangeSlice.conversation,
+        ..._state.summaryPaneChanges(
+          previousActive,
+          previousListedActive,
+          previousSplit,
+        ),
+      });
+    } catch (e) {
+      if (!current()) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<List<dynamic>> readTrajectoryHistory(
+    String cascadeId, {
+    required bool Function() isCurrent,
+  }) async {
+    final params = {'cascadeId': cascadeId};
+    var response = await _rpc('GetCascadeTrajectorySteps', params);
+    var steps = response['steps'] as List<dynamic>? ?? const [];
+    if (steps.isEmpty && isCurrent()) {
+      try {
+        await _rpc('LoadTrajectory', params);
+        if (!isCurrent()) return const [];
+        response = await _rpc('GetCascadeTrajectorySteps', params);
+        steps = response['steps'] as List<dynamic>? ?? const [];
+      } catch (e) {
+        _reportCaught('LOAD_TRAJECTORY', e);
+      }
+    }
+    return steps;
+  }
+
+  bool mergeTrajectoryHistory(
+    SplayTreeMap<int, ChatStep> steps,
+    List<dynamic> rawSteps, {
+    String? cascadeId,
+  }) {
+    assert(
+      identical(steps, _state.activeStepsByIndex) ||
+          identical(steps, _state.splitStepsByIndex),
+    );
+    final previousLength = steps.length;
+    for (var index = 0; index < rawSteps.length; index++) {
+      final item = rawSteps[index];
+      if (item is Map<String, dynamic>) {
+        steps.putIfAbsent(index, () => ChatStep.fromJson(index, item));
+      }
+    }
+    if (steps.length != previousLength) {
+      _state.invalidateSteps(split: identical(steps, _state.splitStepsByIndex));
+    }
+    if (cascadeId == null) return false;
+    _queue.recordKnownSteps(cascadeId, steps);
+    return _queue.hasObservedPendingTurn(cascadeId, steps.values);
+  }
+
+  void _mergeStreamedSummariesIntoState(Set<String> removedIds) {
+    final byId = <String, ConversationSummary>{
+      for (final c in _state.conversations)
+        if (!removedIds.contains(c.cascadeId)) c.cascadeId: c,
+    };
+    for (final entry in _state.streamedSummaries.entries) {
+      final prev = byId[entry.key];
+      final next = entry.value;
+      if (prev != null &&
+          prev.workspaceName.isNotEmpty &&
+          next.workspaceName.isEmpty) {
+        byId[entry.key] = ConversationSummary(
+          cascadeId: next.cascadeId,
+          trajectoryId: next.trajectoryId,
+          title: next.title != 'New Conversation' ? next.title : prev.title,
+          snippet: next.snippet.isNotEmpty ? next.snippet : prev.snippet,
+          workspaceName: prev.workspaceName,
+          stepCount: next.stepCount,
+          status: next.status,
+          lastModifiedTime: next.lastModifiedTime ?? prev.lastModifiedTime,
+          createdTime: next.createdTime ?? prev.createdTime,
+          workspaceUris: next.workspaceUris.isNotEmpty
+              ? next.workspaceUris
+              : prev.workspaceUris,
+          notFullyIdle: next.notFullyIdle,
+          waitingStepCount: next.waitingStepCount,
+          backgroundTaskCount: next.backgroundTaskCount,
+          hasRunningSubagents: next.hasRunningSubagents,
+          pinned: next.pinned,
+          starred: next.starred,
+          archived: next.archived,
+          isCloud: next.isCloud || prev.isCloud,
+          projectId: next.projectId.isNotEmpty
+              ? next.projectId
+              : prev.projectId,
+        );
+      } else {
+        byId[entry.key] = next;
+      }
+    }
+
+    // Re-link newly arrived cloud/local conversations into existing projects by projectId.
+    if (_state.projects.isNotEmpty) {
+      final updatedProjects = <ProjectItem>[];
+      for (final proj in _state.projects) {
+        final matched = [
+          for (final id in proj.conversationIds)
+            if (!removedIds.contains(id)) id,
+        ];
+        for (final conv in byId.values) {
+          if (conv.projectId.isNotEmpty &&
+              conv.projectId == proj.id &&
+              !matched.contains(conv.cascadeId)) {
+            matched.add(conv.cascadeId);
+          }
+        }
+        matched.sort((a, b) {
+          final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
+          final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
+          return tb.compareTo(ta);
+        });
+        updatedProjects.add(
+          ProjectItem(
+            id: proj.id,
+            name: proj.name,
+            conversationIds: matched,
+            workspaceUris: proj.workspaceUris,
+            archived: proj.archived,
+            isCloud: proj.isCloud,
+            updatedAt: matched.isNotEmpty
+                ? (byId[matched.first]?.lastModifiedTime ?? proj.updatedAt)
+                : proj.updatedAt,
+          ),
+        );
+      }
+      _state.projects = updatedProjects;
+    }
+
+    _state.conversations = byId.values.toList()
+      ..sort((a, b) {
+        final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
+        final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
+        return tb.compareTo(ta);
+      });
+  }
+
+  void applySummaries(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<ChangeSlice> slices,
+  ) {
+    if (streamId == 'summaries_local' || streamId == 'summaries_cloud') {
+      final isCloudStream = streamId == 'summaries_cloud';
+      final updates = payload['updates'];
+      final deletes = payload['deletes'] as List<dynamic>? ?? const [];
+      final previousActive = _readActiveConversationSummary();
+      final previousListedActive = _state.listedSummary(_state.activeCascadeId);
+      final previousSplit = _state.splitSummaryState;
+      final removedIds = <String>{};
+      var changed = false;
+
+      if (updates is Map<String, dynamic>) {
+        updates.forEach((id, val) {
+          if (val is Map<String, dynamic>) {
+            final parsed = ConversationSummary.fromMapEntry(id, val);
+            if (isCloudStream || parsed.isCloud) {
+              if (_state.sessionCloudConversations.remove(id) != null &&
+                  id == _state.activeCascadeId) {
+                slices.add(ChangeSlice.mainConversation);
+              }
+            }
+            if (id != _state.activeCascadeId && id != _state.splitCascadeId) {
+              final notIdle = val['notFullyIdle'];
+              final state = ConversationState.runState(
+                val.containsKey('status') ? parsed.status : null,
+                notIdle is bool ? !notIdle : null,
+              );
+              if (state != null) _state.conversationRunStates[id] = state;
+              final queue = _queue.messageQueues[id];
+              final newStep = queue != null && queue.pendingTurns.isNotEmpty
+                  ? _queue.hasObservedSummaryStepCount(id, parsed.stepCount)
+                  : parsed.stepCount > (_state.summaryFor(id)?.stepCount ?? 0);
+              if (state != null || newStep) {
+                _queue.updateQueueReadiness(
+                  id,
+                  ready: state?.idle == true,
+                  turnObserved: state?.idle == false || newStep,
+                );
+              }
+            }
+            if (parsed.isHiddenFromSidebar) {
+              if (_state.streamedSummaries.remove(id) != null ||
+                  _state.listedSummary(id) != null) {
+                removedIds.add(id);
+              }
+              return;
+            }
+            final next = isCloudStream && !parsed.isCloud
+                ? ConversationSummary(
+                    cascadeId: parsed.cascadeId,
+                    trajectoryId: parsed.trajectoryId,
+                    title: parsed.title,
+                    snippet: parsed.snippet,
+                    workspaceName: parsed.workspaceName,
+                    stepCount: parsed.stepCount,
+                    status: parsed.status,
+                    lastModifiedTime: parsed.lastModifiedTime,
+                    createdTime: parsed.createdTime,
+                    workspaceUris: parsed.workspaceUris,
+                    notFullyIdle: parsed.notFullyIdle,
+                    waitingStepCount: parsed.waitingStepCount,
+                    backgroundTaskCount: parsed.backgroundTaskCount,
+                    hasRunningSubagents: parsed.hasRunningSubagents,
+                    pinned: parsed.pinned,
+                    starred: parsed.starred,
+                    archived: parsed.archived,
+                    isCloud: true,
+                    projectId: parsed.projectId,
+                  )
+                : parsed;
+            if (!sameSummary(_state.streamedSummaries[id], next)) {
+              _state.streamedSummaries[id] = next;
+              changed = true;
+            }
+          }
+        });
+      }
+
+      for (final d in deletes) {
+        final id = d.toString();
+        if (_state.streamedSummaries.remove(id) != null ||
+            _state.listedSummary(id) != null) {
+          removedIds.add(id);
+        }
+        if (_state.sessionCloudConversations.remove(id) != null &&
+            id == _state.activeCascadeId) {
+          slices.add(ChangeSlice.mainConversation);
+        }
+      }
+
+      if (changed || removedIds.isNotEmpty) {
+        final previousConversations = _state.conversations;
+        final previousProjects = _state.projects;
+        _mergeStreamedSummariesIntoState(removedIds);
+        final sidebarChanged =
+            previousConversations.length != _state.conversations.length ||
+            Iterable<int>.generate(_state.conversations.length).any(
+              (i) => !sameSidebarSummary(
+                previousConversations[i],
+                _state.conversations[i],
+              ),
+            ) ||
+            Iterable<int>.generate(_state.projects.length).any(
+              (i) =>
+                  previousProjects[i].updatedAt !=
+                      _state.projects[i].updatedAt ||
+                  !listEquals(
+                    previousProjects[i].conversationIds,
+                    _state.projects[i].conversationIds,
+                  ),
+            );
+        if (sidebarChanged) slices.add(ChangeSlice.sidebar);
+        slices.add(ChangeSlice.conversation);
+        slices.addAll(
+          _state.summaryPaneChanges(
+            previousActive,
+            previousListedActive,
+            previousSplit,
+          ),
+        );
+      }
+      return;
+    }
+  }
+}

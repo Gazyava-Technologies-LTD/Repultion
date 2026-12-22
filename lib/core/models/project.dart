@@ -1,0 +1,116 @@
+import 'parsing.dart';
+
+/// Returns true if [pathOrName] refers to an internal Antigravity/plugin/sidecar
+/// directory or synthetic workspace that should never appear as a user project
+/// or conversation in the sidebar.
+bool isInternalAntigravityPath(String pathOrName) {
+  final norm = safeDecodeUri(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
+  if (norm.isEmpty) return false;
+  if (norm.contains('/.gemini/config/plugins/') ||
+      norm.contains('/.gemini/antigravity/builtin/') ||
+      norm.contains('/.gemini/antigravity/brain/') ||
+      norm.contains('/.gemini/antigravity/scratch/') ||
+      norm.contains('android-cli-plugin/device-hub') ||
+      norm.contains('android-cli-plugin/compose-preview') ||
+      norm.contains('swarm/swarm_board') ||
+      norm == 'swarm_board' ||
+      norm.contains('antigravity-plugins-')) {
+    return true;
+  }
+  return false;
+}
+
+class ProjectItem {
+  const ProjectItem({
+    required this.id,
+    required this.name,
+    this.conversationIds = const [],
+    this.workspaceUris = const [],
+    this.archived = false,
+    this.isCloud = false,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final List<String> conversationIds;
+  final List<String> workspaceUris;
+  final bool archived;
+  final bool isCloud;
+  final DateTime? updatedAt;
+
+  /// True for synthetic or internal plugin/sidecar projects (e.g. `outside-of-project`,
+  /// `android-cli-plugin/device-hub`, `swarm/swarm_board`) hidden from the sidebar.
+  bool get isInternalProject {
+    if (archived) return true;
+    if (id == 'outside-of-project' || name.toLowerCase() == 'outside of project') {
+      return true;
+    }
+    if (isInternalAntigravityPath(id) || isInternalAntigravityPath(name)) {
+      return true;
+    }
+    return workspaceUris.any(isInternalAntigravityPath);
+  }
+
+  factory ProjectItem.fromJson(Map<String, dynamic> json) {
+    final convs = <String>[];
+    final pc = json['projectConversations'] as Map<String, dynamic>?;
+    final rawConvs = pc?['conversations'] as List<dynamic>? ?? const [];
+    for (final c in rawConvs) {
+      if (c is Map<String, dynamic>) {
+        final cid = c['conversationId']?.toString() ?? '';
+        if (cid.isNotEmpty) convs.add(cid);
+      }
+    }
+
+    final ws = <String>[];
+    final resources = json['projectResources'] as Map<String, dynamic>?;
+    if (resources != null) {
+      _collectUris(resources, ws);
+    }
+
+    final rawName = json['name']?.toString().trim() ?? '';
+    final id = json['id']?.toString() ?? '';
+    final displayName = rawName.isNotEmpty
+        ? rawName
+        : (ws.isNotEmpty
+            ? shortFileName(ws.first)
+            : (id == 'outside-of-project' ? 'General' : id));
+
+    final bt = json['backendType'];
+    final btStr = bt?.toString() ?? '';
+    final isCloud = bt == 2 ||
+        bt == 3 ||
+        btStr == 'BACKEND_TYPE_REMOTE_AICODE' ||
+        btStr == 'BACKEND_TYPE_REMOTE_ENTERPRISE';
+
+    return ProjectItem(
+      id: id,
+      name: displayName,
+      conversationIds: convs,
+      workspaceUris: ws,
+      archived: json['archived'] == true,
+      isCloud: isCloud,
+      updatedAt: parseTimestamp(json['updatedAt']),
+    );
+  }
+}
+
+void _collectUris(Object node, List<String> out) {
+  if (node is Map) {
+    for (final entry in node.entries) {
+      final k = entry.key.toString().toLowerCase();
+      final v = entry.value;
+      if (v is String && (k.contains('uri') || k.contains('path')) && v.isNotEmpty) {
+        final uri = v.startsWith('file://') ? v : pathToFileUri(v);
+        if (!out.contains(uri)) out.add(uri);
+      } else if (v != null) {
+        _collectUris(v, out);
+      }
+    }
+  } else if (node is List) {
+    for (final item in node) {
+      if (item != null) _collectUris(item, out);
+    }
+  }
+}

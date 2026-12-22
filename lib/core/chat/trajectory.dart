@@ -1,0 +1,627 @@
+import 'dart:async';
+import 'dart:collection';
+
+import '../agy_ffi.dart';
+import '../models.dart';
+import '../services/desktop.dart';
+import '../session.dart';
+import 'queue.dart';
+import 'state.dart';
+
+class TrajectoryController {
+  TrajectoryController({
+    required this._session,
+    required this._readInTray,
+    required this._state,
+    required this._readActiveIsCloud,
+    required this._readActiveIsRunning,
+    required this._rpc,
+    required this._queue,
+    required this._notify,
+    required this._reportCaught,
+    required this._desktop,
+    required this._refreshConversations,
+  });
+
+  final ServerSession _session;
+  final bool Function() _readInTray;
+  final ConversationState _state;
+  final bool Function() _readActiveIsCloud;
+  final bool Function() _readActiveIsRunning;
+  final RpcCall _rpc;
+  final MessageQueue _queue;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
+  final DesktopService _desktop;
+  final Future<void> Function() _refreshConversations;
+  Timer? _cloudSyncTimer;
+
+  ({int context, int selection})? _activeSync;
+
+  void ensureCloudSyncTimer(String cascadeId) {
+    if (_session.disposed ||
+        _readInTray() ||
+        !_session.serverStatus.isRunning ||
+        _state.activeCascadeId != cascadeId ||
+        _cloudSyncTimer?.isActive == true) {
+      return;
+    }
+    final context = _session.serverContext;
+    _cloudSyncTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
+      if (_session.disposed ||
+          _readInTray() ||
+          context != _session.serverContext ||
+          _state.activeCascadeId != cascadeId ||
+          !_session.serverStatus.isRunning) {
+        timer.cancel();
+        return;
+      }
+      if (!_readActiveIsCloud()) {
+        timer.cancel();
+        return;
+      }
+      if (_activeSync != null || !_readActiveIsRunning()) return;
+      unawaited(syncActiveTrajectory(cascadeId));
+    });
+  }
+
+  Future<void> syncActiveTrajectory(String cascadeId) async {
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
+        _state.activeCascadeId != cascadeId) {
+      return;
+    }
+    final context = _session.serverContext;
+    final revision = _state.activeSelectionRevision;
+    final sync = (context: context, selection: revision);
+    if (_activeSync == sync) return;
+    _activeSync = sync;
+    final previous = Map<int, ChatStep>.of(_state.activeStepsByIndex);
+    try {
+      final stepsResp = await _rpc(
+        'GetCascadeTrajectorySteps',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.activeSelectionRevision != revision) {
+        return;
+      }
+      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      var stepsChanged = false;
+      var newUserStep = false;
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic> &&
+            identical(_state.activeStepsByIndex[i], previous[i]) &&
+            !jsonEquals(previous[i]?.raw, item)) {
+          var step = ChatStep.fromJson(i, item);
+          if (step.kind == ChatStepKind.userInput &&
+              _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
+            newUserStep = true;
+            step = _queue.confirmUserStep(step);
+          }
+          _state.activeStepsByIndex[i] = step;
+          stepsChanged = true;
+        }
+      }
+      if (stepsChanged) {
+        _state.invalidateSteps(split: false);
+      }
+      if (stepsChanged ||
+          (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
+        _queue.recordKnownSteps(cascadeId, _state.activeStepsByIndex);
+      }
+      final previousRun = _state.stateFor(cascadeId);
+      final previousExecutionStatus = _state.activeExecutionStatus;
+      final hadPendingTurns =
+          _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+      final turnObserved =
+          _queue.hasObservedPendingTurn(
+            cascadeId,
+            _state.activeStepsByIndex.values,
+          ) ||
+          (newUserStep && previous.isNotEmpty);
+      // Reconcile stuck running/resuming state against streamed summary metadata.
+      final summary =
+          _state.streamedSummaries[cascadeId] ??
+          _state.conversations
+              .where((c) => c.cascadeId == cascadeId)
+              .firstOrNull;
+      final lastStep = _state.activeStepsByIndex.isNotEmpty
+          ? _state.activeStepsByIndex[_state.activeStepsByIndex.keys.reduce(
+              (a, b) => a > b ? a : b,
+            )]
+          : null;
+      final summaryCoversLastStep =
+          lastStep?.kind != ChatStepKind.userInput ||
+          (summary != null &&
+              summary.stepCount >= _state.activeStepsByIndex.length);
+      if (summary != null &&
+          !summary.notFullyIdle &&
+          !summary.isRunning &&
+          !summary.isWaitingForUser &&
+          summaryCoversLastStep &&
+          (_readActiveIsRunning() ||
+              _queue.messageQueues[cascadeId]?.ready == false) &&
+          lastStep?.isRunning != true &&
+          lastStep?.waitingForInteraction != true) {
+        _state.conversationRunStates[cascadeId] = (
+          status: summary.status,
+          idle: true,
+        );
+        _state.activeExecutionStatus = '';
+        _queue.updateQueueReadiness(
+          cascadeId,
+          ready: true,
+          turnObserved: turnObserved,
+        );
+      } else if (turnObserved) {
+        _queue.updateQueueReadiness(
+          cascadeId,
+          ready: false,
+          turnObserved: true,
+        );
+      }
+      final statusChanged =
+          previousRun != _state.stateFor(cascadeId) ||
+          hadPendingTurns !=
+              (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty ==
+                  true);
+      if (stepsChanged ||
+          statusChanged ||
+          previousExecutionStatus != _state.activeExecutionStatus) {
+        _notify({
+          ChangeSlice.mainConversation,
+          if (statusChanged && _state.splitCascadeId == cascadeId)
+            ChangeSlice.splitConversation,
+        });
+      }
+      if (stepsChanged) {
+        await loadGeneratorMetadata(cascadeId);
+      }
+    } catch (e) {
+      _reportCaught('SYNC_TRAJECTORY', e);
+    } finally {
+      if (_activeSync == sync) _activeSync = null;
+    }
+  }
+
+  Future<void> syncSplitTrajectory(String cascadeId) async {
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
+        _state.splitCascadeId != cascadeId) {
+      return;
+    }
+    final context = _session.serverContext;
+    final revision = _state.splitSelectionRevision;
+    final previous = Map<int, ChatStep>.of(_state.splitStepsByIndex);
+    try {
+      final stepsResp = await _rpc(
+        'GetCascadeTrajectorySteps',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.splitSelectionRevision != revision) {
+        return;
+      }
+      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      var changed = false;
+      var newUserStep = false;
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic> &&
+            identical(_state.splitStepsByIndex[i], previous[i]) &&
+            !jsonEquals(previous[i]?.raw, item)) {
+          var step = ChatStep.fromJson(i, item);
+          if (step.kind == ChatStepKind.userInput &&
+              _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
+            newUserStep = true;
+            step = _queue.confirmUserStep(step, split: true);
+          }
+          _state.splitStepsByIndex[i] = step;
+          changed = true;
+        }
+      }
+      if (changed) {
+        _state.invalidateSteps(split: true);
+      }
+      if (changed ||
+          (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
+        _queue.recordKnownSteps(cascadeId, _state.splitStepsByIndex);
+      }
+      final hadPendingTurns =
+          _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+      final turnObserved =
+          _queue.hasObservedPendingTurn(
+            cascadeId,
+            _state.splitStepsByIndex.values,
+          ) ||
+          (newUserStep && previous.isNotEmpty);
+      if (_state.activeCascadeId != cascadeId) {
+        final summary =
+            _state.streamedSummaries[cascadeId] ??
+            _state.conversations
+                .where((c) => c.cascadeId == cascadeId)
+                .firstOrNull;
+        final lastStep = _state.splitStepsByIndex.isNotEmpty
+            ? _state.splitStepsByIndex[_state.splitStepsByIndex.keys.reduce(
+                (a, b) => a > b ? a : b,
+              )]
+            : null;
+        final summaryCoversLastStep =
+            lastStep?.kind != ChatStepKind.userInput ||
+            (summary != null &&
+                summary.stepCount >= _state.splitStepsByIndex.length);
+        if (summary != null &&
+            !summary.notFullyIdle &&
+            !summary.isRunning &&
+            !summary.isWaitingForUser &&
+            summaryCoversLastStep &&
+            (_queue.isConversationGenerating(cascadeId) ||
+                _queue.messageQueues[cascadeId]?.ready == false) &&
+            lastStep?.isRunning != true &&
+            lastStep?.waitingForInteraction != true) {
+          _state.conversationRunStates[cascadeId] = (
+            status: summary.status,
+            idle: true,
+          );
+          _queue.updateQueueReadiness(
+            cascadeId,
+            ready: true,
+            turnObserved: turnObserved,
+          );
+          changed = true;
+        } else if (turnObserved) {
+          _queue.updateQueueReadiness(
+            cascadeId,
+            ready: false,
+            turnObserved: true,
+          );
+        }
+      } else if (turnObserved) {
+        _queue.updateQueueReadiness(
+          cascadeId,
+          ready: false,
+          turnObserved: true,
+        );
+      }
+      final pendingChanged =
+          hadPendingTurns !=
+          (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
+      if (changed || pendingChanged) {
+        _notify({
+          ChangeSlice.splitConversation,
+          if (pendingChanged && _state.activeCascadeId == cascadeId)
+            ChangeSlice.mainConversation,
+        });
+      }
+    } catch (e) {
+      _reportCaught('SYNC_SPLIT', e);
+    }
+  }
+
+  Future<void> loadGeneratorMetadata(String cascadeId) async {
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
+        _state.activeCascadeId != cascadeId) {
+      return;
+    }
+    final context = _session.serverContext;
+    final revision = _state.activeSelectionRevision;
+    try {
+      final resp = await _rpc(
+        'GetCascadeTrajectoryGeneratorMetadata',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.activeSelectionRevision != revision) {
+        return;
+      }
+      final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
+      _ingestGeneratorMetadatas(list);
+      _notify({ChangeSlice.mainConversation});
+    } catch (e) {
+      _reportCaught('GEN_METADATA', e, null, 'DEBUG');
+    }
+  }
+
+  void _ingestGeneratorMetadatas(List<dynamic> list) {
+    final fallbackMaxStep = _state.activeStepsByIndex.isNotEmpty
+        ? _state.activeStepsByIndex.keys.reduce((a, b) => a > b ? a : b)
+        : -1;
+    for (var i = 0; i < list.length; i++) {
+      final item = list[i];
+      if (item is! Map<String, dynamic>) continue;
+      final chatModel = item['chatModel'] as Map<String, dynamic>?;
+      final usageMap = chatModel?['usage'] as Map<String, dynamic>?;
+      if (usageMap == null) continue;
+      final usage = StepTokenUsage.fromUsageJson(usageMap);
+      if (!usage.hasData) continue;
+      final indices = item['stepIndices'] as List<dynamic>? ?? const [];
+      var maxIdx = -1;
+      for (final rawIdx in indices) {
+        final idx = rawIdx is num
+            ? rawIdx.toInt()
+            : int.tryParse(rawIdx.toString());
+        if (idx != null) {
+          _state.stepTokenUsage[idx] = usage;
+          if (idx > maxIdx) maxIdx = idx;
+        }
+      }
+      if (maxIdx < 0) {
+        maxIdx = fallbackMaxStep;
+      }
+      if (maxIdx >= 0) {
+        final execId = item['executionId']?.toString() ?? '';
+        final msgId = usageMap['messageId']?.toString() ?? '';
+        final key = execId.isNotEmpty
+            ? execId
+            : (msgId.isNotEmpty ? msgId : 'call_${i}_step_$maxIdx');
+        _state.genCallUsage[key] = (maxStep: maxIdx, usage: usage);
+      }
+    }
+  }
+
+  void applySplitEvent(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<ChangeSlice> slices,
+  ) {
+    if (streamId == 'agent_state_split') {
+      final update = payload['update'] as Map<String, dynamic>?;
+      final splitId = _state.splitCascadeId;
+      if (update == null || splitId == null) return;
+      final cid = update['conversationId']?.toString();
+      if (cid != null && cid != splitId) return;
+      final previousRun = _state.stateFor(splitId);
+      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
+      final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
+      final stepsUpd = mainUpd?['stepsUpdate'] as Map<String, dynamic>?;
+      var newUserStep = false;
+      var waitingStep = false;
+      if (stepsUpd != null) {
+        final indices = stepsUpd['indices'] as List<dynamic>? ?? const [];
+        final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
+        for (var i = 0; i < steps.length; i++) {
+          final stepMap = steps[i];
+          if (stepMap is! Map<String, dynamic>) continue;
+          final stepIdx = i < indices.length ? (indices[i] as num).toInt() : i;
+          final previousStep = _state.splitStepsByIndex[stepIdx];
+          if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
+            waitingStep |= previousStep.waitingForInteraction;
+            continue;
+          }
+          var step = ChatStep.fromJson(stepIdx, stepMap);
+          final alreadyKnownUser =
+              _queue.knownSteps[splitId]?.userInputs[stepIdx] ==
+              step.text.trim();
+          if (step.kind == ChatStepKind.userInput &&
+              _state.splitStepsByIndex[stepIdx]?.kind !=
+                  ChatStepKind.userInput) {
+            if (!alreadyKnownUser) newUserStep = true;
+            step = _queue.confirmUserStep(step, split: true);
+          }
+          _state.splitStepsByIndex[stepIdx] = step;
+          _state.invalidateSteps(split: true);
+          _queue.recordKnownStepUpdate(splitId, stepIdx, step);
+          waitingStep |= step.waitingForInteraction;
+        }
+      }
+      final state = ConversationState.runState(
+        runStatus,
+        fullyIdle,
+        waitingStep: waitingStep,
+      );
+      if (state != null) _queue.bumpAgentStateEpoch(splitId);
+      if (_state.activeCascadeId != splitId && (state != null || newUserStep)) {
+        if (state != null) _state.conversationRunStates[splitId] = state;
+        _queue.updateQueueReadiness(
+          splitId,
+          ready: state?.idle == true,
+          turnObserved:
+              newUserStep ||
+              state?.idle == false ||
+              _queue.hasObservedPendingTurn(
+                splitId,
+                _state.splitStepsByIndex.values,
+              ),
+        );
+      }
+      slices.add(ChangeSlice.splitConversation);
+      if (previousRun != _state.stateFor(splitId)) {
+        slices.add(ChangeSlice.sidebar);
+      }
+      return;
+    }
+  }
+
+  void applyMainEvent(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<ChangeSlice> slices,
+  ) {
+    if (streamId == 'agent_state') {
+      final update = payload['update'] as Map<String, dynamic>?;
+      if (update == null) return;
+      final cid = update['conversationId']?.toString();
+      final activeId = _state.activeCascadeId;
+      if (activeId == null || (cid != null && cid != activeId)) {
+        return;
+      }
+      final previousRun = _state.stateFor(activeId);
+      final hadPendingTurns =
+          _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
+      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
+      final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
+      final nextOpenElsewhere = ConversationState.parseOpenElsewhereUpdate(
+        update,
+        current: _state.activeOpenElsewhere,
+      );
+      if (nextOpenElsewhere != _state.activeOpenElsewhere) {
+        _state.activeOpenElsewhere = nextOpenElsewhere;
+        if (!nextOpenElsewhere) {
+          _state.openElsewhereDismissed = false;
+        }
+      }
+      if (update['contextWindowUsage'] is Map<String, dynamic>) {
+        _state.activeContextUsage = ContextUsage.fromJson(
+          update['contextWindowUsage'] as Map<String, dynamic>,
+        );
+      }
+      if (update['executionStatus'] is Map<String, dynamic>) {
+        final es = update['executionStatus'] as Map<String, dynamic>;
+        final initText = es['initialization']?.toString().trim() ?? '';
+        if (initText.isNotEmpty) {
+          _state.activeExecutionStatus = initText;
+        } else if (es['modelRequest'] != null) {
+          _state.activeExecutionStatus = 'Generating response…';
+        } else if (es['toolExecution'] != null) {
+          _state.activeExecutionStatus = 'Running tool…';
+        } else {
+          _state.activeExecutionStatus = '';
+        }
+      } else if (_state.activeFullyIdle) {
+        _state.activeExecutionStatus = '';
+      }
+
+      var newUserStep = false;
+      var waitingStep = false;
+      if (mainUpd != null) {
+        final stepsUpd = mainUpd['stepsUpdate'] as Map<String, dynamic>?;
+        if (stepsUpd != null) {
+          final indices = (stepsUpd['indices'] as List<dynamic>? ?? const [])
+              .map((e) => (e as num).toInt())
+              .toList();
+          final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
+          for (var i = 0; i < steps.length; i++) {
+            final stepMap = steps[i];
+            if (stepMap is Map<String, dynamic>) {
+              final stepIdx = i < indices.length ? indices[i] : i;
+              final previousStep = _state.activeStepsByIndex[stepIdx];
+              if (previousStep != null &&
+                  jsonEquals(previousStep.raw, stepMap)) {
+                waitingStep |= previousStep.waitingForInteraction;
+                continue;
+              }
+              var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
+              final alreadyKnownUser =
+                  _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
+                  parsedStep.text.trim();
+              if (parsedStep.kind == ChatStepKind.userInput &&
+                  _state.activeStepsByIndex[stepIdx]?.kind !=
+                      ChatStepKind.userInput) {
+                if (!alreadyKnownUser) newUserStep = true;
+                parsedStep = _queue.confirmUserStep(parsedStep);
+              }
+              _state.activeStepsByIndex[stepIdx] = parsedStep;
+              _state.invalidateSteps(split: false);
+              _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
+              waitingStep |= parsedStep.waitingForInteraction;
+              if (_state.loadingConversation) {
+                _state.loadingConversation = false;
+              }
+              if (_state.activeExecutionStatus.toLowerCase().contains(
+                    'resuming',
+                  ) &&
+                  parsedStep.kind != ChatStepKind.userInput) {
+                _state.activeExecutionStatus = '';
+              }
+              if (parsedStep.waitingForInteraction &&
+                  stepIdx > _state.lastWaitingStepIndex) {
+                _state.lastWaitingStepIndex = stepIdx;
+                _desktop.triggerNotification(
+                  isPermission: true,
+                  message: 'Agent is waiting for your confirmation',
+                );
+              }
+            }
+          }
+        }
+        final genUpd =
+            mainUpd['generatorMetadatasUpdate'] as Map<String, dynamic>?;
+        if (genUpd != null && genUpd['generatorMetadatas'] is List) {
+          _ingestGeneratorMetadatas(
+            genUpd['generatorMetadatas'] as List<dynamic>,
+          );
+        }
+      }
+
+      final diffsUpd =
+          update['trajectoryFileDiffsUpdate'] as Map<String, dynamic>?;
+      if (_state.activeCascadeId != null &&
+          diffsUpd != null &&
+          diffsUpd['diffs'] is List) {
+        _state.diffRequest++;
+        _state.activeDiffs = (diffsUpd['diffs'] as List<dynamic>)
+            .whereType<Map<String, dynamic>>()
+            .map(FileDiffItem.fromJson)
+            .where((d) => !d.isNoop)
+            .toList();
+      }
+      final state = ConversationState.runState(
+        runStatus,
+        fullyIdle,
+        waitingStep: waitingStep,
+      );
+      if (state != null) {
+        _queue.bumpAgentStateEpoch(activeId);
+        final wasBusy =
+            !_state.activeFullyIdle ||
+            _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
+        _state.conversationRunStates[activeId] = state;
+        if (state.idle) {
+          _state.activeExecutionStatus = '';
+          if (wasBusy &&
+              !(_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
+                  true)) {
+            unawaited(_refreshConversations());
+            _desktop.triggerNotification(
+              isPermission: false,
+              message: 'Agent completed response',
+            );
+          }
+        }
+      }
+      if (state != null || newUserStep) {
+        _queue.updateQueueReadiness(
+          activeId,
+          ready: state?.idle == true,
+          turnObserved:
+              newUserStep ||
+              state?.idle == false ||
+              _queue.hasObservedPendingTurn(
+                activeId,
+                _state.activeStepsByIndex.values,
+              ),
+        );
+      }
+      slices.add(ChangeSlice.mainConversation);
+      final runChanged = previousRun != _state.stateFor(activeId);
+      if (runChanged) slices.add(ChangeSlice.sidebar);
+      if (activeId == _state.splitCascadeId &&
+          (runChanged ||
+              hadPendingTurns !=
+                  (_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
+                      true))) {
+        slices.add(ChangeSlice.splitConversation);
+      }
+      return;
+    }
+  }
+
+  void cancelCloudSync() {
+    _cloudSyncTimer?.cancel();
+    _cloudSyncTimer = null;
+  }
+}

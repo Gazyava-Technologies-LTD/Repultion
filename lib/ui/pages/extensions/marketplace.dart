@@ -1,0 +1,566 @@
+import 'dart:async';
+
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
+import '../../widgets/agy_search_field.dart';
+import '../../widgets/dialog_lifecycle.dart';
+import '../../widgets/plugin_chat_widgets.dart';
+
+import 'controls.dart';
+
+Widget buildMarketplaceTab(
+  BuildContext context,
+  AgyController ctrl, {
+  required ValueChanged<String> openPlugin,
+  required TextEditingController search,
+  required String sortOrder,
+  required String selectedShelfId,
+  required ValueChanged<String> onSort,
+  required ValueChanged<String> onShelf,
+  required VoidCallback reload,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  final loading = ctrl.marketplaceLoading;
+  final error = ctrl.marketplaceError;
+  final items = ctrl.marketplaceItems;
+  final featured = ctrl.marketplaceFeaturedCards;
+  final shelves = ctrl.marketplaceShelves;
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 220,
+                    maxWidth: 520,
+                  ),
+                  child: AgySearchField(
+                    controller: search,
+                    hintText: 'Search Antigravity Marketplace plugins…',
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  initialValue: sortOrder,
+                  tooltip: 'Sort marketplace',
+                  onSelected: (sort) {
+                    onSort(sort);
+                    reload();
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'MARKETPLACE_SORT_MOST_INSTALLED',
+                      child: Text('Most installed'),
+                    ),
+                    PopupMenuItem(
+                      value: 'MARKETPLACE_SORT_NEWEST',
+                      child: Text('Newest'),
+                    ),
+                    PopupMenuItem(
+                      value: 'MARKETPLACE_SORT_NAME',
+                      child: Text('Name'),
+                    ),
+                  ],
+                  child: Material(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: ExpressiveShape.radius(8),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 34),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.sort_rounded, size: 16),
+                            const SizedBox(width: 5),
+                            Text(switch (sortOrder) {
+                              'MARKETPLACE_SORT_NEWEST' => 'Newest',
+                              'MARKETPLACE_SORT_NAME' => 'Name',
+                              _ => 'Most installed',
+                            }, style: textTheme.labelMedium),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: loading ? null : () => reload(),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Reload'),
+                ),
+              ],
+            ),
+            if (shelves.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  spacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('All'),
+                      selected: selectedShelfId.isEmpty,
+                      onSelected: (_) {
+                        onShelf('');
+                        reload();
+                      },
+                    ),
+                    for (final shelf in shelves)
+                      ChoiceChip(
+                        label: Text(shelf.displayName),
+                        selected: selectedShelfId == shelf.id,
+                        onSelected: (_) {
+                          onShelf(shelf.id);
+                          reload();
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      Expanded(
+        child: loading && items.isEmpty
+            ? Center(
+                child: MediaQuery.disableAnimationsOf(context)
+                    ? Icon(
+                        Icons.hourglass_top_rounded,
+                        size: 24,
+                        color: scheme.primary,
+                        semanticLabel: 'Loading Marketplace',
+                      )
+                    : const CircularProgressIndicator(),
+              )
+            : (error != null && items.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          'Failed to load Marketplace: $error',
+                          textAlign: TextAlign.center,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      ),
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      children: [
+                        if (error != null) ...[
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: ExpressiveNotice(
+                              color: scheme.error,
+                              icon: Icons.error_outline_rounded,
+                              text: 'Failed to load Marketplace: $error',
+                              action: TextButton(
+                                onPressed: () => reload(),
+                                child: const Text('Retry'),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (featured.isNotEmpty &&
+                            search.text.trim().isEmpty &&
+                            selectedShelfId.isEmpty) ...[
+                          const ExtensionsSectionHeader(
+                            'Featured',
+                            icon: Icons.star_outline_rounded,
+                          ),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              spacing: 10,
+                              children: [
+                                for (final card in featured)
+                                  SizedBox(
+                                    width: 260,
+                                    child: ExpressiveCard(
+                                      corner: 10,
+                                      color: scheme.secondaryContainer
+                                          .withValues(alpha: 0.45),
+                                      padding: const EdgeInsets.all(12),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          if (card.eyebrow.isNotEmpty)
+                                            Text(
+                                              card.eyebrow,
+                                              style: textTheme.labelSmall
+                                                  ?.copyWith(
+                                                    color: scheme.primary,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                            ),
+                                          Text(
+                                            card.displayName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: textTheme.titleSmall
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
+                                          if (card.description.isNotEmpty) ...[
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              card.description,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    color:
+                                                        scheme.onSurfaceVariant,
+                                                  ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                        for (final item in items) ...[
+                          _MarketplaceItemCard(
+                            controller: ctrl,
+                            item: item,
+                            onManagePlugin: (dir) {
+                              openPlugin(dir);
+                            },
+                            onPreview: () =>
+                                _showMarketplacePreview(context, ctrl, item),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                      ],
+                    )),
+      ),
+    ],
+  );
+}
+
+Future<void> _showMarketplacePreview(
+  BuildContext context,
+  AgyController ctrl,
+  MarketplaceItem item,
+) async {
+  final result = await ctrl.lookupMarketplaceCustomization(
+    item.id,
+    includePreview: true,
+  );
+  if (!context.mounted) return;
+  final preview = result.previewPlugin;
+  await showManagedDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Row(
+        children: [
+          PluginLogoAvatar(
+            name: item.displayName,
+            logoUrl: item.effectiveLogoUrl,
+            localPath: preview?.resolvedLogoFilePath,
+            trustedRootPath: preview?.path,
+            size: 32,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              item.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (item.description.isNotEmpty) Text(item.description),
+              if (preview != null && preview.componentSummary.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  preview.componentSummary,
+                  style: Theme.of(ctx).textTheme.labelMedium
+                      ?.copyWith(color: Theme.of(ctx).colorScheme.primary),
+                ),
+              ],
+              if (preview != null && preview.suggestedPrompts.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Suggested prompts',
+                  style: Theme.of(ctx).textTheme.labelMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                for (final sp in preview.suggestedPrompts)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Text(
+                      '• $sp',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        if (item.effectiveDocsUrl.isNotEmpty)
+          TextButton(
+            onPressed: () =>
+                unawaited(launchSafeMarketplaceDocsUrl(item.effectiveDocsUrl)),
+            child: const Text('Docs'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Close'),
+        ),
+        if (ctrl.installedPluginForCatalogId(item.id) == null)
+          FilledButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              unawaited(
+                ctrl.installMarketplaceCustomization(
+                  item.id,
+                  bundleId: item.bundleId.isNotEmpty ? item.bundleId : null,
+                ),
+              );
+            },
+            child: const Text('Install'),
+          ),
+      ],
+    ),
+  );
+}
+
+class _MarketplaceItemCard extends StatelessWidget {
+  const _MarketplaceItemCard({
+    required this.controller,
+    required this.item,
+    required this.onManagePlugin,
+    required this.onPreview,
+  });
+
+  final AgyController controller;
+  final MarketplaceItem item;
+  final ValueChanged<String> onManagePlugin;
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final installed = controller.installedPluginForCatalogId(item.id);
+    final update = installed != null
+        ? controller.pluginUpdateFor(installed)
+        : null;
+    final installing = controller.installingCatalogIds.contains(
+      item.id.trim().toLowerCase(),
+    );
+    final installs = formatInstallCount(item.installCount);
+
+    return ExpressiveCard(
+      color: scheme.surfaceContainerLow,
+      corner: 10,
+      padding: const EdgeInsets.all(12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          PluginLogoAvatar(
+            name: item.displayName,
+            logoUrl: item.effectiveLogoUrl,
+            localPath: installed?.resolvedLogoFilePath,
+            trustedRootPath: installed?.path,
+            size: 40,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      item.displayName,
+                      style: textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SmallChip(
+                      switch (item.kind) {
+                        'bundle' => 'Bundle',
+                        'skill' => 'Skill',
+                        _ => 'Plugin',
+                      },
+                      scheme.secondaryContainer,
+                      scheme.onSecondaryContainer,
+                    ),
+                    if (item.version.isNotEmpty)
+                      SmallChip(
+                        'v${item.version}',
+                        scheme.surfaceContainerHigh,
+                        scheme.onSurfaceVariant,
+                      ),
+                  ],
+                ),
+                if (item.author.name.isNotEmpty ||
+                    item.shelf.isNotEmpty ||
+                    installs.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (item.author.name.isNotEmpty)
+                        Text(
+                          'by ${item.author.name}',
+                          style: textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      if (item.shelf.isNotEmpty)
+                        SmallChip(
+                          item.shelf,
+                          scheme.surfaceContainerHigh,
+                          scheme.onSurfaceVariant,
+                        ),
+                      if (installs.isNotEmpty)
+                        Text(
+                          '$installs installs',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (item.description.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    item.description,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if (installed == null)
+                      FilledButton.icon(
+                        onPressed: installing
+                            ? null
+                            : () => unawaited(
+                                controller.installMarketplaceCustomization(
+                                  item.id,
+                                  bundleId: item.bundleId.isNotEmpty
+                                      ? item.bundleId
+                                      : null,
+                                ),
+                              ),
+                        icon: installing
+                            ? SizedBox.square(
+                                dimension: 14,
+                                child: MediaQuery.disableAnimationsOf(context)
+                                    ? Icon(
+                                        Icons.hourglass_top_rounded,
+                                        size: 14,
+                                        color: scheme.onPrimary,
+                                        semanticLabel: 'Adding plugin',
+                                      )
+                                    : CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: scheme.onPrimary,
+                                      ),
+                              )
+                            : const Icon(Icons.add_rounded, size: 15),
+                        label: Text(installing ? 'Adding…' : 'Add'),
+                      )
+                    else ...[
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            onManagePlugin(installed.effectiveDirName),
+                        icon: const Icon(Icons.tune_rounded, size: 15),
+                        label: const Text('Installed · Manage'),
+                      ),
+                      if (update != null)
+                        FilledButton.tonal(
+                          onPressed: installing
+                              ? null
+                              : () => unawaited(
+                                  controller.installMarketplaceCustomization(
+                                    item.id,
+                                    isUpgrade: true,
+                                  ),
+                                ),
+                          child: const Text('Update'),
+                        ),
+                    ],
+                    TextButton(
+                      onPressed: onPreview,
+                      child: const Text('Preview'),
+                    ),
+                    if (item.effectiveDocsUrl.isNotEmpty)
+                      TextButton(
+                        onPressed: () => unawaited(
+                          launchSafeMarketplaceDocsUrl(item.effectiveDocsUrl),
+                        ),
+                        child: const Text('Docs'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+@visibleForTesting
+Future<bool> launchSafeMarketplaceDocsUrl(
+  String rawUrl, {
+  Future<bool> Function(Uri uri)? launcher,
+}) async {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) return false;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return false;
+  return launchSafeExternalUri(uri, launcher: launcher);
+}

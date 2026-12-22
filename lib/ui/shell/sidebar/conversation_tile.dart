@@ -1,0 +1,272 @@
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/models.dart';
+
+import '../layout.dart';
+
+class SidebarConversationTile extends StatefulWidget {
+  const SidebarConversationTile({
+    super.key,
+    required this.item,
+    required this.selected,
+    required this.onTap,
+    this.onOpenInSplit,
+    required this.onTogglePin,
+    required this.onRename,
+    required this.onFork,
+    required this.onCopyMarkdown,
+    required this.onDelete,
+  });
+
+  final ConversationSummary item;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback? onOpenInSplit;
+  final VoidCallback onTogglePin;
+  final VoidCallback onRename;
+  final VoidCallback onFork;
+  final VoidCallback onCopyMarkdown;
+  final VoidCallback onDelete;
+
+  @override
+  State<SidebarConversationTile> createState() =>
+      _SidebarConversationTileState();
+}
+
+class _SidebarConversationTileState extends State<SidebarConversationTile> {
+  bool hovered = false;
+
+  Future<void> openContextMenu(Offset globalPos) async {
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+      Offset.zero & overlay.size,
+    );
+    final selected = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        const PopupMenuItem(
+          value: 'open',
+          child: Row(
+            children: [
+              Icon(Icons.chat_bubble_outline_rounded, size: 15),
+              SizedBox(width: 8),
+              Flexible(child: Text('Open')),
+            ],
+          ),
+        ),
+        if (widget.onOpenInSplit != null)
+          const PopupMenuItem(
+            value: 'split',
+            child: Row(
+              children: [
+                Icon(Icons.vertical_split_rounded, size: 15),
+                SizedBox(width: 8),
+                Flexible(child: Text('Open in Split View')),
+              ],
+            ),
+          ),
+        PopupMenuItem(
+          value: 'pin',
+          child: Row(
+            children: [
+              Icon(
+                widget.item.pinned
+                    ? Icons.push_pin_outlined
+                    : Icons.push_pin_rounded,
+                size: 15,
+              ),
+              const SizedBox(width: 8),
+              Flexible(child: Text(widget.item.pinned ? 'Unpin' : 'Pin')),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'rename',
+          child: Row(
+            children: [
+              Icon(Icons.edit_outlined, size: 15),
+              SizedBox(width: 8),
+              Flexible(child: Text('Rename')),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'fork',
+          child: Row(
+            children: [
+              Icon(Icons.fork_right_rounded, size: 15),
+              SizedBox(width: 8),
+              Flexible(child: Text('Fork')),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'markdown',
+          child: Row(
+            children: [
+              Icon(Icons.copy_rounded, size: 15),
+              SizedBox(width: 8),
+              Flexible(child: Text('Copy as Markdown')),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'delete',
+          child: Row(
+            children: [
+              Icon(Icons.delete_outline_rounded, size: 15),
+              SizedBox(width: 8),
+              Flexible(child: Text('Delete')),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (selected == 'open') widget.onTap();
+    if (selected == 'split') widget.onOpenInSplit?.call();
+    if (selected == 'pin') widget.onTogglePin();
+    if (selected == 'rename') widget.onRename();
+    if (selected == 'fork') widget.onFork();
+    if (selected == 'markdown') widget.onCopyMarkdown();
+    if (selected == 'delete') widget.onDelete();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final secondary = widget.selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
+    return MouseRegion(
+      onEnter: (_) => setState(() => hovered = true),
+      onExit: (_) => setState(() => hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 1),
+          child: Material(
+            color: widget.selected
+                ? scheme.secondaryContainer
+                : (hovered ? scheme.surfaceContainer : Colors.transparent),
+            borderRadius: const BorderRadius.all(Radius.circular(6)),
+            animationDuration: motionDuration(context),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: widget.onTap,
+              onDoubleTap: widget.onRename,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 32),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 3,
+                ),
+                child: Row(
+                  children: [
+                    if (widget.item.pinned) ...[
+                      Icon(
+                        Icons.push_pin_rounded,
+                        size: 12,
+                        color: widget.selected ? secondary : scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              widget.item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    fontWeight: widget.selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                    color: widget.selected
+                                        ? scheme.onSecondaryContainer
+                                        : scheme.onSurface,
+                                  ),
+                            ),
+                          ),
+                          if (widget.item.isCloud) ...[
+                            const SizedBox(width: 5),
+                            Icon(
+                              Icons.cloud_outlined,
+                              size: 13,
+                              color: secondary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (hovered)
+                      Builder(
+                        builder: (btnCtx) => Tooltip(
+                          message: 'Conversation actions',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () {
+                              final box =
+                                  btnCtx.findRenderObject() as RenderBox?;
+                              if (box != null) {
+                                final pos = box.localToGlobal(
+                                  Offset(0, box.size.height),
+                                );
+                                openContextMenu(pos);
+                              }
+                            },
+                            child: SizedBox(
+                              width: 26,
+                              height: 26,
+                              child: Icon(
+                                Icons.more_vert_rounded,
+                                size: 15,
+                                color: secondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (widget.item.isRunning ||
+                        widget.item.isWaitingForUser)
+                      Tooltip(
+                        message: widget.item.isRunning
+                            ? 'Running'
+                            : 'Waiting for input',
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: widget.item.isRunning
+                                ? (widget.selected ? secondary : scheme.primary)
+                                : AppTheme.orange(context),
+                          ),
+                        ),
+                      )
+                    else if (widget.item.shortAgeLabel.isNotEmpty)
+                      Text(
+                        widget.item.shortAgeLabel,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: secondary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

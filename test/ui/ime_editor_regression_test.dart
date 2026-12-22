@@ -178,6 +178,14 @@ void main() {
       );
       await tester.pump();
 
+      final before = tester.widget<TextField>(composer);
+      ctrl.notifyListeners();
+      await tester.pump();
+      final after = tester.widget<TextField>(composer);
+      expect(after.controller, same(before.controller));
+      expect(after.focusNode, same(before.focusNode));
+      expect(after.focusNode!.hasFocus, isTrue);
+
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       expect(ctrl.sent, isEmpty);

@@ -1,0 +1,550 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../../core/agy_controller.dart';
+import '../../../core/diag_reporter.dart';
+import '../../../core/models.dart';
+import '../../theme.dart' show agyFieldDecoration;
+import '../../widgets/code_syntax.dart';
+import '../../widgets/dialog_lifecycle.dart';
+import '../git_action_feedback.dart';
+import 'git_scope.dart';
+import 'review_cache.dart';
+
+class InspectorGitActions {
+  InspectorGitActions({
+    required this.readController,
+    required this.isMounted,
+    required this.updatePanel,
+  });
+
+  final AgyController Function() readController;
+  final bool Function() isMounted;
+  final void Function(VoidCallback) updatePanel;
+  final TextEditingController commitCtrl = TextEditingController();
+  List<({String path, String branch})> worktrees = const [];
+  String? worktreesRepoPath;
+  bool loadingWorktrees = false;
+  List<({String name, bool isCurrent})> gitBranches = const [];
+  List<({String hash, String subject, String author, String when})> gitCommits =
+      const [];
+  bool gitMetaRequested = false;
+  String? gitInlineDiffPath;
+  String gitInlineDiffOrig = '';
+  String gitInlineDiffMod = '';
+  ComputedDiff? gitInlineDiff;
+  String? gitInlineDiffMessage;
+  GitScope? gitScope;
+  int _worktreesRequest = 0;
+
+  int _gitMetaRequest = 0;
+
+  int _gitInlineDiffRequest = 0;
+
+  Object? _gitActionRequest;
+  bool get gitBusy => _gitActionRequest != null;
+
+  void syncScope(AgyController ctrl) {
+    if (gitScope?.matches(ctrl) != true) {
+      gitScope = GitScope(ctrl);
+      _gitActionRequest = null;
+      invalidateGitInlineDiff();
+      gitCommits = const [];
+      gitBranches = const [];
+      gitMetaRequested = false;
+      _gitMetaRequest++;
+      _worktreesRequest++;
+      worktreesRepoPath = null;
+      worktrees = const [];
+      loadingWorktrees = false;
+      commitCtrl.clear();
+    }
+  }
+
+  void dispose() => commitCtrl.dispose();
+
+  bool isGitScopeCurrent(GitScope scope) =>
+      isMounted() &&
+      identical(gitScope, scope) &&
+      scope.matches(readController());
+
+  Future<void> withGitAction(
+    GitScope scope,
+    Future<void> Function(bool Function() isCurrent) action,
+  ) async {
+    if (!isGitScopeCurrent(scope) || gitBusy) return;
+    final request = Object();
+    updatePanel(() => _gitActionRequest = request);
+    bool isCurrent() =>
+        identical(_gitActionRequest, request) && isGitScopeCurrent(scope);
+    try {
+      await action(isCurrent);
+    } finally {
+      if (isCurrent()) updatePanel(() => _gitActionRequest = null);
+    }
+  }
+
+  Future<void> showQuickCommitDialog(
+    BuildContext context,
+    AgyController ctrl,
+  ) async {
+    final scope = gitScope!;
+    if (!scope.matches(ctrl) || !isGitScopeCurrent(scope) || gitBusy) return;
+    final initialDraft = commitCtrl.text;
+    final msgCtrl = TextEditingController(text: initialDraft);
+    var generating = false;
+    var committing = false;
+    String? commitError;
+
+    Future<void> generate(BuildContext dialog, StateSetter update) async {
+      if (!ctrl.serverStatus.isRunning) return;
+      await withGitAction(scope, (isCurrent) async {
+        final draft = msgCtrl.text;
+        update(() {
+          generating = true;
+          commitError = null;
+        });
+        try {
+          final generated = await ctrl.generateCommitMessage();
+          if (isCurrent() &&
+              dialog.mounted &&
+              msgCtrl.text == draft &&
+              generated != null &&
+              generated.isNotEmpty) {
+            msgCtrl.text = generated;
+          }
+        } catch (error) {
+          reportCaughtError('GEN_COMMIT_MSG', error);
+          if (isCurrent() && dialog.mounted) {
+            commitError = 'Could not generate commit message: $error';
+          }
+        } finally {
+          if (dialog.mounted) update(() => generating = false);
+        }
+      });
+    }
+
+    Future<void> commit(BuildContext dialog, StateSetter update) async {
+      if (!isGitScopeCurrent(scope)) {
+        Navigator.of(dialog).pop();
+        return;
+      }
+      final message = msgCtrl.text.trim();
+      if (message.isEmpty || !ctrl.serverStatus.isRunning) return;
+      await withGitAction(scope, (isCurrent) async {
+        update(() {
+          committing = true;
+          commitError = null;
+        });
+        try {
+          final error = await runGitActionForFeedback(
+            ctrl,
+            'Commit',
+            () => ctrl.gitCommit(message),
+          );
+          if (!isCurrent() || !dialog.mounted) return;
+          if (error != null) {
+            commitError = error;
+            return;
+          }
+          if (commitCtrl.text == initialDraft) commitCtrl.clear();
+          Navigator.of(dialog).pop();
+          try {
+            await ctrl.refreshActiveDiffs();
+          } catch (error) {
+            reportCaughtError('DIFFS', error);
+          }
+        } finally {
+          if (dialog.mounted) update(() => committing = false);
+        }
+      });
+    }
+
+    await showManagedDialog<void>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          final scheme = Theme.of(dialogCtx).colorScheme;
+          return AlertDialog(
+            title: const Text('Commit Changes'),
+            scrollable: true,
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: msgCtrl,
+                    autofocus: true,
+                    maxLines: 3,
+                    minLines: 2,
+                    decoration: agyFieldDecoration(
+                      dialogCtx,
+                      hintText: 'Enter commit message…',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: generating || committing
+                          ? null
+                          : () => generate(dialogCtx, setDialogState),
+                      icon: generating
+                          ? const SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.auto_awesome_outlined, size: 16),
+                      label: const Text('Generate message'),
+                    ),
+                  ),
+                  if (commitError != null) ...[
+                    const SizedBox(height: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 128),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: SelectableText(
+                          commitError!,
+                          style: Theme.of(dialogCtx).textTheme.bodySmall
+                              ?.copyWith(color: scheme.error),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: committing
+                    ? null
+                    : () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: generating || committing
+                    ? null
+                    : () => commit(dialogCtx, setDialogState),
+                child: committing
+                    ? const SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Commit'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    msgCtrl.dispose();
+  }
+
+  Future<void> loadGitWorktrees(
+    GitScope scope,
+    String repoPath, {
+    bool force = false,
+  }) async {
+    if (!isGitScopeCurrent(scope) ||
+        repoPath.isEmpty ||
+        repoPath != scope.controller.vcsState.repoPath ||
+        (!force && (loadingWorktrees || worktreesRepoPath == repoPath))) {
+      return;
+    }
+    final request = ++_worktreesRequest;
+    worktreesRepoPath = repoPath;
+    loadingWorktrees = true;
+    try {
+      final res = await Process.run('git', [
+        'worktree',
+        'list',
+        '--porcelain',
+      ], workingDirectory: fileUriToPath(repoPath));
+      if (res.exitCode != 0 ||
+          !isGitScopeCurrent(scope) ||
+          request != _worktreesRequest ||
+          repoPath != scope.controller.vcsState.repoPath) {
+        return;
+      }
+      final parsed = <({String path, String branch})>[];
+      String? curPath;
+      String curBranch = '';
+      for (final raw in const LineSplitter().convert(res.stdout.toString())) {
+        final line = raw.trim();
+        if (line.startsWith('worktree ')) {
+          if (curPath != null) {
+            parsed.add((path: curPath, branch: curBranch));
+          }
+          curPath = line.substring('worktree '.length).trim();
+          curBranch = '';
+        } else if (line.startsWith('branch ')) {
+          curBranch = line
+              .substring('branch '.length)
+              .replaceFirst('refs/heads/', '')
+              .trim();
+        } else if (line == 'detached') {
+          curBranch = 'detached HEAD';
+        }
+      }
+      if (curPath != null) {
+        parsed.add((path: curPath, branch: curBranch));
+      }
+      updatePanel(() => worktrees = parsed);
+    } catch (e) {
+      reportCaughtError('GIT_WORKTREES', e, null, 'DEBUG');
+    } finally {
+      if (request == _worktreesRequest) loadingWorktrees = false;
+    }
+  }
+
+  Future<void> createWorktreeDialog(
+    BuildContext context,
+    GitScope scope,
+    String repoPath,
+  ) async {
+    final ctrl = scope.controller;
+    if (!isGitScopeCurrent(scope) ||
+        gitBusy ||
+        ctrl.vcsState.repoPath != repoPath) {
+      return;
+    }
+    final branchCtrl = TextEditingController();
+    final branch = await showManagedDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Git Worktree'),
+        content: TextField(
+          controller: branchCtrl,
+          autofocus: true,
+          decoration: agyFieldDecoration(
+            ctx,
+            labelText: 'New branch name',
+            hintText: 'feat/my-task',
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(branchCtrl.text.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    branchCtrl.dispose();
+    if (!context.mounted ||
+        !isGitScopeCurrent(scope) ||
+        branch == null ||
+        branch.isEmpty ||
+        ctrl.vcsState.repoPath != repoPath) {
+      return;
+    }
+    final root = fileUriToPath(repoPath);
+    final safeDir = branch.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final targetDir = p.join(p.dirname(root), '${p.basename(root)}-$safeDir');
+    await withGitAction(scope, (isCurrent) async {
+      bool isCurrentRepo() => isCurrent() && ctrl.vcsState.repoPath == repoPath;
+      String error;
+      try {
+        final result = await Process.run('git', [
+          'worktree',
+          'add',
+          '-b',
+          branch,
+          targetDir,
+        ], workingDirectory: root);
+        if (!isCurrentRepo()) return;
+        if (result.exitCode == 0) {
+          await loadGitWorktrees(scope, repoPath, force: true);
+          if (isCurrentRepo()) await ctrl.openWorkspace(targetDir);
+          return;
+        }
+        error = result.stderr.toString().trim();
+      } catch (exception) {
+        error = exception.toString();
+      }
+      if (isCurrentRepo() && context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('git worktree failed: $error')));
+      }
+    });
+  }
+
+  Future<void> refreshGitMeta(GitScope scope) async {
+    if (!isGitScopeCurrent(scope)) return;
+    gitMetaRequested = true;
+    final request = ++_gitMetaRequest;
+    final ctrl = scope.controller;
+
+    bool isCurrent() => isGitScopeCurrent(scope) && request == _gitMetaRequest;
+    try {
+      final branches = await ctrl.gitListBranches();
+      if (!isCurrent()) return;
+      final commits = await ctrl.gitLog(limit: 12);
+      if (!isCurrent()) return;
+      updatePanel(() {
+        gitBranches = branches;
+        gitCommits = commits;
+      });
+    } catch (error) {
+      reportCaughtError('GIT_META', error, null, 'DEBUG');
+    }
+  }
+
+  Future<void> runGitAction(
+    BuildContext context,
+    GitScope scope,
+    String label,
+    Future<({bool ok, String output})> Function(bool Function() isCurrent) run,
+  ) => withGitAction(scope, (isCurrent) async {
+    ({bool ok, String output}) result;
+    try {
+      result = await run(isCurrent);
+    } catch (error) {
+      result = (ok: false, output: error.toString());
+    }
+    if (!isCurrent()) return;
+    await refreshGitMeta(scope);
+    if (isCurrent() && context.mounted) {
+      final firstLine = const LineSplitter().convert(result.output).firstOrNull;
+      final details = firstLine == null ? '' : ': $firstLine';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.ok
+                ? '$label succeeded$details'
+                : '$label failed: ${result.output}',
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  });
+
+  void invalidateGitInlineDiff() {
+    _gitInlineDiffRequest++;
+    gitInlineDiffPath = null;
+    gitInlineDiffOrig = '';
+    gitInlineDiffMod = '';
+    gitInlineDiff = null;
+    gitInlineDiffMessage = null;
+  }
+
+  Future<void> openGitInlineDiff(
+    GitScope scope,
+    VcsState snapshot,
+    VcsChangeItem change,
+  ) async {
+    if (!isGitScopeCurrent(scope) || gitBusy) return;
+    final request = ++_gitInlineDiffRequest;
+    final ctrl = scope.controller;
+    ({List<int>? original, List<int>? modified})? contents;
+    try {
+      contents = await ctrl.gitChangeDiff(snapshot, change);
+    } on FileSystemException catch (error) {
+      reportCaughtError('GIT_INLINE_DIFF', error, null, 'DEBUG');
+    }
+    if (!isGitScopeCurrent(scope) || request != _gitInlineDiffRequest) {
+      return;
+    }
+    final before = contents?.original;
+    final after = contents?.modified;
+    final binary =
+        AgyController.classifyFilePreviewKind(change.path) ==
+            FilePreviewKind.image ||
+        AgyController.classifyFilePreviewKind(change.path) ==
+            FilePreviewKind.binary ||
+        (before != null && AgyController.isLikelyBinaryBytes(before)) ||
+        (after != null && AgyController.isLikelyBinaryBytes(after));
+    final original = before == null || binary
+        ? ''
+        : utf8.decode(before, allowMalformed: true);
+    final modified = after == null || binary
+        ? ''
+        : utf8.decode(after, allowMalformed: true);
+    ComputedDiff? computed;
+    if (contents != null && !binary) {
+      try {
+        computed = await computeInspectorDiff(original, modified);
+      } catch (error, stack) {
+        reportCaughtError('GIT_INLINE_DIFF', error, stack);
+      }
+      if (!isGitScopeCurrent(scope) ||
+          request != _gitInlineDiffRequest ||
+          !ctrl.isCurrentVcsSnapshot(snapshot)) {
+        return;
+      }
+    }
+    updatePanel(() {
+      gitInlineDiffPath = change.path;
+      gitInlineDiffMessage = contents == null
+          ? 'Could not load this Git diff.'
+          : binary
+          ? before == null
+                ? 'Binary file added'
+                : after == null
+                ? 'Binary file removed'
+                : listEquals(before, after)
+                ? 'Binary content unchanged'
+                : 'Binary file changed'
+          : computed == null
+          ? 'Could not compute this Git diff.'
+          : null;
+      gitInlineDiffOrig = original;
+      gitInlineDiffMod = modified;
+      gitInlineDiff = computed;
+    });
+  }
+
+  Future<void> showCreateBranchDialog(
+    BuildContext context,
+    GitScope scope,
+  ) async {
+    if (!isGitScopeCurrent(scope) || gitBusy) return;
+    final nameCtrl = TextEditingController();
+    final name = await showManagedDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Create Branch'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          decoration: agyFieldDecoration(dCtx, hintText: 'feature/my-branch'),
+          onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(nameCtrl.text.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    if (name != null && name.isNotEmpty && context.mounted) {
+      await runGitAction(
+        context,
+        scope,
+        'Create branch $name',
+        (_) => scope.controller.gitCreateBranch(name),
+      );
+    }
+  }
+}

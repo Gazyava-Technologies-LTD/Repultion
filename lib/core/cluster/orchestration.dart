@@ -1,0 +1,1132 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+import '../diag_reporter.dart';
+import '../models.dart';
+import 'history.dart';
+import 'host.dart';
+import 'models.dart';
+import 'nodes.dart';
+import 'planning.dart';
+import 'run_worktrees.dart';
+import 'turns.dart';
+import 'worktrees.dart';
+
+/// Orchestrates multiple signed-in Repultion account profiles as one unified
+/// parallel compute block (one isolated `language_server` worker per profile).
+class AccountHarnessOrchestrator extends ChangeNotifier {
+  AccountHarnessOrchestrator(
+    this._controller, {
+    this.historyFileOverride,
+    GitCommandRunner? gitRunner,
+  }) : _gitRunner = gitRunner ?? defaultGitRunner {
+    _history.load();
+  }
+
+  static const int maxHistoryEntries = ClusterHistory.maxHistoryEntries;
+
+  final ClusterHost _controller;
+  final File? historyFileOverride;
+  final GitCommandRunner _gitRunner;
+
+  final Set<String> _selectedProfileIds = <String>{};
+  bool _selectionInitialized = false;
+  final Map<String, String> _customPrompts = <String, String>{};
+  final Map<String, String?> _nodeModelOverrides = <String, String?>{};
+
+  HarnessMode _mode = HarnessMode.autoSplit;
+  HarnessWorkspaceMode _workspaceMode = HarnessWorkspaceMode.readOnly;
+  bool _reviewPlanBeforeRun = false;
+  bool _includeWorkspaceContext = true;
+  bool _autoFailover = true;
+
+  HarnessPhase _phase = HarnessPhase.idle;
+  HarnessRunOutcome? _outcome;
+  HarnessWorkspaceMode _runWorkspaceMode = HarnessWorkspaceMode.readOnly;
+  String? _runWorkspaceUri;
+  String _currentPrompt = '';
+  List<HarnessSlice> _slices = const [];
+  List<String> _preflightNotes = const [];
+  String _synthesizedOutput = '';
+  String? _runError;
+  DateTime? _runStartedAt;
+  DateTime? _runFinishedAt;
+  int _runSeq = 0;
+  bool _cancelRequested = false;
+  bool _disposed = false;
+  ({String profileId, String cascadeId})? _coordinator;
+  String? _decompositionError;
+  late final _turns = ClusterTurns(_controller);
+  late final _nodes = ClusterNodes(
+    _controller,
+    isRunning: () => isRunning,
+    notify: notifyListeners,
+    readSelectedAccounts: () => selectedAccounts,
+  );
+  late final _worktrees = RunWorktrees(
+    _gitRunner,
+    updateSlice: _updateSliceByProfile,
+    isDisposed: () => _disposed,
+    notify: notifyListeners,
+    refreshActiveDiffs: _controller.refreshActiveDiffs,
+  );
+  late final _history = ClusterHistory(
+    historyFileOverride,
+    () => _controller.logFilePath,
+  );
+
+  HarnessMode get mode => _mode;
+  HarnessWorkspaceMode get workspaceMode => _workspaceMode;
+  bool get reviewPlanBeforeRun => _reviewPlanBeforeRun;
+  bool get includeWorkspaceContext => _includeWorkspaceContext;
+  bool get autoFailover => _autoFailover;
+  int get autoSleepMinutes => _nodes.autoSleepMinutes;
+  HarnessPhase get phase => _phase;
+  HarnessRunOutcome? get outcome => _outcome;
+  String get currentPrompt => _currentPrompt;
+  List<HarnessSlice> get slices => List.unmodifiable(_slices);
+  List<String> get preflightNotes => List.unmodifiable(_preflightNotes);
+  String get synthesizedOutput => _synthesizedOutput;
+  String? get runError => _runError;
+  DateTime? get runStartedAt => _runStartedAt;
+  DateTime? get runFinishedAt => _runFinishedAt;
+  List<HarnessRunRecord> get runHistory => List.unmodifiable(_history.records);
+
+  bool get isRunning =>
+      _phase == HarnessPhase.booting ||
+      _phase == HarnessPhase.preflight ||
+      _phase == HarnessPhase.decomposing ||
+      _phase == HarnessPhase.running ||
+      _phase == HarnessPhase.failover ||
+      _phase == HarnessPhase.synthesizing;
+
+  bool get hasActiveWorktrees => _worktrees.hasActiveWorktrees;
+
+  List<AccountProfile> get availableAccounts => _controller.accounts;
+
+  Set<String> get selectedProfileIds {
+    _ensureDefaultSelection();
+    final validIds = availableAccounts.map((a) => a.id).toSet();
+    return _selectedProfileIds.where(validIds.contains).toSet();
+  }
+
+  List<AccountProfile> get selectedAccounts {
+    final selected = selectedProfileIds;
+    return availableAccounts.where((a) => selected.contains(a.id)).toList();
+  }
+
+  int get onlineSelectedCount {
+    var count = 0;
+    for (final acc in selectedAccounts) {
+      if (_controller.poolWorkerStatusFor(acc.id).isRunning) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  String customPromptFor(String profileId) => _customPrompts[profileId] ?? '';
+  String? modelOverrideFor(String profileId) => _nodeModelOverrides[profileId];
+
+  void _ensureDefaultSelection() {
+    if (_selectionInitialized || availableAccounts.isEmpty) return;
+    _selectionInitialized = true;
+    for (final acc in availableAccounts) {
+      _selectedProfileIds.add(acc.id);
+    }
+  }
+
+  void setMode(HarnessMode next) {
+    if (_mode == next) return;
+    _mode = next;
+    notifyListeners();
+  }
+
+  void setWorkspaceMode(HarnessWorkspaceMode next) {
+    if (_workspaceMode == next) return;
+    _workspaceMode = next;
+    notifyListeners();
+  }
+
+  void setReviewPlanBeforeRun(bool value) {
+    if (_reviewPlanBeforeRun == value) return;
+    _reviewPlanBeforeRun = value;
+    notifyListeners();
+  }
+
+  void setIncludeWorkspaceContext(bool value) {
+    if (_includeWorkspaceContext == value) return;
+    _includeWorkspaceContext = value;
+    notifyListeners();
+  }
+
+  void setAutoFailover(bool value) {
+    if (_autoFailover == value) return;
+    _autoFailover = value;
+    notifyListeners();
+  }
+
+  void setAutoSleepMinutes(int minutes) => _nodes.setAutoSleepMinutes(minutes);
+
+  void toggleProfileSelected(String profileId) {
+    _ensureDefaultSelection();
+    if (_selectedProfileIds.contains(profileId)) {
+      _selectedProfileIds.remove(profileId);
+    } else {
+      _selectedProfileIds.add(profileId);
+    }
+    notifyListeners();
+  }
+
+  void selectAllProfiles() {
+    _selectionInitialized = true;
+    _selectedProfileIds
+      ..clear()
+      ..addAll(availableAccounts.map((a) => a.id));
+    notifyListeners();
+  }
+
+  void setCustomPrompt(String profileId, String value) {
+    _customPrompts[profileId] = value;
+  }
+
+  void setNodeModelOverride(String profileId, String? modelId) {
+    if (modelId == null || modelId.isEmpty) {
+      _nodeModelOverrides.remove(profileId);
+    } else {
+      _nodeModelOverrides[profileId] = modelId;
+    }
+    notifyListeners();
+  }
+
+  void updatePlannedSlice(int index, {String? title, String? prompt}) {
+    if (index < 0 || index >= _slices.length) return;
+    final next = List<HarnessSlice>.of(_slices);
+    next[index] = next[index].copyWith(title: title, prompt: prompt);
+    _slices = next;
+    notifyListeners();
+  }
+
+  Future<void> powerOnSelectedNodes() => _nodes.powerOnSelectedNodes();
+  Future<void> powerOnNode(String profileId) => _nodes.powerOnNode(profileId);
+  void powerOffNode(String profileId) => _nodes.powerOffNode(profileId);
+  void powerOffAllPoolNodes() => _nodes.powerOffAllPoolNodes();
+
+  /// Builds a concise repository/workspace summary injected into the
+  /// Auto-Split decomposition prompt so the lead assigns real, disjoint modules.
+  String buildWorkspaceContextSummary() {
+    if (!_includeWorkspaceContext) return '';
+    final wsUri = _controller.settings.activeWorkspaceUri;
+    if (wsUri == null || wsUri.isEmpty) return '';
+    final fsPath = fileUriToPath(wsUri);
+    final buf = StringBuffer()..writeln('Workspace: $fsPath');
+
+    final entries = _controller.dirEntries.take(24).toList();
+    if (entries.isNotEmpty) {
+      final names = entries
+          .map((e) => e.isDirectory ? '${e.name}/' : e.name)
+          .join(', ');
+      buf.writeln('Top-level entries: $names');
+    }
+    final opened = _controller.openedFileUri;
+    if (opened != null && opened.isNotEmpty) {
+      buf.writeln('Active file: ${fileUriToPath(opened)}');
+    }
+    final diffs = _controller.activeDiffs;
+    if (diffs.isNotEmpty) {
+      final changed = diffs
+          .take(15)
+          .map((d) => p.basename(fileUriToPath(d.uri)))
+          .join(', ');
+      buf.writeln('Active modified files: $changed');
+    }
+    final vcs = _controller.vcsState;
+    final vcsFiles = <String>{
+      ...vcs.stagedChanges.map((c) => c.path),
+      ...vcs.workingChanges.map((c) => c.path),
+    }.take(15).toList();
+    if (vcsFiles.isNotEmpty) {
+      final branch = vcs.currentRef.isNotEmpty ? ' (${vcs.currentRef})' : '';
+      buf.writeln('Git changed files$branch: ${vcsFiles.join(', ')}');
+    }
+    return buf.toString().trim();
+  }
+
+  Future<({bool ok, String message})> mergeWorktreeSlice(String profileId) =>
+      _worktrees.mergeWorktreeSlice(
+        profileId,
+        _slices.where((s) => s.profileId == profileId).firstOrNull,
+        isRunning: isRunning,
+      );
+
+  Future<void> cleanupWorktrees({bool force = false}) =>
+      _worktrees.cleanupWorktrees(
+        force: force,
+        protectActiveRun:
+            isRunning || _phase == HarnessPhase.awaitingPlanApproval,
+      );
+
+  AccountProfile _leadAccount(List<AccountProfile> targets) {
+    final activeId = _controller.activeAccount.id;
+    return targets.firstWhere(
+      (a) => a.id == activeId,
+      orElse: () => targets.first,
+    );
+  }
+
+  Future<void> startRun(String prompt) async {
+    if (_disposed ||
+        isRunning ||
+        _phase == HarnessPhase.awaitingPlanApproval ||
+        _worktrees.merging) {
+      return;
+    }
+    _nodes.cancelAutoSleep();
+    final trimmedPrompt = prompt.trim();
+    final targets = selectedAccounts;
+    if (targets.isEmpty) {
+      _runError = 'Select at least one account node for the cluster.';
+      _phase = HarnessPhase.error;
+      _outcome = HarnessRunOutcome.failed;
+      notifyListeners();
+      return;
+    }
+    if (_mode != HarnessMode.customSlices && trimmedPrompt.isEmpty) {
+      _runError = 'Enter a request for the cluster.';
+      _phase = HarnessPhase.error;
+      _outcome = HarnessRunOutcome.failed;
+      notifyListeners();
+      return;
+    }
+
+    final runId = ++_runSeq;
+    _worktrees.currentRunId = runId;
+    _runWorkspaceMode = _workspaceMode;
+    _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
+    _cancelRequested = false;
+    _currentPrompt = trimmedPrompt;
+    _synthesizedOutput = '';
+    _preflightNotes = const [];
+    _runError = null;
+    _runStartedAt = DateTime.now();
+    _runFinishedAt = null;
+    _coordinator = null;
+    _outcome = null;
+    _decompositionError = null;
+
+    bool stale() => _disposed || _cancelRequested || runId != _runSeq;
+
+    _phase = HarnessPhase.booting;
+    _slices = targets
+        .map(
+          (acc) => HarnessSlice(
+            profileId: acc.id,
+            accountLabel: acc.displayTitle,
+            email: acc.email,
+            planTier: acc.planName,
+            title: _mode == HarnessMode.broadcast
+                ? 'Parallel Run'
+                : 'Preparing…',
+            prompt: _mode == HarnessMode.customSlices
+                ? (_customPrompts[acc.id]?.trim().isNotEmpty == true
+                      ? _customPrompts[acc.id]!.trim()
+                      : trimmedPrompt)
+                : trimmedPrompt,
+            modelOverride: _nodeModelOverrides[acc.id],
+            status: HarnessNodeRunStatus.booting,
+          ),
+        )
+        .toList();
+    notifyListeners();
+
+    final bootResults = await Future.wait([
+      for (final acc in targets)
+        _nodes.ensureNodeRunning(acc.id, isCancelled: stale),
+    ]);
+    if (stale()) return;
+
+    final bootedAccounts = <AccountProfile>[];
+    final notes = <String>[];
+    for (var i = 0; i < targets.length; i++) {
+      if (stale()) return;
+      final acc = targets[i];
+      if (bootResults[i]) {
+        bootedAccounts.add(acc);
+      } else {
+        final err =
+            _controller.poolWorkerStatusFor(acc.id).lastError ??
+            'Worker failed to start';
+        notes.add('${acc.displayTitle}: $err');
+        _updateSliceByProfile(
+          acc.id,
+          (s) => s.copyWith(status: HarnessNodeRunStatus.failed, error: err),
+        );
+      }
+    }
+    if (bootedAccounts.isEmpty) {
+      _preflightNotes = notes;
+      _finishRun(
+        HarnessRunOutcome.failed,
+        'None of the selected account workers could start.',
+      );
+      return;
+    }
+
+    // Exclude unavailable accounts before assigning work.
+    _phase = HarnessPhase.preflight;
+    notifyListeners();
+
+    final defaultModel =
+        _controller.selectedModelOption?.id ??
+        _controller.settings.selectedModel;
+    final preflightErrors = await Future.wait([
+      for (final acc in bootedAccounts)
+        _nodes.preflightCheckNode(
+          acc.id,
+          modelId: _nodeModelOverrides[acc.id] ?? defaultModel,
+          isCancelled: stale,
+        ),
+    ]);
+    if (stale()) return;
+
+    final readyAccounts = <AccountProfile>[];
+    for (var i = 0; i < bootedAccounts.length; i++) {
+      if (stale()) return;
+      final acc = bootedAccounts[i];
+      final err = preflightErrors[i];
+      if (err == null) {
+        readyAccounts.add(acc);
+      } else {
+        notes.add('${acc.displayTitle}: skipped ($err)');
+        _updateSliceByProfile(
+          acc.id,
+          (s) => s.copyWith(status: HarnessNodeRunStatus.failed, error: err),
+        );
+      }
+    }
+    _preflightNotes = notes;
+
+    if (readyAccounts.isEmpty) {
+      _finishRun(
+        HarnessRunOutcome.failed,
+        'No selected account passed pre-flight auth/quota checks.',
+      );
+      return;
+    }
+
+    final wsContext = buildWorkspaceContextSummary();
+    if (_mode == HarnessMode.autoSplit && readyAccounts.length > 1) {
+      _phase = HarnessPhase.decomposing;
+      notifyListeners();
+      final lead = _leadAccount(readyAccounts);
+      String decomposedRaw = '';
+      try {
+        decomposedRaw = await _turns.run(
+          workspaceMode: _runWorkspaceMode,
+          workspaceUri: _runWorkspaceUri,
+          runId: runId,
+          streamTag: 'decompose',
+          profileId: lead.id,
+          prompt: buildDecompositionPrompt(
+            trimmedPrompt,
+            readyAccounts,
+            workspaceContext: wsContext,
+            workspaceMode: _runWorkspaceMode,
+          ),
+          modelId: _nodeModelOverrides[lead.id] ?? defaultModel,
+          workspaceUriOverride: null,
+          includeWorkspace: false,
+          onCascadeStarted: (cid) =>
+              _coordinator = (profileId: lead.id, cascadeId: cid),
+          onProgress: (_, _, _, _, _) {},
+          onWaitingChanged: (_, _) {},
+          isCancelled: stale,
+        );
+      } catch (e) {
+        if (stale()) return;
+        reportCaughtError('HARNESS_DECOMPOSE', e);
+        final outcome = _turnFailure(e);
+        if (outcome != HarnessRunOutcome.failed) {
+          _finishRun(outcome, 'Decomposition failed: $e');
+          return;
+        }
+        _decompositionError = 'Decomposition failed: $e';
+      }
+      if (stale()) return;
+      _coordinator = null;
+
+      final parts = parseDecomposedSlices(
+        decomposedRaw,
+        readyAccounts.length,
+        trimmedPrompt,
+      );
+      for (var i = 0; i < readyAccounts.length; i++) {
+        if (stale()) return;
+        final acc = readyAccounts[i];
+        final part = parts[i];
+        _updateSliceByProfile(
+          acc.id,
+          (s) => s.copyWith(
+            title: part.title,
+            prompt: part.prompt,
+            status: HarnessNodeRunStatus.queued,
+          ),
+        );
+      }
+      if (_reviewPlanBeforeRun) {
+        _phase = HarnessPhase.awaitingPlanApproval;
+        notifyListeners();
+        return;
+      }
+    } else {
+      for (var i = 0; i < readyAccounts.length; i++) {
+        if (stale()) return;
+        final acc = readyAccounts[i];
+        final custom = _customPrompts[acc.id]?.trim() ?? '';
+        final slicePrompt =
+            _mode == HarnessMode.customSlices && custom.isNotEmpty
+            ? custom
+            : trimmedPrompt;
+        _updateSliceByProfile(
+          acc.id,
+          (s) => s.copyWith(
+            title: _mode == HarnessMode.broadcast
+                ? 'Parallel (${acc.displayTitle})'
+                : 'Task ${i + 1}',
+            prompt: slicePrompt,
+            status: HarnessNodeRunStatus.queued,
+          ),
+        );
+      }
+    }
+
+    await _executeCurrentSlices(runId);
+  }
+
+  Future<void> approvePlanAndExecute() async {
+    if (_disposed || _phase != HarnessPhase.awaitingPlanApproval) return;
+    await _executeCurrentSlices(_runSeq);
+  }
+
+  Future<void> _executeCurrentSlices(int runId) async {
+    bool stale() => _disposed || _cancelRequested || runId != _runSeq;
+    if (stale()) return;
+    _phase = HarnessPhase.running;
+    notifyListeners();
+
+    final runnable = _slices
+        .where(
+          (s) =>
+              s.status != HarnessNodeRunStatus.failed &&
+              s.prompt.trim().isNotEmpty,
+        )
+        .toList();
+
+    if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree) {
+      await _worktrees.prepare(
+        runId,
+        runnable,
+        stale,
+        workspaceUri: _runWorkspaceUri,
+        reportFailure: (message) =>
+            _preflightNotes = [..._preflightNotes, message],
+      );
+      if (stale()) return;
+    }
+
+    await Future.wait([
+      for (final slice in _slices)
+        if (slice.status == HarnessNodeRunStatus.queued &&
+            slice.prompt.trim().isNotEmpty)
+          _runNodeSlice(runId, slice.profileId),
+    ]);
+    if (stale()) return;
+
+    // Automatic failover: reassign transient 429/quota/timeout execution failures
+    // (never pre-flight excluded nodes where executedByProfileId is null).
+    if (_autoFailover) {
+      final failedRetryable = _slices
+          .where(
+            (s) =>
+                s.status == HarnessNodeRunStatus.failed &&
+                s.executedByProfileId != null &&
+                s.reassignedFrom == null &&
+                s.error != null &&
+                isFailoverEligibleError(s.error!),
+          )
+          .toList();
+      final healthyPool = _slices
+          .where((s) => s.status == HarnessNodeRunStatus.completed)
+          .map((s) => s.effectiveProfileId)
+          .toList();
+      if (failedRetryable.isNotEmpty && healthyPool.isNotEmpty) {
+        _phase = HarnessPhase.failover;
+        notifyListeners();
+        var cursor = 0;
+        for (final failedSlice in failedRetryable) {
+          if (stale()) return;
+          final fallbackProfileId = healthyPool[cursor % healthyPool.length];
+          cursor++;
+          await _runNodeSlice(
+            runId,
+            failedSlice.profileId,
+            overrideExecutorProfileId: fallbackProfileId,
+            reassignedFromLabel: failedSlice.accountLabel,
+          );
+        }
+      }
+    }
+    if (stale()) return;
+
+    await synthesizeNow(runId: runId);
+  }
+
+  Future<void> _runNodeSlice(
+    int runId,
+    String sliceProfileId, {
+    String? overrideExecutorProfileId,
+    String? reassignedFromLabel,
+  }) async {
+    bool stale() => _disposed || _cancelRequested || runId != _runSeq;
+    if (stale()) return;
+    final slice = _slices
+        .where((s) => s.profileId == sliceProfileId)
+        .firstOrNull;
+    if (slice == null) return;
+    final wtPath = slice.worktreePath;
+    if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
+        (wtPath == null || _worktrees.cleaning)) {
+      _updateSliceByProfile(
+        sliceProfileId,
+        (s) => s.copyWith(
+          status: HarnessNodeRunStatus.failed,
+          error:
+              s.error ??
+              'No isolated worktree is available. Start a new cluster run.',
+          finishedAt: DateTime.now(),
+        ),
+      );
+      return;
+    }
+    final execProfileId = overrideExecutorProfileId ?? slice.profileId;
+
+    _updateSliceByProfile(
+      sliceProfileId,
+      (s) => s.copyWith(
+        status: HarnessNodeRunStatus.running,
+        outputText: '',
+        thinkingText: '',
+        stepCount: 0,
+        recentTools: const [],
+        clearPendingInteraction: true,
+        reassignedFrom: reassignedFromLabel ?? s.reassignedFrom,
+        executedByProfileId: execProfileId,
+        clearError: true,
+        startedAt: DateTime.now(),
+      ),
+    );
+
+    if (stale()) return;
+    final effectivePrompt = _runWorkspaceMode == HarnessWorkspaceMode.readOnly
+        ? '[READ-ONLY MODE: Inspect, analyze, and answer ONLY. Do NOT edit, create, or delete any files and do NOT run destructive commands.]\n\n${slice.prompt}'
+        : slice.prompt;
+
+    final wtUri = wtPath == null ? null : pathToFileUri(wtPath);
+
+    try {
+      final finalOutput = await _turns.run(
+        workspaceMode: _runWorkspaceMode,
+        workspaceUri: _runWorkspaceUri,
+        runId: runId,
+        streamTag: overrideExecutorProfileId != null
+            ? 'failover_$sliceProfileId'
+            : 'node_$sliceProfileId',
+        profileId: execProfileId,
+        prompt: effectivePrompt,
+        modelId:
+            slice.modelOverride ??
+            _controller.selectedModelOption?.id ??
+            _controller.settings.selectedModel,
+        workspaceUriOverride: wtUri,
+        includeWorkspace: _includeWorkspaceContext,
+        onCascadeStarted: (cid) => _updateSliceByProfile(
+          sliceProfileId,
+          (s) => s.copyWith(cascadeId: cid),
+        ),
+        onProgress: (text, thinking, steps, tools, waitingStep) =>
+            _updateSliceByProfile(
+              sliceProfileId,
+              (s) => s.copyWith(
+                outputText: text,
+                thinkingText: thinking,
+                stepCount: steps,
+                recentTools: tools,
+                pendingInteractionStep: waitingStep,
+                clearPendingInteraction: waitingStep == null,
+                status: waitingStep != null
+                    ? HarnessNodeRunStatus.waiting
+                    : (s.status == HarnessNodeRunStatus.waiting
+                          ? HarnessNodeRunStatus.running
+                          : s.status),
+              ),
+            ),
+        onWaitingChanged: (waiting, step) => _updateSliceByProfile(
+          sliceProfileId,
+          (s) => s.copyWith(
+            status: waiting
+                ? HarnessNodeRunStatus.waiting
+                : HarnessNodeRunStatus.running,
+            pendingInteractionStep: step,
+            clearPendingInteraction: !waiting,
+          ),
+        ),
+        isCancelled: stale,
+      );
+      if (stale()) return;
+
+      String? diffStat;
+      if (slice.worktreePath != null && slice.worktreePath!.isNotEmpty) {
+        diffStat = await _worktrees.collectDiffStat(slice.worktreePath!);
+      }
+      if (stale()) return;
+      _updateSliceByProfile(
+        sliceProfileId,
+        (s) => s.copyWith(
+          status: HarnessNodeRunStatus.completed,
+          outputText: finalOutput.isNotEmpty ? finalOutput : s.outputText,
+          worktreeDiffStat: diffStat,
+          clearPendingInteraction: true,
+          finishedAt: DateTime.now(),
+        ),
+      );
+    } catch (e) {
+      if (stale()) return;
+      reportCaughtError('HARNESS_NODE_$execProfileId', e);
+      _updateSliceByProfile(
+        sliceProfileId,
+        (s) => s.copyWith(
+          status: switch (_turnFailure(e)) {
+            HarnessRunOutcome.timedOut => HarnessNodeRunStatus.timedOut,
+            HarnessRunOutcome.cancelled => HarnessNodeRunStatus.cancelled,
+            _ => HarnessNodeRunStatus.failed,
+          },
+          clearPendingInteraction: true,
+          error: e.toString(),
+          finishedAt: DateTime.now(),
+        ),
+      );
+    }
+  }
+
+  /// Sends Allow / Deny directly to a waiting worker node's `language_server`.
+  Future<void> respondToNodeInteraction(
+    String sliceProfileId, {
+    required bool allow,
+  }) async {
+    if (_disposed) return;
+    final runId = _runSeq;
+    final slice = _slices
+        .where((s) => s.profileId == sliceProfileId)
+        .firstOrNull;
+    final cascadeId = slice?.cascadeId;
+    final step = slice?.pendingInteractionStep;
+    if (slice == null || cascadeId == null || step == null) return;
+
+    final interactionPayload = switch (step.kind) {
+      ChatStepKind.runCommand => {
+        'runCommand': {'confirm': allow},
+      },
+      ChatStepKind.mcpTool => {
+        'mcp': {'confirm': allow},
+      },
+      _ => {
+        'permission': {'allow': allow},
+      },
+    };
+    try {
+      await _controller.poolRpc(
+        slice.effectiveProfileId,
+        'HandleCascadeUserInteraction',
+        {
+          'cascadeId': cascadeId,
+          'interaction': {
+            'trajectoryId': cascadeId,
+            'stepIndex': step.index,
+            ...interactionPayload,
+          },
+        },
+      );
+      if (_disposed || _cancelRequested || runId != _runSeq) return;
+      _updateSliceByProfile(
+        sliceProfileId,
+        (s) => s.status == HarnessNodeRunStatus.waiting
+            ? s.copyWith(
+                status: HarnessNodeRunStatus.running,
+                clearPendingInteraction: true,
+              )
+            : s.copyWith(clearPendingInteraction: true),
+      );
+    } catch (e) {
+      reportCaughtError('HARNESS_INTERACTION', e);
+      if (_disposed || _cancelRequested || runId != _runSeq) return;
+      _updateSliceByProfile(
+        sliceProfileId,
+        (s) => s.copyWith(error: 'Failed to respond: $e'),
+      );
+    }
+  }
+
+  Future<void> retryNode(String profileId) async {
+    if (_disposed ||
+        isRunning ||
+        _phase == HarnessPhase.awaitingPlanApproval ||
+        _worktrees.preparing ||
+        _worktrees.cleaning ||
+        _worktrees.merging) {
+      return;
+    }
+    _nodes.cancelAutoSleep();
+    final slice = _slices.where((s) => s.profileId == profileId).firstOrNull;
+    if (slice == null) return;
+    final runId = ++_runSeq;
+    _cancelRequested = false;
+    _outcome = null;
+    _runError = null;
+    _phase = HarnessPhase.running;
+    notifyListeners();
+    final ok = await _nodes.ensureNodeRunning(
+      profileId,
+      isCancelled: () => _cancelRequested || runId != _runSeq,
+    );
+    if (_disposed || _cancelRequested || runId != _runSeq) return;
+    if (!ok) {
+      _updateSliceByProfile(
+        profileId,
+        (s) => s.copyWith(
+          status: HarnessNodeRunStatus.failed,
+          error:
+              _controller.poolWorkerStatusFor(profileId).lastError ??
+              'Worker failed to start',
+        ),
+      );
+      _finishRun(HarnessRunOutcome.failed, 'Worker failed to start.');
+      return;
+    }
+    await _runNodeSlice(runId, profileId);
+    if (_disposed || _cancelRequested || runId != _runSeq) return;
+    await synthesizeNow(runId: runId);
+  }
+
+  HarnessRunOutcome _turnFailure(Object error) => switch (error) {
+    TimeoutException() => HarnessRunOutcome.timedOut,
+    HarnessTurnCancelled() => HarnessRunOutcome.cancelled,
+    StateError(:final message)
+        when RegExp(
+          r'timed out|deadline[_ ]exceeded',
+          caseSensitive: false,
+        ).hasMatch(message) =>
+      HarnessRunOutcome.timedOut,
+    _ => HarnessRunOutcome.failed,
+  };
+
+  void _finishRun(HarnessRunOutcome outcome, [String? error]) {
+    if (_disposed) return;
+    _outcome = outcome;
+    _runError = error;
+    _coordinator = null;
+    _phase = switch (outcome) {
+      HarnessRunOutcome.success ||
+      HarnessRunOutcome.partial => HarnessPhase.completed,
+      HarnessRunOutcome.cancelled => HarnessPhase.cancelled,
+      _ => HarnessPhase.error,
+    };
+    _runFinishedAt = DateTime.now();
+    final unfinished = switch (outcome) {
+      HarnessRunOutcome.failed => HarnessNodeRunStatus.failed,
+      HarnessRunOutcome.timedOut => HarnessNodeRunStatus.timedOut,
+      HarnessRunOutcome.cancelled => HarnessNodeRunStatus.cancelled,
+      _ => null,
+    };
+    if (unfinished != null) {
+      _slices = [
+        for (final slice in _slices)
+          switch (slice.status) {
+            HarnessNodeRunStatus.booting ||
+            HarnessNodeRunStatus.queued ||
+            HarnessNodeRunStatus.running ||
+            HarnessNodeRunStatus.waiting => slice.copyWith(
+              status: unfinished,
+              error: error,
+              finishedAt: _runFinishedAt,
+              clearPendingInteraction: true,
+            ),
+            _ => slice,
+          },
+      ];
+    }
+    _persistCurrentRunToHistory();
+    _nodes.scheduleAutoSleepIfNeeded();
+    notifyListeners();
+  }
+
+  Future<void> synthesizeNow({int? runId}) async {
+    if (runId == null &&
+        (isRunning || _phase == HarnessPhase.awaitingPlanApproval)) {
+      return;
+    }
+    final activeRunId = runId ?? ++_runSeq;
+    bool stale() => _disposed || _cancelRequested || activeRunId != _runSeq;
+    if (stale()) return;
+
+    final completed = _slices
+        .where(
+          (s) =>
+              s.status == HarnessNodeRunStatus.completed &&
+              s.outputText.trim().isNotEmpty,
+        )
+        .toList();
+
+    if (completed.isEmpty) {
+      final outcome =
+          _slices.any((s) => s.status == HarnessNodeRunStatus.timedOut)
+          ? HarnessRunOutcome.timedOut
+          : _slices.isNotEmpty &&
+                _slices.every((s) => s.status == HarnessNodeRunStatus.cancelled)
+          ? HarnessRunOutcome.cancelled
+          : HarnessRunOutcome.failed;
+      final detail = _slices
+          .map((s) => s.error)
+          .whereType<String>()
+          .firstOrNull;
+      _synthesizedOutput = '';
+      _finishRun(outcome, detail ?? 'No worker nodes completed with output.');
+      return;
+    }
+
+    final partialError =
+        _decompositionError ??
+        (completed.length == _slices.length
+            ? null
+            : '${completed.length} of ${_slices.length} worker slices completed with output.');
+    final outcome = partialError == null
+        ? HarnessRunOutcome.success
+        : HarnessRunOutcome.partial;
+    if (completed.length == 1 && _slices.length == 1) {
+      _synthesizedOutput = completed.single.outputText;
+      _finishRun(outcome, partialError);
+      return;
+    }
+
+    _phase = HarnessPhase.synthesizing;
+    _runError = null;
+    notifyListeners();
+
+    final leadProfileId =
+        completed.any(
+          (s) => s.effectiveProfileId == _controller.activeAccount.id,
+        )
+        ? _controller.activeAccount.id
+        : completed.first.effectiveProfileId;
+
+    try {
+      final merged = await _turns.run(
+        workspaceMode: _runWorkspaceMode,
+        workspaceUri: _runWorkspaceUri,
+        runId: activeRunId,
+        streamTag: 'synthesize',
+        profileId: leadProfileId,
+        prompt: buildSynthesisPrompt(_currentPrompt, _slices),
+        modelId:
+            _nodeModelOverrides[leadProfileId] ??
+            _controller.selectedModelOption?.id ??
+            _controller.settings.selectedModel,
+        workspaceUriOverride: null,
+        includeWorkspace: false,
+        onCascadeStarted: (cid) =>
+            _coordinator = (profileId: leadProfileId, cascadeId: cid),
+        onProgress: (text, _, _, _, _) {
+          if (text.isNotEmpty) {
+            _synthesizedOutput = text;
+            notifyListeners();
+          }
+        },
+        onWaitingChanged: (_, _) {},
+        isCancelled: stale,
+      );
+      if (stale()) return;
+      if (merged.isEmpty) {
+        throw StateError('Coordinator returned no synthesis output.');
+      }
+      _synthesizedOutput = merged;
+      _finishRun(outcome, partialError);
+    } catch (e) {
+      if (stale()) return;
+      reportCaughtError('HARNESS_SYNTHESIZE', e);
+      _synthesizedOutput = _fallbackConcatenation(completed);
+      _finishRun(
+        _turnFailure(e),
+        'Synthesis failed ($e); showing combined worker outputs.',
+      );
+    }
+  }
+
+  String _fallbackConcatenation(List<HarnessSlice> completed) {
+    final buf = StringBuffer();
+    for (final s in completed) {
+      buf
+        ..writeln('### ${s.accountLabel} — ${s.title}')
+        ..writeln()
+        ..writeln(s.outputText.trim())
+        ..writeln();
+    }
+    return buf.toString().trim();
+  }
+
+  Future<void> cancelRun() async {
+    if (_disposed ||
+        (!isRunning && _phase != HarnessPhase.awaitingPlanApproval)) {
+      return;
+    }
+    _cancelRequested = true;
+    final runId = ++_runSeq;
+    _turns.stopAll();
+
+    final cancellations = <Future<void>>[];
+    final coordinator = _coordinator;
+    _coordinator = null;
+    if (coordinator != null) {
+      cancellations.add(
+        _turns.cancelCascade(coordinator.profileId, coordinator.cascadeId),
+      );
+    }
+    for (final slice in _slices) {
+      if (slice.cascadeId != null &&
+          slice.cascadeId!.isNotEmpty &&
+          (slice.status == HarnessNodeRunStatus.running ||
+              slice.status == HarnessNodeRunStatus.waiting)) {
+        cancellations.add(
+          _turns.cancelCascade(slice.effectiveProfileId, slice.cascadeId!),
+        );
+      }
+    }
+    _slices = _slices
+        .map(
+          (s) =>
+              s.status == HarnessNodeRunStatus.running ||
+                  s.status == HarnessNodeRunStatus.waiting ||
+                  s.status == HarnessNodeRunStatus.queued ||
+                  s.status == HarnessNodeRunStatus.booting
+              ? s.copyWith(
+                  status: HarnessNodeRunStatus.cancelled,
+                  clearPendingInteraction: true,
+                  finishedAt: DateTime.now(),
+                )
+              : s,
+        )
+        .toList();
+    _phase = HarnessPhase.cancelled;
+    _outcome = HarnessRunOutcome.cancelled;
+    _runFinishedAt = DateTime.now();
+    _persistCurrentRunToHistory();
+    notifyListeners();
+    if (cancellations.isNotEmpty) {
+      await Future.wait(cancellations);
+    }
+    if (runId == _runSeq) _nodes.scheduleAutoSleepIfNeeded();
+  }
+
+  void resetRun() {
+    if (_disposed || isRunning) return;
+    _worktrees.reset();
+    _phase = HarnessPhase.idle;
+    _outcome = null;
+    _runSeq++;
+    _slices = const [];
+    _preflightNotes = const [];
+    _synthesizedOutput = '';
+    _runError = null;
+    _runStartedAt = null;
+    _runFinishedAt = null;
+    notifyListeners();
+  }
+
+  void loadHistoryRun(HarnessRunRecord record) {
+    if (_disposed || isRunning) return;
+    _runSeq++;
+    _cancelRequested = false;
+    _worktrees.currentRunId = null;
+    _decompositionError = null;
+    _currentPrompt = record.prompt;
+    _mode = record.mode;
+    _workspaceMode = record.workspaceMode;
+    _runWorkspaceMode = record.workspaceMode;
+    _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
+    _phase = record.phase;
+    _outcome = record.outcome;
+    _slices = List<HarnessSlice>.of(record.slices);
+    _synthesizedOutput = record.synthesizedOutput;
+    _runError = record.error;
+    _preflightNotes = const [];
+    _runStartedAt = record.timestamp;
+    _runFinishedAt = record.timestamp;
+    notifyListeners();
+  }
+
+  void clearRunHistory() {
+    _history.records = const [];
+    _history.save();
+    notifyListeners();
+  }
+
+  void _persistCurrentRunToHistory() {
+    if (_slices.isEmpty && _synthesizedOutput.isEmpty) return;
+    final rec = HarnessRunRecord(
+      id: 'run_${DateTime.now().millisecondsSinceEpoch}',
+      timestamp: _runStartedAt ?? DateTime.now(),
+      mode: _mode,
+      workspaceMode: _runWorkspaceMode,
+      prompt: _currentPrompt,
+      phase: _phase,
+      slices: List<HarnessSlice>.of(_slices),
+      synthesizedOutput: _synthesizedOutput,
+      error: _runError,
+      outcome: _outcome,
+    );
+    _history.records = [
+      rec,
+      ..._history.records,
+    ].take(maxHistoryEntries).toList();
+    _history.save();
+  }
+
+  void onWorkerStatusChanged() {
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  void _updateSliceByProfile(
+    String profileId,
+    HarnessSlice Function(HarnessSlice) transform,
+  ) {
+    if (_disposed) return;
+    final idx = _slices.indexWhere((s) => s.profileId == profileId);
+    if (idx == -1) return;
+    final next = List<HarnessSlice>.of(_slices);
+    next[idx] = transform(next[idx]);
+    _slices = next;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _cancelRequested = true;
+    _nodes.dispose();
+    _turns.stopAll();
+    super.dispose();
+  }
+}

@@ -1,4 +1,20 @@
-part of 'inspector_panel.dart';
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../../core/agy_controller.dart';
+import '../../../core/diag_reporter.dart';
+import '../../../core/models.dart';
+import '../../theme.dart' show kCodeFontFamily;
+import '../../widgets/agy_search_field.dart';
+import '../../widgets/chat_composer_shortcuts.dart';
+import '../../widgets/code_syntax.dart';
+import '../../widgets/file_icon.dart';
+
+import 'navigation.dart';
 
 typedef _FileTreeRow = ({WorkspaceEntry? entry, String directory, int depth});
 
@@ -207,13 +223,13 @@ class _WorkspaceFileTree extends ChangeNotifier {
   }
 }
 
-class _InspectorFilesTab extends StatelessWidget {
-  const _InspectorFilesTab(this.ctrl, this.state);
+class InspectorFilesTab extends StatelessWidget {
+  const InspectorFilesTab(this.ctrl, this.state, {super.key});
 
   static const _treeIndent = 14.0;
 
   final AgyController ctrl;
-  final _InspectorPanelState state;
+  final InspectorSession state;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -244,8 +260,8 @@ class _InspectorFilesTab extends StatelessWidget {
 
   Widget _buildContent(BuildContext context, _WorkspaceFileTree? tree) {
     final scheme = Theme.of(context).colorScheme;
-    final searchScope = state._currentFileSearchScope(ctrl);
-    final searchRequest = state._workspaceSearchRequest;
+    final searchScope = state.currentFileSearchScope(ctrl);
+    final searchRequest = state.workspaceSearchRequest;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
       child: Column(
@@ -255,8 +271,8 @@ class _InspectorFilesTab extends StatelessWidget {
           const SizedBox(height: 4),
           _searchBar(context),
           const SizedBox(height: 4),
-          if (state._workspaceGrepMode &&
-              (state._grepSearching || state._grepHits.isNotEmpty)) ...[
+          if (state.workspaceGrepMode &&
+              (state.grepSearching || state.grepHits.isNotEmpty)) ...[
             _grepResults(context, searchRequest, searchScope),
             Divider(height: 1, color: scheme.outlineVariant),
           ],
@@ -280,26 +296,26 @@ class _InspectorFilesTab extends StatelessWidget {
       children: [
         Expanded(
           child: AgySearchField(
-            controller: state._searchCtrl,
-            focusNode: state._searchFocusNode,
-            hintText: state._workspaceGrepMode
+            controller: state.searchCtrl,
+            focusNode: state.searchFocusNode,
+            hintText: state.workspaceGrepMode
                 ? 'Grep text across workspace…'
                 : 'Search files…',
-            icon: state._workspaceGrepMode
+            icon: state.workspaceGrepMode
                 ? Icons.manage_search_rounded
                 : Icons.search_rounded,
-            onChanged: (_) => state._update(state._resetWorkspaceSearch),
-            onSubmitted: (q) => state._runWorkspaceSearch(ctrl, q),
+            onChanged: (_) => state.updatePanel(state.resetWorkspaceSearch),
+            onSubmitted: (q) => state.runWorkspaceSearch(ctrl, q),
           ),
         ),
         IconButton(
-          tooltip: state._workspaceGrepMode
+          tooltip: state.workspaceGrepMode
               ? 'Full-text grep mode (click for filename search)'
               : 'Filename search (click for full-text grep)',
-          isSelected: state._workspaceGrepMode,
-          onPressed: () => state._update(() {
-            state._workspaceGrepMode = !state._workspaceGrepMode;
-            state._resetWorkspaceSearch();
+          isSelected: state.workspaceGrepMode,
+          onPressed: () => state.updatePanel(() {
+            state.workspaceGrepMode = !state.workspaceGrepMode;
+            state.resetWorkspaceSearch();
           }),
           icon: const Icon(Icons.text_snippet_outlined, size: 16),
           selectedIcon: Icon(
@@ -320,7 +336,7 @@ class _InspectorFilesTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 150),
-      child: state._grepSearching
+      child: state.grepSearching
           ? const Center(
               heightFactor: 1,
               child: Padding(
@@ -334,9 +350,9 @@ class _InspectorFilesTab extends StatelessWidget {
             )
           : ListView.builder(
               shrinkWrap: true,
-              itemCount: state._grepHits.length,
+              itemCount: state.grepHits.length,
               itemBuilder: (context, idx) {
-                final hit = state._grepHits[idx];
+                final hit = state.grepHits[idx];
                 return ListTile(
                   dense: true,
                   visualDensity: VisualDensity.compact,
@@ -367,7 +383,7 @@ class _InspectorFilesTab extends StatelessWidget {
                     ),
                   ),
                   onTap: () {
-                    if (state._isCurrentWorkspaceSearch(
+                    if (state.isCurrentWorkspaceSearch(
                       searchRequest,
                       searchScope,
                     )) {
@@ -436,7 +452,7 @@ class _InspectorFilesTab extends StatelessWidget {
         IconButton(
           tooltip: 'Open folder',
           iconSize: 16,
-          onPressed: state._pickFolder,
+          onPressed: state.pickFolder,
           icon: const Icon(Icons.folder_open_outlined),
         ),
       ],
@@ -444,15 +460,15 @@ class _InspectorFilesTab extends StatelessWidget {
   }
 
   Widget _directoryEntries(BuildContext context, _WorkspaceFileTree? tree) {
-    final searchWorkspaceUri = state._workspaceGrepMode
+    final searchWorkspaceUri = state.workspaceGrepMode
         ? null
-        : state._filenameSearchWorkspaceUri;
+        : state.filenameSearchWorkspaceUri;
     return Expanded(
       flex: ctrl.openedFileUri == null ? 1 : 4,
       child:
           searchWorkspaceUri != null &&
               searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
-          ? state._buildFilenameSearchResults(ctrl, searchWorkspaceUri)
+          ? state.buildFilenameSearchResults(ctrl, searchWorkspaceUri)
           : tree == null
           ? const Center(
               child: Padding(
@@ -558,8 +574,8 @@ class _InspectorFilesTab extends StatelessWidget {
     final selected = entry.uri == ctrl.openedFileUri;
     final expanded = entry.isDirectory && tree.isExpanded(entry.uri);
     void openEntry() {
-      if (identical(state.widget.controller, ctrl) &&
-          state.widget.activeTab == InspectorTab.files) {
+      if (identical(state.controller, ctrl) &&
+          state.activeTab == InspectorTab.files) {
         tree.openEntry(ctrl, entry);
       }
     }
@@ -577,7 +593,7 @@ class _InspectorFilesTab extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: openEntry,
-            onSecondaryTapUp: (details) => state._showFileContextMenu(
+            onSecondaryTapUp: (details) => state.showFileContextMenu(
               context,
               entry,
               details.globalPosition,
@@ -639,21 +655,21 @@ class _InspectorFilesTab extends StatelessWidget {
       flex: 6,
       child: Column(
         children: [
-          if (state._openFileTabs.length > 1) _fileTabs(context),
+          if (state.openFileTabs.length > 1) _fileTabs(context),
           _editorToolbar(context),
           if (ctrl.openedFileConflict != null)
             TextButton.icon(
-              onPressed: () => state._compareFileConflict(ctrl),
+              onPressed: () => state.compareFileConflict(ctrl),
               icon: const Icon(Icons.warning_amber_rounded, size: 16),
               label: const Text('File changed on disk · Compare'),
             ),
-          if (state._fileFindOpen) _findBar(context),
+          if (state.fileFindOpen) _findBar(context),
           Expanded(
             child: Row(
               children: [
                 Expanded(child: _fileContent(context)),
-                if (state._splitFileUri != null &&
-                    state._splitFileUri != ctrl.openedFileUri) ...[
+                if (state.splitFileUri != null &&
+                    state.splitFileUri != ctrl.openedFileUri) ...[
                   VerticalDivider(
                     width: 1,
                     color: scheme.outlineVariant.withValues(alpha: 0.35),
@@ -679,10 +695,10 @@ class _InspectorFilesTab extends StatelessWidget {
         child: Row(
           spacing: 4,
           children: [
-            for (var i = 0; i < state._openFileTabs.length; i++)
+            for (var i = 0; i < state.openFileTabs.length; i++)
               Builder(
                 builder: (context) {
-                  final tabUri = state._openFileTabs[i];
+                  final tabUri = state.openFileTabs[i];
                   final fileName = p.basename(fileUriToPath(tabUri));
                   final active = tabUri == ctrl.openedFileUri;
                   final dirty = ctrl.isFileDirty(tabUri);
@@ -753,11 +769,11 @@ class _InspectorFilesTab extends StatelessWidget {
                                 );
                                 return;
                               }
-                              state._update(
-                                () => state._openFileTabs.remove(tabUri),
+                              state.updatePanel(
+                                () => state.openFileTabs.remove(tabUri),
                               );
-                              if (active && state._openFileTabs.isNotEmpty) {
-                                ctrl.openFile(state._openFileTabs.last);
+                              if (active && state.openFileTabs.isNotEmpty) {
+                                ctrl.openFile(state.openFileTabs.last);
                               }
                             },
                             icon: const Icon(Icons.close_rounded),
@@ -838,13 +854,13 @@ class _InspectorFilesTab extends StatelessWidget {
             ctrl.openedFileKind == FilePreviewKind.notebook) ...[
           TextButton(
             onPressed: () =>
-                state._update(() => state._previewMode = !state._previewMode),
+                state.updatePanel(() => state.previewMode = !state.previewMode),
             style: TextButton.styleFrom(
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
             child: Text(
-              state._previewMode
+              state.previewMode
                   ? (ctrl.openedFileKind == FilePreviewKind.notebook
                         ? 'Raw JSON'
                         : 'Raw')
@@ -853,15 +869,15 @@ class _InspectorFilesTab extends StatelessWidget {
           ),
         ] else if (ctrl.openedFileKind == FilePreviewKind.text) ...[
           TextButton(
-            onPressed: () => state._update(() {
-              state._editMode = !state._editMode;
-              if (state._editMode) state._ensureEditorSynced(ctrl);
+            onPressed: () => state.updatePanel(() {
+              state.editMode = !state.editMode;
+              if (state.editMode) state.ensureEditorSynced(ctrl);
             }),
             style: TextButton.styleFrom(
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
-            child: Text(state._editMode ? 'View' : 'Edit'),
+            child: Text(state.editMode ? 'View' : 'Edit'),
           ),
         ],
         Tooltip(
@@ -871,11 +887,11 @@ class _InspectorFilesTab extends StatelessWidget {
             iconSize: 16,
             onPressed: () {
               final filePath = fileUriToPath(ctrl.openedFileUri!);
-              final content = state._editMode
-                  ? state._editorCtrl.text
+              final content = state.editMode
+                  ? state.editorCtrl.text
                   : ctrl.openedFileContent;
-              final sel = state._editMode
-                  ? state._editorCtrl.selection
+              final sel = state.editMode
+                  ? state.editorCtrl.selection
                   : const TextSelection.collapsed(offset: -1);
               final selectedText =
                   (sel.isValid &&
@@ -898,15 +914,15 @@ class _InspectorFilesTab extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             iconSize: 16,
             onPressed: () {
-              if (state._fileFindOpen) {
-                state._update(() => state._fileFindOpen = false);
+              if (state.fileFindOpen) {
+                state.updatePanel(() => state.fileFindOpen = false);
               } else {
-                state._openFileFind();
+                state.openFileFind();
               }
             },
             icon: Icon(
               Icons.find_replace_rounded,
-              color: state._fileFindOpen ? scheme.primary : null,
+              color: state.fileFindOpen ? scheme.primary : null,
             ),
           ),
         ),
@@ -916,31 +932,31 @@ class _InspectorFilesTab extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             iconSize: 16,
             onPressed: () =>
-                state._runSymbolLookup(context, ctrl, definitionsOnly: true),
+                state.runSymbolLookup(context, ctrl, definitionsOnly: true),
             icon: const Icon(Icons.travel_explore_rounded),
           ),
         ),
         Tooltip(
-          message: state._splitFileUri == null
+          message: state.splitFileUri == null
               ? 'Pin file in split view'
               : 'Close split file view',
           child: IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
-            onPressed: () => state._update(() {
-              if (state._splitFileUri == null) {
-                state._splitFileUri = ctrl.openedFileUri;
-                state._splitFileContent = state._editMode
-                    ? state._editorCtrl.text
+            onPressed: () => state.updatePanel(() {
+              if (state.splitFileUri == null) {
+                state.splitFileUri = ctrl.openedFileUri;
+                state.splitFileContent = state.editMode
+                    ? state.editorCtrl.text
                     : ctrl.openedFileContent;
               } else {
-                state._splitFileUri = null;
-                state._splitFileContent = '';
+                state.splitFileUri = null;
+                state.splitFileContent = '';
               }
             }),
             icon: Icon(
               Icons.vertical_split_outlined,
-              color: state._splitFileUri != null ? scheme.primary : null,
+              color: state.splitFileUri != null ? scheme.primary : null,
             ),
           ),
         ),
@@ -959,7 +975,7 @@ class _InspectorFilesTab extends StatelessWidget {
 
   Widget _findBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final searchPattern = state._editorCtrl.searchPattern;
+    final searchPattern = state.editorCtrl.searchPattern;
     return Container(
       color: scheme.surfaceContainerLow,
       padding: const EdgeInsets.fromLTRB(10, 4, 8, 6),
@@ -969,12 +985,12 @@ class _InspectorFilesTab extends StatelessWidget {
             children: [
               Expanded(
                 child: TextField(
-                  controller: state._findCtrl,
-                  focusNode: state._findFocusNode,
+                  controller: state.findCtrl,
+                  focusNode: state.findFocusNode,
                   style: Theme.of(context).textTheme.bodySmall,
                   onChanged: (v) {
-                    state._editorCtrl.searchQuery = v;
-                    state._update(() {});
+                    state.editorCtrl.searchQuery = v;
+                    state.updatePanel(() {});
                   },
                   decoration: const InputDecoration(
                     hintText: 'Find in file…',
@@ -985,7 +1001,7 @@ class _InspectorFilesTab extends StatelessWidget {
               ),
               if (searchPattern != null)
                 Text(
-                  '${searchPattern.allMatches(state._editMode ? state._editorCtrl.text : ctrl.openedFileContent).length} hits',
+                  '${searchPattern.allMatches(state.editMode ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
                   style: Theme.of(context).textTheme.labelSmall
                       ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
@@ -994,15 +1010,15 @@ class _InspectorFilesTab extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 iconSize: 16,
                 onPressed: () {
-                  state._findCtrl.clear();
-                  state._editorCtrl.searchQuery = '';
-                  state._update(() => state._fileFindOpen = false);
+                  state.findCtrl.clear();
+                  state.editorCtrl.searchQuery = '';
+                  state.updatePanel(() => state.fileFindOpen = false);
                 },
                 icon: const Icon(Icons.close_rounded),
               ),
             ],
           ),
-          if (state._editMode) _replaceBar(context),
+          if (state.editMode) _replaceBar(context),
         ],
       ),
     );
@@ -1013,7 +1029,7 @@ class _InspectorFilesTab extends StatelessWidget {
       children: [
         Expanded(
           child: TextField(
-            controller: state._replaceCtrl,
+            controller: state.replaceCtrl,
             style: Theme.of(context).textTheme.bodySmall,
             decoration: const InputDecoration(
               hintText: 'Replace with…',
@@ -1031,14 +1047,14 @@ class _InspectorFilesTab extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               TextButton(
-                onPressed: () => state._replaceInFile(all: false),
+                onPressed: () => state.replaceInFile(all: false),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
                 child: const Text('Replace'),
               ),
               TextButton(
-                onPressed: () => state._replaceInFile(all: true),
+                onPressed: () => state.replaceInFile(all: true),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1053,26 +1069,26 @@ class _InspectorFilesTab extends StatelessWidget {
 
   Widget _fileContent(BuildContext context) {
     return switch (ctrl.openedFileKind) {
-      FilePreviewKind.image => state._buildImagePreview(
+      FilePreviewKind.image => state.previews.buildImagePreview(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
       ),
-      FilePreviewKind.binary => state._buildBinaryFileCard(
+      FilePreviewKind.binary => state.previews.buildBinaryFileCard(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
       ),
       FilePreviewKind.markdown || FilePreviewKind.notebook
-          when state._previewMode =>
-        state._buildRichFilePreview(
+          when state.previewMode =>
+        state.previews.buildRichFilePreview(
           context,
           ctrl.openedFileUri!,
           ctrl.openedFileContent,
           ctrl.settings.codeFontSize,
         ),
       _ =>
-        !state._editMode
+        !state.editMode
             ? HighlightedCodeViewer(
                 key: ValueKey(ctrl.openedFileUri),
                 content: ctrl.openedFileContent,
@@ -1080,19 +1096,19 @@ class _InspectorFilesTab extends StatelessWidget {
                 fontSize: ctrl.settings.codeFontSize - 0.5,
                 highlightStartLine: ctrl.openedFileHighlightStart,
                 highlightEndLine: ctrl.openedFileHighlightEnd,
-                addedLineNumbers: state._addedLinesForUri(
+                addedLineNumbers: state.diffs.addedLinesForUri(
                   ctrl,
                   ctrl.openedFileUri!,
                 ),
                 onStartLineComment: () {
-                  state._fileCommentTarget = ctrl.captureChatDraft();
+                  state.fileCommentTarget = ctrl.captureChatDraft();
                 },
                 onAddLineComment: (lineNo, comment) {
                   final fsPath = fileUriToPath(ctrl.openedFileUri!);
                   final note = '@$fsPath#L$lineNo $comment';
                   final added = ctrl.appendToChatDraft(
                     note,
-                    target: state._fileCommentTarget,
+                    target: state.fileCommentTarget,
                   );
                   if (added && context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -1109,7 +1125,7 @@ class _InspectorFilesTab extends StatelessWidget {
             : Focus(
                 onKeyEvent: (node, event) {
                   if (event is! KeyDownEvent ||
-                      state.widget.activeTab != InspectorTab.files) {
+                      state.activeTab != InspectorTab.files) {
                     return KeyEventResult.ignored;
                   }
                   final keyboard = HardwareKeyboard.instance;
@@ -1120,38 +1136,38 @@ class _InspectorFilesTab extends StatelessWidget {
                       return KeyEventResult.handled;
                     }
                     if (event.logicalKey == LogicalKeyboardKey.keyF) {
-                      state._openFileFind();
+                      state.openFileFind();
                       return KeyEventResult.handled;
                     }
                     return KeyEventResult.ignored;
                   }
-                  if (isImeComposing(state._editorCtrl.value)) {
+                  if (isImeComposing(state.editorCtrl.value)) {
                     return KeyEventResult.ignored;
                   }
                   if (event.logicalKey == LogicalKeyboardKey.tab) {
-                    final before = state._editorCtrl.text;
+                    final before = state.editorCtrl.text;
                     if (keyboard.isShiftPressed) {
-                      state._editorCtrl.outdent();
+                      state.editorCtrl.outdent();
                     } else {
-                      state._editorCtrl.insertTab();
+                      state.editorCtrl.insertTab();
                     }
-                    if (state._editorCtrl.text != before) {
-                      ctrl.updateOpenedFileContent(state._editorCtrl.text);
+                    if (state.editorCtrl.text != before) {
+                      ctrl.updateOpenedFileContent(state.editorCtrl.text);
                     }
                     return KeyEventResult.handled;
                   }
                   if (event.logicalKey == LogicalKeyboardKey.enter ||
                       event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-                    final before = state._editorCtrl.text;
-                    state._editorCtrl.insertNewlineWithAutoIndent();
-                    if (state._editorCtrl.text != before) {
-                      ctrl.updateOpenedFileContent(state._editorCtrl.text);
+                    final before = state.editorCtrl.text;
+                    state.editorCtrl.insertNewlineWithAutoIndent();
+                    if (state.editorCtrl.text != before) {
+                      ctrl.updateOpenedFileContent(state.editorCtrl.text);
                     }
                     return KeyEventResult.handled;
                   }
                   final ch = event.character;
-                  if (ch != null && state._editorCtrl.tryAutoClosePair(ch)) {
-                    ctrl.updateOpenedFileContent(state._editorCtrl.text);
+                  if (ch != null && state.editorCtrl.tryAutoClosePair(ch)) {
+                    ctrl.updateOpenedFileContent(state.editorCtrl.text);
                     return KeyEventResult.handled;
                   }
                   return KeyEventResult.ignored;
@@ -1159,8 +1175,8 @@ class _InspectorFilesTab extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.all(10),
                   child: TextField(
-                    controller: state._editorCtrl,
-                    focusNode: state._editorFocusNode,
+                    controller: state.editorCtrl,
+                    focusNode: state.editorFocusNode,
                     onChanged: ctrl.updateOpenedFileContent,
                     expands: true,
                     maxLines: null,
@@ -1190,7 +1206,7 @@ class _InspectorFilesTab extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  p.basename(fileUriToPath(state._splitFileUri!)),
+                  p.basename(fileUriToPath(state.splitFileUri!)),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall
@@ -1198,9 +1214,9 @@ class _InspectorFilesTab extends StatelessWidget {
                 ),
               ),
               InkWell(
-                onTap: () => state._update(() {
-                  state._splitFileUri = null;
-                  state._splitFileContent = '';
+                onTap: () => state.updatePanel(() {
+                  state.splitFileUri = null;
+                  state.splitFileContent = '';
                 }),
                 child: const Icon(Icons.close_rounded, size: 14),
               ),
@@ -1209,162 +1225,12 @@ class _InspectorFilesTab extends StatelessWidget {
         ),
         Expanded(
           child: HighlightedCodeViewer(
-            content: state._splitFileContent,
-            filePath: fileUriToPath(state._splitFileUri!),
+            content: state.splitFileContent,
+            filePath: fileUriToPath(state.splitFileUri!),
             fontSize: ctrl.settings.codeFontSize - 0.5,
           ),
         ),
       ],
-    );
-  }
-}
-
-class _NotebookCell extends StatelessWidget {
-  const _NotebookCell({
-    required this.cell,
-    required this.codeFontSize,
-    required this.onOpenFile,
-  });
-
-  final Map<String, dynamic> cell;
-  final double codeFontSize;
-  final ValueChanged<String> onOpenFile;
-
-  static final RegExp _ansiRe = RegExp(
-    r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07',
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final type = cell['cell_type']?.toString() ?? 'code';
-    final rawSrc = cell['source'];
-    final src = rawSrc is List
-        ? rawSrc.map((e) => e.toString()).join()
-        : (rawSrc?.toString() ?? '');
-    if (type == 'markdown') {
-      return AgyMarkdownView(
-        data: src,
-        codeFontSize: codeFontSize,
-        onOpenFile: onOpenFile,
-      );
-    }
-    final execCount = cell['execution_count'];
-    final outputs = cell['outputs'] as List<dynamic>? ?? const [];
-    final outText = StringBuffer();
-    final errText = StringBuffer();
-    final outImages = <Uint8List>[];
-    for (final o in outputs.whereType<Map<String, dynamic>>()) {
-      if (o['output_type'] == 'error') {
-        final ename = o['ename']?.toString() ?? 'Error';
-        final evalue = o['evalue']?.toString() ?? '';
-        errText.writeln('$ename: $evalue');
-        final tb = o['traceback'] as List<dynamic>? ?? const [];
-        for (final line in tb) {
-          errText.writeln(line.toString().replaceAll(_ansiRe, ''));
-        }
-        continue;
-      }
-      final t = o['text'];
-      if (t is List) {
-        outText.write(t.map((e) => e.toString()).join());
-      } else if (t is String) {
-        outText.write(t);
-      }
-      final data = o['data'];
-      if (data is Map) {
-        final tp = data['text/plain'];
-        if (tp != null) {
-          outText.write(tp is List ? tp.join() : tp.toString());
-        }
-        final rawImg = data['image/png'] ?? data['image/jpeg'];
-        if (rawImg != null) {
-          final b64 = (rawImg is List ? rawImg.join() : rawImg.toString())
-              .replaceAll(RegExp(r'\s+'), '');
-          try {
-            outImages.add(base64Decode(b64));
-          } catch (e) {
-            reportCaughtError('NOTEBOOK_IMAGE', e, null, 'DEBUG');
-          }
-        }
-      }
-    }
-    return ExpressiveCard(
-      color: scheme.surfaceContainerLow,
-      corner: ExpressiveShape.medium,
-      padding: const EdgeInsets.all(10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'In [${execCount ?? ' '}]',
-            style: textTheme.labelSmall?.copyWith(
-              color: scheme.primary,
-              fontFamily: kCodeFontFamily,
-            ),
-          ),
-          const SizedBox(height: 4),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SelectableText.rich(
-              highlightCodeBlock(
-                src.trimRight(),
-                brightness: Theme.of(context).brightness,
-                language: 'python',
-                baseStyle: TextStyle(
-                  fontFamily: kCodeFontFamily,
-                  fontSize: codeFontSize - 0.5,
-                  height: 1.4,
-                ),
-              ),
-            ),
-          ),
-          if (outText.isNotEmpty ||
-              errText.isNotEmpty ||
-              outImages.isNotEmpty) ...[
-            Divider(
-              height: 16,
-              color: scheme.outlineVariant.withValues(alpha: 0.35),
-            ),
-            if (outText.isNotEmpty)
-              SelectableText(
-                outText.toString().trimRight(),
-                style: TextStyle(
-                  fontFamily: kCodeFontFamily,
-                  fontSize: codeFontSize - 1,
-                  color: scheme.onSurfaceVariant,
-                  height: 1.35,
-                ),
-              ),
-            if (errText.isNotEmpty)
-              SelectableText(
-                errText.toString().trimRight(),
-                style: TextStyle(
-                  fontFamily: kCodeFontFamily,
-                  fontSize: codeFontSize - 1,
-                  color: scheme.error,
-                  height: 1.35,
-                ),
-              ),
-            for (final bytes in outImages)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.memory(
-                    bytes,
-                    fit: BoxFit.contain,
-                    cacheWidth: boundedImageCachePxForDpr(
-                      960,
-                      MediaQuery.devicePixelRatioOf(context),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ],
-      ),
     );
   }
 }

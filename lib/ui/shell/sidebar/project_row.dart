@@ -1,0 +1,241 @@
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/models.dart';
+
+import '../layout.dart';
+
+class SidebarProjectRow extends StatefulWidget {
+  const SidebarProjectRow({
+    super.key,
+    required this.project,
+    required this.expanded,
+    required this.conversationCount,
+    required this.onToggleExpand,
+    required this.onNewConversation,
+    required this.onOpenFiles,
+    required this.onRevealInExplorer,
+    required this.onRefresh,
+  });
+
+  final ProjectItem project;
+  final bool expanded;
+  final int conversationCount;
+  final VoidCallback onToggleExpand;
+  final VoidCallback onNewConversation;
+  final VoidCallback? onOpenFiles;
+  final VoidCallback? onRevealInExplorer;
+  final VoidCallback onRefresh;
+
+  @override
+  State<SidebarProjectRow> createState() => _SidebarProjectRowState();
+}
+
+class _SidebarProjectRowState extends State<SidebarProjectRow> {
+  bool hovered = false;
+
+  Future<void> openContextMenu(Offset globalPos) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+      Offset.zero & overlay.size,
+    );
+    final selected = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        const PopupMenuItem(
+          value: 'new',
+          child: Row(
+            children: [
+              Icon(Icons.add_rounded, size: 16),
+              SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'New Conversation in Project',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (widget.onOpenFiles != null)
+          const PopupMenuItem(
+            value: 'files',
+            child: Row(
+              children: [
+                Icon(Icons.folder_copy_outlined, size: 16),
+                SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'Open in Files',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (widget.onRevealInExplorer != null)
+          const PopupMenuItem(
+            value: 'explorer',
+            child: Row(
+              children: [
+                Icon(Icons.open_in_new_rounded, size: 16),
+                SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'Open Folder in Explorer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const PopupMenuItem(
+          value: 'refresh',
+          child: Row(
+            children: [
+              Icon(Icons.refresh_rounded, size: 16),
+              SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Refresh',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (selected == 'new') widget.onNewConversation();
+    if (selected == 'files') widget.onOpenFiles?.call();
+    if (selected == 'explorer') widget.onRevealInExplorer?.call();
+    if (selected == 'refresh') widget.onRefresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return MouseRegion(
+      onEnter: (_) => setState(() => hovered = true),
+      onExit: (_) => setState(() => hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
+        child: Material(
+          color: hovered ? scheme.surfaceContainer : Colors.transparent,
+          borderRadius: const BorderRadius.all(Radius.circular(6)),
+          animationDuration: motionDuration(context),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: widget.onToggleExpand,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 32),
+              padding: const EdgeInsets.fromLTRB(8, 3, 6, 3),
+              child: Row(
+                children: [
+                  AnimatedRotation(
+                    turns: widget.expanded ? 0.25 : 0.0,
+                    duration: motionDuration(context),
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: ExpressiveIconSize.inline,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    widget.project.isCloud
+                        ? Icons.cloud_outlined
+                        : (widget.expanded
+                              ? Icons.folder_open_rounded
+                              : Icons.folder_outlined),
+                    size: ExpressiveIconSize.inline,
+                    color: widget.expanded || widget.project.isCloud
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      widget.project.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  ),
+                  if (hovered) ...[
+                    Builder(
+                      builder: (btnCtx) => Tooltip(
+                        message: 'Project actions',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () {
+                            final box = btnCtx.findRenderObject() as RenderBox?;
+                            if (box != null) {
+                              final pos = box.localToGlobal(
+                                Offset(0, box.size.height),
+                              );
+                              openContextMenu(pos);
+                            }
+                          },
+                          child: SizedBox(
+                            width: 26,
+                            height: 26,
+                            child: Icon(
+                              Icons.more_vert_rounded,
+                              size: ExpressiveIconSize.inline,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Tooltip(
+                      message: 'New Conversation in Project',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: widget.onNewConversation,
+                        child: SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: Icon(
+                            Icons.add_rounded,
+                            size: ExpressiveIconSize.inline,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else if (widget.conversationCount > 0) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1,
+                      ),
+                      child: Text(
+                        '${widget.conversationCount}',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

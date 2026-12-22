@@ -1,0 +1,163 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
+import '../../theme.dart';
+
+import 'controls.dart';
+
+Future<void> exportSupportLogs(BuildContext context, AgyController ctrl) async {
+  try {
+    final savedTarget = await exportSupportDiagnostics(ctrl);
+    if (savedTarget == null) return;
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Saved diagnostics to $savedTarget'),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to save diagnostics: $e')),
+      );
+    }
+  }
+}
+
+Widget logsCard(BuildContext context, AgyController ctrl, SettingsPageId page) {
+  final theme = Theme.of(context);
+  final scheme = theme.colorScheme;
+  final lines = ctrl.logs;
+  return ExpressiveCard(
+    color: Colors.transparent,
+    corner: 10,
+    padding: const EdgeInsets.all(12),
+    child: lines.isEmpty
+        ? Text(
+            'No logs yet.',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          )
+        : ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 220),
+            child: SingleChildScrollView(
+              key: PageStorageKey(('serverLogs', page)),
+              primary: false,
+              reverse: true,
+              child: SelectableText(
+                lines.join('\n'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontFamily: kCodeFontFamily,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+  );
+}
+
+final RegExp _supportLogBearerPattern = RegExp(
+  r'\bBearer(?:[ \t]+|%20)(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
+  caseSensitive: false,
+);
+final RegExp _supportLogGoogleApiKeyPattern = RegExp(
+  r'\bAIza[0-9A-Za-z\-_]{20,}',
+);
+final RegExp _supportLogGoogleOAuthTokenPattern = RegExp(
+  r'\bya29\.(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
+);
+final RegExp _supportLogGitHubTokenPattern = RegExp(
+  r'\b(?:gh[pousr]_[A-Za-z0-9_]{4,}|github_pat_[A-Za-z0-9_]{4,})',
+);
+final RegExp _supportLogSensitiveFieldPattern = RegExp(
+  r'''\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)(?!(?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?\[REDACTED)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+''',
+  caseSensitive: false,
+);
+
+@visibleForTesting
+String redactSupportLogLine(String input) {
+  return input
+      .replaceAll(_supportLogBearerPattern, 'Bearer [REDACTED]')
+      .replaceAll(_supportLogGoogleApiKeyPattern, '[REDACTED_API_KEY]')
+      .replaceAll(_supportLogGoogleOAuthTokenPattern, '[REDACTED]')
+      .replaceAll(_supportLogGitHubTokenPattern, '[REDACTED]')
+      .replaceAllMapped(
+        _supportLogSensitiveFieldPattern,
+        (match) => '${match.group(1) ?? ''}${match.group(2) ?? ''}[REDACTED]',
+      );
+}
+
+@visibleForTesting
+String formatSupportDiagnostics(AgyController ctrl, {DateTime? now}) {
+  final timestamp = (now ?? DateTime.now()).toUtc().toIso8601String();
+  final buf = StringBuffer()
+    ..writeln('=== Repultion Support Diagnostics (Redacted) ===')
+    ..writeln('Timestamp: $timestamp')
+    ..writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}')
+    ..writeln('Server state: ${ctrl.serverStatus.state}')
+    ..writeln('Backend version: ${ctrl.backendUpdateStatus.currentVersion}')
+    ..writeln('Execution mode: ${ctrl.executionMode}')
+    ..writeln('Models loaded: ${ctrl.models.length}')
+    ..writeln('Conversations: ${ctrl.conversations.length}')
+    ..writeln('MCP servers: ${ctrl.mcpServers.length}')
+    ..writeln('')
+    ..writeln('=== Language Server Logs (${ctrl.logs.length} lines) ===');
+  for (final line in ctrl.logs) {
+    buf.writeln(redactSupportLogLine(line));
+  }
+  return buf.toString();
+}
+
+@visibleForTesting
+Future<String?> exportSupportDiagnostics(
+  AgyController ctrl, {
+  Future<Uri?> Function({
+    required String dialogTitle,
+    required String fileName,
+    required Uint8List bytes,
+  })? saveFilePicker,
+  DateTime? now,
+}) async {
+  final diagnostics = formatSupportDiagnostics(ctrl, now: now);
+  final bytes = Uint8List.fromList(utf8.encode(diagnostics));
+  final pickSaveUri = saveFilePicker ??
+      ({
+        required String dialogTitle,
+        required String fileName,
+        required Uint8List bytes,
+      }) =>
+          FilePicker.saveFile(
+            dialogTitle: dialogTitle,
+            fileName: fileName,
+            bytes: bytes,
+          );
+  final saveUri = await pickSaveUri(
+    dialogTitle: 'Save Redacted Support Diagnostics',
+    fileName: 'agy_client_diagnostics.txt',
+    bytes: bytes,
+  );
+  if (saveUri == null) return null;
+  final outPath = saveUri.isScheme('file')
+      ? fileUriToPath(saveUri.toString())
+      : (saveUri.scheme.isEmpty && saveUri.path.isNotEmpty
+          ? saveUri.toFilePath(windows: Platform.isWindows)
+          : '');
+  if (outPath.isNotEmpty) {
+    // Unconditionally overwrite the user-selected file: FilePicker.saveFile may
+    // ignore bytes or leave stale bytes intact when overwriting an existing file.
+    await File(outPath).writeAsBytes(bytes, flush: true);
+    return outPath;
+  }
+  return saveUri.toString();
+}

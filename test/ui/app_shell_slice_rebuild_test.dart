@@ -5,8 +5,12 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
+import 'package:agy_client/ui/pages/inspector/files.dart';
+import 'package:agy_client/ui/pages/inspector/git.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
+import 'package:agy_client/ui/shell/sidebar/lists.dart';
+import 'package:agy_client/ui/shell/sidebar/sidebar.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:agy_client/ui/widgets/command_palette_dialog.dart';
@@ -195,59 +199,20 @@ void main() {
       await _pumpPolls(tester, 8);
 
       var shellBuilds = 0;
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildAgyTheme(
-            brightness: Brightness.light,
-            seedColor: const Color(kAgyDefaultSeedArgb),
-          ).copyWith(platform: TargetPlatform.windows),
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(disableAnimations: true),
-            child: child!,
-          ),
-          home: AgyAppShell(
-            controller: ctrl,
-            onRootShellBuild: () => shellBuilds++,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      Future<void> shortcut(LogicalKeyboardKey key) async {
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-        await tester.sendKeyEvent(key);
-        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-        await tester.pumpAndSettle();
-      }
-
-      final inspector = find.byType(InspectorPanel);
-      await shortcut(LogicalKeyboardKey.backslash);
-      expect(
-        tester.widget<InspectorPanel>(inspector).activeTab,
-        InspectorTab.files,
-      );
-      tester.widget<InspectorPanel>(inspector).onTabChanged(InspectorTab.git);
-      await tester.pumpAndSettle();
-      expect(find.text('No Git repo detected'), findsOneWidget);
-      await shortcut(LogicalKeyboardKey.keyJ);
-      await _pumpPolls(tester, 12);
-      await shortcut(LogicalKeyboardKey.comma);
-      expect(find.byType(SettingsPage), findsOneWidget);
-      expect(find.byType(AnsiTerminalView), findsOneWidget);
-
-      final tracked = {
-        '_Sidebar': 0,
-        '_SidebarLists': 0,
-        '_SidebarToolbar': 0,
-        '_InspectorFilesTab': 0,
-        '_InspectorGitTab': 0,
-        'InspectorPanel': 0,
-        'SettingsPage': 0,
+      final tracked = <Type, int>{
+        AppSidebar: 0,
+        SidebarLists: 0,
+        SidebarToolbar: 0,
+        InspectorFilesTab: 0,
+        InspectorGitTab: 0,
+        InspectorPanel: 0,
+        SettingsPage: 0,
       };
       var settingsDescendantBuilds = 0;
       final previous = debugOnRebuildDirtyWidget;
       debugOnRebuildDirtyWidget = (element, builtOnce) {
         previous?.call(element, builtOnce);
-        final type = element.widget.runtimeType.toString();
+        final type = element.widget.runtimeType;
         if (tracked.containsKey(type)) tracked[type] = tracked[type]! + 1;
         element.visitAncestorElements((ancestor) {
           if (ancestor.widget is SettingsPage) {
@@ -258,6 +223,54 @@ void main() {
         });
       };
       try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAgyTheme(
+              brightness: Brightness.light,
+              seedColor: const Color(kAgyDefaultSeedArgb),
+            ).copyWith(platform: TargetPlatform.windows),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: AgyAppShell(
+              controller: ctrl,
+              onRootShellBuild: () => shellBuilds++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> shortcut(LogicalKeyboardKey key) async {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyEvent(key);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await tester.pumpAndSettle();
+        }
+
+        final inspector = find.byType(InspectorPanel);
+        await shortcut(LogicalKeyboardKey.backslash);
+        expect(
+          tester.widget<InspectorPanel>(inspector).activeTab,
+          InspectorTab.files,
+        );
+        tester.widget<InspectorPanel>(inspector).onTabChanged(InspectorTab.git);
+        await tester.pumpAndSettle();
+        expect(find.text('No Git repo detected'), findsOneWidget);
+        await shortcut(LogicalKeyboardKey.keyJ);
+        await _pumpPolls(tester, 12);
+        await shortcut(LogicalKeyboardKey.comma);
+        expect(find.byType(SettingsPage), findsOneWidget);
+        expect(find.byType(AnsiTerminalView), findsOneWidget);
+
+        // Prove the observer saw each widget before measuring the quiet period.
+        expect(
+          tracked.values,
+          everyElement(greaterThan(0)),
+          reason: '$tracked',
+        );
+        expect(settingsDescendantBuilds, greaterThan(0));
+        tracked.updateAll((_, _) => 0);
+        settingsDescendantBuilds = 0;
         var chatEvents = 0;
         var terminalEvents = 0;
         ctrl.conversationChanges.addListener(() => chatEvents++);
@@ -285,7 +298,7 @@ void main() {
           },
         });
         await tester.pump(_poll);
-        expect(tracked['SettingsPage'], 0);
+        expect(tracked[SettingsPage], 0);
         expect(settingsDescendantBuilds, 0);
       } finally {
         debugOnRebuildDirtyWidget = previous;

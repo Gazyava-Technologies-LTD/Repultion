@@ -1,0 +1,312 @@
+import 'account.dart';
+
+class ClientSettings {
+  const ClientSettings({
+    this.languageServerPath,
+    this.managedBackendsDir,
+    this.themeMode = 'system',
+    this.seedColorArgb = 0xFF1A73E8,
+    this.useDynamicColor = true,
+    this.activePluginThemeId,
+    this.activeWorkspaceUri,
+    this.recentWorkspaces = const [],
+    this.selectedModel,
+    this.codeFontSize = 13.0,
+    this.showThinking = true,
+    this.showToolSteps = true,
+    this.autoStartServer = true,
+    this.activeAccountId = 'default',
+    this.accounts = const [],
+    this.interfaceLayout = 'engineering',
+    this.queuedMessageDelivery = 'queue',
+    this.sendKeyMode = 'enter',
+    this.preventSleep = false,
+    this.notifyTaskComplete = true,
+    this.notifyPermissionPrompt = true,
+    this.notifySound = false,
+    this.executionMode = 'local',
+    this.plannerMode = 'planning',
+    this.killOnExitJob = true,
+    this.alphaChannelOverride = false,
+    this.conversationWidth = 'standard',
+    this.showContextWindow = true,
+  });
+
+  final String? languageServerPath;
+  final String? managedBackendsDir;
+  final String themeMode; // system | light | dark
+  final int seedColorArgb;
+  final bool useDynamicColor;
+  final String? activePluginThemeId;
+  final String? activeWorkspaceUri;
+  final List<String> recentWorkspaces;
+  final String? selectedModel;
+  final double codeFontSize;
+  final bool showThinking;
+  final bool showToolSteps;
+  final bool autoStartServer;
+  final String activeAccountId;
+  final List<AccountProfile> accounts;
+  final String interfaceLayout; // engineering | knowledge
+  final String queuedMessageDelivery; // queue | immediate
+  final String sendKeyMode; // enter | ctrl_enter
+  final bool preventSleep;
+  final bool notifyTaskComplete;
+  final bool notifyPermissionPrompt;
+  final bool notifySound;
+  final String executionMode; // local | cloud
+  final String plannerMode; // planning | fast
+  final bool killOnExitJob;
+  final bool alphaChannelOverride;
+  final String conversationWidth; // compact | standard | wide | full
+  final bool showContextWindow;
+
+  double get conversationMaxWidth => switch (conversationWidth) {
+        'compact' => 700.0,
+        'wide' => 1040.0,
+        'full' => double.infinity,
+        _ => 820.0,
+      };
+
+  ClientSettings copyWith({
+    String? languageServerPath,
+    bool clearLanguageServerPath = false,
+    String? managedBackendsDir,
+    bool clearManagedBackendsDir = false,
+    String? themeMode,
+    int? seedColorArgb,
+    bool? useDynamicColor,
+    String? activePluginThemeId,
+    bool clearActivePluginThemeId = false,
+    String? activeWorkspaceUri,
+    bool clearActiveWorkspaceUri = false,
+    List<String>? recentWorkspaces,
+    String? selectedModel,
+    double? codeFontSize,
+    bool? showThinking,
+    bool? showToolSteps,
+    bool? autoStartServer,
+    String? activeAccountId,
+    List<AccountProfile>? accounts,
+    String? interfaceLayout,
+    String? queuedMessageDelivery,
+    String? sendKeyMode,
+    bool? preventSleep,
+    bool? notifyTaskComplete,
+    bool? notifyPermissionPrompt,
+    bool? notifySound,
+    String? executionMode,
+    String? plannerMode,
+    bool? killOnExitJob,
+    bool? alphaChannelOverride,
+    String? conversationWidth,
+    bool? showContextWindow,
+  }) {
+    return ClientSettings(
+      languageServerPath: clearLanguageServerPath
+          ? null
+          : (languageServerPath ?? this.languageServerPath),
+      managedBackendsDir: clearManagedBackendsDir
+          ? null
+          : (managedBackendsDir ?? this.managedBackendsDir),
+      themeMode: themeMode ?? this.themeMode,
+      seedColorArgb: seedColorArgb ?? this.seedColorArgb,
+      useDynamicColor: useDynamicColor ?? this.useDynamicColor,
+      activePluginThemeId: clearActivePluginThemeId
+          ? null
+          : (activePluginThemeId ?? this.activePluginThemeId),
+      activeWorkspaceUri: clearActiveWorkspaceUri
+          ? null
+          : (activeWorkspaceUri ?? this.activeWorkspaceUri),
+      recentWorkspaces: recentWorkspaces ?? this.recentWorkspaces,
+      selectedModel: selectedModel ?? this.selectedModel,
+      codeFontSize: codeFontSize ?? this.codeFontSize,
+      showThinking: showThinking ?? this.showThinking,
+      showToolSteps: showToolSteps ?? this.showToolSteps,
+      autoStartServer: autoStartServer ?? this.autoStartServer,
+      activeAccountId: activeAccountId ?? this.activeAccountId,
+      accounts: accounts ?? this.accounts,
+      interfaceLayout: interfaceLayout ?? this.interfaceLayout,
+      queuedMessageDelivery:
+          queuedMessageDelivery ?? this.queuedMessageDelivery,
+      sendKeyMode: sendKeyMode ?? this.sendKeyMode,
+      preventSleep: preventSleep ?? this.preventSleep,
+      notifyTaskComplete: notifyTaskComplete ?? this.notifyTaskComplete,
+      notifyPermissionPrompt:
+          notifyPermissionPrompt ?? this.notifyPermissionPrompt,
+      notifySound: notifySound ?? this.notifySound,
+      executionMode: executionMode ?? this.executionMode,
+      plannerMode: plannerMode ?? this.plannerMode,
+      killOnExitJob: killOnExitJob ?? this.killOnExitJob,
+      alphaChannelOverride: alphaChannelOverride ?? this.alphaChannelOverride,
+      conversationWidth: conversationWidth ?? this.conversationWidth,
+      showContextWindow: showContextWindow ?? this.showContextWindow,
+    );
+  }
+
+  factory ClientSettings.fromJson(Map<String, dynamic> json) => ClientSettings(
+        languageServerPath: json['languageServerPath'] as String?,
+        managedBackendsDir: json['managedBackendsDir'] as String?,
+        themeMode: json['themeMode'] as String? ?? 'system',
+        seedColorArgb: (json['seedColorArgb'] as num?)?.toInt() ?? 0xFF1A73E8,
+        useDynamicColor: json['useDynamicColor'] as bool? ?? true,
+        activePluginThemeId: json['activePluginThemeId'] is String
+            ? json['activePluginThemeId'] as String
+            : null,
+        activeWorkspaceUri: json['activeWorkspaceUri'] as String?,
+        recentWorkspaces: (json['recentWorkspaces'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        selectedModel: json['selectedModel'] as String?,
+        codeFontSize: (json['codeFontSize'] as num?)?.toDouble() ?? 13.0,
+        showThinking: json['showThinking'] as bool? ?? true,
+        showToolSteps: json['showToolSteps'] as bool? ?? true,
+        autoStartServer: json['autoStartServer'] as bool? ?? true,
+        activeAccountId: json['activeAccountId'] as String? ?? 'default',
+        accounts: (json['accounts'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(AccountProfile.fromJson)
+            .toList(),
+        interfaceLayout: json['interfaceLayout'] as String? ?? 'engineering',
+        queuedMessageDelivery:
+            json['queuedMessageDelivery'] as String? ?? 'queue',
+        sendKeyMode: json['sendKeyMode'] as String? ?? 'enter',
+        preventSleep: json['preventSleep'] as bool? ?? false,
+        notifyTaskComplete: json['notifyTaskComplete'] as bool? ?? true,
+        notifyPermissionPrompt: json['notifyPermissionPrompt'] as bool? ?? true,
+        notifySound: json['notifySound'] as bool? ?? false,
+        executionMode: json['executionMode'] as String? ?? 'local',
+        plannerMode: json['plannerMode'] == 'fast' ? 'fast' : 'planning',
+        killOnExitJob: json['killOnExitJob'] as bool? ?? true,
+        alphaChannelOverride: json['alphaChannelOverride'] as bool? ?? false,
+        conversationWidth: json['conversationWidth'] as String? ?? 'standard',
+        showContextWindow: json['showContextWindow'] as bool? ?? true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'languageServerPath': languageServerPath,
+        'managedBackendsDir': managedBackendsDir,
+        'themeMode': themeMode,
+        'seedColorArgb': seedColorArgb,
+        'useDynamicColor': useDynamicColor,
+        'activePluginThemeId': activePluginThemeId,
+        'activeWorkspaceUri': activeWorkspaceUri,
+        'recentWorkspaces': recentWorkspaces,
+        'selectedModel': selectedModel,
+        'codeFontSize': codeFontSize,
+        'showThinking': showThinking,
+        'showToolSteps': showToolSteps,
+        'autoStartServer': autoStartServer,
+        'activeAccountId': activeAccountId,
+        'accounts': [for (final a in accounts) a.toJson()],
+        'interfaceLayout': interfaceLayout,
+        'queuedMessageDelivery': queuedMessageDelivery,
+        'sendKeyMode': sendKeyMode,
+        'preventSleep': preventSleep,
+        'notifyTaskComplete': notifyTaskComplete,
+        'notifyPermissionPrompt': notifyPermissionPrompt,
+        'notifySound': notifySound,
+        'executionMode': executionMode,
+        'plannerMode': plannerMode,
+        'killOnExitJob': killOnExitJob,
+        'alphaChannelOverride': alphaChannelOverride,
+        'conversationWidth': conversationWidth,
+        'showContextWindow': showContextWindow,
+      };
+}
+
+/// Persisted `userSettings` section inside `~/.gemini/config/config.json`,
+/// read directly by `language_server` (Antigravity 2.0 standalone).
+class GeminiUserSettings {
+  const GeminiUserSettings({
+    this.remoteControlEnabled = false,
+    this.remoteControlHostname = '',
+    this.enableSoundsForSpecialEvents = false,
+    this.enableTerminalSandbox = false,
+    this.nonWorkspaceFileAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
+    this.internetAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
+    this.autoExecutionPolicy = 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+    this.useAiCredits = false,
+    this.commandAllowlist = const [],
+    this.commandDenylist = const [],
+  });
+
+  final bool remoteControlEnabled;
+  final String remoteControlHostname;
+  final bool enableSoundsForSpecialEvents;
+  final bool enableTerminalSandbox;
+  final String nonWorkspaceFileAccessPolicy;
+  final String internetAccessPolicy;
+  final String autoExecutionPolicy;
+  final bool useAiCredits;
+  final List<String> commandAllowlist;
+  final List<String> commandDenylist;
+
+  GeminiUserSettings copyWith({
+    bool? remoteControlEnabled,
+    String? remoteControlHostname,
+    bool? enableSoundsForSpecialEvents,
+    bool? enableTerminalSandbox,
+    String? nonWorkspaceFileAccessPolicy,
+    String? internetAccessPolicy,
+    String? autoExecutionPolicy,
+    bool? useAiCredits,
+    List<String>? commandAllowlist,
+    List<String>? commandDenylist,
+  }) =>
+      GeminiUserSettings(
+        remoteControlEnabled: remoteControlEnabled ?? this.remoteControlEnabled,
+        remoteControlHostname:
+            remoteControlHostname ?? this.remoteControlHostname,
+        enableSoundsForSpecialEvents:
+            enableSoundsForSpecialEvents ?? this.enableSoundsForSpecialEvents,
+        enableTerminalSandbox:
+            enableTerminalSandbox ?? this.enableTerminalSandbox,
+        nonWorkspaceFileAccessPolicy:
+            nonWorkspaceFileAccessPolicy ?? this.nonWorkspaceFileAccessPolicy,
+        internetAccessPolicy: internetAccessPolicy ?? this.internetAccessPolicy,
+        autoExecutionPolicy: autoExecutionPolicy ?? this.autoExecutionPolicy,
+        useAiCredits: useAiCredits ?? this.useAiCredits,
+        commandAllowlist: commandAllowlist ?? this.commandAllowlist,
+        commandDenylist: commandDenylist ?? this.commandDenylist,
+      );
+
+  factory GeminiUserSettings.fromJson(Map<String, dynamic> json) =>
+      GeminiUserSettings(
+        remoteControlEnabled: json['remoteControlEnabled'] as bool? ?? false,
+        remoteControlHostname: json['remoteControlHostname'] as String? ?? '',
+        enableSoundsForSpecialEvents:
+            json['enableSoundsForSpecialEvents'] as bool? ?? false,
+        enableTerminalSandbox: json['enableTerminalSandbox'] as bool? ?? false,
+        nonWorkspaceFileAccessPolicy:
+            json['nonWorkspaceFileAccessPolicy'] as String? ??
+                'AGENT_SETTING_POLICY_ASK',
+        internetAccessPolicy: json['internetAccessPolicy'] as String? ??
+            'AGENT_SETTING_POLICY_ASK',
+        autoExecutionPolicy: json['autoExecutionPolicy'] as String? ??
+            'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+        useAiCredits: json['useAiCredits'] as bool? ?? false,
+        commandAllowlist: (json['commandAllowlist'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((s) => s.trim().isNotEmpty)
+            .toList(),
+        commandDenylist: (json['commandDenylist'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((s) => s.trim().isNotEmpty)
+            .toList(),
+      );
+
+  Map<String, dynamic> toJsonPatch() => {
+        'remoteControlEnabled': remoteControlEnabled,
+        if (remoteControlHostname.isNotEmpty)
+          'remoteControlHostname': remoteControlHostname,
+        'enableSoundsForSpecialEvents': enableSoundsForSpecialEvents,
+        'enableTerminalSandbox': enableTerminalSandbox,
+        'nonWorkspaceFileAccessPolicy': nonWorkspaceFileAccessPolicy,
+        'internetAccessPolicy': internetAccessPolicy,
+        'autoExecutionPolicy': autoExecutionPolicy,
+        'useAiCredits': useAiCredits,
+        'commandAllowlist': commandAllowlist,
+        'commandDenylist': commandDenylist,
+      };
+}

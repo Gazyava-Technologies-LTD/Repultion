@@ -1,0 +1,819 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:flutter/foundation.dart';
+
+import '../agy_ffi.dart';
+import '../models.dart';
+import '../plugins/access.dart';
+import '../plugins/marketplace.dart';
+import '../plugins/mcp.dart';
+import '../plugins/responses.dart';
+import '../services/desktop.dart';
+import '../session.dart';
+import 'settings.dart';
+
+class PluginController {
+  PluginController({
+    required this._session,
+    required this._rpc,
+    required this._notify,
+    required this._reportCaught,
+    required this._callRefreshMcpServers,
+    required this._desktop,
+    required this._watch,
+    required this._readActivePluginTheme,
+    required this._callSetActivePluginTheme,
+    required this._settings,
+    required this._callRefreshPlugins,
+    required this._callRefreshCustomizations,
+    required this._callRefreshTriggersAndSidecars,
+    required this._refreshSlashCommands,
+    required this._callRefreshPluginUpdates,
+    required this._callInstalledPluginForCatalogId,
+    required this._callPluginAuthProvidersFor,
+    required this._callRefreshPluginAuthProviders,
+    required this._callPluginPermissionGrantsFor,
+    required this._callRefreshPluginPermissionGrants,
+    required this._updateClientSettings,
+  });
+
+  final ServerSession _session;
+  final RpcCall _rpc;
+  final NotifyChanges _notify;
+  final ReportCaught _reportCaught;
+  final Future<void> Function() _callRefreshMcpServers;
+  final DesktopService _desktop;
+  final void Function(String, String, String, Map<String, dynamic>) _watch;
+  final PluginThemeInfo? Function() _readActivePluginTheme;
+  final Future<void> Function(String?) _callSetActivePluginTheme;
+  final SettingsController _settings;
+  final Future<void> Function() _callRefreshPlugins;
+  final Future<void> Function() _callRefreshCustomizations;
+  final Future<void> Function() _callRefreshTriggersAndSidecars;
+  final Future<void> Function() _refreshSlashCommands;
+  final Future<void> Function() _callRefreshPluginUpdates;
+  final PluginItem? Function(String) _callInstalledPluginForCatalogId;
+  final List<PluginAuthProviderInfo> Function(String)
+  _callPluginAuthProvidersFor;
+  final Future<List<PluginAuthProviderInfo>> Function(String)
+  _callRefreshPluginAuthProviders;
+  final List<PluginPermissionGrantInfo> Function(String)
+  _callPluginPermissionGrantsFor;
+  final Future<List<PluginPermissionGrantInfo>> Function(String)
+  _callRefreshPluginPermissionGrants;
+  final void Function(ClientSettings) _updateClientSettings;
+
+  late final access = PluginAccess(
+    session: _session,
+    rpc: _rpc,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    desktop: _desktop,
+    extensionRpc: _extensionRpc,
+    callRefreshMcpServers: _callRefreshMcpServers,
+    callPluginAuthProvidersFor: _callPluginAuthProvidersFor,
+    callRefreshPluginAuthProviders: _callRefreshPluginAuthProviders,
+    callPluginPermissionGrantsFor: _callPluginPermissionGrantsFor,
+    callRefreshPluginPermissionGrants: _callRefreshPluginPermissionGrants,
+  );
+
+  late final marketplace = PluginMarketplace(
+    session: _session,
+    rpc: _rpc,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    desktop: _desktop,
+    extensionRpc: _extensionRpc,
+    callInstalledPluginForCatalogId: _callInstalledPluginForCatalogId,
+    refreshPluginDependents: _refreshPluginDependents,
+  );
+
+  late final mcp = PluginMcp(
+    session: _session,
+    rpc: _rpc,
+    notify: _notify,
+    reportCaught: _reportCaught,
+    desktop: _desktop,
+    extensionRpc: _extensionRpc,
+    callRefreshMcpServers: _callRefreshMcpServers,
+  );
+
+  List<CustomizationItem> _skills = const [];
+  List<CustomizationItem> _rules = const [];
+  List<CustomizationItem> _workflows = const [];
+
+  CustomizationTokenBase _customizationTokenBase =
+      const CustomizationTokenBase();
+
+  List<PluginItem> _plugins = const [];
+  List<Map<String, dynamic>> _triggers = const [];
+  List<Map<String, dynamic>> _sidecars = const [];
+  List<SidecarStatusItem> _sidecarItems = const [];
+  int _pluginRefreshSeq = 0;
+  int _sidecarRefreshSeq = 0;
+  List<CustomizationItem> get skills => _skills;
+  List<CustomizationItem> get rules => _rules;
+  List<CustomizationItem> get workflows => _workflows;
+
+  CustomizationTokenBase get customizationTokenBase => _customizationTokenBase;
+
+  List<PluginItem> get plugins => _plugins;
+  List<Map<String, dynamic>> get triggers => _triggers;
+  List<Map<String, dynamic>> get sidecars => _sidecars;
+  List<SidecarStatusItem> get sidecarItems => _sidecarItems;
+  Future<void> refreshCustomizations() async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      final sResp = await _rpc('GetAllSkills');
+      if (_session.disposed || context != _session.serverContext) return;
+      _skills = (sResp['skills'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map((e) => CustomizationItem.fromWorkflowSpec('skill', e))
+          .toList();
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    try {
+      final rResp = await _rpc('GetAllRules');
+      if (_session.disposed || context != _session.serverContext) return;
+      _rules = (rResp['memories'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CustomizationItem.fromRule)
+          .toList();
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    try {
+      final wResp = await _rpc('GetAllWorkflows');
+      if (_session.disposed || context != _session.serverContext) return;
+      _workflows = (wResp['workflows'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map((e) => CustomizationItem.fromWorkflowSpec('workflow', e))
+          .toList();
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    try {
+      final tResp = await _rpc('GetTokenBase', const <String, dynamic>{});
+      if (_session.disposed || context != _session.serverContext) return;
+      _customizationTokenBase = CustomizationTokenBase.fromJson(tResp);
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    _notify({ChangeSlice.extensions});
+  }
+
+  List<String> get _activePluginWorkspaceUris {
+    final workspace = _session.settings.activeWorkspaceUri?.trim() ?? '';
+    return workspace.isNotEmpty ? [workspace] : const [];
+  }
+
+  void watchPlugins() {
+    _watch('plugins', kLanguageServerService, 'SubscribeToPlugins', {
+      'workspaceUris': _activePluginWorkspaceUris,
+    });
+  }
+
+  void _replacePlugins(List<PluginItem> plugins, Set<ChangeSlice> slices) {
+    final previousTheme = _readActivePluginTheme();
+    _pluginRefreshSeq++;
+    _plugins = plugins;
+    slices.add(ChangeSlice.extensions);
+    final theme = _readActivePluginTheme();
+    if (theme != previousTheme) {
+      slices.addAll({ChangeSlice.settings, ChangeSlice.mainConversation});
+    }
+    if (_session.disposed ||
+        previousTheme == null ||
+        theme != null ||
+        plugins.isEmpty) {
+      return;
+    }
+    // The previous active theme was owned by an installed plugin.
+    final themeId = previousTheme.id;
+    final owners = plugins.where(
+      (plugin) => plugin.themes.any((theme) => theme.id == themeId),
+    );
+    if (owners.isEmpty ||
+        owners.any((plugin) => !plugin.enabled || plugin.forceDisabled)) {
+      final context = _session.serverContext;
+      scheduleMicrotask(() {
+        if (!_session.disposed &&
+            context == _session.serverContext &&
+            _session.settings.activePluginThemeId == themeId &&
+            _readActivePluginTheme() == null) {
+          unawaited(_callSetActivePluginTheme(null));
+        }
+      });
+    }
+  }
+
+  Future<void> refreshPlugins() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    final workspace = _activePluginWorkspaceUris;
+    final request = ++_pluginRefreshSeq;
+    try {
+      final resp = await _rpc('GetAllPlugins', {'workspaceUris': workspace});
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          request != _pluginRefreshSeq ||
+          !listEquals(workspace, _activePluginWorkspaceUris)) {
+        return;
+      }
+      final slices = <ChangeSlice>{};
+      _replacePlugins(rpcItems(resp['plugins'], PluginItem.fromJson), slices);
+      _notify(slices);
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+    }
+  }
+
+  void _replaceSidecars(List<dynamic> sidecars) {
+    final raw = rpcItems(sidecars, (item) => item);
+    _sidecarItems = List.unmodifiable(raw.map(SidecarStatusItem.fromJson));
+    _sidecars = raw;
+    _sidecarRefreshSeq++;
+  }
+
+  Future<void> refreshTriggersAndSidecars() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      final tResp = await _rpc('ListTriggers');
+      if (_session.disposed || context != _session.serverContext) return;
+      _triggers = (tResp['triggers'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList();
+    } catch (e) {
+      _reportCaught('TRIGGERS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    final request = ++_sidecarRefreshSeq;
+    try {
+      final sResp = await _rpc('GetSidecars');
+      if (_session.disposed || context != _session.serverContext) return;
+      if (request == _sidecarRefreshSeq) {
+        _replaceSidecars(sResp['sidecars'] as List<dynamic>? ?? const []);
+      }
+    } catch (e) {
+      _reportCaught('SIDECARS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    _notify({ChangeSlice.extensions});
+  }
+
+  static void _setExtensionConfigValue(
+    Map<String, dynamic> config,
+    List<String> path,
+    Object value,
+  ) {
+    assert(path.length >= 3);
+    var entry = config;
+    for (final key in path.take(path.length - 1)) {
+      final child =
+          (entry[key] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      entry[key] = child;
+      entry = child;
+    }
+    entry[path.last] = value;
+  }
+
+  static Future<void> _patchGeminiExtensionConfig(
+    File file,
+    List<String> path,
+    Object value,
+  ) => Isolate.run(
+    () => SettingsController.editGeminiConfig(
+      file,
+      (root) => _setExtensionConfigValue(root, path, value),
+    ),
+  );
+
+  Future<bool> _writeExtensionConfig(
+    List<String> path,
+    Object value,
+    int context,
+  ) {
+    final write = SettingsController.geminiSettingsWrite.then((_) async {
+      if (_session.disposed || context != _session.serverContext) return false;
+      if (_session.serverStatus.isRunning) {
+        const readMethod = 'JetboxReadUserConfig';
+        var operation = readMethod;
+        try {
+          final response = await _rpc(readMethod);
+          if (_session.disposed || context != _session.serverContext) {
+            return false;
+          }
+          checkExtensionResponse(response, 'Could not read Gemini user config');
+          operation = 'Decode Gemini user config';
+          final rawConfig =
+              response['userConfig'] ??
+              (const [
+                    'plugins',
+                    'sidecars',
+                    'userSettings',
+                  ].any(response.containsKey)
+                  ? response
+                  : null);
+          if (rawConfig is! Map) {
+            throw const FormatException('Gemini user config must be an object');
+          }
+          final config =
+              jsonDecode(jsonEncode(rawConfig)) as Map<String, dynamic>;
+          _setExtensionConfigValue(config, path, value);
+          operation = 'JetboxWriteState';
+          final written = await _rpc(operation, {'userConfig': config});
+          if (_session.disposed || context != _session.serverContext) {
+            return false;
+          }
+          if (written['success'] == false) {
+            throw StateError('Could not write Gemini user config');
+          }
+          return true;
+        } catch (e, stack) {
+          final error = SettingsController.sanitizeConfigError(e);
+          if (operation != readMethod ||
+              error is FormatException ||
+              error is TimeoutException ||
+              !_isUnimplementedRpcError(error)) {
+            final failure = error is FormatException
+                ? error
+                : StateError('$operation failed (${error.runtimeType})');
+            _reportCaught('PLUGIN_CONFIG', failure, null, 'DEBUG');
+            Error.throwWithStackTrace(failure, stack);
+          }
+          _reportCaught(
+            'PLUGIN_CONFIG',
+            '$readMethod is unimplemented',
+            null,
+            'DEBUG',
+          );
+          if (_session.disposed || context != _session.serverContext) {
+            return false;
+          }
+        }
+      }
+      final file = _settings.geminiConfigFile();
+      if (file == null) throw StateError('Gemini config path is unavailable');
+      await _patchGeminiExtensionConfig(file, path, value);
+      return !_session.disposed && context == _session.serverContext;
+    });
+    SettingsController.geminiSettingsWrite = write.then<void>(
+      (_) {},
+      onError: (Object error) {
+        _reportCaught(
+          'PLUGIN_CONFIG',
+          SettingsController.sanitizeConfigError(error),
+        );
+      },
+    );
+    return write;
+  }
+
+  Future<void> _refreshPluginDependents({bool includeUpdates = false}) async {
+    await Future.wait([
+      _callRefreshPlugins(),
+      _callRefreshMcpServers(),
+      _callRefreshCustomizations(),
+      _callRefreshTriggersAndSidecars(),
+      _refreshSlashCommands(),
+      if (includeUpdates) _callRefreshPluginUpdates(),
+    ]);
+  }
+
+  Future<bool> togglePluginEnabled(PluginItem plugin, bool enabled) async {
+    if (_session.disposed) return false;
+    if (plugin.forceDisabled) {
+      _desktop.setInAppNotice(
+        plugin.disabledReason.isNotEmpty
+            ? plugin.disabledReason
+            : 'This plugin is disabled by policy.',
+      );
+      return false;
+    }
+    final context = _session.serverContext;
+    final dirKey = plugin.effectiveDirName;
+    try {
+      final saved = await _writeExtensionConfig(
+        ['plugins', dirKey, 'enabled'],
+        enabled,
+        context,
+      );
+      if (_session.disposed || context != _session.serverContext || !saved) {
+        return false;
+      }
+      final slices = <ChangeSlice>{};
+      final clearTheme =
+          !enabled &&
+          [plugin, ..._plugins.where((item) => item.effectiveDirName == dirKey)]
+              .expand((item) => item.themes)
+              .any(
+                (theme) => theme.id == _session.settings.activePluginThemeId,
+              );
+      _replacePlugins(
+        List.unmodifiable([
+          for (final item in _plugins)
+            item.effectiveDirName == dirKey
+                ? item.copyWith(enabled: enabled)
+                : item,
+        ]),
+        slices,
+      );
+      if (clearTheme) {
+        await _callSetActivePluginTheme(null);
+        if (_session.disposed || context != _session.serverContext) {
+          return false;
+        }
+      }
+      _notify(slices);
+      if (!_session.disposed &&
+          context == _session.serverContext &&
+          _session.serverStatus.isRunning) {
+        unawaited(_refreshPluginDependents());
+      }
+      return true;
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _session.lastError =
+          'Failed to update plugin ${plugin.effectiveDisplayName}: $e';
+      _notify({ChangeSlice.extensions}, shellVisible: true);
+      return false;
+    }
+  }
+
+  Future<bool> savePluginMcpVariables(
+    PluginItem plugin,
+    String serverName,
+    Map<String, String> variables, {
+    String? liveServerName,
+  }) async {
+    final context = _session.serverContext;
+    try {
+      final saved = await _writeExtensionConfig(
+        ['plugins', plugin.effectiveDirName, 'mcp', serverName, 'variables'],
+        Map.of(variables),
+        context,
+      );
+      if (_session.disposed || context != _session.serverContext || !saved) {
+        return false;
+      }
+      if (_session.serverStatus.isRunning) {
+        final liveName = liveServerName?.trim() ?? '';
+        final refreshName = liveName.isNotEmpty
+            ? liveName
+            : [plugin.name, plugin.effectiveDirName].any(
+                (name) => name.isNotEmpty && serverName.startsWith('${name}_'),
+              )
+            ? serverName
+            : '${plugin.name}_$serverName';
+        try {
+          await _rpc('RefreshMcpServers', {'serverName': refreshName});
+        } catch (e) {
+          _reportCaught('MCP', e, null, 'DEBUG');
+          if (_session.disposed || context != _session.serverContext) {
+            return false;
+          }
+          await _rpc('RefreshMcpServers');
+        }
+        if (_session.disposed || context != _session.serverContext) {
+          return false;
+        }
+        await _callRefreshMcpServers();
+      }
+      return !_session.disposed && context == _session.serverContext;
+    } catch (e) {
+      _reportCaught('MCP', e);
+      return false;
+    }
+  }
+
+  Future<bool> uninstallPlugin(PluginItem plugin) async {
+    if (_session.disposed) return false;
+    if (plugin.isBuiltin) {
+      _desktop.setInAppNotice(
+        'Built-in plugins cannot be uninstalled; disable it instead.',
+      );
+      return false;
+    }
+    if (!_session.serverStatus.isRunning) {
+      _desktop.setInAppNotice(
+        'Connect to language_server to uninstall plugins.',
+      );
+      return false;
+    }
+    final context = _session.serverContext;
+    final dirKey = plugin.effectiveDirName;
+    try {
+      final resp = await _rpc('DeletePlugin', {'pluginId': dirKey});
+      if (_session.disposed || context != _session.serverContext) return false;
+      checkExtensionResponse(resp, 'Could not uninstall plugin.');
+      final slices = <ChangeSlice>{};
+      final installed = _plugins.where(
+        (item) => item.effectiveDirName == dirKey,
+      );
+      final clearTheme = [plugin, ...installed]
+          .expand((item) => item.themes)
+          .any((theme) => theme.id == _session.settings.activePluginThemeId);
+      marketplace.evict(plugin.catalogId);
+      _replacePlugins(
+        List.unmodifiable(
+          _plugins.where((item) => item.effectiveDirName != dirKey),
+        ),
+        slices,
+      );
+      if (clearTheme) {
+        await _callSetActivePluginTheme(null);
+        if (_session.disposed || context != _session.serverContext) {
+          return false;
+        }
+      }
+      _notify(slices);
+      if (_session.disposed || context != _session.serverContext) return false;
+      await _refreshPluginDependents(includeUpdates: true);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _desktop.setInAppNotice('Uninstalled ${plugin.effectiveDisplayName}.');
+      return true;
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _desktop.setInAppNotice(
+        'Failed to uninstall ${plugin.effectiveDisplayName}: $e',
+      );
+      return false;
+    }
+  }
+
+  Future<PluginItem?> fetchPluginDetails(String pluginId) async {
+    final context = _session.serverContext;
+    try {
+      final resp = await _extensionRpc('GetPlugin', {'pluginId': pluginId});
+      if (_session.disposed || context != _session.serverContext) return null;
+      final plugin = resp?['plugin'];
+      return plugin is Map
+          ? PluginItem.fromJson(plugin.cast<String, dynamic>())
+          : null;
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>?> _extensionRpc(
+    String method,
+    Map<String, dynamic> body,
+  ) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc(method, body);
+      if (_session.disposed || context != _session.serverContext) return null;
+      return pluginRpcResponse(resp);
+    } catch (e) {
+      _reportCaught(method, e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  static bool _isUnimplementedRpcError(Object error) => const [
+    'unimplemented',
+    'not implemented',
+    'unknown method',
+    'unknown rpc',
+    'unknown service',
+    'method not found',
+    'rpc error (404)',
+    'rpc error (unknown)',
+  ].any(error.toString().toLowerCase().contains);
+
+  Future<bool> manageSidecar(String sidecarId, String action) async {
+    if (_session.disposed) return false;
+    const prefix = 'SIDECAR_ACTION_';
+    final upper = action.trim().toUpperCase();
+    final normalizedAction = upper.startsWith(prefix) ? upper : '$prefix$upper';
+    final enabled = switch (normalizedAction) {
+      'SIDECAR_ACTION_ENABLE' => true,
+      'SIDECAR_ACTION_DISABLE' => false,
+      _ => null,
+    };
+    final context = _session.serverContext;
+    try {
+      var managed = false;
+      if (_session.serverStatus.isRunning) {
+        try {
+          final resp = await _rpc('ManageSidecar', {
+            'sidecarId': sidecarId,
+            'action': normalizedAction,
+          });
+          if (_session.disposed || context != _session.serverContext) {
+            return false;
+          }
+          checkExtensionResponse(
+            pluginRpcResponse(resp),
+            'Could not manage sidecar.',
+          );
+          managed = true;
+        } catch (e) {
+          if (enabled == null || !_isUnimplementedRpcError(e)) {
+            rethrow;
+          }
+          _reportCaught('SIDECARS', e, null, 'DEBUG');
+          if (_session.disposed || context != _session.serverContext) {
+            return false;
+          }
+        }
+      }
+      if (!managed) {
+        if (enabled == null) return false;
+        final saved = await _writeExtensionConfig(
+          ['sidecars', sidecarId, 'enabled'],
+          enabled,
+          context,
+        );
+        if (_session.disposed || context != _session.serverContext || !saved) {
+          return false;
+        }
+      }
+      await _callRefreshTriggersAndSidecars();
+      return !_session.disposed && context == _session.serverContext;
+    } catch (e) {
+      _reportCaught('SIDECARS', e);
+      return false;
+    }
+  }
+
+  Future<String> fetchSidecarLogs(
+    String sidecarId, {
+    int tailLines = 200,
+  }) async {
+    final context = _session.serverContext;
+    final resp = await _extensionRpc('GetSidecarLogs', {
+      'sidecarId': sidecarId,
+      'tailLines': tailLines,
+    });
+    if (_session.disposed || context != _session.serverContext) return '';
+    return resp?['logs']?.toString() ?? '';
+  }
+
+  PluginItem? _findPlugin(
+    String key,
+    List<List<String> Function(PluginItem)> keyTiers,
+  ) {
+    final normalized = key.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    for (final keysFor in keyTiers) {
+      final match =
+          _plugins
+              .where((plugin) => keysFor(plugin).contains(key))
+              .firstOrNull ??
+          _plugins
+              .where(
+                (plugin) => keysFor(plugin)
+                    .any((value) => value.trim().toLowerCase() == normalized),
+              )
+              .firstOrNull;
+      if (match != null) return match;
+    }
+    return null;
+  }
+
+  PluginItem? findPluginByKey(String key) => _findPlugin(key, [
+    (plugin) => [plugin.effectiveDirName],
+    (plugin) => [
+      plugin.catalogId,
+      plugin.id,
+      plugin.name,
+      plugin.effectiveDisplayName,
+    ],
+  ]);
+
+  PluginItem? installedPluginForCatalogId(String catalogId) =>
+      _findPlugin(catalogId, [
+        (plugin) => [plugin.catalogId],
+        (plugin) => [plugin.effectiveDirName],
+        (plugin) => [plugin.id],
+      ]);
+
+  PluginItem? findPluginForMcpServer(String serverName) {
+    if (serverName.isEmpty) return null;
+    return _plugins
+            .where(
+              (plugin) => plugin.mcpServers.any(
+                (server) =>
+                    server.effectiveName == serverName ||
+                    server.originalServerName == serverName,
+              ),
+            )
+            .firstOrNull ??
+        _plugins
+            .where(
+              (plugin) => [plugin.name, plugin.effectiveDirName].any(
+                (name) => name.isNotEmpty && serverName.startsWith('${name}_'),
+              ),
+            )
+            .firstOrNull;
+  }
+
+  PluginThemeInfo? get activePluginTheme {
+    final id = _session.settings.activePluginThemeId;
+    if (id == null || id.isEmpty) return null;
+    return _plugins
+        .where((plugin) => plugin.enabled && !plugin.forceDisabled)
+        .expand((plugin) => plugin.themes)
+        .where((theme) => theme.id == id)
+        .firstOrNull;
+  }
+
+  Future<void> setActivePluginTheme(String? themeId) async {
+    if (_session.disposed) return;
+    final id = themeId == null || themeId.isEmpty ? null : themeId;
+    if (id == _session.settings.activePluginThemeId) return;
+    final context = _session.serverContext;
+    _updateClientSettings(
+      _session.settings.copyWith(
+        activePluginThemeId: id,
+        clearActivePluginThemeId: id == null,
+      ),
+    );
+    if (!_session.disposed && context == _session.serverContext) {
+      _notify({ChangeSlice.mainConversation});
+    }
+  }
+
+  Future<void> openExternalPluginUrl(String url) =>
+      _desktop.launchExternalUrl(url);
+
+  void applyPluginEvent(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<ChangeSlice> slices,
+  ) {
+    if (streamId == 'mcp_states') {
+      mcp.applyStates(payload, slices);
+      return;
+    }
+
+    if (streamId == 'plugins') {
+      if (payload['plugins'] case final List<dynamic> plugins) {
+        _replacePlugins(rpcItems(plugins, PluginItem.fromJson), slices);
+      }
+      return;
+    }
+
+    if (streamId == 'sidecars') {
+      if (payload['sidecars'] case final List<dynamic> sidecars) {
+        _replaceSidecars(sidecars);
+        slices.add(ChangeSlice.extensions);
+      }
+      return;
+    }
+  }
+
+  void clearPluginSession() {
+    _sidecars = const [];
+    _sidecarItems = const [];
+    marketplace.clearSession();
+    access.clearSession();
+  }
+
+  List<SlashCommandItem> _slashCommands = const [];
+  List<SlashCommandItem> get slashCommands => _slashCommands;
+
+  Future<void> refreshSlashCommands() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      final cmds = await _rpc('GetSlashCommands');
+      if (_session.disposed || context != _session.serverContext) return;
+      _slashCommands = rpcItems(
+        cmds['commands'],
+        SlashCommandItem.fromJson,
+      ).where((command) => command.name.length > 1).toList();
+    } catch (e) {
+      _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    _notify({ChangeSlice.mainConversation});
+  }
+
+  void resetPlugins() {
+    _slashCommands = const [];
+    mcp.reset();
+    _skills = const [];
+    _rules = const [];
+    _workflows = const [];
+    _customizationTokenBase = const CustomizationTokenBase();
+    _plugins = const [];
+    _triggers = const [];
+  }
+}

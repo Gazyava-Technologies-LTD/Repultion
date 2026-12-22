@@ -1,0 +1,296 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../chat/drafts.dart';
+import '../chat/history.dart';
+import '../chat/queue.dart';
+import '../chat/split.dart';
+import '../chat/state.dart';
+import '../controllers/chat.dart';
+import '../models.dart';
+
+mixin ChatApi {
+  @protected
+  ConversationState get conversationState;
+
+  @protected
+  ChatDrafts get chatDrafts;
+
+  @protected
+  MessageQueue get messageQueue;
+
+  @protected
+  ChatController get chatController;
+
+  @protected
+  SplitChatController get splitChat;
+
+  @protected
+  ConversationHistory get conversationHistory;
+
+  ProjectItem? get draftProject => conversationState.draftProject;
+
+  List<ProjectItem> get projects => conversationState.projects;
+
+  List<ProjectItem> get visibleProjects => conversationState.visibleProjects;
+
+  List<ConversationSummary> get conversations =>
+      conversationState.conversations;
+
+  String? get activeCascadeId => conversationState.activeCascadeId;
+
+  String? get splitCascadeId => conversationState.splitCascadeId;
+
+  bool get splitIsSideQuestion => conversationState.splitIsSideQuestion;
+
+  ModelOption? get splitSelectedModel => conversationState.splitSelectedModel;
+
+  List<({String cascadeId, String title})> get sideQuestions =>
+      conversationState.sideQuestions;
+
+  List<ChatStep> get splitSteps => conversationState.splitSteps;
+
+  List<ChatStep> get splitVisibleSteps => conversationState.splitVisibleSteps;
+
+  bool get loadingConversation => conversationState.loadingConversation;
+
+  List<ChatStep> get activeSteps => conversationState.activeSteps;
+
+  List<ChatStep> get activeVisibleSteps => conversationState.activeVisibleSteps;
+
+  String get activeRunStatus => conversationState.activeRunStatus;
+
+  ConversationSummary? get activeConversationSummary =>
+      conversationState.activeConversationSummary;
+
+  int get activeBackgroundTaskCount =>
+      conversationState.activeBackgroundTaskCount;
+
+  bool get activeHasRunningSubagents =>
+      conversationState.activeHasRunningSubagents;
+
+  bool get activeIsCloud => conversationState.activeIsCloud;
+
+  bool get activeOpenElsewhere => conversationState.activeOpenElsewhere;
+
+  bool get showOpenElsewhereBanner => conversationState.showOpenElsewhereBanner;
+
+  ContextUsage? get activeContextUsage => conversationState.activeContextUsage;
+
+  StepTokenUsage? tokenUsageForStep(int stepIndex) =>
+      conversationState.tokenUsageForStep(stepIndex);
+
+  /// Aggregates token usage across all LLM calls in the current turn
+  /// (from the preceding `userInput` step up to [stepIndex] inclusive).
+  StepTokenUsage? turnTokenUsageForStep(int stepIndex) =>
+      conversationState.turnTokenUsageForStep(stepIndex);
+
+  @visibleForTesting
+  int get debugSessionCloudConversationCount =>
+      conversationState.debugSessionCloudConversationCount;
+
+  String get activeExecutionStatus => conversationState.activeExecutionStatus;
+
+  List<FileDiffItem> get activeDiffs => conversationState.activeDiffs;
+
+  bool get busy => conversationState.busy;
+
+  int get newDraftRevision => chatDrafts.newDraftRevision;
+
+  Listenable get draftChanges => chatDrafts.draftChanges;
+
+  String getDraftText(String? cascadeId, {bool split = false}) =>
+      chatDrafts.getDraftText(cascadeId, split: split);
+
+  void setDraftText(String? cascadeId, String text, {bool split = false}) =>
+      chatDrafts.setDraftText(cascadeId, text, split: split);
+
+  List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
+      chatDrafts.getDraftAttachments(cascadeId);
+
+  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) =>
+      chatDrafts.setDraftAttachments(cascadeId, items);
+
+  void clearDraft(String? cascadeId, {bool split = false}) =>
+      chatDrafts.clearDraft(cascadeId, split: split);
+
+  ChatDraftTarget captureChatDraft() => chatDrafts.captureChatDraft();
+
+  void addChatDraftAttachments(
+    ChatDraftTarget target,
+    List<PendingAttachment> items,
+  ) => chatDrafts.addChatDraftAttachments(target, items);
+
+  bool appendToChatDraft(String snippet, {ChatDraftTarget? target}) =>
+      chatDrafts.appendToChatDraft(snippet, target: target);
+
+  bool get splitIsRunning => messageQueue.splitIsRunning;
+
+  List<QueuedChatMessage> get queuedMessages => messageQueue.queuedMessages;
+
+  List<QueuedChatMessage> get splitQueuedMessages =>
+      messageQueue.splitQueuedMessages;
+
+  bool get creatingConversation => messageQueue.creatingConversation;
+
+  /// True while the foreground turn is running or waiting for the user.
+  bool get activeGenerating => messageQueue.activeGenerating;
+
+  /// True when the conversation is busy (generating, running background tasks, or subagents).
+  bool get activeIsRunning => messageQueue.activeIsRunning;
+
+  void dismissQueuedMessage(QueuedChatMessage message) =>
+      messageQueue.dismissQueuedMessage(message);
+
+  void retryQueuedMessage(QueuedChatMessage message) =>
+      messageQueue.retryQueuedMessage(message);
+
+  Future<void> sendMessage(
+    String text, {
+    List<PendingAttachment> attachments = const [],
+    bool forceImmediate = false,
+  }) => messageQueue.sendMessage(
+    text,
+    attachments: attachments,
+    forceImmediate: forceImmediate,
+  );
+
+  bool beginQueuedMessageEdit(QueuedChatMessage message) =>
+      messageQueue.beginQueuedMessageEdit(message);
+
+  void finishQueuedMessageEdit(QueuedChatMessage message, String? newText) =>
+      messageQueue.finishQueuedMessageEdit(message, newText);
+
+  void setDraftProject(ProjectItem? proj) =>
+      chatController.setDraftProject(proj);
+
+  Future<void> createProjectFromFolder(
+    String folderPathOrUri, {
+    String? name,
+  }) => chatController.createProjectFromFolder(folderPathOrUri, name: name);
+
+  Future<({bool ok, ProjectItem? project, String? error})> createProject({
+    List<String> folderPathsOrUris = const [],
+    String? name,
+    bool isRemote = false,
+  }) => chatController.createProject(
+    folderPathsOrUris: folderPathsOrUris,
+    name: name,
+    isRemote: isRemote,
+  );
+
+  Future<void> deleteProject(String projectId) =>
+      chatController.deleteProject(projectId);
+
+  void startNewConversationInProject(ProjectItem proj) =>
+      chatController.startNewConversationInProject(proj);
+
+  Future<void> selectConversation(String cascadeId) =>
+      chatController.selectConversation(cascadeId);
+
+  void dismissOpenElsewhereBanner() =>
+      chatController.dismissOpenElsewhereBanner();
+
+  Future<void> reloadActiveConversation() =>
+      chatController.reloadActiveConversation();
+
+  void startNewDraft({ProjectItem? project, bool preserveDraft = false}) =>
+      chatController.startNewDraft(
+        project: project,
+        preserveDraft: preserveDraft,
+      );
+
+  Future<String?> createNewConversation({String? workspaceUri}) =>
+      chatController.createNewConversation(workspaceUri: workspaceUri);
+
+  Future<bool> revertToStep(int stepIndex, {bool conversationOnly = false}) =>
+      chatController.revertToStep(
+        stepIndex,
+        conversationOnly: conversationOnly,
+      );
+
+  Future<void> sendFeedback(String messageId, {required bool positive}) =>
+      chatController.sendFeedback(messageId, positive: positive);
+
+  Future<void> updateConversationAnnotations(
+    String cascadeId, {
+    String? title,
+    bool? pinned,
+    bool? starred,
+    bool? archived,
+  }) => chatController.updateConversationAnnotations(
+    cascadeId,
+    title: title,
+    pinned: pinned,
+    starred: starred,
+    archived: archived,
+  );
+
+  Future<void> submitAskQuestion(
+    int stepIndex,
+    List<Map<String, dynamic>> responses, {
+    bool cancelled = false,
+    String? cascadeId,
+  }) => chatController.submitAskQuestion(
+    stepIndex,
+    responses,
+    cancelled: cancelled,
+    cascadeId: cascadeId,
+  );
+
+  Future<void> cancelActiveCascade() => chatController.cancelActiveCascade();
+
+  Future<void> deleteConversation(String cascadeId) =>
+      chatController.deleteConversation(cascadeId);
+
+  Future<void> forkActiveConversation() =>
+      chatController.forkActiveConversation();
+
+  Future<void> forkConversation(String cascadeId) =>
+      chatController.forkConversation(cascadeId);
+
+  Future<String?> exportActiveMarkdown() =>
+      chatController.exportActiveMarkdown();
+
+  Future<String?> exportConversationMarkdown(String cascadeId) =>
+      chatController.exportConversationMarkdown(cascadeId);
+
+  Future<void> respondToInteraction({
+    required int stepIndex,
+    required Map<String, dynamic> interactionPayload,
+    String? cascadeId,
+  }) => chatController.respondToInteraction(
+    stepIndex: stepIndex,
+    interactionPayload: interactionPayload,
+    cascadeId: cascadeId,
+  );
+
+  Future<void> refreshActiveDiffs() => chatController.refreshActiveDiffs();
+
+  void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
+
+  Future<void> openSplitConversation(
+    String cascadeId, {
+    bool isSideQuestion = false,
+  }) => splitChat.openSplitConversation(
+    cascadeId,
+    isSideQuestion: isSideQuestion,
+  );
+
+  void closeSplitConversation({bool notify = true}) =>
+      splitChat.closeSplitConversation(notify: notify);
+
+  Future<void> cancelSplitRun() => splitChat.cancelSplitRun();
+
+  Future<void> sendSplitMessage(String text, {bool forceImmediate = false}) =>
+      splitChat.sendSplitMessage(text, forceImmediate: forceImmediate);
+
+  /// Runs a `/btw` side question without changing the address of the send
+  /// if the user picks a different split conversation during hydration.
+  Future<bool> askSideQuestion(String question) =>
+      splitChat.askSideQuestion(question);
+
+  Future<void> refreshConversations() =>
+      conversationHistory.refreshConversations();
+}

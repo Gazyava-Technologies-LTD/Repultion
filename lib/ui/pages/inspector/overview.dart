@@ -1,10 +1,21 @@
-part of 'inspector_panel.dart';
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
 
-class _InspectorOverviewTab extends StatelessWidget {
-  const _InspectorOverviewTab(this.ctrl, this.state);
+import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
+import '../../theme.dart' show kCodeFontFamily;
+import '../../widgets/agy_animated_size.dart';
+import '../../widgets/code_syntax.dart';
+import '../../widgets/dialog_lifecycle.dart';
+import '../../widgets/file_icon.dart';
+
+import 'navigation.dart';
+
+class InspectorOverviewTab extends StatelessWidget {
+  const InspectorOverviewTab(this.ctrl, this.state, {super.key});
 
   final AgyController ctrl;
-  final _InspectorPanelState state;
+  final InspectorSession state;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -24,7 +35,7 @@ class _InspectorOverviewTab extends StatelessWidget {
     final artifactByKey = <String, ChatStep>{};
     for (final s in steps) {
       if (s.isArtifact && s.fileUri != null && s.fileUri!.isNotEmpty) {
-        final key = _reviewPathKey(fileUriToPath(s.fileUri!));
+        final key = reviewPathKey(fileUriToPath(s.fileUri!));
         artifactByKey[key] = s;
       }
     }
@@ -38,7 +49,7 @@ class _InspectorOverviewTab extends StatelessWidget {
     var totalRemoved = 0;
     var allStatsReady = true;
     for (final d in ctrl.activeDiffs) {
-      final counts = state._diffStatsOrScheduleAsync(d);
+      final counts = state.diffs.diffStatsOrScheduleAsync(d);
       if (counts != null) {
         totalAdded += counts.added;
         totalRemoved += counts.removed;
@@ -47,14 +58,14 @@ class _InspectorOverviewTab extends StatelessWidget {
       }
     }
     if (allStatsReady) {
-      state._lastStableOverviewTotals = (
+      state.diffs.lastStableOverviewTotals = (
         cascadeId: activeId,
         added: totalAdded,
         removed: totalRemoved,
       );
-    } else if (state._lastStableOverviewTotals?.cascadeId == activeId) {
-      totalAdded = state._lastStableOverviewTotals!.added;
-      totalRemoved = state._lastStableOverviewTotals!.removed;
+    } else if (state.diffs.lastStableOverviewTotals?.cascadeId == activeId) {
+      totalAdded = state.diffs.lastStableOverviewTotals!.added;
+      totalRemoved = state.diffs.lastStableOverviewTotals!.removed;
     }
 
     // Collect Subagents for this conversation.
@@ -212,20 +223,20 @@ class _InspectorOverviewTab extends StatelessWidget {
           icon: Icons.difference_outlined,
           label: 'Review',
           trailing: (totalAdded > 0 || totalRemoved > 0)
-              ? _InspectorDiffTotals(added: totalAdded, removed: totalRemoved)
+              ? InspectorDiffTotals(added: totalAdded, removed: totalRemoved)
               : (ctrl.activeDiffs.isNotEmpty
                     ? _countPill(context, ctrl.activeDiffs.length)
                     : null),
           onTap: () {
             ctrl.refreshActiveDiffs();
-            state.widget.onTabChanged(InspectorTab.diffs);
+            state.onTabChanged(InspectorTab.diffs);
           },
         ),
         _navRow(
           context,
           icon: Icons.description_outlined,
           label: 'Files',
-          onTap: () => state.widget.onTabChanged(InspectorTab.files),
+          onTap: () => state.onTabChanged(InspectorTab.files),
         ),
         ListenableBuilder(
           listenable: ctrl.terminalChanges,
@@ -236,10 +247,10 @@ class _InspectorOverviewTab extends StatelessWidget {
             trailing: ctrl.terminals.isNotEmpty
                 ? _countPill(context, ctrl.terminals.length)
                 : null,
-            onTap: () => state.widget.onTabChanged(InspectorTab.terminal),
+            onTap: () => state.onTabChanged(InspectorTab.terminal),
           ),
         ),
-        if (state.widget.onOpenPlugins != null)
+        if (state.onOpenPlugins != null)
           _navRow(
             context,
             icon: Icons.extension_outlined,
@@ -249,7 +260,7 @@ class _InspectorOverviewTab extends StatelessWidget {
               size: 16,
               color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
             ),
-            onTap: () => state.widget.onOpenPlugins!(),
+            onTap: () => state.onOpenPlugins!(),
           ),
       ],
     );
@@ -266,16 +277,16 @@ class _InspectorOverviewTab extends StatelessWidget {
         context,
         title: 'Subagents',
         count: subagents.length,
-        expanded: state._subagentsExpanded,
-        onTap: () => state._update(
-          () => state._subagentsExpanded = !state._subagentsExpanded,
+        expanded: state.subagentsExpanded,
+        onTap: () => state.updatePanel(
+          () => state.subagentsExpanded = !state.subagentsExpanded,
         ),
       ),
       AgyAnimatedSize(
         duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
-        child: !state._subagentsExpanded
+        child: !state.subagentsExpanded
             ? const SizedBox.shrink()
             : Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
@@ -338,7 +349,7 @@ class _InspectorOverviewTab extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final visibleCount = state._sideQuestionsShowAll ? sideQuestions.length : 4;
+    final visibleCount = state.sideQuestionsShowAll ? sideQuestions.length : 4;
     final displayed = sideQuestions.take(visibleCount).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -347,13 +358,13 @@ class _InspectorOverviewTab extends StatelessWidget {
           context,
           title: 'Side Questions',
           count: sideQuestions.length,
-          expanded: state._sideQuestionsExpanded && sideQuestions.isNotEmpty,
+          expanded: state.sideQuestionsExpanded && sideQuestions.isNotEmpty,
           showChevron: sideQuestions.isNotEmpty,
           onTap: sideQuestions.isEmpty
               ? null
-              : () => state._update(
-                    () => state._sideQuestionsExpanded =
-                        !state._sideQuestionsExpanded,
+              : () => state.updatePanel(
+                    () => state.sideQuestionsExpanded =
+                        !state.sideQuestionsExpanded,
                   ),
           trailing: IconButton(
             tooltip: 'New side question (/btw)',
@@ -361,7 +372,7 @@ class _InspectorOverviewTab extends StatelessWidget {
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints.tightFor(width: 26, height: 26),
             onPressed:
-                state.widget.onNewSideQuestion ??
+                state.onNewSideQuestion ??
                 () => ctrl.askSideQuestion(''),
             icon: Icon(
               Icons.add_rounded,
@@ -374,7 +385,7 @@ class _InspectorOverviewTab extends StatelessWidget {
           duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topCenter,
-          child: (sideQuestions.isEmpty || !state._sideQuestionsExpanded)
+          child: (sideQuestions.isEmpty || !state.sideQuestionsExpanded)
               ? const SizedBox.shrink()
               : Padding(
                   padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
@@ -385,8 +396,8 @@ class _InspectorOverviewTab extends StatelessWidget {
                         InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: () {
-                            if (state.widget.onOpenSideQuestion != null) {
-                              state.widget.onOpenSideQuestion!(sq.cascadeId);
+                            if (state.onOpenSideQuestion != null) {
+                              state.onOpenSideQuestion!(sq.cascadeId);
                             } else {
                               ctrl.openSplitConversation(
                                 sq.cascadeId,
@@ -460,9 +471,9 @@ class _InspectorOverviewTab extends StatelessWidget {
                           alignment: AlignmentDirectional.centerStart,
                           child: InkWell(
                             borderRadius: BorderRadius.circular(6),
-                            onTap: () => state._update(
-                              () => state._sideQuestionsShowAll =
-                                  !state._sideQuestionsShowAll,
+                            onTap: () => state.updatePanel(
+                              () => state.sideQuestionsShowAll =
+                                  !state.sideQuestionsShowAll,
                             ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -470,7 +481,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                                 vertical: 4,
                               ),
                               child: Text(
-                                state._sideQuestionsShowAll
+                                state.sideQuestionsShowAll
                                     ? 'Show less'
                                     : 'See all',
                                 style: textTheme.labelSmall?.copyWith(
@@ -516,22 +527,22 @@ class _InspectorOverviewTab extends StatelessWidget {
   List<Widget> _backgroundTasks(BuildContext context, List<ChatStep> bgTasks) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final limit = state._bgTasksShowAll ? bgTasks.length : 15;
+    final limit = state.bgTasksShowAll ? bgTasks.length : 15;
     return [
       _collapsibleSectionHeader(
         context,
         title: 'Background Tasks',
         count: bgTasks.length,
-        expanded: state._bgTasksExpanded,
-        onTap: () => state._update(
-          () => state._bgTasksExpanded = !state._bgTasksExpanded,
+        expanded: state.bgTasksExpanded,
+        onTap: () => state.updatePanel(
+          () => state.bgTasksExpanded = !state.bgTasksExpanded,
         ),
       ),
       AgyAnimatedSize(
         duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
-        child: !state._bgTasksExpanded
+        child: !state.bgTasksExpanded
             ? const SizedBox.shrink()
             : (bgTasks.isEmpty
                   ? Padding(
@@ -629,9 +640,9 @@ class _InspectorOverviewTab extends StatelessWidget {
                               alignment: AlignmentDirectional.centerStart,
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(6),
-                                onTap: () => state._update(
-                                  () => state._bgTasksShowAll =
-                                      !state._bgTasksShowAll,
+                                onTap: () => state.updatePanel(
+                                  () => state.bgTasksShowAll =
+                                      !state.bgTasksShowAll,
                                 ),
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -639,7 +650,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                                     vertical: 4,
                                   ),
                                   child: Text(
-                                    state._bgTasksShowAll
+                                    state.bgTasksShowAll
                                         ? 'Show less'
                                         : 'See all',
                                     style: textTheme.labelSmall?.copyWith(
@@ -667,15 +678,15 @@ class _InspectorOverviewTab extends StatelessWidget {
         context,
         title: 'Goals',
         count: goals.length,
-        expanded: state._goalsExpanded,
+        expanded: state.goalsExpanded,
         onTap: () =>
-            state._update(() => state._goalsExpanded = !state._goalsExpanded),
+            state.updatePanel(() => state.goalsExpanded = !state.goalsExpanded),
       ),
       AgyAnimatedSize(
         duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
-        child: !state._goalsExpanded
+        child: !state.goalsExpanded
             ? const SizedBox.shrink()
             : (goals.isEmpty
                   ? Padding(
@@ -743,22 +754,22 @@ class _InspectorOverviewTab extends StatelessWidget {
   List<Widget> _artifacts(BuildContext context, List<ChatStep> artifacts) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final limit = state._artifactsShowAll ? artifacts.length : 8;
+    final limit = state.artifactsShowAll ? artifacts.length : 8;
     return [
       _collapsibleSectionHeader(
         context,
         title: 'Artifacts',
         count: artifacts.length,
-        expanded: state._artifactsExpanded,
-        onTap: () => state._update(
-          () => state._artifactsExpanded = !state._artifactsExpanded,
+        expanded: state.artifactsExpanded,
+        onTap: () => state.updatePanel(
+          () => state.artifactsExpanded = !state.artifactsExpanded,
         ),
       ),
       AgyAnimatedSize(
         duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
-        child: !state._artifactsExpanded
+        child: !state.artifactsExpanded
             ? const SizedBox.shrink()
             : Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
@@ -770,7 +781,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8),
                         onTap: () {
                           ctrl.openFile(art.fileUri!);
-                          state.widget.onTabChanged(InspectorTab.files);
+                          state.onTabChanged(InspectorTab.files);
                         },
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
@@ -800,9 +811,9 @@ class _InspectorOverviewTab extends StatelessWidget {
                         alignment: AlignmentDirectional.centerStart,
                         child: InkWell(
                           borderRadius: BorderRadius.circular(6),
-                          onTap: () => state._update(
-                            () => state._artifactsShowAll =
-                                !state._artifactsShowAll,
+                          onTap: () => state.updatePanel(
+                            () => state.artifactsShowAll =
+                                !state.artifactsShowAll,
                           ),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -810,7 +821,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                               vertical: 4,
                             ),
                             child: Text(
-                              state._artifactsShowAll ? 'Show less' : 'See all',
+                              state.artifactsShowAll ? 'Show less' : 'See all',
                               style: textTheme.labelSmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -955,8 +966,8 @@ class _InspectorOverviewTab extends StatelessWidget {
   }
 }
 
-class _InspectorDiffTotals extends StatelessWidget {
-  const _InspectorDiffTotals({required this.added, required this.removed});
+class InspectorDiffTotals extends StatelessWidget {
+  const InspectorDiffTotals({super.key, required this.added, required this.removed});
 
   final int added;
   final int removed;

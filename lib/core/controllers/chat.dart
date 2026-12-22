@@ -1,0 +1,868 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:math';
+
+import '../chat/drafts.dart';
+import '../chat/history.dart';
+import '../chat/queue.dart';
+import '../chat/state.dart';
+import '../chat/trajectory.dart';
+import '../models.dart';
+import '../session.dart';
+import 'workspace.dart';
+
+class ChatController {
+  ChatController({
+    required this._state,
+    required this._openWorkspace,
+    required this._notify,
+    required this._drafts,
+    required this._callCreateProject,
+    required this._session,
+    required this._workspace,
+    required this._rpc,
+    required this._logDiag,
+    required this._refreshConversations,
+    required this._readVisibleProjects,
+    required this._reportCaught,
+    required this._setExecutionMode,
+    required this._callStartNewDraft,
+    required this._readPlannerMode,
+    required this._readEffectivePermissionPreset,
+    required this._recordBreadcrumb,
+    required this._trajectory,
+    required this._releaseInactiveCaches,
+    required this._scheduleNextPoll,
+    required this._queue,
+    required this._watchConversation,
+    required this._history,
+    required this._callRefreshActiveDiffs,
+    required this._readActiveIsCloud,
+    required this._callSelectConversation,
+    required this._stopWatch,
+    required this._clearDraft,
+    required this._readSelectedModelOption,
+    required this._openSplitConversation,
+    required this._callRespondToInteraction,
+    required this._closeSplitConversation,
+    required this._callForkConversation,
+    required this._callExportConversationMarkdown,
+  });
+
+  final ConversationState _state;
+  final Future<void> Function(String) _openWorkspace;
+  final NotifyChanges _notify;
+  final ChatDrafts _drafts;
+  final Future<({String? error, bool ok, ProjectItem? project})> Function({
+    List<String> folderPathsOrUris,
+    bool isRemote,
+    String? name,
+  })
+  _callCreateProject;
+  final ServerSession _session;
+  final WorkspaceController _workspace;
+  final RpcCall _rpc;
+  final void Function(String, String, String) _logDiag;
+  final Future<void> Function() _refreshConversations;
+  final List<ProjectItem> Function() _readVisibleProjects;
+  final ReportCaught _reportCaught;
+  final void Function(String) _setExecutionMode;
+  final void Function({bool preserveDraft, ProjectItem? project})
+  _callStartNewDraft;
+  final String Function() _readPlannerMode;
+  final String Function() _readEffectivePermissionPreset;
+  final void Function(String) _recordBreadcrumb;
+  final TrajectoryController _trajectory;
+  final void Function({bool includeLiveImages}) _releaseInactiveCaches;
+  final void Function({bool onlyIfFaster}) _scheduleNextPoll;
+  final MessageQueue _queue;
+  final void Function(String, {bool split}) _watchConversation;
+  final ConversationHistory _history;
+  final Future<void> Function() _callRefreshActiveDiffs;
+  final bool Function() _readActiveIsCloud;
+  final Future<void> Function(String) _callSelectConversation;
+  final void Function(String) _stopWatch;
+  final void Function(String?, {bool split}) _clearDraft;
+  final ModelOption? Function() _readSelectedModelOption;
+  final Future<void> Function(String, {bool isSideQuestion})
+  _openSplitConversation;
+  final Future<void> Function({
+    String? cascadeId,
+    required Map<String, dynamic> interactionPayload,
+    required int stepIndex,
+  })
+  _callRespondToInteraction;
+  final void Function({bool notify}) _closeSplitConversation;
+  final Future<void> Function(String) _callForkConversation;
+  final Future<String?> Function(String) _callExportConversationMarkdown;
+
+  void setDraftProject(ProjectItem? proj) {
+    if (_state.draftProject?.id != proj?.id) {
+      _drafts.newDraftRevision++;
+      if (_state.activeCascadeId == null) {
+        _state.activeSelectionRevision++;
+      }
+    }
+    _state.draftProject = proj;
+    if (proj != null && proj.workspaceUris.isNotEmpty) {
+      unawaited(_openWorkspace(proj.workspaceUris.first));
+    }
+    _notify({ChangeSlice.mainConversation}, shellVisible: true);
+  }
+
+  Future<void> createProjectFromFolder(
+    String folderPathOrUri, {
+    String? name,
+  }) async {
+    await _callCreateProject(folderPathsOrUris: [folderPathOrUri], name: name);
+  }
+
+  static String _generateUuidV4() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int start, int end) => bytes
+        .sublist(start, end)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
+  }
+
+  Future<({bool ok, ProjectItem? project, String? error})> createProject({
+    List<String> folderPathsOrUris = const [],
+    String? name,
+    bool isRemote = false,
+  }) async {
+    if (!_session.serverStatus.isRunning) {
+      return (
+        ok: false,
+        project: null,
+        error: 'Language server is not running.',
+      );
+    }
+    final context = _session.serverContext;
+    final request = ++_state.projectSelectionRequest;
+    final selection = _state.activeSelectionRevision;
+    var workspace = _workspace.workspaceGeneration;
+    bool current() =>
+        !_session.disposed &&
+        context == _session.serverContext &&
+        request == _state.projectSelectionRequest &&
+        selection == _state.activeSelectionRevision &&
+        workspace == _workspace.workspaceGeneration;
+
+    final uris = <String>[];
+    for (final raw in folderPathsOrUris) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final normalized = trimmed.startsWith('file://')
+          ? trimmed
+          : pathToFileUri(trimmed);
+      if (!uris.any((u) => _state.sameWorkspace(u, normalized))) {
+        uris.add(normalized);
+      }
+    }
+
+    final derivedName = uris.isNotEmpty
+        ? (fileUriToPath(uris.first)
+                  .replaceAll('\\', '/')
+                  .split('/')
+                  .where((s) => s.isNotEmpty)
+                  .lastOrNull ??
+              'Project')
+        : 'Untitled Project';
+    final projectName = (name != null && name.trim().isNotEmpty)
+        ? name.trim()
+        : derivedName;
+
+    final generatedId = _generateUuidV4();
+    final projectPayload = <String, dynamic>{
+      'id': generatedId,
+      'name': projectName,
+      'permissionGrants': const {'v2Migrated': true},
+      'settings': const <String, dynamic>{},
+      'isWorkspaceOnly': false,
+      if (!isRemote && uris.isNotEmpty)
+        'projectResources': {
+          'resources': [
+            for (final u in uris) {'folderUri': u},
+          ],
+        },
+      if (isRemote) 'backendType': 'BACKEND_TYPE_REMOTE_AICODE',
+    };
+    final requestBody = <String, dynamic>{
+      'project': projectPayload,
+      if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
+    };
+
+    String createdId = generatedId;
+    try {
+      final response = await _rpc('CreateProject', requestBody);
+      final respProject = response['project'];
+      final responseId =
+          (response['id'] ??
+                  response['projectId'] ??
+                  (respProject is Map<String, dynamic>
+                      ? respProject['id']
+                      : null))
+              ?.toString();
+      if (responseId != null && responseId.isNotEmpty) {
+        createdId = responseId;
+      }
+    } catch (e) {
+      _logDiag(
+        'ERROR',
+        'PROJECT',
+        'CreateProject failed name=$projectName remote=$isRemote folders=${uris.length} err=$e',
+      );
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'Failed to create project: $e';
+        _notify({ChangeSlice.server}, shellVisible: true);
+      }
+      return (ok: false, project: null, error: e.toString());
+    }
+
+    if (!current()) return (ok: true, project: null, error: null);
+    if (!isRemote && uris.isNotEmpty) {
+      workspace++;
+      await _openWorkspace(uris.first);
+      if (!current()) return (ok: true, project: null, error: null);
+    }
+    await _refreshConversations();
+    if (!current()) return (ok: true, project: null, error: null);
+
+    ProjectItem? created = _readVisibleProjects()
+        .where(
+          (project) => project.id == createdId && project.isCloud == isRemote,
+        )
+        .firstOrNull;
+    if (created == null && !isRemote && uris.isNotEmpty) {
+      final exact = _readVisibleProjects().where(
+        (project) =>
+            !project.isCloud &&
+            project.workspaceUris.any(
+              (u) => _state.sameWorkspace(u, uris.first),
+            ),
+      );
+      created = exact.where((project) => project.id == createdId).firstOrNull;
+    }
+    if (created == null) {
+      try {
+        final response = await _rpc('ReadProjects', {
+          'ids': [createdId],
+          if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
+        });
+        if (!current()) return (ok: true, project: null, error: null);
+        final raw = response['projects'] as List<dynamic>? ?? const [];
+        created = raw
+            .whereType<Map<String, dynamic>>()
+            .map(ProjectItem.fromJson)
+            .where(
+              (project) =>
+                  project.id == createdId &&
+                  !project.archived &&
+                  !project.isInternalProject,
+            )
+            .firstOrNull;
+        if (created != null) {
+          _state.projects = [
+            created,
+            ..._state.projects.where((project) => project.id != createdId),
+          ];
+          _notify({ChangeSlice.sidebar});
+        }
+      } catch (e) {
+        _reportCaught('PROJECT', e);
+      }
+    }
+    if (!current()) return (ok: true, project: null, error: null);
+    if (created == null) {
+      created = ProjectItem(
+        id: createdId,
+        name: projectName,
+        workspaceUris: isRemote ? const [] : uris,
+        isCloud: isRemote,
+        updatedAt: DateTime.now(),
+      );
+      _state.projects = [
+        created,
+        ..._state.projects.where((project) => project.id != createdId),
+      ];
+      _notify({ChangeSlice.sidebar});
+    }
+    _setExecutionMode(isRemote ? 'cloud' : 'local');
+    _callStartNewDraft(project: created, preserveDraft: true);
+    return (ok: true, project: created, error: null);
+  }
+
+  Future<void> deleteProject(String projectId) async {
+    if (!_session.serverStatus.isRunning || projectId.isEmpty) return;
+    final context = _session.serverContext;
+    try {
+      await _rpc('DeleteProject', {'id': projectId});
+      if (_session.disposed || context != _session.serverContext) return;
+      _state.conversationRefreshRequest++;
+      _state.projects = _state.projects
+          .where((project) => project.id != projectId)
+          .toList();
+      if (_state.draftProject?.id == projectId) {
+        _state.draftProject = null;
+      }
+      _notify({ChangeSlice.sidebar, ChangeSlice.mainConversation});
+      await _refreshConversations();
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  void startNewConversationInProject(ProjectItem proj) {
+    _setExecutionMode(proj.isCloud ? 'cloud' : 'local');
+    if (!proj.isCloud && proj.workspaceUris.isNotEmpty) {
+      unawaited(_openWorkspace(proj.workspaceUris.first));
+    }
+    _callStartNewDraft(project: proj, preserveDraft: true);
+  }
+
+  Map<String, dynamic> buildMessageRequest({
+    required bool isCloud,
+    required ModelOption? model,
+  }) {
+    final plannerConfig = <String, dynamic>{
+      if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+      'supportsLatexRendering': true,
+      'conversational': {
+        'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
+        'agenticMode': _readPlannerMode() != 'fast',
+      },
+      if (!isCloud)
+        'toolConfig': {
+          'permissionConfig': {
+            'effectivePermissionPreset': _readEffectivePermissionPreset(),
+          },
+        },
+    };
+    return {
+      'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
+      'cascadeConfig': {'plannerConfig': plannerConfig},
+    };
+  }
+
+  Future<void> selectConversation(String cascadeId) async {
+    if (!_session.serverStatus.isRunning) return;
+    _recordBreadcrumb('select_conversation:$cascadeId');
+    _trajectory.cancelCloudSync();
+    final revision = ++_state.activeSelectionRevision;
+    final switching = _state.activeCascadeId != cascadeId;
+    _state.activeCascadeId = cascadeId;
+    _state.loadingConversation = true;
+    _state.activeStepsByIndex.clear();
+    _state.invalidateSteps(split: false);
+    _state.optimisticUserStep = null;
+    _state.stepTokenUsage.clear();
+    _state.genCallUsage.clear();
+    _state.diffRequest++;
+    _state.activeDiffs = const [];
+    _state.activeOpenElsewhere = false;
+    _state.openElsewhereDismissed = false;
+    _state.activeContextUsage = null;
+    _state.activeExecutionStatus = '';
+    _state.lastWaitingStepIndex = -1;
+    if (switching) _releaseInactiveCaches();
+    _notify({ChangeSlice.mainConversation}, shellVisible: true);
+    _scheduleNextPoll();
+
+    // Subscribe to live agent state stream.
+    final context = _session.serverContext;
+    final startEpoch = _queue.agentStateEpochFor(cascadeId);
+    _watchConversation(cascadeId);
+
+    bool isCurrent() =>
+        !_session.disposed &&
+        context == _session.serverContext &&
+        _state.activeSelectionRevision == revision;
+    var observedTurn = false;
+    try {
+      final rawSteps = await _history.readTrajectoryHistory(
+        cascadeId,
+        isCurrent: isCurrent,
+      );
+      if (!isCurrent()) return;
+      observedTurn = _history.mergeTrajectoryHistory(
+        _state.activeStepsByIndex,
+        rawSteps,
+        cascadeId: cascadeId,
+      );
+    } catch (e) {
+      _reportCaught('SELECT_CONVERSATION', e);
+    } finally {
+      if (isCurrent()) _state.loadingConversation = false;
+    }
+
+    if (!isCurrent()) return;
+    if (observedTurn) {
+      final lastStep = _state.activeStepsByIndex.isNotEmpty
+          ? _state.activeStepsByIndex[_state.activeStepsByIndex.keys.last]
+          : null;
+      final receivedIdleDuringLoad =
+          _queue.hasObservedIdleAfterPendingTurns(cascadeId, startEpoch) &&
+          lastStep?.isRunning != true &&
+          lastStep?.waitingForInteraction != true &&
+          lastStep?.kind != ChatStepKind.userInput;
+      _queue.updateQueueReadiness(
+        cascadeId,
+        ready: receivedIdleDuringLoad,
+        turnObserved: true,
+      );
+    }
+    unawaited(_callRefreshActiveDiffs());
+    unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
+    if (_readActiveIsCloud()) {
+      _trajectory.ensureCloudSyncTimer(cascadeId);
+    }
+    _notify({
+      ChangeSlice.mainConversation,
+      if (observedTurn && _state.splitCascadeId == cascadeId)
+        ChangeSlice.splitConversation,
+    });
+  }
+
+  void dismissOpenElsewhereBanner() {
+    if (_state.openElsewhereDismissed) return;
+    _state.openElsewhereDismissed = true;
+    _notify({ChangeSlice.mainConversation});
+  }
+
+  Future<void> reloadActiveConversation() async {
+    final cid = _state.activeCascadeId;
+    if (cid == null || !_session.serverStatus.isRunning) return;
+    await _callSelectConversation(cid);
+  }
+
+  void startNewDraft({ProjectItem? project, bool preserveDraft = false}) {
+    _stopWatch('agent_state');
+    _trajectory.cancelCloudSync();
+    final currentKey = _drafts.draftKey(null);
+    final hasUnsentDraft =
+        _drafts.draftTexts.containsKey(currentKey) ||
+        _drafts.draftAttachments.containsKey(currentKey) ||
+        _state.startingConversations.contains(currentKey);
+    _state.activeSelectionRevision++;
+    _drafts.newDraftRevision++;
+    final switching = _state.activeCascadeId != null;
+    _state.activeCascadeId = null;
+    _state.loadingConversation = false;
+    _state.draftProject =
+        project ??
+        (preserveDraft && hasUnsentDraft ? _state.draftProject : null);
+    _state.localPermissionPreset = null;
+    _state.activeStepsByIndex.clear();
+    _state.invalidateSteps(split: false);
+    _state.optimisticUserStep = null;
+    _state.stepTokenUsage.clear();
+    _state.genCallUsage.clear();
+    _state.diffRequest++;
+    _state.activeDiffs = const [];
+    _state.activeOpenElsewhere = false;
+    _state.openElsewhereDismissed = false;
+    _state.activeContextUsage = null;
+    _state.activeExecutionStatus = '';
+    _state.lastWaitingStepIndex = -1;
+    if (switching) _releaseInactiveCaches();
+    if (!preserveDraft) _clearDraft(null);
+    _notify({ChangeSlice.mainConversation}, shellVisible: true);
+  }
+
+  Future<String?> createNewConversation({String? workspaceUri}) async {
+    if (!_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    final selection = _state.activeSelectionRevision;
+    final account = _state.conversationAccountRevision;
+    try {
+      final isCloud = _session.settings.executionMode == 'cloud';
+      final CloudEnvironmentInfo? selectedCapsule =
+          isCloud && _session.cloudEnvironments.isNotEmpty
+          ? _session.cloudEnvironments.firstWhere(
+              (e) => e.isDefault,
+              orElse: () => _session.cloudEnvironments.first,
+            )
+          : null;
+
+      final proj = _state.draftProject;
+      final ws =
+          workspaceUri ??
+          (proj != null && proj.workspaceUris.isNotEmpty
+              ? proj.workspaceUris.first
+              : null);
+      final selModel = _readSelectedModelOption();
+      final body = <String, dynamic>{
+        'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+        'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
+        if (selModel?.modelEnum != null) 'requestedModel': selModel!.modelEnum,
+        if (!isCloud && ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
+        if (proj != null &&
+            proj.id.isNotEmpty &&
+            proj.id != 'outside-of-project' &&
+            proj.isCloud == isCloud)
+          'projectEnvConfig': {'projectId': proj.id},
+        if (isCloud) ...{
+          'backend': 'BACKEND_TYPE_REMOTE_AICODE',
+          if (selectedCapsule != null)
+            'cloudOptions': {
+              'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
+              'capsuleId': selectedCapsule.capsuleId,
+            },
+        },
+      };
+      final resp = await _rpc('StartCascade', body);
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          account != _state.conversationAccountRevision) {
+        return null;
+      }
+      final id = resp['cascadeId']?.toString();
+      if (id != null && id.isNotEmpty) {
+        if (isCloud) {
+          final now = DateTime.now();
+          _state.sessionCloudConversations[id] = ConversationSummary(
+            cascadeId: id,
+            trajectoryId: id,
+            title: 'Cloud Conversation',
+            lastModifiedTime: now,
+            createdTime: now,
+            isCloud: true,
+          );
+          unawaited(
+            _rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((Object e) {
+              _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
+              return const <String, dynamic>{};
+            }),
+          );
+        }
+        await _refreshConversations();
+        if (_session.disposed ||
+            context != _session.serverContext ||
+            account != _state.conversationAccountRevision) {
+          return null;
+        }
+        if (_state.activeSelectionRevision == selection) {
+          unawaited(_callSelectConversation(id));
+        }
+      }
+      return id;
+    } catch (e) {
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          account != _state.conversationAccountRevision) {
+        return null;
+      }
+      _session.lastError = e.toString();
+      _notify({});
+      return null;
+    }
+  }
+
+  Future<bool> revertToStep(
+    int stepIndex, {
+    bool conversationOnly = false,
+  }) async {
+    final id = _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning || stepIndex < 0) {
+      return false;
+    }
+    final context = _session.serverContext;
+    final selection = _state.activeSelectionRevision;
+    try {
+      await _rpc('RevertToCascadeStep', {
+        'cascadeId': id,
+        'stepIndex': stepIndex,
+        'conversationOnly': conversationOnly,
+      });
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.activeSelectionRevision != selection) {
+        return false;
+      }
+      final reloads = <Future<void>>[_callSelectConversation(id)];
+      if (_state.splitCascadeId == id) {
+        reloads.add(
+          _openSplitConversation(
+            id,
+            isSideQuestion: _state.splitIsSideQuestion,
+          ),
+        );
+      }
+      await Future.wait(reloads);
+      return !_session.disposed &&
+          context == _session.serverContext &&
+          _state.activeSelectionRevision == selection + 1;
+    } catch (e) {
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.activeSelectionRevision != selection) {
+        return false;
+      }
+      _session.lastError = e.toString();
+      _notify({});
+      return false;
+    }
+  }
+
+  Future<void> sendFeedback(String messageId, {required bool positive}) async {
+    if (messageId.isEmpty || !_session.serverStatus.isRunning) return;
+    try {
+      await _rpc('RecordChatFeedback', {
+        'messageId': messageId,
+        'feedback': positive
+            ? 'CHAT_FEEDBACK_TYPE_ACCEPT'
+            : 'CHAT_FEEDBACK_TYPE_REJECT',
+      });
+    } catch (e) {
+      _reportCaught('CHAT_FEEDBACK', e);
+    }
+  }
+
+  Future<void> updateConversationAnnotations(
+    String cascadeId, {
+    String? title,
+    bool? pinned,
+    bool? starred,
+    bool? archived,
+  }) async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      await _rpc('UpdateConversationAnnotations', {
+        'cascadeId': cascadeId,
+        'mergeAnnotations': true,
+        'annotations': {
+          'title': ?title,
+          'pinned': ?pinned,
+          'starred': ?starred,
+          'archived': ?archived,
+        },
+      });
+      if (_session.disposed || context != _session.serverContext) return;
+      await _refreshConversations();
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<void> submitAskQuestion(
+    int stepIndex,
+    List<Map<String, dynamic>> responses, {
+    bool cancelled = false,
+    String? cascadeId,
+  }) async {
+    await _callRespondToInteraction(
+      cascadeId: cascadeId,
+      stepIndex: stepIndex,
+      interactionPayload: {
+        'askQuestion': {'responses': responses, 'cancelled': cancelled},
+      },
+    );
+  }
+
+  Future<void> cancelActiveCascade() async {
+    final id = _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      await _rpc('CancelCascadeInvocation', {'cascadeId': id});
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<void> deleteConversation(String cascadeId) async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    final account = _state.conversationAccountRevision;
+    try {
+      await _rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          account != _state.conversationAccountRevision) {
+        return;
+      }
+      _state.streamedSummaries.remove(cascadeId);
+      _state.sessionCloudConversations.remove(cascadeId);
+      _queue.messageQueues.remove(cascadeId);
+      _queue.knownSteps.remove(cascadeId);
+      _queue.agentStateEpochs.remove(cascadeId);
+      _state.conversationRunStates.remove(cascadeId);
+      _clearDraft(cascadeId);
+      _clearDraft(cascadeId, split: true);
+      _state.sideQuestionEntries.removeWhere((q) => q.cascadeId == cascadeId);
+      _state.conversations = _state.conversations
+          .where((c) => c.cascadeId != cascadeId)
+          .toList();
+      if (_state.splitCascadeId == cascadeId) _closeSplitConversation();
+      if (_state.activeCascadeId == cascadeId) {
+        _callStartNewDraft(preserveDraft: true);
+      }
+      _notify({ChangeSlice.sidebar, ChangeSlice.conversation});
+      await _refreshConversations();
+    } catch (e) {
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          account != _state.conversationAccountRevision) {
+        return;
+      }
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<void> forkActiveConversation() async {
+    final id = _state.activeCascadeId;
+    if (id == null) return;
+    await _callForkConversation(id);
+  }
+
+  Future<void> forkConversation(String cascadeId) async {
+    if (!_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    final selection = _state.activeSelectionRevision;
+    final account = _state.conversationAccountRevision;
+    try {
+      final resp = await _rpc('ForkConversation', {'cascadeId': cascadeId});
+      final newId =
+          resp['cascadeId']?.toString() ?? resp['newCascadeId']?.toString();
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.conversationAccountRevision != account) {
+        return;
+      }
+      await _refreshConversations();
+      if (!_session.disposed &&
+          context == _session.serverContext &&
+          _state.activeSelectionRevision == selection &&
+          newId != null &&
+          newId.isNotEmpty) {
+        await _callSelectConversation(newId);
+      }
+    } catch (e) {
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.conversationAccountRevision != account) {
+        return;
+      }
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<String?> exportActiveMarkdown() async {
+    final id = _state.activeCascadeId;
+    if (id == null) return null;
+    return _callExportConversationMarkdown(id);
+  }
+
+  Future<String?> exportConversationMarkdown(String cascadeId) async {
+    if (!_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ConvertTrajectoryToMarkdown', {
+        'cascadeId': cascadeId,
+      });
+      if (_session.disposed || context != _session.serverContext) return null;
+      return resp['markdown']?.toString();
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return null;
+      _session.lastError = e.toString();
+      _notify({});
+      return null;
+    }
+  }
+
+  Future<void> respondToInteraction({
+    required int stepIndex,
+    required Map<String, dynamic> interactionPayload,
+    String? cascadeId,
+  }) async {
+    final id = cascadeId ?? _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      await _rpc('HandleCascadeUserInteraction', {
+        'cascadeId': id,
+        'interaction': {
+          'trajectoryId': id,
+          'stepIndex': stepIndex,
+          ...interactionPayload,
+        },
+      });
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
+  Future<void> refreshActiveDiffs() async {
+    final id = _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
+    try {
+      final request = ++_state.diffRequest;
+      final resp = await _rpc('GetTrajectoryFileDiffs', {'conversationId': id});
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.activeCascadeId != id ||
+          request != _state.diffRequest) {
+        return;
+      }
+      final raw = resp['diffs'] as List<dynamic>? ?? const [];
+      _state.activeDiffs = raw
+          .whereType<Map<String, dynamic>>()
+          .map(FileDiffItem.fromJson)
+          .where((d) => !d.isNoop)
+          .toList();
+      _notify({ChangeSlice.workspace});
+    } catch (e) {
+      _reportCaught('DIFFS', e);
+    }
+  }
+
+  void resetConversationState() {
+    _state.projects = const [];
+    _state.conversationRefreshRequest++;
+    _state.projectSelectionRequest++;
+    _state.conversations = const [];
+    _state.streamedSummaries.clear();
+    _state.sessionCloudConversations.clear();
+    _state.conversationAccountRevision++;
+    _state.activeSelectionRevision++;
+    _state.optimisticSplitStep = null;
+    _state.splitModelOverride = null;
+    _queue.knownSteps.clear();
+    _queue.agentStateEpochs.clear();
+    _drafts.newDraftRevision++;
+    _state.activeCascadeId = null;
+    _state.conversationRunStates.clear();
+    _state.loadingConversation = false;
+    _state.busy = false;
+    _state.sideQuestionEntries.clear();
+    _closeSplitConversation(notify: false);
+    _state.activeOpenElsewhere = false;
+    _state.openElsewhereDismissed = false;
+    _state.activeStepsByIndex.clear();
+    _state.invalidateSteps(split: false);
+    _state.optimisticUserStep = null;
+    _state.stepTokenUsage.clear();
+    _state.genCallUsage.clear();
+    _state.diffRequest++;
+    _state.activeDiffs = const [];
+    _state.activeContextUsage = null;
+    _state.activeExecutionStatus = '';
+    _state.lastWaitingStepIndex = -1;
+  }
+}

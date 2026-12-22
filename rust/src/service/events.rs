@@ -1,0 +1,385 @@
+use super::{
+    AgyService, MAX_BATCH_EVENTS_BYTES, MAX_EVENT_QUEUE, MAX_OPEN_URLS, MAX_STREAM_BYTES,
+    MAX_STREAM_BYTES_PER_ID, MAX_STREAM_EVENTS, MAX_STREAM_EVENTS_PER_ID,
+};
+use crate::lock_or_recover;
+use crate::server::{bounded_log_line, ServerStatus, MAX_LOG_BYTES};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::{Notify, OwnedSemaphorePermit};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CoreEvent {
+    ServerStatus {
+        status: ServerStatus,
+    },
+    PoolWorkerStatus {
+        profile_id: String,
+        status: ServerStatus,
+    },
+    StreamMessage {
+        stream_id: String,
+        payload: Value,
+    },
+    StreamClosed {
+        stream_id: String,
+        error: Option<String>,
+    },
+    OpenExternalUrl {
+        url: String,
+    },
+    LogLine {
+        line: String,
+    },
+    RpcResult {
+        request_id: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct StreamBacklog {
+    pub(super) count: usize,
+    pub(super) bytes: usize,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) enum EventOwner {
+    Primary { generation: u64 },
+    Pool { profile_id: String, generation: u64 },
+    Global,
+}
+
+pub(super) fn json_bytes(value: &impl Serialize) -> usize {
+    #[derive(Default)]
+    struct Counter(usize);
+
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter::default();
+    serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
+}
+
+pub(super) struct QueuedEvent {
+    pub(super) owner: EventOwner,
+    pub(super) event: CoreEvent,
+    pub(super) event_bytes: usize,
+    pub(super) stream_generation: Option<u64>,
+    pub(super) stream_bytes: usize,
+    pub(super) _slot: Option<OwnedSemaphorePermit>,
+    pub(super) _rpc_bytes: Option<OwnedSemaphorePermit>,
+}
+
+impl QueuedEvent {
+    pub(super) fn new(owner: EventOwner, event: CoreEvent) -> Self {
+        Self {
+            event_bytes: json_bytes(&event),
+            owner,
+            event,
+            stream_generation: None,
+            stream_bytes: 0,
+            _slot: None,
+            _rpc_bytes: None,
+        }
+    }
+}
+
+pub(super) type WakeupCallback = Arc<RwLock<Option<extern "C" fn()>>>;
+
+pub(super) struct EventQueue {
+    pub(super) events: VecDeque<QueuedEvent>,
+    pub(super) log_count: usize,
+    pub(super) url_count: usize,
+    pub(super) streams: StreamBacklog,
+    pub(super) stream_backlogs: HashMap<(EventOwner, String), StreamBacklog>,
+    pub(super) stream_capacity: Arc<Notify>,
+    pub(super) has_pending: Arc<AtomicBool>,
+    pub(super) wakeup_cb: WakeupCallback,
+    wakeup_armed: bool,
+    wakeup_due: bool,
+}
+
+impl Default for EventQueue {
+    fn default() -> Self {
+        Self {
+            events: VecDeque::new(),
+            log_count: 0,
+            url_count: 0,
+            streams: StreamBacklog::default(),
+            stream_backlogs: HashMap::new(),
+            stream_capacity: Arc::new(Notify::new()),
+            has_pending: Arc::new(AtomicBool::new(false)),
+            wakeup_cb: Arc::new(RwLock::new(None)),
+            wakeup_armed: true,
+            wakeup_due: false,
+        }
+    }
+}
+
+impl EventQueue {
+    pub(super) fn push_owned(
+        &mut self,
+        owner: EventOwner,
+        mut event: CoreEvent,
+    ) -> Option<WakeupCallback> {
+        match &mut event {
+            CoreEvent::LogLine { line } if line.capacity() > MAX_LOG_BYTES => {
+                *line = bounded_log_line(line).to_owned();
+            }
+            CoreEvent::OpenExternalUrl { .. } if self.url_count == MAX_OPEN_URLS => {
+                if let Some(index) = self
+                    .events
+                    .iter()
+                    .position(|item| matches!(item.event, CoreEvent::OpenExternalUrl { .. }))
+                {
+                    self.remove(index);
+                }
+            }
+            _ => {}
+        }
+        let status_index = match &event {
+            CoreEvent::ServerStatus { .. } => self.events.iter().position(|item| {
+                item.owner == owner && matches!(item.event, CoreEvent::ServerStatus { .. })
+            }),
+            CoreEvent::PoolWorkerStatus { profile_id, .. } => self.events.iter().position(|item| {
+                matches!(&item.event, CoreEvent::PoolWorkerStatus { profile_id: id, .. } if id == profile_id)
+            }),
+            _ => None,
+        };
+        let item = QueuedEvent::new(owner, event);
+        if let Some(index) = status_index {
+            self.events[index] = item;
+            self.request_wakeup()
+        } else {
+            self.insert(item).1
+        }
+    }
+
+    fn request_wakeup(&mut self) -> Option<WakeupCallback> {
+        if self.events.is_empty() || !self.wakeup_armed {
+            return None;
+        }
+        self.wakeup_armed = false;
+        self.wakeup_due = true;
+        Some(Arc::clone(&self.wakeup_cb))
+    }
+
+    pub(super) fn notify_wakeup(events: &Mutex<Self>, wakeup: Option<WakeupCallback>) {
+        let Some(wakeup) = wakeup else { return };
+        let callback = wakeup.read().unwrap_or_else(|err| err.into_inner());
+        if let Some(cb) = *callback {
+            // Claim any pending wakeup once, even if a producer races with registration.
+            let due = std::mem::take(&mut lock_or_recover(events).wakeup_due);
+            if due {
+                cb();
+            }
+        }
+    }
+
+    fn rearm_if_empty(&mut self) {
+        if self.events.is_empty() {
+            self.has_pending.store(false, Ordering::Release);
+            self.wakeup_armed = true;
+            self.wakeup_due = false;
+        }
+    }
+
+    pub(super) fn push_stream(
+        &mut self,
+        item: QueuedEvent,
+    ) -> (Option<QueuedEvent>, Option<WakeupCallback>) {
+        let CoreEvent::StreamMessage { stream_id, .. } = &item.event else {
+            return (Some(item), None);
+        };
+        let bytes = item.stream_bytes;
+        if self.streams.count >= MAX_STREAM_EVENTS
+            || self.streams.bytes + bytes > MAX_STREAM_BYTES
+            || bytes > MAX_STREAM_BYTES_PER_ID
+        {
+            return (Some(item), None);
+        }
+        let key = (item.owner.clone(), stream_id.clone());
+        if self.stream_backlogs.get(&key).is_some_and(|backlog| {
+            backlog.count >= MAX_STREAM_EVENTS_PER_ID
+                || backlog.bytes + bytes > MAX_STREAM_BYTES_PER_ID
+        }) {
+            return (Some(item), None);
+        }
+        self.insert(item)
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        item: QueuedEvent,
+    ) -> (Option<QueuedEvent>, Option<WakeupCallback>) {
+        if self.events.len() == MAX_EVENT_QUEUE {
+            // Stream messages leave room for statuses and for the reserved completion slots.
+            if let Some(index) = self
+                .events
+                .iter()
+                .position(|item| matches!(item.event, CoreEvent::LogLine { .. }))
+            {
+                self.remove(index);
+            } else {
+                return (Some(item), None);
+            }
+        }
+        match &item.event {
+            CoreEvent::LogLine { .. } => self.log_count += 1,
+            CoreEvent::OpenExternalUrl { .. } => self.url_count += 1,
+            CoreEvent::StreamMessage { stream_id, .. } => {
+                let backlog = self
+                    .stream_backlogs
+                    .entry((item.owner.clone(), stream_id.clone()))
+                    .or_default();
+                backlog.count += 1;
+                backlog.bytes += item.stream_bytes;
+                self.streams.count += 1;
+                self.streams.bytes += item.stream_bytes;
+            }
+            _ => {}
+        }
+        let was_empty = self.events.is_empty();
+        self.events.push_back(item);
+        if was_empty {
+            self.has_pending.store(true, Ordering::Release);
+        }
+        (None, self.request_wakeup())
+    }
+
+    fn remove(&mut self, index: usize) -> Option<QueuedEvent> {
+        let item = self.events.remove(index)?;
+        match &item.event {
+            CoreEvent::LogLine { .. } => self.log_count -= 1,
+            CoreEvent::OpenExternalUrl { .. } => self.url_count -= 1,
+            CoreEvent::StreamMessage { stream_id, .. } => {
+                self.streams.count -= 1;
+                self.streams.bytes -= item.stream_bytes;
+                let key = (item.owner.clone(), stream_id.clone());
+                if let Some(backlog) = self.stream_backlogs.get_mut(&key) {
+                    backlog.count -= 1;
+                    backlog.bytes -= item.stream_bytes;
+                    if backlog.count == 0 {
+                        self.stream_backlogs.remove(&key);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(item)
+    }
+
+    fn discard_where(&mut self, should_discard: impl Fn(&QueuedEvent) -> bool) {
+        for index in (0..self.events.len()).rev() {
+            if should_discard(&self.events[index]) {
+                self.remove(index);
+            }
+        }
+        self.rearm_if_empty();
+        self.stream_capacity.notify_waiters();
+    }
+
+    pub(super) fn discard_stream_events(
+        &mut self,
+        owner: Option<&EventOwner>,
+        stream_id: Option<&str>,
+    ) {
+        self.discard_where(|item| {
+            item.stream_generation.is_some()
+                && owner.is_none_or(|owner| owner == &item.owner)
+                && match &item.event {
+                    CoreEvent::StreamMessage { stream_id: id, .. }
+                    | CoreEvent::StreamClosed { stream_id: id, .. } => {
+                        stream_id.is_none_or(|stream_id| stream_id == id)
+                    }
+                    _ => false,
+                }
+        });
+    }
+
+    pub(super) fn discard_owner_events(&mut self, owner: &EventOwner) {
+        // Completed RPC results still resolve their callers after a server change.
+        self.discard_where(|item| {
+            &item.owner == owner && !matches!(item.event, CoreEvent::RpcResult { .. })
+        });
+    }
+
+    pub(super) fn drain_batch(&mut self) -> Vec<CoreEvent> {
+        let mut bytes = 2;
+        let mut batch = Vec::new();
+        while batch.len() < 256 {
+            let Some(item) = self.events.front() else {
+                break;
+            };
+            bytes = item
+                .event_bytes
+                .saturating_add(bytes + usize::from(!batch.is_empty()));
+            if !batch.is_empty() && bytes > MAX_BATCH_EVENTS_BYTES {
+                break;
+            }
+            if let Some(item) = self.remove(0) {
+                batch.push(item.event);
+            }
+            if bytes >= MAX_BATCH_EVENTS_BYTES {
+                break;
+            }
+        }
+        if !batch.is_empty() {
+            self.stream_capacity.notify_waiters();
+        }
+        self.rearm_if_empty();
+        if self.events.is_empty() && self.events.capacity() > 512 {
+            self.events.shrink_to(256);
+        }
+        batch
+    }
+}
+
+impl AgyService {
+    pub fn poll_events(&self) -> Vec<CoreEvent> {
+        lock_or_recover(&self.events).drain_batch()
+    }
+
+    pub fn has_pending_events(&self) -> bool {
+        self.has_pending.load(Ordering::Acquire)
+    }
+
+    pub fn set_event_wakeup(&self, cb: Option<extern "C" fn()>) {
+        let wakeup = {
+            let mut callback = self
+                .wakeup_cb
+                .write()
+                .unwrap_or_else(|err| err.into_inner());
+            *callback = cb;
+            if cb.is_none() {
+                return;
+            }
+            let mut queue = lock_or_recover(&self.events);
+            // A new listener must see pending events even if the old one was already notified.
+            queue.wakeup_armed = true;
+            queue.request_wakeup()
+        };
+        EventQueue::notify_wakeup(&self.events, wakeup);
+    }
+}

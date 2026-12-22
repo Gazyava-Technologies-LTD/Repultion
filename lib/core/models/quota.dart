@@ -1,0 +1,114 @@
+import 'parsing.dart';
+
+class QuotaBucketInfo {
+  const QuotaBucketInfo({
+    required this.bucketId,
+    required this.window,
+    required this.displayName,
+    required this.remainingFraction,
+    this.resetTime,
+    this.description = '',
+  });
+
+  final String bucketId;
+  final String window; // "weekly" | "5h"
+  final String displayName;
+  final double remainingFraction;
+  final DateTime? resetTime;
+  final String description;
+
+  String get shortWindowLabel => switch (window.toLowerCase()) {
+        'weekly' => 'Weekly limit',
+        '5h' => '5h limit',
+        _ => displayName.isNotEmpty ? displayName : window,
+      };
+
+  String get resetRelativeLabel {
+    final rt = resetTime;
+    if (rt == null) return '';
+    final diff = rt.toUtc().difference(DateTime.now().toUtc());
+    if (diff.isNegative) return 'Resets soon';
+    final days = diff.inDays;
+    final hours = diff.inHours % 24;
+    final mins = diff.inMinutes % 60;
+    if (days > 0) return 'Resets in ${days}d ${hours}h';
+    if (hours > 0) return 'Resets in ${hours}h ${mins}m';
+    if (mins == 0) return 'Resets in <1m';
+    return 'Resets in ${mins}m';
+  }
+
+  factory QuotaBucketInfo.fromJson(Map<String, dynamic> json) => QuotaBucketInfo(
+        bucketId: json['bucketId']?.toString() ?? '',
+        window: json['window']?.toString() ?? '',
+        displayName: json['displayName']?.toString() ?? '',
+        remainingFraction: (json['remainingFraction'] as num?)?.toDouble() ?? 0.0,
+        resetTime: parseTimestamp(json['resetTime']),
+        description: json['description']?.toString() ?? '',
+      );
+}
+
+class QuotaSummaryGroup {
+  const QuotaSummaryGroup({
+    required this.displayName,
+    required this.buckets,
+    this.description = '',
+  });
+
+  final String displayName;
+  final List<QuotaBucketInfo> buckets;
+  final String description;
+
+  factory QuotaSummaryGroup.fromJson(
+    Map<String, dynamic> json, {
+    bool requireFraction = false,
+  }) => QuotaSummaryGroup(
+        displayName: json['displayName']?.toString() ?? 'Models',
+        description: json['description']?.toString() ?? '',
+        buckets: (json['buckets'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .where((bucket) {
+              // Missing data in the switcher must not look like a zero balance.
+              final value = bucket['remainingFraction'];
+              return !requireFraction || (value is num && value.isFinite);
+            })
+            .map(QuotaBucketInfo.fromJson)
+            .toList(),
+      );
+}
+
+/// Last successful quota read for one profile, held only for this session.
+class AccountQuotaSnapshot {
+  const AccountQuotaSnapshot({required this.groups, required this.fetchedAt});
+
+  final List<QuotaSummaryGroup> groups;
+  final DateTime fetchedAt;
+
+  /// A cached group can have a new five-hour window but a valid weekly one.
+  List<QuotaSummaryGroup> currentGroups(DateTime now) {
+    final current = <QuotaSummaryGroup>[];
+    for (final group in groups) {
+      final buckets = group.buckets.where((b) => b.resetTime?.isAfter(now) ?? true).toList();
+      if (buckets.isEmpty) continue;
+      current.add(buckets.length == group.buckets.length
+          ? group
+          : QuotaSummaryGroup(
+              displayName: group.displayName,
+              description: group.description,
+              buckets: buckets,
+            ));
+    }
+    return current;
+  }
+
+  factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json, {DateTime? fetchedAt}) {
+    final response = (json['response'] as Map<String, dynamic>?) ?? json;
+    final groups = response['groups'] as List? ?? const [];
+    return AccountQuotaSnapshot(
+      groups: [
+        for (final group in groups.whereType<Map<String, dynamic>>())
+          QuotaSummaryGroup.fromJson(group, requireFraction: true),
+      ],
+      fetchedAt: fetchedAt ?? DateTime.now(),
+    );
+  }
+}
