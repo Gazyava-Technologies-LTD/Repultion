@@ -4,6 +4,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:agy_client/core/controllers/settings.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,11 +41,30 @@ class _StatusBackend extends FakeNativeBackend {
 
 const _release = HubReleaseInfo(version: '2.0.5', executionId: 'fixture');
 
+class _SettingsReadController extends HermeticTestController {
+  _SettingsReadController({
+    required super.backend,
+    required super.readAlphaGateState,
+  });
+
+  Future<bool> saveWithBackendRead(NativeBackendsReader read) {
+    settingsController.debugPersistClientSettings = (_, next) async => next;
+    settingsController.debugReadNativeBackends = read;
+    return settingsController.saveClientSettings(
+      settings.copyWith(alphaChannelOverride: true),
+    );
+  }
+}
+
 class _ReinstallController extends HermeticTestController {
   _ReinstallController({
     required FakeNativeBackend backend,
     required Directory root,
   }) : super(backend: backend, managedBackendsDir: root.path);
+
+  set signatureCommandRunner(SignatureCommandRunner command) {
+    backendUpdates.debugSignatureCommandRunner = command;
+  }
 
   void addRelease() {
     backendUpdates.backendUpdateStatus = backendUpdateStatus.copyWith(
@@ -148,6 +168,22 @@ List<int> _package(List<int> fixture) {
   return gzip.encode([...header, ...body, ...Uint8List(1024)]);
 }
 
+Uint8List _linuxHeaderFixture() {
+  // Only the header is synthetic ELF data. The fixture cannot be run.
+  return (ByteData(64)
+        ..setUint32(0, 0x7f454c46)
+        ..setUint8(4, 2)
+        ..setUint8(5, 1)
+        ..setUint16(16, 2, Endian.little)
+        ..setUint16(
+          18,
+          Abi.current() == Abi.linuxArm64 ? 183 : 62,
+          Endian.little,
+        ))
+      .buffer
+      .asUint8List();
+}
+
 void main() {
   test(
     'server status burst reads alpha state off the ui isolate at most twice',
@@ -224,6 +260,56 @@ void main() {
     expect(controller.alphaGateState, 'unpatched');
     expect(backend.synchronousReads, 0);
   });
+
+  for (final settingsFirst in [true, false]) {
+    test(
+      'newer alpha status wins when settings finishes ${settingsFirst ? 'first' : 'last'}',
+      () async {
+        final settingsStarted = Completer<void>();
+        final statusStarted = Completer<void>();
+        final settingsResult = Completer<NativeBackends>();
+        final statusResult = Completer<Map<String, dynamic>>();
+        var initialize = true;
+        final controller = _SettingsReadController(
+          backend: _StatusBackend(),
+          readAlphaGateState: () {
+            if (initialize) return Future.value({'state': 'unpatched'});
+            statusStarted.complete();
+            return statusResult.future;
+          },
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        initialize = false;
+        final saved = controller.saveWithBackendRead((_, _, _, _) {
+          settingsStarted.complete();
+          return settingsResult.future;
+        });
+        await settingsStarted.future.timeout(const Duration(seconds: 10));
+        final status = controller.refreshAlphaGateState();
+        await statusStarted.future.timeout(const Duration(seconds: 10));
+
+        void finishSettings() => settingsResult.complete((
+          discovered: null,
+          version: '',
+          installed: <InstalledBackendVersion>[],
+          alpha: {'state': 'unknown'},
+        ));
+        if (settingsFirst) {
+          finishSettings();
+          expect(await saved, isTrue);
+          expect(controller.alphaGateState, 'unknown');
+        }
+        statusResult.complete({'state': 'patched'});
+        await status;
+        if (!settingsFirst) {
+          finishSettings();
+          expect(await saved, isTrue);
+        }
+        expect(controller.alphaGateState, 'patched');
+      },
+    );
+  }
 
   test('alpha copies are not listed as installed backends', () async {
     final root = await Directory.systemTemp.createTemp(
@@ -305,6 +391,50 @@ void main() {
     },
   );
 
+  test('the Windows platform verifier checks the original file', () async {
+    final root = await Directory.systemTemp.createTemp('agy-windows-verify-');
+    addTearDown(() => root.delete(recursive: true));
+    final version = await Directory(p.join(root.path, _release.version))
+        .create();
+    await File(p.join(version.path, 'version.txt'))
+        .writeAsString(_release.version);
+    // Minimal PE headers for the verifier. They contain no executable code.
+    final header = ByteData(88)
+      ..setUint16(0, 0x4d5a)
+      ..setUint32(60, 64, Endian.little)
+      ..setUint32(64, 0x50450000)
+      ..setUint16(
+        68,
+        Abi.current() == Abi.windowsArm64 ? 0xaa64 : 0x8664,
+        Endian.little,
+      );
+    final original = await File(
+      p.join(version.path, languageServerBinaryName()),
+    ).writeAsBytes(header.buffer.asUint8List());
+    final backend = _StatusBackend();
+    final controller = _ReinstallController(backend: backend, root: root);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    var checks = 0;
+    controller.signatureCommandRunner = (_, arguments, {environment}) async {
+      checks++;
+      expect(arguments.join(' '), contains('Get-AuthenticodeSignature'));
+      expect(environment?['AGY_VERIFY_PATH'], original.absolute.path);
+      return ProcessResult(
+        0,
+        0,
+        '{"status":"HashMismatch","subject":"O=Google LLC"}',
+        '',
+      );
+    };
+
+    await controller.switchBackendBinary(original.path);
+    expect(checks, 1);
+    expect(controller.lastError, contains('Authenticode signature is invalid'));
+    expect(controller.settings.languageServerPath, isNull);
+    expect(backend.startServerCalls, 0);
+  }, skip: !Platform.isWindows);
+
   test(
     'reinstall keeps the prior installation until a new package verifies',
     () async {
@@ -364,18 +494,7 @@ void main() {
       expect(await notes.readAsString(), 'user data');
       expect(await neighborFile.readAsString(), '2.0.6');
 
-      // Only the header is synthetic ELF data. The fixture cannot be run.
-      final header = ByteData(64)
-        ..setUint32(0, 0x7f454c46)
-        ..setUint8(4, 2)
-        ..setUint8(5, 1)
-        ..setUint16(16, 2, Endian.little)
-        ..setUint16(
-          18,
-          Abi.current() == Abi.linuxArm64 ? 183 : 62,
-          Endian.little,
-        );
-      final fresh = header.buffer.asUint8List();
+      final fresh = _linuxHeaderFixture();
       backend.alphaState = 'unpatched';
       await HttpOverrides.runZoned(
         () => controller.reinstallBackendVersion(_release.version),
@@ -391,6 +510,70 @@ void main() {
     },
     skip: !Platform.isLinux,
   );
+
+  for (final reinstall in [true, false]) {
+    test(
+      '${reinstall ? 'reinstall' : 'install'} rejects a changed prepared file before publishing',
+      () async {
+        final root = await Directory.systemTemp.createTemp(
+          'agy-prepared-integrity-',
+        );
+        addTearDown(() => root.delete(recursive: true));
+        final version = await Directory(p.join(root.path, _release.version))
+            .create();
+        final original = await File(
+          p.join(version.path, languageServerBinaryName()),
+        ).writeAsString('old fixture');
+        await File(p.join(version.path, 'version.txt'))
+            .writeAsString(_release.version);
+        final fresh = _linuxHeaderFixture();
+        var changed = false;
+        await expectLater(
+          HttpOverrides.runZoned(
+            () => installLanguageServerVersion(
+              _release,
+              managedRootOverride: root,
+              reinstallBinaryPath: reinstall ? original.path : null,
+              onProgress: (stage, _) {
+                if (!stage.startsWith('Publishing verified ')) return;
+                final staging = root
+                    .listSync()
+                    .whereType<Directory>()
+                    .singleWhere(
+                      (dir) => p.basename(dir.path).startsWith('.agy-backend-'),
+                    );
+                final prepared = File(
+                  p.join(
+                    staging.path,
+                    _release.version,
+                    languageServerBinaryName(),
+                  ),
+                );
+                prepared.writeAsBytesSync(List<int>.filled(fresh.length, 0));
+                changed = true;
+              },
+            ),
+            createHttpClient: (_) =>
+                _PackageClient(() async => _package(fresh)),
+          ),
+          throwsA(
+            isA<FileSystemException>().having(
+              (error) => error.message,
+              'message',
+              'Prepared language_server changed before publishing',
+            ),
+          ),
+        );
+        expect(changed, isTrue);
+        expect(await original.readAsString(), 'old fixture');
+        expect(
+          await File(p.join(version.path, 'version.txt')).readAsString(),
+          _release.version,
+        );
+      },
+      skip: !Platform.isLinux,
+    );
+  }
 
   test(
     'reinstall rejects substituted paths before loading a package',

@@ -8,6 +8,7 @@ import '../diag_reporter.dart';
 import '../models.dart';
 
 import 'discovery.dart';
+import 'integrity.dart';
 import 'verification.dart';
 
 String? _lookupEnvCaseInsensitive(Map<String, String> env, String key) {
@@ -155,13 +156,71 @@ Future<bool> _checkManagedBackendReady(Directory dir) =>
 Future<void> _checkInstallTargets(Directory destDir, List<String> names) =>
     Isolate.run(() => _assertNoSymlinkedInstallTargets(destDir, names));
 
+typedef _PreparedBinary = ({
+  String path,
+  int size,
+  int mode,
+  DateTime modified,
+  DateTime changed,
+  String sha256,
+});
+
+Future<_PreparedBinary> _readPreparedBinary(Directory prepared, String name) async {
+  final binary = File(p.join(prepared.path, name));
+  final staging = prepared.parent;
+  final targets = [name];
+  if (FileSystemEntity.typeSync(staging.path, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    throw FileSystemException('Invalid backend staging directory', staging.path);
+  }
+  _assertNoSymlinkedInstallTargets(prepared, targets);
+  final resolved = binary.resolveSymbolicLinksSync();
+  final before = binary.statSync();
+  final hash = await sha256File(binary);
+  _assertNoSymlinkedInstallTargets(prepared, targets);
+  final after = binary.statSync();
+  if (FileSystemEntity.typeSync(staging.path, followLinks: false) !=
+          FileSystemEntityType.directory ||
+      !sameBackendPath(resolved, binary.resolveSymbolicLinksSync()) ||
+      !sameBackendPath(
+        resolved,
+        p.join(staging.resolveSymbolicLinksSync(), p.basename(prepared.path), name),
+      ) ||
+      before.size != after.size ||
+      before.mode != after.mode ||
+      before.modified != after.modified ||
+      before.changed != after.changed) {
+    throw FileSystemException('Prepared language_server changed before publishing', binary.path);
+  }
+  return (
+    path: resolved,
+    size: after.size,
+    mode: after.mode,
+    modified: after.modified,
+    changed: after.changed,
+    sha256: hash,
+  );
+}
+
+Future<_PreparedBinary> _snapshotPreparedBinary(Directory prepared, String name) =>
+    Isolate.run(() => _readPreparedBinary(prepared, name));
+
 Future<void> _publishPreparedBackend(
   Directory prepared,
   Directory destDir,
   String binName,
   Directory root,
   _ManagedBackendReinstall? reinstall,
-) => Isolate.run(() {
+  _PreparedBinary expected,
+) => Isolate.run(() async {
+  final actual = await _readPreparedBinary(prepared, binName);
+  final sizeMarker = p.join(prepared.path, '.install-size');
+  if (expected != actual ||
+      FileSystemEntity.typeSync(sizeMarker, followLinks: false) !=
+          FileSystemEntityType.file ||
+      !isManagedBackendReady(prepared)) {
+    throw FileSystemException('Prepared language_server changed before publishing', actual.path);
+  }
   reinstall?.checkSync();
   commitPreparedBackend(
     prepared: prepared,
@@ -405,13 +464,9 @@ Future<String> installLanguageServerVersion(
       throw UnsupportedError('Unsupported platform for standalone extraction');
     }
 
-    final binary = File(p.join(prepared.path, binName));
-    await verifyInstalledLanguageServer(
-      binary.path,
-      runCommand: signatureCommandRunner,
-    );
+    final expected = await _snapshotPreparedBinary(prepared, binName);
     await File(p.join(prepared.path, '.install-size'))
-        .writeAsString('${await binary.length()}', flush: true);
+        .writeAsString('${expected.size}', flush: true);
     await File(p.join(prepared.path, 'version.txt'))
         .writeAsString(release.version, flush: true);
 
@@ -434,7 +489,19 @@ Future<String> installLanguageServerVersion(
         )) {
           return finalBin.path;
         }
-        await _publishPreparedBackend(prepared, destDir, binName, root, reinstall);
+        await verifyInstalledLanguageServer(
+          expected.path,
+          runCommand: signatureCommandRunner,
+        );
+        onProgress?.call('Publishing verified v${release.version}…', null);
+        await _publishPreparedBackend(
+          prepared,
+          destDir,
+          binName,
+          root,
+          reinstall,
+          expected,
+        );
       } finally {
         await lock.close();
       }

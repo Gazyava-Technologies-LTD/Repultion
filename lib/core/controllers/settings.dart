@@ -13,6 +13,20 @@ import '../session.dart';
 import '../update_checker.dart';
 import '../updates/backend.dart';
 
+typedef NativeBackends = ({
+  String? discovered,
+  String version,
+  List<InstalledBackendVersion> installed,
+  Map<String, dynamic> alpha,
+});
+
+typedef NativeBackendsReader = Future<NativeBackends> Function(
+  String? runningPath,
+  String? configuredPath,
+  bool serverError,
+  Directory? managedRoot,
+);
+
 class SettingsController {
   SettingsController({
     required this._geminiConfigOverride,
@@ -50,6 +64,8 @@ class SettingsController {
 
   Future<ClientSettings> Function(ClientSettings, ClientSettings)?
   debugPersistClientSettings;
+
+  NativeBackendsReader? debugReadNativeBackends;
 
   GeminiUserSettings geminiUserSettings = const GeminiUserSettings();
 
@@ -376,15 +392,7 @@ class SettingsController {
     }
   }
 
-  static Future<
-    ({
-      String? discovered,
-      String version,
-      List<InstalledBackendVersion> installed,
-      Map<String, dynamic> alpha,
-    })
-  >
-  _readNativeBackends(
+  static Future<NativeBackends> _readNativeBackends(
     String? runningPath,
     String? configuredPath,
     bool serverError,
@@ -411,17 +419,19 @@ class SettingsController {
   Future<void> _refreshBackendsAfterSettingsWrite(bool notify) async {
     final status = _session.serverStatus;
     final alphaRead = _updates.captureAlphaGateRead();
-    final local = await _readNativeBackends(
+    final readNativeBackends = debugReadNativeBackends ?? _readNativeBackends;
+    final local = await readNativeBackends(
       status.binaryPath,
       _session.settings.languageServerPath,
       status.isError,
       _readManagedBackendsOverrideDir(),
     );
     if (_session.disposed || _queuedClientSettings != null) return;
-    final alphaCurrent = _updates.isCurrentAlphaGateRead(alphaRead);
-    _session.discoveredBinaryPath = local.discovered;
-    final alphaChanged = alphaCurrent &&
-        _updates.applyAlphaGateState(local.alpha, _updates.captureAlphaGateRead());
+    final alphaChanged = _updates.applyDiscoveredAlphaGateState(
+      local.alpha,
+      alphaRead,
+      local.discovered,
+    );
     if (status.binaryPath == _session.serverStatus.binaryPath &&
         status.isError == _session.serverStatus.isError) {
       _updates.applyLocalBackends(local.version, local.installed);

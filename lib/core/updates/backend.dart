@@ -111,6 +111,7 @@ class BackendUpdates {
   bool _alphaGateCanRestore = false;
   final Set<String> _failedManagedVerification = {};
   Future<void> Function(String path)? debugVerifyInstalledBackend;
+  SignatureCommandRunner? debugSignatureCommandRunner;
   String? _alphaGateBinaryPath;
   int _alphaReadSequence = 0;
   int _alphaInstallationGeneration = 0;
@@ -252,13 +253,27 @@ class BackendUpdates {
     }
   }
 
-  bool isCurrentAlphaGateRead(AlphaGateRead read) =>
+  bool _isCurrentAlphaGateRead(AlphaGateRead read) =>
       !_session.disposed &&
       read.sequence >= _lastAppliedAlphaRead &&
       read.context == _alphaContext;
 
+  bool applyDiscoveredAlphaGateState(
+    Map<String, dynamic> info,
+    AlphaGateRead read,
+    String? discoveredPath,
+  ) {
+    final current = _isCurrentAlphaGateRead(read);
+    _session.discoveredBinaryPath = discoveredPath;
+    return current &&
+        applyAlphaGateState(info, (
+          context: _alphaContext,
+          sequence: read.sequence,
+        ));
+  }
+
   bool applyAlphaGateState(Map<String, dynamic> info, AlphaGateRead read) {
-    if (!isCurrentAlphaGateRead(read)) return false;
+    if (!_isCurrentAlphaGateRead(read)) return false;
     _lastAppliedAlphaRead = read.sequence;
     final contextChanged = _lastAlphaContext != read.context;
     _lastAlphaContext = read.context;
@@ -391,10 +406,16 @@ class BackendUpdates {
       final testVerifier = _backend is AgyCoreFfi
           ? null
           : debugVerifyInstalledBackend;
+      final testCommand = _backend is AgyCoreFfi
+          ? null
+          : debugSignatureCommandRunner;
       if (testVerifier != null) {
         await testVerifier(trimmed);
-      } else if (verify) {
-        await verifyInstalledLanguageServer(trimmed);
+      } else if (verify || testCommand != null) {
+        await verifyInstalledLanguageServer(
+          trimmed,
+          runCommand: testCommand ?? Process.run,
+        );
       }
     } catch (e) {
       if (!_session.disposed && request == _backendSwitchRequest) {
