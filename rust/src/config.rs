@@ -90,6 +90,8 @@ pub struct ClientSettings {
     pub conversation_width: String,
     #[serde(default = "default_true")]
     pub show_context_window: bool,
+    #[serde(default)]
+    pub load_remote_images: bool,
     #[serde(default = "default_voice_engine")]
     pub voice_engine: String,
     #[serde(default = "default_voice_model_id")]
@@ -203,6 +205,7 @@ impl Default for ClientSettings {
             alpha_channel_override: false,
             conversation_width: default_conversation_width(),
             show_context_window: true,
+            load_remote_images: false,
             voice_engine: default_voice_engine(),
             voice_model_id: default_voice_model_id(),
             voice_language: default_voice_language(),
@@ -979,6 +982,34 @@ mod tests {
         assert_eq!(loaded.theme_mode, "dark");
         assert_eq!(loaded.seed_color_argb, 0xFF6750A4);
         assert_eq!(loaded.recent_workspaces, vec!["file:///d:/code"]);
+    }
+
+    #[test]
+    fn defaults_old_settings_to_manual_remote_images_and_persists_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_dir = Some(dir.path());
+        let path = settings_file_path(settings_dir);
+        fs::write(&path, r#"{"themeMode":"dark"}"#).unwrap();
+
+        let before = load_settings(settings_dir).unwrap();
+        assert!(!before.load_remote_images);
+        assert!(!ClientSettings::default().load_remote_images);
+
+        let enabled = ClientSettings {
+            load_remote_images: true,
+            ..before.clone()
+        };
+        save_settings(settings_dir, &before, &enabled).unwrap();
+        let loaded = load_settings(settings_dir).unwrap();
+        assert!(loaded.load_remote_images);
+        assert_eq!(loaded.theme_mode, "dark");
+        assert_eq!(
+            settings_as_document(&loaded).unwrap()["loadRemoteImages"],
+            true
+        );
+
+        save_settings(settings_dir, &enabled, &before).unwrap();
+        assert!(!load_settings(settings_dir).unwrap().load_remote_images);
     }
 
     #[test]

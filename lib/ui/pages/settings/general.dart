@@ -41,6 +41,20 @@ class GeneralSettings extends StatelessWidget {
             ..._buildCommandPermissions(context),
           ],
         ),
+        const SettingsHeading('Privacy'),
+        SettingsGroup(
+          children: [
+            switchTile(
+              context,
+              title: 'Automatically load remote Markdown images',
+              subtitle: 'Image hosts can see your IP address when images load.',
+              value: ctrl.settings.loadRemoteImages,
+              onChanged: (value) => ctrl.updateClientSettings(
+                ctrl.settings.copyWith(loadRemoteImages: value),
+              ),
+            ),
+          ],
+        ),
         ..._buildInputBox(context),
         _VoiceSettingsSection(ctrl),
       ],

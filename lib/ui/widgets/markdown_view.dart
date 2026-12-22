@@ -14,6 +14,7 @@ import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'file_icon.dart';
 import 'plugin_chat_widgets.dart';
+import 'remote_image_gate.dart';
 import 'rich_renderers.dart';
 
 final _mdBlockCache = <String, ({List<_MdBlock> blocks, int bytes})>{};
@@ -1056,10 +1057,17 @@ class _MarkdownImageCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final uri = Uri.tryParse(source);
+    final remoteUri =
+        uri != null && (uri.isScheme('http') || uri.isScheme('https'))
+        ? uri
+        : null;
+    final localPath = remoteUri == null
+        ? resolveMarkdownImagePath(source)
+        : null;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final isRemote = source.startsWith('http://') || source.startsWith('https://');
-    final localPath = isRemote ? null : resolveMarkdownImagePath(source);
+    final label = alt.isNotEmpty ? alt : (remoteUri?.host ?? source);
 
     Widget buildImage(
       BuildContext context, {
@@ -1071,12 +1079,14 @@ class _MarkdownImageCard extends StatelessWidget {
         MediaQuery.devicePixelRatioOf(context),
         maxPx: zoomable ? 2560 : 1920,
       );
-      if (isRemote) {
-        return Image.network(
-          source,
+      if (remoteUri != null) {
+        return Image(
+          image: ResizeImage(CappedNetworkImage(remoteUri), width: cacheWidth),
           fit: BoxFit.contain,
-          cacheWidth: cacheWidth,
-          errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
+          errorBuilder: (_, _, _) => _brokenPlaceholder(
+            context,
+            'Unable to load image from ${remoteUri.host}',
+          ),
         );
       }
       if (file != null) {
@@ -1090,6 +1100,10 @@ class _MarkdownImageCard extends StatelessWidget {
       return _brokenPlaceholder(context, localPath ?? source);
     }
 
+    Widget guardPreview(WidgetBuilder builder) => remoteUri == null
+        ? builder(context)
+        : RemoteImageGate(uri: remoteUri, builder: builder);
+
     return Material(
       color: scheme.surfaceContainerLow,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
@@ -1097,14 +1111,14 @@ class _MarkdownImageCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ChatImagePreview(
-            label: alt.isNotEmpty ? alt : source,
-            onTap: (isRemote || localPath != null)
+          guardPreview((context) => ChatImagePreview(
+            label: label,
+            onTap: (remoteUri != null || localPath != null)
                 ? () async {
                     final file = localPath == null
                         ? null
                         : await _statLocalImageFile(localPath);
-                    if (!isRemote && file == null) return;
+                    if (remoteUri == null && file == null) return;
                     if (!context.mounted) return;
                     await showDialog<void>(
                       context: context,
@@ -1136,7 +1150,7 @@ class _MarkdownImageCard extends StatelessWidget {
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      alt.isNotEmpty ? alt : source,
+                                      label,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: textTheme.bodySmall,
@@ -1169,7 +1183,7 @@ class _MarkdownImageCard extends StatelessWidget {
                       buildImage: (file) => buildImage(context, file: file),
                     ),
             ),
-          ),
+          )),
           if (alt.isNotEmpty || (onOpenFile != null && localPath != null))
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

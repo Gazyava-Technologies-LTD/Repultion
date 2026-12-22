@@ -14,6 +14,7 @@ import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/code_syntax.dart';
 import 'ui/widgets/markdown_view.dart';
+import 'ui/widgets/remote_image_gate.dart';
 
 Future<void> main(List<String> args) async {
   await runZonedGuarded<Future<void>>(() async {
@@ -231,11 +232,14 @@ class _AgyClientAppState extends State<AgyClientApp>
           themeMode: mode,
           theme: _getCachedTheme(Brightness.light, lightDynamic),
           darkTheme: _getCachedTheme(Brightness.dark, darkDynamic),
-          builder: (context, child) => ValueListenableBuilder<bool>(
-            valueListenable: widget.controller.trayMode,
-            builder: (context, inTray, child) =>
-                TickerMode(enabled: !inTray, child: child!),
-            child: child,
+          builder: (context, child) => RemoteImageSettings(
+            controller: widget.controller,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: widget.controller.trayMode,
+              builder: (context, inTray, child) =>
+                  TickerMode(enabled: !inTray, child: child!),
+              child: child,
+            ),
           ),
           home: AgyAppShell(controller: widget.controller),
         );
