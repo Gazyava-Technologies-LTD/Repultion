@@ -84,6 +84,7 @@ class TrajectoryController {
         kLanguageServerService,
         const Duration(seconds: 15),
       );
+      _state.recordTrajectoryId(cascadeId, extractTrajectoryId(stepsResp));
       if (_session.disposed ||
           context != _session.serverContext ||
           _state.activeSelectionRevision != revision) {
@@ -205,6 +206,7 @@ class TrajectoryController {
         kLanguageServerService,
         const Duration(seconds: 15),
       );
+      _state.recordTrajectoryId(cascadeId, extractTrajectoryId(stepsResp));
       if (_session.disposed ||
           context != _session.serverContext ||
           _state.splitSelectionRevision != revision) {
@@ -384,6 +386,10 @@ class TrajectoryController {
       if (cid != null && cid != splitId) return;
       final previousRun = _state.stateFor(splitId);
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      _state.recordTrajectoryId(
+        splitId,
+        extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
+      );
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final stepsUpd = mainUpd?['stepsUpdate'] as Map<String, dynamic>?;
@@ -462,6 +468,10 @@ class TrajectoryController {
       final hadPendingTurns =
           _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      _state.recordTrajectoryId(
+        activeId,
+        extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
+      );
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final nextOpenElsewhere = ConversationState.parseOpenElsewhereUpdate(

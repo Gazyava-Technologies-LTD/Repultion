@@ -1,0 +1,82 @@
+import 'package:dynamic_color/dynamic_color.dart';
+import 'package:material_ui/material_ui.dart';
+
+abstract final class ExpressiveShape {
+  static const double none = 0;
+  static const double extraSmall = 4;
+  static const double small = 8;
+  static const double medium = 12;
+  static const double large = 16;
+  static const double largeIncreased = 20;
+  static const double extraLarge = 28;
+  static const double extraLargeIncreased = 32;
+  static const double extraExtraLarge = 48;
+  static const double full = 9999;
+  static const double _renderedFull = 999;
+
+  static BorderRadius radius(double corner) =>
+      BorderRadius.circular(corner == full ? _renderedFull : corner);
+
+  static RoundedRectangleBorder border(double corner) =>
+      RoundedRectangleBorder(borderRadius: radius(corner));
+}
+
+abstract final class ExpressiveSpacing {
+  static const double none = 0;
+  static const double hairline = 2;
+  static const double extraSmall = 4;
+  static const double small = 8;
+  static const double medium = 12;
+  static const double large = 16;
+  static const double largeIncreased = 20;
+  static const double extraLarge = 24;
+  static const double extraLargeIncreased = 32;
+  static const double extraExtraLarge = 48;
+}
+
+abstract final class ExpressiveIconSize {
+  static const double inline = 16;
+  static const double small = 18;
+  static const double medium = 20;
+  static const double large = 24;
+  static const double extraLarge = 40;
+}
+
+enum ExpressiveAccent {
+  primary,
+  secondary,
+  tertiary;
+
+  Color container(ColorScheme scheme) => switch (this) {
+    ExpressiveAccent.primary => scheme.primaryContainer,
+    ExpressiveAccent.secondary => scheme.secondaryContainer,
+    ExpressiveAccent.tertiary => scheme.tertiaryContainer,
+  };
+
+  Color onContainer(ColorScheme scheme) => switch (this) {
+    ExpressiveAccent.primary => scheme.onPrimaryContainer,
+    ExpressiveAccent.secondary => scheme.onSecondaryContainer,
+    ExpressiveAccent.tertiary => scheme.onTertiaryContainer,
+  };
+}
+
+abstract final class ExpressiveMotion {
+  static const durationFast = Duration(milliseconds: 200);
+  static const durationDefault = Duration(milliseconds: 350);
+  static const durationSlow = Duration(milliseconds: 500);
+
+  static const emphasized = Cubic(0.2, 0.0, 0.0, 1.0);
+  static const emphasizedDecelerate = Cubic(0.05, 0.7, 0.1, 1.0);
+  static const emphasizedAccelerate = Cubic(0.3, 0.0, 0.8, 0.15);
+}
+
+abstract final class AgyStatusColors {
+  static const _green = Color(0xFF6BAF92);
+  static const _orange = Color(0xFFC49060);
+
+  static Color positive(BuildContext context) =>
+      _green.harmonizeWith(Theme.of(context).colorScheme.primary);
+
+  static Color warning(BuildContext context) =>
+      _orange.harmonizeWith(Theme.of(context).colorScheme.primary);
+}

@@ -1,13 +1,186 @@
 import 'dart:async';
 
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
 import '../../theme.dart';
 import '../../widgets/plugin_chat_widgets.dart';
 
 import 'controls.dart';
+
+Widget _buildMcpRow(
+  BuildContext context,
+  AgyController ctrl,
+  McpServerItem srv, {
+  required Set<String> expandedServers,
+  required StateSetter update,
+  required ValueChanged<String> openPlugin,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  final owner = ctrl.findPluginForMcpServer(srv.name);
+  final managedByPlugin = owner != null || ctrl.isPluginMcpServer(srv.name);
+  final toggling = ctrl.isMcpServerToggling(srv.name);
+  final expanded = expandedServers.contains(srv.name);
+  final badgeLabel = srv.disabled ? 'Disabled' : 'Enabled';
+  final badgeBg = srv.disabled
+      ? scheme.surfaceContainerHigh
+      : scheme.secondaryContainer;
+  final badgeFg = srv.disabled
+      ? scheme.onSurfaceVariant
+      : scheme.onSecondaryContainer;
+  final tooltipMessage = owner != null
+      ? 'Managed by ${owner.effectiveDisplayName} plugin. Open the plugin to enable or disable it.'
+      : 'Managed by a plugin and cannot be toggled individually.';
+
+  return ExpressiveGroupTile(
+    color: scheme.surfaceContainerLow,
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.hub_outlined,
+              size: 18,
+              color: srv.error.isEmpty ? scheme.onSurfaceVariant : scheme.error,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: InkWell(
+                onTap: srv.tools.isEmpty
+                    ? null
+                    : () => update(() {
+                        if (expanded) {
+                          expandedServers.remove(srv.name);
+                        } else {
+                          expandedServers.add(srv.name);
+                        }
+                      }),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          srv.name,
+                          style: textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (owner != null)
+                          InlineCustomizationPill(
+                            label: owner.effectiveDisplayName,
+                            dirName: owner.effectiveDirName,
+                            controller: ctrl,
+                            onTap: () {
+                              openPlugin(owner.effectiveDirName);
+                            },
+                          ),
+                      ],
+                    ),
+                    Text(
+                      '${srv.tools.length} tools · ${srv.status}',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (srv.error.isNotEmpty)
+                      Text(
+                        srv.error,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (srv.needsAuth) ...[
+              FilledButton.tonal(
+                onPressed: () => unawaited(ctrl.startMcpOAuthSignIn(srv)),
+                child: const Text('Sign in'),
+              ),
+              const SizedBox(width: 8),
+            ],
+            if (managedByPlugin) ...[
+              Tooltip(
+                message: tooltipMessage,
+                child: Semantics(
+                  label: '$badgeLabel. $tooltipMessage',
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      badgeLabel,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: badgeFg,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (owner != null) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Open ${owner.effectiveDisplayName}',
+                  onPressed: () => openPlugin(owner.effectiveDirName),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                ),
+              ],
+            ] else
+              Switch(
+                value: !srv.disabled,
+                onChanged: toggling
+                    ? null
+                    : (v) => unawaited(ctrl.toggleMcpServer(srv.name, v)),
+              ),
+          ],
+        ),
+        if (expanded && srv.tools.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final tool in srv.tools)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    tool,
+                    style: textTheme.labelSmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ],
+    ),
+  );
+}
 
 Widget buildMcpList(
   BuildContext context,
@@ -31,139 +204,68 @@ Widget buildMcpList(
     );
   }
 
+  final userServers = ctrl.userMcpServers;
+  final pluginServers = ctrl.pluginMcpServers;
+  final showSplitSections =
+      userServers.isNotEmpty && pluginServers.isNotEmpty;
+
   return ListView(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
     children: [
-      const ExtensionsSectionHeader('MCP Servers', icon: Icons.hub_outlined),
-      ExpressiveGroup(
-        outerCorner: 8,
-        children: [
-          for (final srv in ctrl.mcpServers)
-            Builder(
-              builder: (context) {
-                final owner = ctrl.findPluginForMcpServer(srv.name);
-                final expanded = expandedServers.contains(srv.name);
-                return ExpressiveGroupTile(
-                  color: scheme.surfaceContainerLow,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.hub_outlined,
-                            size: 18,
-                            color: srv.error.isEmpty
-                                ? scheme.onSurfaceVariant
-                                : scheme.error,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: InkWell(
-                              onTap: srv.tools.isEmpty
-                                  ? null
-                                  : () => update(() {
-                                      if (expanded) {
-                                        expandedServers.remove(srv.name);
-                                      } else {
-                                        expandedServers.add(srv.name);
-                                      }
-                                    }),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      Text(
-                                        srv.name,
-                                        style: textTheme.titleMedium?.copyWith(
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                      if (owner != null)
-                                        InlineCustomizationPill(
-                                          label: owner.effectiveDisplayName,
-                                          dirName: owner.effectiveDirName,
-                                          controller: ctrl,
-                                          onTap: () {
-                                            openPlugin(owner.effectiveDirName);
-                                          },
-                                        ),
-                                    ],
-                                  ),
-                                  Text(
-                                    '${srv.tools.length} tools · ${srv.status}',
-                                    style: textTheme.bodySmall?.copyWith(
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  if (srv.error.isNotEmpty)
-                                    Text(
-                                      srv.error,
-                                      style: textTheme.bodySmall?.copyWith(
-                                        color: scheme.error,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          if (srv.needsAuth) ...[
-                            FilledButton.tonal(
-                              onPressed: () =>
-                                  unawaited(ctrl.startMcpOAuthSignIn(srv)),
-                              child: const Text('Sign in'),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                          Switch(
-                            value: !srv.disabled,
-                            onChanged: (v) => ctrl.toggleMcpServer(srv.name, v),
-                          ),
-                        ],
-                      ),
-                      if (expanded && srv.tools.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final tool in srv.tools)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHigh,
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  tool,
-                                  style: textTheme.labelSmall?.copyWith(
-                                    fontFamily: kCodeFontFamily,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              },
-            ),
-        ],
-      ),
+      if (showSplitSections) ...[
+        const ExtensionsSectionHeader(
+          'User MCP Servers',
+          icon: Icons.hub_outlined,
+        ),
+        ExpressiveGroup(
+          outerCorner: 8,
+          children: [
+            for (final srv in userServers)
+              _buildMcpRow(
+                context,
+                ctrl,
+                srv,
+                expandedServers: expandedServers,
+                update: update,
+                openPlugin: openPlugin,
+              ),
+          ],
+        ),
+        const ExtensionsSectionHeader(
+          'Plugin MCP Servers',
+          icon: Icons.extension_outlined,
+        ),
+        ExpressiveGroup(
+          outerCorner: 8,
+          children: [
+            for (final srv in pluginServers)
+              _buildMcpRow(
+                context,
+                ctrl,
+                srv,
+                expandedServers: expandedServers,
+                update: update,
+                openPlugin: openPlugin,
+              ),
+          ],
+        ),
+      ] else ...[
+        const ExtensionsSectionHeader('MCP Servers', icon: Icons.hub_outlined),
+        ExpressiveGroup(
+          outerCorner: 8,
+          children: [
+            for (final srv in ctrl.mcpServers)
+              _buildMcpRow(
+                context,
+                ctrl,
+                srv,
+                expandedServers: expandedServers,
+                update: update,
+                openPlugin: openPlugin,
+              ),
+          ],
+        ),
+      ],
     ],
   );
 }

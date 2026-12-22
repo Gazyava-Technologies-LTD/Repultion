@@ -39,6 +39,9 @@ class PluginController {
     required this._callPluginPermissionGrantsFor,
     required this._callRefreshPluginPermissionGrants,
     required this._updateClientSettings,
+    required this._callFindPluginForMcpServer,
+    required this._readSelectedModelOption,
+    required this._buildSlashCommandCascadeConfig,
   });
 
   final ServerSession _session;
@@ -66,6 +69,10 @@ class PluginController {
   final Future<List<PluginPermissionGrantInfo>> Function(String)
   _callRefreshPluginPermissionGrants;
   final void Function(ClientSettings) _updateClientSettings;
+  final PluginItem? Function(String) _callFindPluginForMcpServer;
+  final ModelOption? Function() _readSelectedModelOption;
+  final Map<String, dynamic> Function(ModelOption model)
+  _buildSlashCommandCascadeConfig;
 
   late final access = PluginAccess(
     session: _session,
@@ -100,6 +107,7 @@ class PluginController {
     desktop: _desktop,
     extensionRpc: _extensionRpc,
     callRefreshMcpServers: _callRefreshMcpServers,
+    findPluginForMcpServer: _callFindPluginForMcpServer,
   );
 
   List<CustomizationItem> _skills = const [];
@@ -711,13 +719,17 @@ class PluginController {
               (plugin) => plugin.mcpServers.any(
                 (server) =>
                     server.effectiveName == serverName ||
-                    server.originalServerName == serverName,
+                    server.originalServerName == serverName ||
+                    (plugin.name.isNotEmpty &&
+                        server.originalServerName.isNotEmpty &&
+                        '${plugin.name}_${server.originalServerName}' ==
+                            serverName),
               ),
             )
             .firstOrNull ??
         _plugins
             .where(
-              (plugin) => [plugin.name, plugin.effectiveDirName].any(
+              (plugin) => [plugin.name, plugin.effectiveDirName, plugin.id].any(
                 (name) => name.isNotEmpty && serverName.startsWith('${name}_'),
               ),
             )
@@ -788,13 +800,23 @@ class PluginController {
 
   List<SlashCommandItem> _slashCommands = const [];
   List<SlashCommandItem> get slashCommands => _slashCommands;
+  int _slashCommandsRequest = 0;
 
   Future<void> refreshSlashCommands() async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final model = _readSelectedModelOption();
+    if (model == null) return;
     final context = _session.serverContext;
+    final request = ++_slashCommandsRequest;
     try {
-      final cmds = await _rpc('GetSlashCommands');
-      if (_session.disposed || context != _session.serverContext) return;
+      final cmds = await _rpc('GetSlashCommands', {
+        'cascadeConfig': _buildSlashCommandCascadeConfig(model),
+      });
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          request != _slashCommandsRequest) {
+        return;
+      }
       _slashCommands = rpcItems(
         cmds['commands'],
         SlashCommandItem.fromJson,
@@ -802,11 +824,16 @@ class PluginController {
     } catch (e) {
       _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
     }
-    if (_session.disposed || context != _session.serverContext) return;
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        request != _slashCommandsRequest) {
+      return;
+    }
     _notify({ChangeSlice.mainConversation});
   }
 
   void resetPlugins() {
+    _slashCommandsRequest++;
     _slashCommands = const [];
     mcp.reset();
     _skills = const [];

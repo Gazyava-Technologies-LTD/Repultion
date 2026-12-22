@@ -9,14 +9,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.4.1"
-  androidx_graphics_shapes:
-    dependency: transitive
-    description:
-      name: androidx_graphics_shapes
-      sha256: "62c978b1abad55a4218bd11c3f23aebc2f82a363e2e1f4a749dbd5111c438856"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.7.0"
   args:
     dependency: transitive
     description:
@@ -269,13 +261,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.0"
-  kequi:
-    dependency: "direct main"
-    description:
-      path: "packages/kequi"
-      relative: true
-    source: path
-    version: "0.1.0"
   leak_tracker:
     dependency: transitive
     description:
@@ -300,14 +285,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.0.2"
-  libmonet:
-    dependency: transitive
-    description:
-      name: libmonet
-      sha256: fefd7834ca1485f8b8fc831bbd0fc0396b9126ccab8e32643495b160f4da0413
-      url: "https://pub.dev"
-    source: hosted
-    version: "2.0.0-dev.24"
   lints:
     dependency: transitive
     description:
@@ -340,14 +317,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.12.20"
-  material_3p:
-    dependency: transitive
-    description:
-      name: material_3p
-      sha256: "1171e268fee2ab41f6f202ea976f2673201b65e6eaad50e69f9de4cf46e2ae89"
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.5.0"
   material_color_utilities:
     dependency: transitive
     description:
@@ -356,14 +325,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.13.0"
-  material_symbols_icons:
-    dependency: transitive
-    description:
-      name: material_symbols_icons
-      sha256: bd513edc2bc9b034108d5518c48cf5cebbb67d0653728cc452368cb27ca80bb0
-      url: "https://pub.dev"
-    source: hosted
-    version: "4.2960.0"
   material_ui:
     dependency: "direct main"
     description:

@@ -42,6 +42,7 @@ class AccountController {
     required this._queue,
     required this._callRefreshAuthAndProfile,
     required this._callRefreshModels,
+    required this._refreshSlashCommands,
     required this._launchExternalUrl,
   });
 
@@ -76,6 +77,7 @@ class AccountController {
   final MessageQueue _queue;
   final Future<void> Function() _callRefreshAuthAndProfile;
   final Future<void> Function() _callRefreshModels;
+  final Future<void> Function() _refreshSlashCommands;
   final Future<void> Function(String) _launchExternalUrl;
   Timer? _modelsRetryTimer;
   int _modelsRetryAttempts = 0;
@@ -297,6 +299,7 @@ class AccountController {
         if (_applyModelConfigData(embeddedModelConfig)) {
           cancelModelsRetry();
           _notify({ChangeSlice.settings});
+          unawaited(_refreshSlashCommands());
         }
       }
       _syncActiveAccountProfile(clearStalePlan: gotUserStatus);
@@ -701,6 +704,7 @@ class AccountController {
   Future<void> refreshModels() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
+    final previousModelId = selectedModelOption?.id;
     var loaded = false;
     try {
       final resp = await _rpc('GetCascadeModelConfigData');
@@ -737,6 +741,11 @@ class AccountController {
     if (_session.disposed || context != _session.serverContext) return;
     if (loaded || models.isNotEmpty) {
       cancelModelsRetry();
+      final nextModelId = selectedModelOption?.id;
+      if (nextModelId != null &&
+          (previousModelId == null || previousModelId != nextModelId)) {
+        unawaited(_refreshSlashCommands());
+      }
     } else if (_session.serverStatus.isRunning &&
         authStatus.failureSummary == null) {
       _scheduleModelsRetry(context);

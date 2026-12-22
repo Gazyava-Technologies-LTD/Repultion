@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 

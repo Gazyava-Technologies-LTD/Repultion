@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
@@ -142,9 +144,13 @@ void handleInteraction(
   AgyController ctrl,
   ChatStep step, {
   required bool allow,
+  String? cascadeId,
 }) {
-  ctrl.respondToInteraction(
-    stepIndex: step.index,
-    interactionPayload: chatInteractionDecision(step.kind, allow),
+  unawaited(
+    ctrl.respondToInteraction(
+      cascadeId: cascadeId ?? ctrl.activeCascadeId,
+      stepIndex: step.index,
+      interactionPayload: chatInteractionDecision(step.kind, allow),
+    ),
   );
 }

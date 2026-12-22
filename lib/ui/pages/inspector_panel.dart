@@ -6,7 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart'
     show RenderBox, RenderObject, RenderSliverToBoxAdapter, RenderViewport;
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 

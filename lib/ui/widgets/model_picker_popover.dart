@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
@@ -855,8 +855,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   Color _quotaColor(BuildContext context, double fraction) {
     if (fraction < 0.12) return Theme.of(context).colorScheme.error;
-    if (fraction < 0.30) return AppTheme.orange(context);
-    return AppTheme.green(context);
+    if (fraction < 0.30) return AgyStatusColors.warning(context);
+    return AgyStatusColors.positive(context);
   }
 }
 

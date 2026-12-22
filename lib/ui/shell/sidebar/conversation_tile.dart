@@ -1,4 +1,4 @@
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models.dart';
@@ -248,7 +248,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                             shape: BoxShape.circle,
                             color: widget.item.isRunning
                                 ? (widget.selected ? secondary : scheme.primary)
-                                : AppTheme.orange(context),
+                                : AgyStatusColors.warning(context),
                           ),
                         ),
                       )

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -57,7 +57,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final activeAcct = ctrl.activeAccount;
 
     final statusDot = switch (status.state) {
-      'running' => AppTheme.green(context),
+      'running' => AgyStatusColors.positive(context),
       'starting' => scheme.primary,
       'error' => scheme.error,
       _ => scheme.outline,

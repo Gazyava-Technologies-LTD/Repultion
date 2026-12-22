@@ -326,15 +326,26 @@ class WorkspaceController {
         context == _session.serverContext &&
         generation == workspaceGeneration &&
         _session.serverStatus.isRunning) {
-      unawaited(
-        _rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((Object e) {
-          _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
-          return <String, dynamic>{};
-        }),
-      );
+      final trackWorkspace = _rpc('AddTrackedWorkspace', {'workspace': uri})
+          .catchError((Object e) {
+            _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
+            return <String, dynamic>{};
+          });
       if (workspaceChanged) {
         _watchPlugins();
         unawaited(_refreshPlugins());
+        unawaited(
+          trackWorkspace.then((_) async {
+            if (!_session.disposed &&
+                context == _session.serverContext &&
+                generation == workspaceGeneration &&
+                _session.serverStatus.isRunning) {
+              await _refreshSlashCommands();
+            }
+          }),
+        );
+      } else {
+        unawaited(trackWorkspace);
       }
       await _callLoadDirectory(uri);
       if (_session.disposed ||

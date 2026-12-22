@@ -1,5 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/account_harness.dart';
@@ -1135,17 +1137,27 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     spacing: 6,
                     children: [
                       TextButton(
-                        onPressed: () => _harness.respondToNodeInteraction(
-                          slice.profileId,
-                          allow: false,
-                        ),
+                        onPressed:
+                            _harness.isNodeInteractionPending(slice.profileId)
+                            ? null
+                            : () => unawaited(
+                                _harness.respondToNodeInteraction(
+                                  slice.profileId,
+                                  allow: false,
+                                ),
+                              ),
                         child: const Text('Deny'),
                       ),
                       FilledButton(
-                        onPressed: () => _harness.respondToNodeInteraction(
-                          slice.profileId,
-                          allow: true,
-                        ),
+                        onPressed:
+                            _harness.isNodeInteractionPending(slice.profileId)
+                            ? null
+                            : () => unawaited(
+                                _harness.respondToNodeInteraction(
+                                  slice.profileId,
+                                  allow: true,
+                                ),
+                              ),
                         child: const Text('Allow'),
                       ),
                     ],

@@ -14,6 +14,7 @@ class PluginMcp {
     required this._desktop,
     required this._extensionRpc,
     required this._callRefreshMcpServers,
+    required this._findPluginForMcpServer,
   });
 
   final ServerSession _session;
@@ -23,13 +24,31 @@ class PluginMcp {
   final DesktopService _desktop;
   final ExtensionRpc _extensionRpc;
   final Future<void> Function() _callRefreshMcpServers;
+  final PluginItem? Function(String) _findPluginForMcpServer;
 
   List<McpServerItem> _mcpServers = const [];
+  final Set<String> _togglingServers = {};
 
   List<McpServerItem> get mcpServers => _mcpServers;
 
   List<McpServerItem> get mcpServersNeedingAuth =>
       _mcpServers.where((m) => m.needsAuth).toList();
+
+  bool isPluginMcpServer(String serverName) {
+    if (_findPluginForMcpServer(serverName) != null) return true;
+    return _mcpServers.any(
+      (m) => m.name == serverName && m.pluginName.isNotEmpty,
+    );
+  }
+
+  bool isMcpServerToggling(String serverName) =>
+      _togglingServers.contains(serverName);
+
+  List<McpServerItem> get userMcpServers =>
+      _mcpServers.where((m) => !isPluginMcpServer(m.name)).toList();
+
+  List<McpServerItem> get pluginMcpServers =>
+      _mcpServers.where((m) => isPluginMcpServer(m.name)).toList();
 
   Future<void> refreshMcpServers() async {
     if (!_session.serverStatus.isRunning) return;
@@ -89,7 +108,18 @@ class PluginMcp {
 
   Future<void> toggleMcpServer(String serverName, bool enable) async {
     if (!_session.serverStatus.isRunning) return;
+    final owner = _findPluginForMcpServer(serverName);
+    if (owner != null || isPluginMcpServer(serverName)) {
+      _desktop.setInAppNotice(
+        owner != null
+            ? 'MCP server "$serverName" is managed by plugin "${owner.effectiveDisplayName}". Enable or disable the plugin instead.'
+            : 'MCP server "$serverName" is managed by a plugin and cannot be toggled individually.',
+      );
+      return;
+    }
     final context = _session.serverContext;
+    if (!_togglingServers.add(serverName)) return;
+    _notify({ChangeSlice.extensions});
     try {
       await _rpc('ToggleMcpServer', {
         'serverName': serverName,
@@ -99,8 +129,20 @@ class PluginMcp {
       await _callRefreshMcpServers();
     } catch (e) {
       if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
+      final lower = e.toString().toLowerCase();
+      if (lower.contains('not found in config')) {
+        _desktop.setInAppNotice(
+          'MCP server "$serverName" is not in user mcp_config.json. If it belongs to a plugin, manage it from the Plugins tab.',
+        );
+      } else {
+        _session.lastError = e.toString();
+      }
+      _notify({ChangeSlice.extensions}, shellVisible: true);
+    } finally {
+      final removed = _togglingServers.remove(serverName);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -162,5 +204,6 @@ class PluginMcp {
 
   void reset() {
     _mcpServers = const [];
+    _togglingServers.clear();
   }
 }

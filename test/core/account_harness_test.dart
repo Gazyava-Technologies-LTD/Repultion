@@ -18,6 +18,7 @@ class _ClusterBackend extends FakeNativeBackend {
     this.exhaustedQuotaProfiles = const {},
     this.rateLimitedProfiles = const {},
     this.waitingProfiles = const {},
+    this.omitStartCascadeTrajectoryId = false,
   }) : super(
           nativeLoaded: false,
           serverState: 'running',
@@ -28,6 +29,7 @@ class _ClusterBackend extends FakeNativeBackend {
   final Set<String> exhaustedQuotaProfiles;
   final Set<String> rateLimitedProfiles;
   final Set<String> waitingProfiles;
+  final bool omitStartCascadeTrajectoryId;
 
   final Map<String, ServerStatus> workers = {};
   final List<({String profileId, String method, Map<String, dynamic> body})>
@@ -161,7 +163,15 @@ class _ClusterBackend extends FakeNativeBackend {
     } else if (method == 'StartCascade') {
       final cid = 'cid_${profileId}_${++_cascadeSeq}';
       cascadeToProfile[cid] = profileId;
-      data = {'cascadeId': cid};
+      data = omitStartCascadeTrajectoryId
+          ? {'cascadeId': cid}
+          : {'cascadeId': cid, 'trajectoryId': 'traj_$cid'};
+    } else if (method == 'GetCascadeTrajectory') {
+      data = {
+        'trajectory': {
+          'trajectoryId': 'lookup_traj_${body['cascadeId'] ?? ''}',
+        },
+      };
     } else if (method == 'SendUserCascadeMessage') {
       final cid = body['cascadeId']?.toString() ?? '';
       final items = body['items'] as List<dynamic>? ?? const [];
@@ -474,10 +484,70 @@ void main() {
           (e) =>
               e.profileId == 'acc_2' &&
               e.method == 'HandleCascadeUserInteraction' &&
+              (e.body['interaction'] as Map)['trajectoryId'] ==
+                  'traj_${waitingSlice.cascadeId}' &&
               ((e.body['interaction'] as Map)['runCommand'] as Map)['confirm'] ==
                   true,
         ),
         isTrue,
+      );
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  test('respondToNodeInteraction resolves trajectoryId via GetCascadeTrajectory and deduplicates in-flight clicks', () async {
+    final backend = _ClusterBackend(
+      settings: _threeAccountSettings(),
+      waitingProfiles: {'acc_2'},
+      omitStartCascadeTrajectoryId: true,
+    );
+    final ctrl = AgyController(backend: backend);
+    await ctrl.initialize();
+    try {
+      ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
+      final runFuture = ctrl.harness.startRun('Verify cluster trajectory lookup');
+
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (DateTime.now().isBefore(deadline)) {
+        final slice2 = ctrl.harness.slices
+            .where((s) => s.profileId == 'acc_2')
+            .firstOrNull;
+        if (slice2?.status == HarnessNodeRunStatus.waiting) break;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+
+      final waitingSlice = ctrl.harness.slices.firstWhere(
+        (s) => s.profileId == 'acc_2',
+      );
+      // Send two concurrent responses for the waiting node.
+      final first = ctrl.harness.respondToNodeInteraction('acc_2', allow: true);
+      final second = ctrl.harness.respondToNodeInteraction('acc_2', allow: false);
+      expect(ctrl.harness.isNodeInteractionPending('acc_2'), isTrue);
+      await Future.wait([first, second]);
+      await runFuture;
+
+      expect(ctrl.harness.isNodeInteractionPending('acc_2'), isFalse);
+      expect(
+        backend.rpcLog.any(
+          (e) =>
+              e.profileId == 'acc_2' &&
+              e.method == 'GetCascadeTrajectory' &&
+              e.body['cascadeId'] == waitingSlice.cascadeId,
+        ),
+        isTrue,
+      );
+      final interactionCalls = backend.rpcLog
+          .where(
+            (e) =>
+                e.profileId == 'acc_2' &&
+                e.method == 'HandleCascadeUserInteraction',
+          )
+          .toList();
+      expect(interactionCalls, hasLength(1));
+      expect(
+        (interactionCalls.single.body['interaction'] as Map)['trajectoryId'],
+        'lookup_traj_${waitingSlice.cascadeId}',
       );
     } finally {
       ctrl.dispose();

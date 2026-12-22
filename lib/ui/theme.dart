@@ -1,7 +1,7 @@
-import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart' show PluginThemeInfo;
+import 'design/design.dart';
 
 const kCodeFontFamily = 'Roboto Mono';
 
@@ -52,12 +52,115 @@ InputDecoration agyFieldDecoration(
   );
 }
 
-/// Compact desktop controls with the same color roles as the Kequi theme.
+TextTheme _buildDesktopTextTheme() {
+  const regular = FontWeight.w400;
+  const medium = FontWeight.w500;
+  const base = TextTheme(
+    displayLarge: TextStyle(
+      fontSize: 57,
+      height: 64 / 57,
+      letterSpacing: -0.2,
+      fontWeight: regular,
+    ),
+    displayMedium: TextStyle(
+      fontSize: 45,
+      height: 52 / 45,
+      letterSpacing: 0,
+      fontWeight: regular,
+    ),
+    displaySmall: TextStyle(
+      fontSize: 36,
+      height: 44 / 36,
+      letterSpacing: 0,
+      fontWeight: regular,
+    ),
+    headlineLarge: TextStyle(
+      fontSize: 32,
+      height: 40 / 32,
+      letterSpacing: 0,
+      fontWeight: regular,
+    ),
+    headlineMedium: TextStyle(
+      fontSize: 28,
+      height: 36 / 28,
+      letterSpacing: 0,
+      fontWeight: regular,
+    ),
+    headlineSmall: TextStyle(
+      fontSize: 24,
+      height: 32 / 24,
+      letterSpacing: 0,
+      fontWeight: regular,
+    ),
+    titleLarge: TextStyle(
+      fontSize: 22,
+      height: 28 / 22,
+      letterSpacing: 0,
+      fontWeight: regular,
+    ),
+    titleMedium: TextStyle(
+      fontSize: 16,
+      height: 24 / 16,
+      letterSpacing: 0.2,
+      fontWeight: medium,
+    ),
+    titleSmall: TextStyle(
+      fontSize: 14,
+      height: 20 / 14,
+      letterSpacing: 0.1,
+      fontWeight: medium,
+    ),
+    bodyLarge: TextStyle(
+      fontSize: 16,
+      height: 24 / 16,
+      letterSpacing: 0.5,
+      fontWeight: regular,
+    ),
+    bodyMedium: TextStyle(
+      fontSize: 14,
+      height: 20 / 14,
+      letterSpacing: 0.2,
+      fontWeight: regular,
+    ),
+    bodySmall: TextStyle(
+      fontSize: 12,
+      height: 16 / 12,
+      letterSpacing: 0.4,
+      fontWeight: regular,
+    ),
+    labelLarge: TextStyle(
+      fontSize: 14,
+      height: 20 / 14,
+      letterSpacing: 0.1,
+      fontWeight: medium,
+    ),
+    labelMedium: TextStyle(
+      fontSize: 12,
+      height: 16 / 12,
+      letterSpacing: 0.5,
+      fontWeight: medium,
+    ),
+    labelSmall: TextStyle(
+      fontSize: 11,
+      height: 16 / 11,
+      letterSpacing: 0.5,
+      fontWeight: medium,
+    ),
+  );
+
+  final applied = base.apply(fontFamily: 'Google Sans');
+  return applied.copyWith(
+    bodySmall: applied.bodySmall?.copyWith(letterSpacing: 0),
+    labelMedium: applied.labelMedium?.copyWith(letterSpacing: 0.1),
+    labelSmall: applied.labelSmall?.copyWith(letterSpacing: 0.1),
+  );
+}
+
+/// Compact desktop controls built on semantic Material 3 color roles.
 ThemeData buildAgyTheme({
   required Brightness brightness,
   ColorScheme? dynamicScheme,
   required Color seedColor,
-  IconShape iconShape = IconShape.square,
   PluginThemeInfo? pluginTheme,
 }) {
   final effectiveSeed = dynamicScheme?.primary ?? seedColor;
@@ -71,13 +174,7 @@ ThemeData buildAgyTheme({
       ? _applyPluginTheme(refined, pluginTheme, brightness)
       : refined;
 
-  final baseText = buildExpressiveTextTheme(brightness)
-      .apply(fontFamily: 'Google Sans');
-  final textTheme = baseText.copyWith(
-    bodySmall: baseText.bodySmall?.copyWith(letterSpacing: 0),
-    labelMedium: baseText.labelMedium?.copyWith(letterSpacing: 0.1),
-    labelSmall: baseText.labelSmall?.copyWith(letterSpacing: 0.1),
-  );
+  final textTheme = _buildDesktopTextTheme();
   final buttonStyle = ButtonStyle(
     visualDensity: VisualDensity.standard,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -87,7 +184,6 @@ ThemeData buildAgyTheme({
     ),
     shape: WidgetStatePropertyAll(ExpressiveShape.border(8)),
   );
-  final components = buildExpressiveComponentThemes(scheme);
 
   return ThemeData(
     useMaterial3: true,
@@ -109,26 +205,76 @@ ThemeData buildAgyTheme({
     textTheme: textTheme,
     scaffoldBackgroundColor: scheme.surfaceContainerLowest,
     dividerColor: scheme.outlineVariant.withValues(alpha: 0.45),
-    appBarTheme: components.appBar.copyWith(
+    appBarTheme: AppBarThemeData(
       backgroundColor: scheme.surface,
+      foregroundColor: scheme.onSurface,
       surfaceTintColor: Colors.transparent,
-      scrolledUnderElevation: 0,
-    ),
-    cardTheme: components.card.copyWith(
-      shape: ExpressiveShape.border(10),
+      shadowColor: Colors.transparent,
       elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+      iconTheme: IconThemeData(
+        color: scheme.onSurface,
+        size: ExpressiveIconSize.large,
+      ),
+      actionsIconTheme: IconThemeData(
+        color: scheme.onSurfaceVariant,
+        size: ExpressiveIconSize.large,
+      ),
+    ),
+    cardTheme: CardThemeData(
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      color: scheme.surfaceContainerHigh,
+      shape: ExpressiveShape.border(10),
       margin: EdgeInsets.zero,
     ),
-    dialogTheme: components.dialog.copyWith(shape: ExpressiveShape.border(12)),
-    bottomSheetTheme: components.sheet,
-    snackBarTheme: components.snackBar,
-    chipTheme: components.chip,
+    dialogTheme: DialogThemeData(
+      surfaceTintColor: Colors.transparent,
+      backgroundColor: scheme.surfaceContainerHigh,
+      shape: ExpressiveShape.border(12),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      surfaceTintColor: Colors.transparent,
+      backgroundColor: scheme.surfaceContainerLow,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(ExpressiveShape.extraLarge),
+        ),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: ExpressiveShape.border(ExpressiveShape.medium),
+    ),
+    chipTheme: ChipThemeData(
+      shape: ExpressiveShape.border(ExpressiveShape.small),
+      side: BorderSide(color: scheme.outlineVariant),
+    ),
     filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
     outlinedButtonTheme: OutlinedButtonThemeData(style: buttonStyle),
     textButtonTheme: TextButtonThemeData(style: buttonStyle),
-    floatingActionButtonTheme: components.fab,
-    navigationBarTheme: components.navigationBar,
-    listTileTheme: components.listTile.copyWith(
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      shape: ExpressiveShape.border(ExpressiveShape.largeIncreased),
+      sizeConstraints: const BoxConstraints.tightFor(width: 68, height: 68),
+      extendedSizeConstraints: const BoxConstraints.tightFor(height: 68),
+      extendedPadding: const EdgeInsets.symmetric(horizontal: 24),
+      extendedIconLabelSpacing: 12,
+      iconSize: ExpressiveIconSize.large,
+      elevation: 3,
+      focusElevation: 3,
+      hoverElevation: 4,
+      highlightElevation: 3,
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      surfaceTintColor: Colors.transparent,
+      backgroundColor: scheme.surfaceContainer,
+      elevation: 0,
+      indicatorShape: ExpressiveShape.border(ExpressiveShape.full),
+      indicatorColor: scheme.secondaryContainer,
+      labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
+    ),
+    listTileTheme: ListTileThemeData(
       dense: true,
       minTileHeight: 32,
       minVerticalPadding: 2,
@@ -137,7 +283,7 @@ ThemeData buildAgyTheme({
       contentPadding: const EdgeInsets.symmetric(horizontal: 8),
       shape: ExpressiveShape.border(6),
     ),
-    inputDecorationTheme: components.inputDecoration.copyWith(
+    inputDecorationTheme: InputDecorationThemeData(
       // Desktop density otherwise subtracts 8 px from single-line fields,
       // shifting the baseline even in a collapsed search decoration.
       visualDensity: VisualDensity.standard,
@@ -150,10 +296,18 @@ ThemeData buildAgyTheme({
       disabledBorder: InputBorder.none,
       errorBorder: InputBorder.none,
       focusedErrorBorder: InputBorder.none,
+      hintStyle: TextStyle(color: scheme.onSurfaceVariant),
+      helperStyle: TextStyle(color: scheme.onSurfaceVariant),
+      labelStyle: TextStyle(color: scheme.onSurfaceVariant),
+      floatingLabelStyle: TextStyle(color: scheme.primary),
+      prefixIconColor: scheme.onSurfaceVariant,
+      suffixIconColor: scheme.onSurfaceVariant,
     ),
-    popupMenuTheme: components.popupMenu.copyWith(
-      shape: ExpressiveShape.border(10),
+    popupMenuTheme: PopupMenuThemeData(
       color: scheme.surfaceContainerHigh,
+      surfaceTintColor: Colors.transparent,
+      elevation: 3,
+      shape: ExpressiveShape.border(10),
     ),
     tooltipTheme: TooltipThemeData(
       waitDuration: const Duration(milliseconds: 400),
@@ -177,10 +331,21 @@ ThemeData buildAgyTheme({
         ],
       ),
     ),
-    segmentedButtonTheme: components.segmentedButton,
-    progressIndicatorTheme: components.progressIndicator,
-    sliderTheme: components.slider,
-    extensions: [ExpressiveIconShapeTheme(shape: iconShape)],
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: SegmentedButton.styleFrom(
+        shape: ExpressiveShape.border(ExpressiveShape.full),
+        side: BorderSide(color: scheme.outlineVariant),
+        selectedBackgroundColor: scheme.secondaryContainer,
+        selectedForegroundColor: scheme.onSecondaryContainer,
+        foregroundColor: scheme.onSurfaceVariant,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      ),
+    ),
+    // Keep the updated Material 3 progress indicator and slider metrics.
+    // ignore: deprecated_member_use
+    progressIndicatorTheme: const ProgressIndicatorThemeData(year2023: false),
+    // ignore: deprecated_member_use
+    sliderTheme: const SliderThemeData(year2023: false),
   );
 }
 

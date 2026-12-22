@@ -1,18 +1,8 @@
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
-
-const _desktopPlatforms = {
-  TargetPlatform.windows,
-  TargetPlatform.linux,
-  TargetPlatform.macOS,
-};
-
-bool get _isDesktopPlatform =>
-    !kIsWeb && _desktopPlatforms.contains(defaultTargetPlatform);
 
 const double _kSmoothTau = 0.09;
 
@@ -139,7 +129,7 @@ class _ImmediateWheelActivity extends ScrollActivity {
   double get velocity => 0;
 }
 
-// относительный остаток, а не абсолютная цель: в ленивых списках maxScrollExtent уточняется на лету
+// Track relative remainder so lazy lists can refine maxScrollExtent mid-flight.
 class _SmoothWheelActivity extends ScrollActivity {
   _SmoothWheelActivity(
     super.delegate, {
@@ -209,33 +199,5 @@ class _SmoothWheelActivity extends ScrollActivity {
     _lastElapsed = null;
     _ticker.dispose();
     super.dispose();
-  }
-}
-
-class SmoothScroll extends StatefulWidget {
-  final Widget Function(BuildContext context, ScrollController? controller)
-  builder;
-
-  const SmoothScroll({super.key, required this.builder});
-
-  @override
-  State<SmoothScroll> createState() => _SmoothScrollState();
-}
-
-class _SmoothScrollState extends State<SmoothScroll> {
-  SmoothScrollController? _controller;
-
-  @override
-  void dispose() {
-    _controller?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_isDesktopPlatform) return widget.builder(context, null);
-
-    _controller ??= SmoothScrollController();
-    return widget.builder(context, _controller);
   }
 }

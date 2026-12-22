@@ -16,6 +16,7 @@ class ServerPreferences {
     required this.loadGeminiUserSettings,
     required this._refreshServerSettings,
     required this._refreshCloudEnvironments,
+    required this._refreshSlashCommands,
   });
 
   final ServerSession _session;
@@ -27,6 +28,7 @@ class ServerPreferences {
   final Future<void> Function() loadGeminiUserSettings;
   final Future<void> Function() _refreshServerSettings;
   final Future<void> Function() _refreshCloudEnvironments;
+  final Future<void> Function() _refreshSlashCommands;
 
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   Map<String, dynamic> _permissionSettingsRaw = const {};
@@ -87,7 +89,11 @@ class ServerPreferences {
   }
 
   void selectModel(ModelOption option) {
+    final changed = _session.settings.selectedModel != option.id;
     updateClientSettings(_session.settings.copyWith(selectedModel: option.id));
+    if (changed && _session.serverStatus.isRunning) {
+      unawaited(_refreshSlashCommands());
+    }
   }
 
   Future<void> refreshCloudEnvironments() async {

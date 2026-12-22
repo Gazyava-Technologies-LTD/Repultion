@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../agy_ffi.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
 import 'history.dart';
@@ -57,6 +58,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   int _runSeq = 0;
   bool _cancelRequested = false;
   bool _disposed = false;
+  final Set<String> _inFlightNodeInteractions = <String>{};
+  bool isNodeInteractionPending(String profileId) =>
+      _inFlightNodeInteractions.contains(profileId);
+
   ({String profileId, String cascadeId})? _coordinator;
   String? _decompositionError;
   late final _turns = ClusterTurns(_controller);
@@ -621,6 +626,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         thinkingText: '',
         stepCount: 0,
         recentTools: const [],
+        clearTrajectoryId: true,
         clearPendingInteraction: true,
         reassignedFrom: reassignedFromLabel ?? s.reassignedFrom,
         executedByProfileId: execProfileId,
@@ -655,6 +661,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         onCascadeStarted: (cid) => _updateSliceByProfile(
           sliceProfileId,
           (s) => s.copyWith(cascadeId: cid),
+        ),
+        onTrajectoryId: (tid) => _updateSliceByProfile(
+          sliceProfileId,
+          (s) => s.trajectoryId == tid ? s : s.copyWith(trajectoryId: tid),
         ),
         onProgress: (text, thinking, steps, tools, waitingStep) =>
             _updateSliceByProfile(
@@ -721,6 +731,44 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
   }
 
+  Future<String> _resolveNodeTrajectoryId(
+    HarnessSlice slice,
+    String cascadeId,
+  ) async {
+    final existing = slice.trajectoryId?.trim() ?? '';
+    if (existing.isNotEmpty) return existing;
+    try {
+      final resp = await _controller.poolRpc(
+        slice.effectiveProfileId,
+        'GetCascadeTrajectory',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 10),
+      );
+      final resolved = extractTrajectoryId(resp);
+      if (resolved != null) return resolved;
+    } catch (e) {
+      reportCaughtError('HARNESS_TRAJECTORY_ID', e, null, 'DEBUG');
+    }
+    try {
+      final resp = await _controller.poolRpc(
+        slice.effectiveProfileId,
+        'GetAllCascadeTrajectories',
+        const <String, dynamic>{},
+        kLanguageServerService,
+        const Duration(seconds: 10),
+      );
+      final summaries = resp['trajectorySummaries'];
+      if (summaries is Map) {
+        final resolved = extractTrajectoryId(summaries[cascadeId]);
+        if (resolved != null) return resolved;
+      }
+    } catch (e) {
+      reportCaughtError('HARNESS_TRAJECTORY_ID', e, null, 'DEBUG');
+    }
+    return cascadeId;
+  }
+
   /// Sends Allow / Deny directly to a waiting worker node's `language_server`.
   Future<void> respondToNodeInteraction(
     String sliceProfileId, {
@@ -734,6 +782,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     final cascadeId = slice?.cascadeId;
     final step = slice?.pendingInteractionStep;
     if (slice == null || cascadeId == null || step == null) return;
+    if (!_inFlightNodeInteractions.add(sliceProfileId)) return;
+    notifyListeners();
 
     final interactionPayload = switch (step.kind) {
       ChatStepKind.runCommand => {
@@ -747,13 +797,21 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       },
     };
     try {
+      final trajectoryId = await _resolveNodeTrajectoryId(slice, cascadeId);
+      if (_disposed || _cancelRequested || runId != _runSeq) return;
+      if (trajectoryId != cascadeId && slice.trajectoryId != trajectoryId) {
+        _updateSliceByProfile(
+          sliceProfileId,
+          (s) => s.copyWith(trajectoryId: trajectoryId),
+        );
+      }
       await _controller.poolRpc(
         slice.effectiveProfileId,
         'HandleCascadeUserInteraction',
         {
           'cascadeId': cascadeId,
           'interaction': {
-            'trajectoryId': cascadeId,
+            'trajectoryId': trajectoryId,
             'stepIndex': step.index,
             ...interactionPayload,
           },
@@ -776,6 +834,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         sliceProfileId,
         (s) => s.copyWith(error: 'Failed to respond: $e'),
       );
+    } finally {
+      _inFlightNodeInteractions.remove(sliceProfileId);
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -992,6 +1053,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
     _cancelRequested = true;
     final runId = ++_runSeq;
+    _inFlightNodeInteractions.clear();
     _turns.stopAll();
 
     final cancellations = <Future<void>>[];
@@ -1044,6 +1106,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _phase = HarnessPhase.idle;
     _outcome = null;
     _runSeq++;
+    _inFlightNodeInteractions.clear();
     _slices = const [];
     _preflightNotes = const [];
     _synthesizedOutput = '';
@@ -1125,6 +1188,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _cancelRequested = true;
+    _inFlightNodeInteractions.clear();
     _nodes.dispose();
     _turns.stopAll();
     super.dispose();

@@ -61,6 +61,7 @@ class HarnessSlice {
     this.modelOverride,
     this.status = HarnessNodeRunStatus.idle,
     this.cascadeId,
+    this.trajectoryId,
     this.outputText = '',
     this.thinkingText = '',
     this.stepCount = 0,
@@ -86,6 +87,7 @@ class HarnessSlice {
   final String? modelOverride;
   final HarnessNodeRunStatus status;
   final String? cascadeId;
+  final String? trajectoryId;
   final String outputText;
   final String thinkingText;
   final int stepCount;
@@ -119,6 +121,7 @@ class HarnessSlice {
     'prompt': prompt,
     'status': status.name,
     'cascadeId': cascadeId,
+    'trajectoryId': trajectoryId,
     'outputText': outputText,
     'stepCount': stepCount,
     'worktreeBranch': worktreeBranch,
@@ -145,6 +148,7 @@ class HarnessSlice {
       prompt: json['prompt']?.toString() ?? '',
       status: status,
       cascadeId: json['cascadeId']?.toString(),
+      trajectoryId: json['trajectoryId']?.toString(),
       outputText: json['outputText']?.toString() ?? '',
       stepCount: (json['stepCount'] as num?)?.toInt() ?? 0,
       worktreeBranch: json['worktreeBranch']?.toString(),
@@ -164,6 +168,8 @@ class HarnessSlice {
     bool clearModelOverride = false,
     HarnessNodeRunStatus? status,
     String? cascadeId,
+    String? trajectoryId,
+    bool clearTrajectoryId = false,
     String? outputText,
     String? thinkingText,
     int? stepCount,
@@ -195,6 +201,9 @@ class HarnessSlice {
           : (modelOverride ?? this.modelOverride),
       status: status ?? this.status,
       cascadeId: cascadeId ?? this.cascadeId,
+      trajectoryId: clearTrajectoryId
+          ? null
+          : (trajectoryId ?? this.trajectoryId),
       outputText: outputText ?? this.outputText,
       thinkingText: thinkingText ?? this.thinkingText,
       stepCount: stepCount ?? this.stepCount,

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:kequi/kequi.dart';
+import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
@@ -196,10 +196,34 @@ Widget buildMcpServersSection(
                         icon: const Icon(Icons.refresh_rounded, size: 17),
                       ),
                       if (live != null)
-                        Switch(
-                          value: !live.disabled,
-                          onChanged: (v) =>
-                              unawaited(ctrl.toggleMcpServer(live.name, v)),
+                        Tooltip(
+                          message:
+                              'Managed by this plugin. Use the plugin switch above to enable or disable.',
+                          child: Semantics(
+                            label:
+                                '${live.disabled ? 'Disabled' : 'Enabled'}. Managed by this plugin.',
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: live.disabled
+                                    ? scheme.surfaceContainerHigh
+                                    : scheme.secondaryContainer,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                live.disabled ? 'Disabled' : 'Enabled',
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: live.disabled
+                                      ? scheme.onSurfaceVariant
+                                      : scheme.onSecondaryContainer,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                     ],
                   ),

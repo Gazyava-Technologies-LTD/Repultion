@@ -10,7 +10,7 @@ import 'package:agy_client/ui/widgets/create_project_dialog.dart';
 import 'package:agy_client/ui/widgets/model_picker_popover.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kequi/kequi.dart';
+import 'package:agy_client/ui/design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/layout_fixtures.dart';
@@ -328,20 +328,32 @@ void main() {
   testWidgets('SHELL-13 loading indicator stops and resumes ticking', (
     tester,
   ) async {
-    Future<void> setReducedMotion(bool value) => tester.pumpWidget(
+    Future<void> setState({
+      required bool reducedMotion,
+      bool tickerEnabled = true,
+    }) => tester.pumpWidget(
       Directionality(
         textDirection: TextDirection.ltr,
-        child: MediaQuery(
-          data: MediaQueryData(disableAnimations: value),
-          child: const ShapeLoadingIndicator(color: Colors.blue),
+        child: TickerMode(
+          enabled: tickerEnabled,
+          child: MediaQuery(
+            data: MediaQueryData(disableAnimations: reducedMotion),
+            child: const AgyLoadingIndicator(color: Colors.blue),
+          ),
         ),
       ),
     );
-    await setReducedMotion(true);
+    await setState(reducedMotion: true);
     expect(tester.binding.transientCallbackCount, 0);
-    await setReducedMotion(false);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await setState(reducedMotion: false, tickerEnabled: true);
     expect(tester.binding.transientCallbackCount, greaterThan(0));
-    await setReducedMotion(true);
+    await setState(reducedMotion: false, tickerEnabled: false);
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.binding.transientCallbackCount, 0);
+    await setState(reducedMotion: false, tickerEnabled: true);
+    expect(tester.binding.transientCallbackCount, greaterThan(0));
+    await setState(reducedMotion: true, tickerEnabled: true);
     await tester.pump(const Duration(seconds: 1));
     expect(tester.binding.transientCallbackCount, 0);
     expect(tester.binding.hasScheduledFrame, isFalse);

@@ -59,6 +59,7 @@ class ConversationHistory {
       if (summaries is Map<String, dynamic>) {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
+            _state.recordTrajectoryId(id, extractTrajectoryId(val));
             final parsed = ConversationSummary.fromMapEntry(id, val);
             if (parsed.isCloud) _state.sessionCloudConversations.remove(id);
             if (parsed.isHiddenFromSidebar) {
@@ -426,12 +427,14 @@ class ConversationHistory {
   }) async {
     final params = {'cascadeId': cascadeId};
     var response = await _rpc('GetCascadeTrajectorySteps', params);
+    _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
     var steps = response['steps'] as List<dynamic>? ?? const [];
     if (steps.isEmpty && isCurrent()) {
       try {
         await _rpc('LoadTrajectory', params);
         if (!isCurrent()) return const [];
         response = await _rpc('GetCascadeTrajectorySteps', params);
+        _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
         steps = response['steps'] as List<dynamic>? ?? const [];
       } catch (e) {
         _reportCaught('LOAD_TRAJECTORY', e);
@@ -568,6 +571,7 @@ class ConversationHistory {
       if (updates is Map<String, dynamic>) {
         updates.forEach((id, val) {
           if (val is Map<String, dynamic>) {
+            _state.recordTrajectoryId(id, extractTrajectoryId(val));
             final parsed = ConversationSummary.fromMapEntry(id, val);
             if (isCloudStream || parsed.isCloud) {
               if (_state.sessionCloudConversations.remove(id) != null &&
@@ -634,6 +638,7 @@ class ConversationHistory {
 
       for (final d in deletes) {
         final id = d.toString();
+        _state.trajectoryIdsByCascadeId.remove(id);
         if (_state.streamedSummaries.remove(id) != null ||
             _state.listedSummary(id) != null) {
           removedIds.add(id);

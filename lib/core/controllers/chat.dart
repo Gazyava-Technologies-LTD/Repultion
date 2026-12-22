@@ -526,11 +526,13 @@ class ChatController {
       }
       final id = resp['cascadeId']?.toString();
       if (id != null && id.isNotEmpty) {
+        final trajId = extractTrajectoryId(resp);
+        _state.recordTrajectoryId(id, trajId);
         if (isCloud) {
           final now = DateTime.now();
           _state.sessionCloudConversations[id] = ConversationSummary(
             cascadeId: id,
-            trajectoryId: id,
+            trajectoryId: trajId ?? id,
             title: 'Cloud Conversation',
             lastModifiedTime: now,
             createdTime: now,
@@ -696,6 +698,8 @@ class ChatController {
       }
       _state.streamedSummaries.remove(cascadeId);
       _state.sessionCloudConversations.remove(cascadeId);
+      _state.trajectoryIdsByCascadeId.remove(cascadeId);
+      _state.pendingInteractions.removeWhere((k) => k.$1 == cascadeId);
       _queue.messageQueues.remove(cascadeId);
       _queue.knownSteps.remove(cascadeId);
       _queue.agentStateEpochs.remove(cascadeId);
@@ -785,6 +789,47 @@ class ChatController {
     }
   }
 
+  Future<String> _resolveTrajectoryId(String cascadeId, int context) async {
+    final cached = _state.knownTrajectoryIdFor(cascadeId);
+    if (cached != null) return cached;
+    try {
+      final resp = await _rpc('GetCascadeTrajectory', {'cascadeId': cascadeId});
+      if (_session.disposed || context != _session.serverContext) {
+        return cascadeId;
+      }
+      final resolved = extractTrajectoryId(resp);
+      if (resolved != null) {
+        _state.recordTrajectoryId(cascadeId, resolved);
+        return resolved;
+      }
+    } catch (e) {
+      _reportCaught('TRAJECTORY_ID', e, null, 'DEBUG');
+    }
+    if (_session.disposed || context != _session.serverContext) {
+      return cascadeId;
+    }
+    try {
+      final resp = await _rpc(
+        'GetAllCascadeTrajectories',
+        const <String, dynamic>{},
+      );
+      if (_session.disposed || context != _session.serverContext) {
+        return cascadeId;
+      }
+      final summaries = resp['trajectorySummaries'];
+      if (summaries is Map) {
+        final resolved = extractTrajectoryId(summaries[cascadeId]);
+        if (resolved != null) {
+          _state.recordTrajectoryId(cascadeId, resolved);
+          return resolved;
+        }
+      }
+    } catch (e) {
+      _reportCaught('TRAJECTORY_ID', e, null, 'DEBUG');
+    }
+    return cascadeId;
+  }
+
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,
@@ -793,19 +838,33 @@ class ChatController {
     final id = cascadeId ?? _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
+    final pendingKey = (id, stepIndex);
+    if (!_state.pendingInteractions.add(pendingKey)) return;
+    _notify(_state.conversationSlicesFor(id));
     try {
+      final trajectoryId = await _resolveTrajectoryId(id, context);
+      if (_session.disposed || context != _session.serverContext) return;
       await _rpc('HandleCascadeUserInteraction', {
         'cascadeId': id,
         'interaction': {
-          'trajectoryId': id,
+          'trajectoryId': trajectoryId,
           'stepIndex': stepIndex,
           ...interactionPayload,
         },
       });
-    } catch (e) {
+    } catch (e, st) {
+      _reportCaught('INTERACTION', e, st, 'ERROR');
       if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
+      _session.lastError = 'Failed to submit response: $e';
+      _notify(
+        {ChangeSlice.server, ..._state.conversationSlicesFor(id)},
+        shellVisible: true,
+      );
+    } finally {
+      final removed = _state.pendingInteractions.remove(pendingKey);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify(_state.conversationSlicesFor(id));
+      }
     }
   }
 
@@ -841,6 +900,8 @@ class ChatController {
     _state.conversations = const [];
     _state.streamedSummaries.clear();
     _state.sessionCloudConversations.clear();
+    _state.trajectoryIdsByCascadeId.clear();
+    _state.pendingInteractions.clear();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;
     _state.optimisticSplitStep = null;

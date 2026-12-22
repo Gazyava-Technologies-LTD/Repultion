@@ -5,7 +5,7 @@
 ## Перед началом работы
 
 1. Ознакомьтесь с [архитектурой](docs/ARCHITECTURE.md) и [инструкцией по сборке](docs/DEVELOPMENT.md).
-2. Убедитесь, что `packages/kequi` используется как основа палитры и компонентов (`DynamicSchemeVariant.tonalSpot`), а изменения UI соответствуют компоновке Antigravity 2.0 без лишнего визуального шума.
+2. Убедитесь, что `lib/ui/theme.dart` и `lib/ui/design/` используются как основа палитры и компонентов (`DynamicSchemeVariant.tonalSpot`), а изменения UI соответствуют компоновке Antigravity 2.0 без лишнего визуального шума.
 3. Не модифицируйте внешние бинарники в папке установки Antigravity и не добавляйте в индекс Git локальные файлы (`backend/`, `language_server*`).
 
 ## Чеклист перед Pull Request
@@ -15,7 +15,6 @@
 - [ ] `flutter pub get --enforce-lockfile` проходит без ошибок.
 - [ ] `flutter analyze --no-pub` проходит без ошибок и предупреждений.
 - [ ] `flutter test --no-pub` проходит полностью, для новой логики добавлены тесты.
-- [ ] `(cd packages/kequi && flutter pub get && flutter analyze --no-pub && flutter test --no-pub)` проходит в Bash.
 - [ ] `diff -u <(yq -o=json '.' pubspec.lock | jq -S .) <(jq -S . nix/pubspec.lock.json)` в Bash не показывает различий.
 - [ ] В коде, тестах и документации нет жёстко зашитых локальных путей конкретной машины, токенов или секретов.
 - [ ] При изменении FFI-контрактов проверены обе стороны (`rust/src/lib.rs` и `lib/core/agy_ffi.dart`).

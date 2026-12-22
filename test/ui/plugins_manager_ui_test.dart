@@ -22,7 +22,9 @@ class _ManagerTestController extends AgyController {
     List<SidecarStatusItem>? sidecarItems,
     Map<String, List<PluginAuthProviderInfo>>? authProviders,
     Map<String, List<PluginPermissionGrantInfo>>? grants,
+    List<McpServerItem>? mcpServers,
   }) : _plugins = plugins ?? const [],
+       _mcpServers = mcpServers ?? const [],
        _marketItems = marketplaceItems ?? const [],
        _featured = featured ?? const [],
        _shelves = shelves ?? const [],
@@ -33,6 +35,7 @@ class _ManagerTestController extends AgyController {
        super(backend: FakeNativeBackend(serverState: 'running'));
 
   List<PluginItem> _plugins;
+  final List<McpServerItem> _mcpServers;
   final List<MarketplaceItem> _marketItems;
   final List<MarketplaceFeaturedCard> _featured;
   final List<MarketplaceShelfGroup> _shelves;
@@ -51,6 +54,39 @@ class _ManagerTestController extends AgyController {
 
   @override
   List<PluginItem> get plugins => _plugins;
+
+  @override
+  List<McpServerItem> get mcpServers => _mcpServers;
+
+  @override
+  List<McpServerItem> get userMcpServers =>
+      _mcpServers.where((m) => !isPluginMcpServer(m.name)).toList();
+
+  @override
+  List<McpServerItem> get pluginMcpServers =>
+      _mcpServers.where((m) => isPluginMcpServer(m.name)).toList();
+
+  @override
+  bool isPluginMcpServer(String serverName) =>
+      findPluginForMcpServer(serverName) != null ||
+      _mcpServers.any((m) => m.name == serverName && m.pluginName.isNotEmpty);
+
+  @override
+  PluginItem? findPluginForMcpServer(String serverName) => _plugins
+      .where(
+        (p) => p.mcpServers.any(
+          (s) =>
+              s.effectiveName == serverName ||
+              s.originalServerName == serverName ||
+              '${p.name}_${s.originalServerName}' == serverName,
+        ),
+      )
+      .firstOrNull;
+
+  @override
+  Future<void> toggleMcpServer(String serverName, bool enable) async {
+    events.add('toggleMcp:$serverName:$enable');
+  }
 
   @override
   List<MarketplaceItem> get marketplaceItems => _marketItems;
@@ -718,6 +754,64 @@ void main() {
     await tester.pumpAndSettle();
     expect(ctrl.settings.activePluginThemeId, isNull);
     expect(find.text('Plugin theme active: Acme Ocean'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ExtensionsPage MCP tab and PluginDetailView disable Switch for plugin MCP servers', (tester) async {
+    tester.view.physicalSize = const Size(1340, 860);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = _ManagerTestController(
+      plugins: [_sampleUserPlugin()],
+      mcpServers: const [
+        McpServerItem(name: 'acme_api', status: 'CONNECTED'),
+        McpServerItem(name: 'custom_local', status: 'CONNECTED'),
+      ],
+    );
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAgyTheme(
+          brightness: Brightness.light,
+          seedColor: const Color(kAgyDefaultSeedArgb),
+        ),
+        home: Scaffold(
+          body: ExtensionsPage(
+            controller: ctrl,
+            sidebarCollapsed: false,
+            onToggleSidebar: () {},
+            onBackToChat: () {},
+            initialTab: 0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('User MCP Servers'), findsOneWidget);
+    expect(find.text('Plugin MCP Servers'), findsOneWidget);
+    expect(find.text('acme_api'), findsOneWidget);
+    expect(find.text('custom_local'), findsOneWidget);
+    expect(find.byType(Switch), findsOneWidget);
+    expect(find.text('Enabled'), findsOneWidget);
+
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(ctrl.events, ['toggleMcp:custom_local:false']);
+
+    await tester.tap(find.byTooltip('Open Acme Kit'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PluginDetailView), findsOneWidget);
+    // Only the plugin-level enable/disable Switch should exist inside PluginDetailView.
+    final detailSwitches = find.descendant(
+      of: find.byType(PluginDetailView),
+      matching: find.byType(Switch),
+    );
+    expect(detailSwitches, findsOneWidget);
+    expect(find.text('Enabled'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

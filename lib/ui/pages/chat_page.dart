@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -611,23 +611,20 @@ class _ChatPageState extends State<_ChatPageContent> {
                       child: starting
                           ? Center(
                               key: const ValueKey('connecting'),
-                              child: reduceMotion
-                                  ? Icon(
-                                      Icons.sync_rounded,
-                                      size: 32,
-                                      color: scheme.primary,
-                                    )
-                                  : ShapeLoadingIndicator(
-                                      size: 32,
-                                      color: scheme.primary,
-                                    ),
+                              child: AgyLoadingIndicator(
+                                size: 32,
+                                color: scheme.primary,
+                              ),
                             )
                           : DecoratedBox(
                               key: const ValueKey('emblem'),
                               decoration: ShapeDecoration(
                                 color: scheme.primaryContainer,
-                                shape: ExpressiveIconShapeTheme.of(context)
-                                    .border(emblemSize),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: ExpressiveShape.radius(
+                                    emblemSize * 0.28,
+                                  ),
+                                ),
                               ),
                               child: Center(
                                 child: CustomPaint(
@@ -794,18 +791,27 @@ class _ChatPageState extends State<_ChatPageContent> {
                               ctrl,
                               entry.step!,
                               allow: true,
+                              cascadeId: ctrl.activeCascadeId,
                             ),
                             onRejectInteraction: () => handleInteraction(
                               ctrl,
                               entry.step!,
                               allow: false,
+                              cascadeId: ctrl.activeCascadeId,
+                            ),
+                            interactionBusy: ctrl.isInteractionPending(
+                              ctrl.activeCascadeId,
+                              entry.step!.index,
                             ),
                             onSubmitAskQuestion:
                                 (responses, {bool cancelled = false}) =>
-                                    ctrl.submitAskQuestion(
-                                      entry.step!.index,
-                                      responses,
-                                      cancelled: cancelled,
+                                    unawaited(
+                                      ctrl.submitAskQuestion(
+                                        entry.step!.index,
+                                        responses,
+                                        cancelled: cancelled,
+                                        cascadeId: ctrl.activeCascadeId,
+                                      ),
                                     ),
                             onRevertHere:
                                 entry.step!.index >= 0 &&
