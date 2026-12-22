@@ -158,6 +158,10 @@ void main() {
 
     await ctrl.toggleVoiceInput(targetKey: 'main');
     ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'hello world'});
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
     expect(received, ['hello world']);
 
     // Switch conversation while recording -> fallback writes into captured draft with space.
@@ -166,6 +170,10 @@ void main() {
     await ctrl.toggleVoiceInput(targetKey: 'main');
     ctrl.activeCascadeId = 'conv-2';
     ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'dictated text'});
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
     expect(ctrl.getDraftText('conv-1'), 'Draft dictated text');
     expect(ctrl.getDraftText('conv-2'), '');
     expect(received, ['hello world']);
@@ -176,6 +184,10 @@ void main() {
     await ctrl.toggleVoiceInput(targetKey: 'split', isSplit: true);
     ctrl.splitCascadeId = 'split-2';
     ctrl.emitVoiceTranscript({'targetKey': 'split', 'text': 'note'});
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
     expect(ctrl.getDraftText('split-1', split: true), 'Split note');
     expect(ctrl.getDraftText('split-2', split: true), '');
 

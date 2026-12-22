@@ -227,9 +227,14 @@ void main() {
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
 
+      tester.view.physicalSize = const Size(920, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       await tester.pumpWidget(
         _wrap(
-          SizedBox(width: 420, height: 800, child: GeneralSettings(ctrl)),
+          SizedBox(width: 420, height: 700, child: GeneralSettings(ctrl)),
           textScale: 2.0,
         ),
       );
@@ -248,7 +253,13 @@ void main() {
       expect(tester.takeException(), isNull);
 
       // Switch to API mode and ensure raw API key is never rendered.
+      await tester.scrollUntilVisible(
+        find.text('API'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.ensureVisible(find.text('API'));
+      await tester.pump();
       await tester.tap(find.text('API'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
@@ -259,7 +270,13 @@ void main() {
       expect(tester.takeException(), isNull);
 
       // Return to Local mode and trigger install.
+      await tester.scrollUntilVisible(
+        find.text('Local (Offline)'),
+        -150,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.ensureVisible(find.text('Local (Offline)'));
+      await tester.pump();
       await tester.tap(find.text('Local (Offline)'));
       await tester.pump();
       await tester.scrollUntilVisible(
@@ -267,6 +284,8 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('Install'));
+      await tester.pump();
       await tester.tap(find.text('Install'));
       await tester.pump();
       expect(backend.installVoiceCalls, 1);

@@ -27,8 +27,7 @@ class GeneralSettings extends StatelessWidget {
       context,
       page: SettingsPageId.general,
       title: 'General',
-      subtitle:
-          'Configure agent execution, queued message delivery, and permissions.',
+      subtitle: 'Configure agent execution, queued message delivery, and permissions.',
       children: [
         ..._buildInterfaceLayout(context),
         const SettingsHeading(
@@ -59,8 +58,7 @@ class GeneralSettings extends StatelessWidget {
               context,
               icon: Icons.work_outline_rounded,
               title: 'Knowledge Work',
-              description:
-                  'Simplified interface for research, writing, and everyday tasks.',
+              description: 'Simplified interface for research, writing, and everyday tasks.',
               selected: settings.interfaceLayout == 'knowledge',
               onTap: () => ctrl.updateClientSettings(
                 settings.copyWith(interfaceLayout: 'knowledge'),
@@ -70,15 +68,15 @@ class GeneralSettings extends StatelessWidget {
               context,
               icon: Icons.construction_outlined,
               title: 'Software Engineering',
-              description:
-                  'Full interface for coding, developer tools, and managing agents.',
+              description: 'Full interface for coding, developer tools, and managing agents.',
               selected: settings.interfaceLayout != 'knowledge',
               onTap: () => ctrl.updateClientSettings(
                 settings.copyWith(interfaceLayout: 'engineering'),
               ),
             ),
           ];
-          if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(440)) {
+          if (constraints.maxWidth <
+              MediaQuery.textScalerOf(context).scale(440)) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 8,
@@ -108,8 +106,7 @@ class GeneralSettings extends StatelessWidget {
           context,
           value: ctrl.globalPermissionPreset,
           enabled: ctrl.serverStatus.isRunning,
-          onChanged: (p) =>
-              ctrl.setPermissionPreset(p, saveAsGlobal: true),
+          onChanged: (p) => ctrl.setPermissionPreset(p, saveAsGlobal: true),
         ),
       ),
       switchTile(
@@ -124,7 +121,8 @@ class GeneralSettings extends StatelessWidget {
       settingTile(
         context,
         title: 'Non-workspace file access',
-        subtitle: 'Policy for reading/writing files outside the active project.',
+        subtitle:
+            'Policy for reading/writing files outside the active project.',
         action: choiceGroup(
           context,
           options: const [
@@ -141,7 +139,8 @@ class GeneralSettings extends StatelessWidget {
       settingTile(
         context,
         title: 'Internet access policy',
-        subtitle: 'Controls whether the agent can make outbound network requests.',
+        subtitle:
+            'Controls whether the agent can make outbound network requests.',
         action: choiceGroup(
           context,
           options: const [
@@ -167,9 +166,8 @@ class GeneralSettings extends StatelessWidget {
         subtitle: 'Commands always permitted without confirmation.',
         items: gus.commandAllowlist,
         hintText: 'e.g. git status, cargo test',
-        onChanged: (next) => ctrl.updateGeminiUserSettings(
-          gus.copyWith(commandAllowlist: next),
-        ),
+        onChanged: (next) =>
+            ctrl.updateGeminiUserSettings(gus.copyWith(commandAllowlist: next)),
       ),
       _buildCommandListTile(
         context,
@@ -177,9 +175,8 @@ class GeneralSettings extends StatelessWidget {
         subtitle: 'Commands always blocked from execution.',
         items: gus.commandDenylist,
         hintText: 'e.g. rm -rf, format',
-        onChanged: (next) => ctrl.updateGeminiUserSettings(
-          gus.copyWith(commandDenylist: next),
-        ),
+        onChanged: (next) =>
+            ctrl.updateGeminiUserSettings(gus.copyWith(commandDenylist: next)),
       ),
       settingTile(
         context,
@@ -229,14 +226,10 @@ class GeneralSettings extends StatelessWidget {
             subtitle: 'Choose which key sends a message in the chat composer.',
             action: choiceGroup(
               context,
-              options: const [
-                ('enter', 'Enter'),
-                ('ctrl_enter', 'Ctrl+Enter'),
-              ],
+              options: const [('enter', 'Enter'), ('ctrl_enter', 'Ctrl+Enter')],
               selected: settings.sendKeyMode,
-              onSelected: (v) => ctrl.updateClientSettings(
-                settings.copyWith(sendKeyMode: v),
-              ),
+              onSelected: (v) =>
+                  ctrl.updateClientSettings(settings.copyWith(sendKeyMode: v)),
             ),
           ),
         ],
@@ -261,7 +254,9 @@ class GeneralSettings extends StatelessWidget {
       button: true,
       selected: selected,
       child: Material(
-        color: selected ? scheme.primaryContainer.withValues(alpha: 0.4) : scheme.surface,
+        color: selected
+            ? scheme.primaryContainer.withValues(alpha: 0.4)
+            : scheme.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: BorderSide(
@@ -284,12 +279,12 @@ class GeneralSettings extends StatelessWidget {
                     AnimatedSwitcher(
                       duration: duration,
                       switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                      transitionBuilder: (child, animation) => ScaleTransition(
-                        scale: animation,
-                        child: child,
-                      ),
+                      transitionBuilder: (child, animation) =>
+                          ScaleTransition(scale: animation, child: child),
                       child: Icon(
-                        selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                        selected
+                            ? Icons.check_circle_rounded
+                            : Icons.circle_outlined,
                         key: ValueKey(selected),
                         color: selected ? scheme.primary : scheme.outline,
                         size: 20,
@@ -302,14 +297,18 @@ class GeneralSettings extends StatelessWidget {
                   title,
                   style: text.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
-                    color: selected ? scheme.onPrimaryContainer : scheme.onSurface,
+                    color: selected
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurface,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   description,
                   style: text.bodySmall?.copyWith(
-                    color: selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                    color: selected
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -328,10 +327,10 @@ class GeneralSettings extends StatelessWidget {
   }) {
     final scheme = Theme.of(context).colorScheme;
     String labelFor(String preset) => switch (preset) {
-          kPresetRequestReview => 'Request Review',
-          kPresetTurbo => 'Turbo',
-          _ => 'Auto',
-        };
+      kPresetRequestReview => 'Request Review',
+      kPresetTurbo => 'Turbo',
+      _ => 'Auto',
+    };
     final foreground = enabled
         ? scheme.onSurface
         : scheme.onSurface.withValues(alpha: 0.38);
@@ -363,13 +362,16 @@ class GeneralSettings extends StatelessWidget {
               Flexible(
                 child: Text(
                   labelFor(value),
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: foreground,
-                  ),
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(color: foreground),
                 ),
               ),
               const SizedBox(width: 6),
-              Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: foreground),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: foreground,
+              ),
             ],
           ),
         ),
@@ -412,7 +414,10 @@ class GeneralSettings extends StatelessWidget {
         ),
       );
       ctrl.dispose();
-      if (context.mounted && added != null && added.isNotEmpty && !items.contains(added)) {
+      if (context.mounted &&
+          added != null &&
+          added.isNotEmpty &&
+          !items.contains(added)) {
         onChanged([...items, added]);
       }
     }
@@ -439,7 +444,9 @@ class GeneralSettings extends StatelessWidget {
                   InputChip(
                     label: Text(
                       item,
-                      style: textTheme.labelSmall?.copyWith(fontFamily: kCodeFontFamily),
+                      style: textTheme.labelSmall?.copyWith(
+                        fontFamily: kCodeFontFamily,
+                      ),
                     ),
                     onDeleted: () =>
                         onChanged(items.where((x) => x != item).toList()),
@@ -495,17 +502,25 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     ),
   ];
 
+  void _scheduleStatusRefresh() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(widget.ctrl.refreshVoiceStatus());
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    unawaited(widget.ctrl.refreshVoiceStatus());
+    _scheduleStatusRefresh();
   }
 
   @override
   void didUpdateWidget(covariant _VoiceSettingsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.ctrl != widget.ctrl) {
-      unawaited(widget.ctrl.refreshVoiceStatus());
+      _scheduleStatusRefresh();
     }
   }
 
@@ -526,8 +541,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           children: [
             const SettingsHeading(
               'Voice Input',
-              subtitle:
-                  'Dictate messages using an offline speech model or an OpenAI-compatible API.',
+              subtitle: 'Dictate messages using an offline speech model or an OpenAI-compatible API.',
             ),
             SettingsGroup(
               children: [
@@ -536,8 +550,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                 settingTile(
                   context,
                   title: 'Speech engine',
-                  subtitle:
-                      'Run recognition locally on this device or send audio to a configured API.',
+                  subtitle: 'Run recognition locally on this device or send audio to a configured API.',
                   action: choiceGroup(
                     context,
                     options: const [
@@ -594,9 +607,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                 error,
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.error,
-                ),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.error),
               ),
             ),
           ),
@@ -627,9 +639,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         if (d.id.isNotEmpty && seenIds.add(d.id)) d,
     ];
     final currentId = settings.voiceInputDevice ?? '';
-    final selectedDevice = devices
-        .where((d) => d.id == currentId)
-        .firstOrNull;
+    final selectedDevice = devices.where((d) => d.id == currentId).firstOrNull;
     final label = currentId.isEmpty
         ? 'System default'
         : (selectedDevice?.name.isNotEmpty == true
@@ -660,10 +670,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                 child: Text('System default'),
               ),
               if (currentId.isNotEmpty && selectedDevice == null)
-                PopupMenuItem<String>(
-                  value: currentId,
-                  child: Text(currentId),
-                ),
+                PopupMenuItem<String>(value: currentId, child: Text(currentId)),
               for (final d in devices)
                 PopupMenuItem<String>(
                   value: d.id,
@@ -688,10 +695,11 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     ClientSettings settings,
   ) {
     final current = settings.voiceLanguage;
-    final label = _languages
-        .where((entry) => entry.$1 == current)
-        .map((entry) => entry.$2)
-        .firstOrNull ??
+    final label =
+        _languages
+            .where((entry) => entry.$1 == current)
+            .map((entry) => entry.$2)
+            .firstOrNull ??
         current;
     return settingTile(
       context,
@@ -778,9 +786,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final modelId = settings.voiceModelId;
-    final modelInfo = status.models
-        .where((m) => m.id == modelId)
-        .firstOrNull;
+    final modelInfo = status.models.where((m) => m.id == modelId).firstOrNull;
     final modelInstalled = modelInfo?.installed ?? status.activeModelInstalled;
     final ready = status.runtimeInstalled && modelInstalled;
 
@@ -873,7 +879,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     return settingTile(
       context,
       title: 'Custom binary path',
-      subtitle: hasCustom ? current : 'Optional override for sherpa-onnx-offline.',
+      subtitle: hasCustom
+          ? current
+          : 'Optional override for sherpa-onnx-offline.',
       action: Wrap(
         spacing: 6,
         runSpacing: 4,
@@ -960,9 +968,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           title: 'Transcription endpoint URL',
           hintText: 'https://api.groq.com/openai/v1/audio/transcriptions',
           initialValue: settings.voiceApiUrl,
-          onSave: (val) => ctrl.updateClientSettings(
-            settings.copyWith(voiceApiUrl: val),
-          ),
+          onSave: (val) =>
+              ctrl.updateClientSettings(settings.copyWith(voiceApiUrl: val)),
         ),
         child: const Text('Edit'),
       ),
@@ -986,9 +993,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           title: 'Transcription model',
           hintText: 'whisper-large-v3-turbo',
           initialValue: settings.voiceApiModel,
-          onSave: (val) => ctrl.updateClientSettings(
-            settings.copyWith(voiceApiModel: val),
-          ),
+          onSave: (val) =>
+              ctrl.updateClientSettings(settings.copyWith(voiceApiModel: val)),
         ),
         child: const Text('Edit'),
       ),
@@ -1025,9 +1031,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           ),
           if (configured)
             TextButton(
-              onPressed: () => ctrl.updateClientSettings(
-                settings.copyWith(voiceApiKey: ''),
-              ),
+              onPressed: () =>
+                  ctrl.updateClientSettings(settings.copyWith(voiceApiKey: '')),
               child: const Text('Clear'),
             ),
         ],
@@ -1065,9 +1070,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: scheme.onSurface,
-                  ),
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(color: scheme.onSurface),
                 ),
               ),
               const SizedBox(width: 6),

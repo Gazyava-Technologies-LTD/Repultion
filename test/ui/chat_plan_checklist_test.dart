@@ -45,6 +45,7 @@ class _PlanTestController extends AgyController {
       conversationState.activeStepsByIndex[step.index] = step;
     }
     conversationState.invalidateSteps(split: false);
+    activeSteps = conversationState.activeSteps;
     return conversationState.activeVisibleSteps;
   }
 }
