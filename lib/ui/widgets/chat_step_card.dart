@@ -39,6 +39,7 @@ class ChatStepCard extends StatefulWidget {
     this.onRejectInteraction,
     this.onSubmitAskQuestion,
     this.interactionBusy = false,
+    this.interactionAnswered = false,
     this.onFeedback,
     this.onRevertHere,
     this.onEditMessage,
@@ -63,6 +64,7 @@ class ChatStepCard extends StatefulWidget {
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled})?
       onSubmitAskQuestion;
   final bool interactionBusy;
+  final bool interactionAnswered;
   final ValueChanged<bool>? onFeedback;
   final VoidCallback? onRevertHere;
   final VoidCallback? onEditMessage;
@@ -1136,12 +1138,19 @@ class _ChatStepCardState extends State<ChatStepCard> {
           key: ValueKey('ask_question_${step.index}'),
           spec: askSpec,
           busy: widget.interactionBusy,
+          answered: widget.interactionAnswered,
           onSubmit: widget.onSubmitAskQuestion!,
         ),
       );
     }
 
     final scheme = Theme.of(context).colorScheme;
+    final locked = widget.interactionBusy || widget.interactionAnswered;
+    final statusLabel = widget.interactionBusy
+        ? 'Sending response…'
+        : widget.interactionAnswered
+        ? 'Response sent…'
+        : 'Action requires approval';
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: OverflowBar(
@@ -1154,16 +1163,16 @@ class _ChatStepCardState extends State<ChatStepCard> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                Icons.verified_user_outlined,
+                widget.interactionAnswered
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.verified_user_outlined,
                 size: 16,
                 color: scheme.primary,
               ),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  widget.interactionBusy
-                      ? 'Sending response…'
-                      : 'Action requires approval',
+                  statusLabel,
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: scheme.primary,
                     fontWeight: FontWeight.w600,
@@ -1178,15 +1187,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
             alignment: WrapAlignment.end,
             children: [
               TextButton(
-                onPressed: widget.interactionBusy
-                    ? null
-                    : widget.onRejectInteraction,
+                onPressed: locked ? null : widget.onRejectInteraction,
                 child: const Text('Deny'),
               ),
               FilledButton(
-                onPressed: widget.interactionBusy
-                    ? null
-                    : widget.onApproveInteraction,
+                onPressed: locked ? null : widget.onApproveInteraction,
                 child: const Text('Allow'),
               ),
             ],
@@ -1358,11 +1363,13 @@ class _AskQuestionCard extends StatefulWidget {
     super.key,
     required this.spec,
     this.busy = false,
+    this.answered = false,
     required this.onSubmit,
   });
 
   final AskQuestionSpec spec;
   final bool busy;
+  final bool answered;
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled}) onSubmit;
 
   @override
@@ -1443,6 +1450,12 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final qs = widget.spec.questions;
+    final locked = widget.busy || widget.answered;
+    final statusLabel = widget.busy
+        ? 'Sending response…'
+        : widget.answered
+        ? 'Response sent…'
+        : null;
     return ExpressiveCard(
       color: scheme.surfaceContainer,
       corner: 10,
@@ -1502,12 +1515,16 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
                           ),
                           clipBehavior: Clip.antiAlias,
                           child: InkWell(
-                            mouseCursor: SystemMouseCursors.click,
-                            onTap: () => _toggleOption(
-                              qi,
-                              oi,
-                              isMultiSelect: multi,
-                            ),
+                            mouseCursor: locked
+                                ? SystemMouseCursors.basic
+                                : SystemMouseCursors.click,
+                            onTap: locked
+                                ? null
+                                : () => _toggleOption(
+                                    qi,
+                                    oi,
+                                    isMultiSelect: multi,
+                                  ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
@@ -1559,6 +1576,7 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
                     qi,
                     () => TextEditingController(),
                   ),
+                  enabled: !locked,
                   style: textTheme.bodySmall,
                   decoration: const InputDecoration(
                     hintText: 'Other (optional)…',
@@ -1573,20 +1591,52 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
             ],
           const SizedBox(height: 12),
           OverflowBar(
-            alignment: MainAxisAlignment.end,
+            alignment: statusLabel == null
+                ? MainAxisAlignment.end
+                : MainAxisAlignment.spaceBetween,
             spacing: 8,
             overflowSpacing: 8,
             overflowAlignment: OverflowBarAlignment.end,
             children: [
-              TextButton(
-                onPressed: widget.busy ? null : () => _submit(cancelled: true),
-                child: const Text('Skip'),
-              ),
-              if (qs.isNotEmpty)
-                FilledButton(
-                  onPressed: widget.busy ? null : () => _submit(),
-                  child: const Text('Submit'),
+              if (statusLabel != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.answered
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.verified_user_outlined,
+                      size: 16,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        statusLabel,
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: locked ? null : () => _submit(cancelled: true),
+                    child: const Text('Skip'),
+                  ),
+                  if (qs.isNotEmpty)
+                    FilledButton(
+                      onPressed: locked ? null : () => _submit(),
+                      child: const Text('Submit'),
+                    ),
+                ],
+              ),
             ],
           ),
         ],

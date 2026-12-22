@@ -74,11 +74,16 @@ class AgyController extends ControllerNotifications
     File? quotaCacheFile,
     DateTime Function()? quotaNow,
     Duration? quotaRefreshInterval,
+    DateTime Function()? interactionNow,
+    Duration? interactionAnswerTimeout,
     AppUpdateController? appUpdater,
     this._readAlphaGateState,
     this._readLocalBackends,
   }) : _quotaNow = quotaNow ?? DateTime.now,
        _quotaRefreshInterval = quotaRefreshInterval ?? quotaAutoRefreshInterval,
+       _interactionNow = interactionNow ?? DateTime.now,
+       _interactionAnswerTimeout =
+           interactionAnswerTimeout ?? const Duration(seconds: 30),
        _geminiConfigOverride = geminiConfigFile,
        _managedBackendsDir = managedBackendsDir == null
            ? null
@@ -99,6 +104,8 @@ class AgyController extends ControllerNotifications
   late final DiagLogSink _diagSink = logDiag;
   final DateTime Function() _quotaNow;
   final Duration _quotaRefreshInterval;
+  final DateTime Function() _interactionNow;
+  final Duration _interactionAnswerTimeout;
   final String? _geminiConfigOverride;
   final Directory? _managedBackendsDir;
   final bool _watchSettings;
@@ -209,6 +216,7 @@ class AgyController extends ControllerNotifications
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _trajectory.cancelCloudSync();
+    conversationState.clearInteractions();
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
     if (_ownsAppUpdater) {
@@ -700,6 +708,8 @@ class AgyController extends ControllerNotifications
     closeSplitConversation: closeSplitConversation,
     callForkConversation: forkConversation,
     callExportConversationMarkdown: exportConversationMarkdown,
+    interactionNow: _interactionNow,
+    interactionAnswerTimeout: _interactionAnswerTimeout,
   );
 
   late final TrajectoryController _trajectory = TrajectoryController(

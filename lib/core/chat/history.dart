@@ -469,8 +469,13 @@ class ConversationHistory {
     final previousLength = steps.length;
     for (var index = 0; index < rawSteps.length; index++) {
       final item = rawSteps[index];
-      if (item is Map<String, dynamic>) {
-        steps.putIfAbsent(index, () => ChatStep.fromJson(index, item));
+      if (item is Map<String, dynamic> && !steps.containsKey(index)) {
+        final resolved = cascadeId == null
+            ? ChatStep.fromJson(index, item)
+            : _state.resolveIncomingStep(cascadeId, index, item);
+        if (resolved != null) {
+          steps[index] = resolved;
+        }
       }
     }
     if (steps.length != previousLength) {

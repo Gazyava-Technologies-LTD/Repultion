@@ -47,7 +47,11 @@ class ChatController {
     required this._closeSplitConversation,
     required this._callForkConversation,
     required this._callExportConversationMarkdown,
-  });
+    DateTime Function()? interactionNow,
+    Duration? interactionAnswerTimeout,
+  }) : _interactionNow = interactionNow ?? DateTime.now,
+       _interactionAnswerTimeout =
+           interactionAnswerTimeout ?? const Duration(seconds: 30);
 
   final ConversationState _state;
   final Future<void> Function(String) _openWorkspace;
@@ -95,6 +99,8 @@ class ChatController {
   final void Function({bool notify}) _closeSplitConversation;
   final Future<void> Function(String) _callForkConversation;
   final Future<String?> Function(String) _callExportConversationMarkdown;
+  final DateTime Function() _interactionNow;
+  final Duration _interactionAnswerTimeout;
 
   void setDraftProject(ProjectItem? proj) {
     if (_state.draftProject?.id != proj?.id) {
@@ -716,7 +722,7 @@ class ChatController {
       _state.streamedSummaries.remove(cascadeId);
       _state.sessionCloudConversations.remove(cascadeId);
       _state.trajectoryIdsByCascadeId.remove(cascadeId);
-      _state.pendingInteractions.removeWhere((k) => k.$1 == cascadeId);
+      _state.clearInteractionsFor(cascadeId);
       _queue.messageQueues.remove(cascadeId);
       _queue.knownSteps.remove(cascadeId);
       _queue.agentStateEpochs.remove(cascadeId);
@@ -843,6 +849,69 @@ class ChatController {
     return cascadeId;
   }
 
+  Future<void> checkExpiredAnsweredInteractions() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final now = _interactionNow();
+    final context = _session.serverContext;
+    final expired = [
+      for (final entry in _state.answeredInteractions.entries)
+        if (now.difference(entry.value.answeredAt) >= _interactionAnswerTimeout)
+          (
+            cascadeId: entry.key.$1,
+            stepIndex: entry.key.$2,
+            generation: entry.value.generation,
+            answeredAt: entry.value.answeredAt,
+          ),
+    ];
+    for (final item in expired) {
+      await _handleInteractionAnswerTimeout(
+        item.cascadeId,
+        item.stepIndex,
+        item.generation,
+        item.answeredAt,
+        context,
+      );
+    }
+  }
+
+  Future<void> _handleInteractionAnswerTimeout(
+    String cascadeId,
+    int stepIndex,
+    int expectedGeneration,
+    DateTime expectedAnsweredAt,
+    int context,
+  ) async {
+    if (_session.disposed || context != _session.serverContext) return;
+    final key = (cascadeId, stepIndex);
+    final current = _state.answeredInteractions[key];
+    if (current == null ||
+        current.generation != expectedGeneration ||
+        current.answeredAt != expectedAnsweredAt) {
+      return;
+    }
+    if (_session.serverStatus.isRunning) {
+      final refreshes = <Future<void>>[
+        if (_state.activeCascadeId == cascadeId)
+          _trajectory.syncActiveTrajectory(cascadeId, force: true),
+        if (_state.splitCascadeId == cascadeId)
+          _trajectory.syncSplitTrajectory(cascadeId),
+      ];
+      if (refreshes.isNotEmpty) {
+        await Future.wait(refreshes);
+      }
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    final expired = _state.expireAnsweredInteraction(
+      cascadeId,
+      stepIndex,
+      expectedGeneration: expectedGeneration,
+      expectedAnsweredAt: expectedAnsweredAt,
+    );
+    if (expired) {
+      _notify(_state.conversationSlicesFor(cascadeId));
+    }
+  }
+
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,
@@ -852,7 +921,11 @@ class ChatController {
     if (id == null || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     final pendingKey = (id, stepIndex);
+    if (!_state.canRespondToInteraction(id, stepIndex)) return;
     if (!_state.pendingInteractions.add(pendingKey)) return;
+    final track = _state.ensureInteractionTrack(id, stepIndex);
+    final startGeneration = track.generation;
+    final startRequestKey = track.activeRequestKey;
     _notify(_state.conversationSlicesFor(id));
     try {
       final trajectoryId = await _resolveTrajectoryId(id, context);
@@ -865,9 +938,41 @@ class ChatController {
           ...interactionPayload,
         },
       });
+      if (_session.disposed || context != _session.serverContext) return;
+      _state.pendingInteractions.remove(pendingKey);
+      final currentTrack = _state.interactionTracks[pendingKey];
+      final stillCurrent =
+          currentTrack != null &&
+          currentTrack.generation == startGeneration &&
+          !currentTrack.terminal;
+      if (stillCurrent) {
+        final answeredAt = _interactionNow();
+        final timer = Timer(
+          _interactionAnswerTimeout,
+          () => unawaited(
+            _handleInteractionAnswerTimeout(
+              id,
+              stepIndex,
+              startGeneration,
+              answeredAt,
+              context,
+            ),
+          ),
+        );
+        _state.markInteractionAnswered(
+          id,
+          stepIndex,
+          answeredAt: answeredAt,
+          generation: startGeneration,
+          requestKey: startRequestKey,
+          timer: timer,
+        );
+      }
+      _notify(_state.conversationSlicesFor(id));
     } catch (e, st) {
       _reportCaught('INTERACTION', e, st, 'ERROR');
       if (_session.disposed || context != _session.serverContext) return;
+      _state.pendingInteractions.remove(pendingKey);
       _session.lastError = 'Failed to submit response: $e';
       _notify(
         {ChangeSlice.server, ..._state.conversationSlicesFor(id)},
@@ -875,7 +980,7 @@ class ChatController {
       );
     } finally {
       final removed = _state.pendingInteractions.remove(pendingKey);
-      if (removed && !_session.disposed && context == _session.serverContext) {
+      if (removed && !_session.disposed) {
         _notify(_state.conversationSlicesFor(id));
       }
     }
@@ -914,7 +1019,7 @@ class ChatController {
     _state.streamedSummaries.clear();
     _state.sessionCloudConversations.clear();
     _state.trajectoryIdsByCascadeId.clear();
-    _state.pendingInteractions.clear();
+    _state.clearInteractions();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;
     _state.optimisticSplitStep = null;

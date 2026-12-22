@@ -262,6 +262,13 @@ mixin ChatApi {
   bool isInteractionPending(String? cascadeId, int stepIndex) =>
       conversationState.isInteractionPending(cascadeId, stepIndex);
 
+  bool isInteractionAnswered(String? cascadeId, int stepIndex) =>
+      conversationState.isInteractionAnswered(cascadeId, stepIndex);
+
+  @visibleForTesting
+  Future<void> checkExpiredAnsweredInteractions() =>
+      chatController.checkExpiredAnsweredInteractions();
+
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,

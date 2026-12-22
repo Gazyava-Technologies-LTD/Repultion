@@ -354,6 +354,10 @@ class _SplitHistoryState extends State<_SplitHistory> {
                     cascadeId,
                     step.index,
                   ),
+                  interactionAnswered: ctrl.isInteractionAnswered(
+                    cascadeId,
+                    step.index,
+                  ),
                   onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
                       unawaited(
                         ctrl.submitAskQuestion(

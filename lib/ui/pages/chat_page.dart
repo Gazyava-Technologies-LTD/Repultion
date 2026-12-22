@@ -807,6 +807,10 @@ class _ChatPageState extends State<_ChatPageContent> {
                               ctrl.activeCascadeId,
                               entry.step!.index,
                             ),
+                            interactionAnswered: ctrl.isInteractionAnswered(
+                              ctrl.activeCascadeId,
+                              entry.step!.index,
+                            ),
                             onSubmitAskQuestion:
                                 (responses, {bool cancelled = false}) =>
                                     unawaited(

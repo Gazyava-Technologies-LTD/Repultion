@@ -37,6 +37,7 @@ class TrajectoryController {
   Timer? _cloudSyncTimer;
 
   ({int context, int selection})? _activeSync;
+  int _activeSyncSeq = 0;
 
   void ensureCloudSyncTimer(String cascadeId) {
     if (_session.disposed ||
@@ -65,7 +66,10 @@ class TrajectoryController {
     });
   }
 
-  Future<void> syncActiveTrajectory(String cascadeId) async {
+  Future<void> syncActiveTrajectory(
+    String cascadeId, {
+    bool force = false,
+  }) async {
     if (_session.disposed ||
         !_session.serverStatus.isRunning ||
         _state.activeCascadeId != cascadeId) {
@@ -74,8 +78,9 @@ class TrajectoryController {
     final context = _session.serverContext;
     final revision = _state.activeSelectionRevision;
     final sync = (context: context, selection: revision);
-    if (_activeSync == sync) return;
+    if (!force && _activeSync == sync) return;
     _activeSync = sync;
+    final seq = ++_activeSyncSeq;
     final previous = Map<int, ChatStep>.of(_state.activeStepsByIndex);
     try {
       final stepsResp = await _rpc(
@@ -98,7 +103,14 @@ class TrajectoryController {
         if (item is Map<String, dynamic> &&
             identical(_state.activeStepsByIndex[i], previous[i]) &&
             !jsonEquals(previous[i]?.raw, item)) {
-          var step = ChatStep.fromJson(i, item);
+          final resolved = _state.resolveIncomingStep(
+            cascadeId,
+            i,
+            item,
+            existingStep: previous[i],
+          );
+          if (resolved == null) continue;
+          var step = resolved;
           if (step.kind == ChatStepKind.userInput &&
               _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
             newUserStep = true;
@@ -186,7 +198,7 @@ class TrajectoryController {
     } catch (e) {
       _reportCaught('SYNC_TRAJECTORY', e);
     } finally {
-      if (_activeSync == sync) _activeSync = null;
+      if (_activeSync == sync && seq == _activeSyncSeq) _activeSync = null;
     }
   }
 
@@ -220,7 +232,14 @@ class TrajectoryController {
         if (item is Map<String, dynamic> &&
             identical(_state.splitStepsByIndex[i], previous[i]) &&
             !jsonEquals(previous[i]?.raw, item)) {
-          var step = ChatStep.fromJson(i, item);
+          final resolved = _state.resolveIncomingStep(
+            cascadeId,
+            i,
+            item,
+            existingStep: previous[i],
+          );
+          if (resolved == null) continue;
+          var step = resolved;
           if (step.kind == ChatStepKind.userInput &&
               _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
             newUserStep = true;
@@ -389,6 +408,39 @@ class TrajectoryController {
     }
   }
 
+  void _mirrorTerminalStep(
+    String cascadeId,
+    int stepIndex,
+    ChatStep step,
+    Set<ChangeSlice> slices, {
+    required bool fromSplit,
+  }) {
+    final otherMatches = fromSplit
+        ? _state.activeCascadeId == cascadeId
+        : _state.splitCascadeId == cascadeId;
+    if (!otherMatches) return;
+    final otherMap = fromSplit
+        ? _state.activeStepsByIndex
+        : _state.splitStepsByIndex;
+    final otherStep = otherMap[stepIndex];
+    if (otherStep == null) return;
+    final incomingKey = interactionRequestKey(step.requestedInteraction);
+    final otherKey = interactionRequestKey(otherStep.requestedInteraction);
+    final otherIsTerminal = ChatStep.isTerminalStepStatus(otherStep.status);
+    final shouldMirror =
+        (!otherIsTerminal &&
+            (incomingKey == null || incomingKey == otherKey)) ||
+        (otherIsTerminal &&
+            otherStep.codeOrOutput.isEmpty &&
+            step.codeOrOutput.isNotEmpty);
+    if (!shouldMirror) return;
+    otherMap[stepIndex] = step;
+    _state.invalidateSteps(split: !fromSplit);
+    slices.add(
+      fromSplit ? ChangeSlice.mainConversation : ChangeSlice.splitConversation,
+    );
+  }
+
   void applySplitEvent(
     String streamId,
     Map<String, dynamic> payload,
@@ -418,10 +470,21 @@ class TrajectoryController {
       )) {
         final previousStep = _state.splitStepsByIndex[stepIdx];
         if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
-          waitingStep |= previousStep.waitingForInteraction;
+          if (previousStep.waitingForInteraction &&
+              !_state.isInteractionAnswered(splitId, stepIdx) &&
+              _state.canRespondToInteraction(splitId, stepIdx)) {
+            waitingStep = true;
+          }
           continue;
         }
-        var step = ChatStep.fromJson(stepIdx, stepMap);
+        final resolved = _state.resolveIncomingStep(
+          splitId,
+          stepIdx,
+          stepMap,
+          existingStep: previousStep,
+        );
+        if (resolved == null) continue;
+        var step = resolved;
         final alreadyKnownUser =
             _queue.knownSteps[splitId]?.userInputs[stepIdx] == step.text.trim();
         if (step.kind == ChatStepKind.userInput &&
@@ -432,6 +495,9 @@ class TrajectoryController {
         _state.splitStepsByIndex[stepIdx] = step;
         _state.invalidateSteps(split: true);
         _queue.recordKnownStepUpdate(splitId, stepIdx, step);
+        if (ChatStep.isTerminalStepStatus(step.status)) {
+          _mirrorTerminalStep(splitId, stepIdx, step, slices, fromSplit: true);
+        }
         waitingStep |= step.waitingForInteraction;
       }
       final state = ConversationState.runState(
@@ -527,10 +593,21 @@ class TrajectoryController {
         )) {
           final previousStep = _state.activeStepsByIndex[stepIdx];
           if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
-            waitingStep |= previousStep.waitingForInteraction;
+            if (previousStep.waitingForInteraction &&
+                !_state.isInteractionAnswered(activeId, stepIdx) &&
+                _state.canRespondToInteraction(activeId, stepIdx)) {
+              waitingStep = true;
+            }
             continue;
           }
-          var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
+          final resolved = _state.resolveIncomingStep(
+            activeId,
+            stepIdx,
+            stepMap,
+            existingStep: previousStep,
+          );
+          if (resolved == null) continue;
+          var parsedStep = resolved;
           final alreadyKnownUser =
               _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
               parsedStep.text.trim();
@@ -543,6 +620,15 @@ class TrajectoryController {
           _state.activeStepsByIndex[stepIdx] = parsedStep;
           _state.invalidateSteps(split: false);
           _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
+          if (ChatStep.isTerminalStepStatus(parsedStep.status)) {
+            _mirrorTerminalStep(
+              activeId,
+              stepIdx,
+              parsedStep,
+              slices,
+              fromSplit: false,
+            );
+          }
           waitingStep |= parsedStep.waitingForInteraction;
           if (_state.loadingConversation) {
             _state.loadingConversation = false;

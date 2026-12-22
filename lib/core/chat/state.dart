@@ -1,10 +1,54 @@
+import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import '../session.dart';
+
+Object? _normalizeJson(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((k) => k.toString()).toList()..sort();
+    return {for (final k in keys) k: _normalizeJson(value[k])};
+  }
+  if (value is List) {
+    return [for (final item in value) _normalizeJson(item)];
+  }
+  return value;
+}
+
+String? interactionRequestKey(Object? requestedInteraction) {
+  if (requestedInteraction is! Map || requestedInteraction.isEmpty) {
+    return null;
+  }
+  return jsonEncode(_normalizeJson(requestedInteraction));
+}
+
+class AnsweredInteraction {
+  const AnsweredInteraction({
+    required this.answeredAt,
+    required this.generation,
+    this.requestKey,
+  });
+
+  final DateTime answeredAt;
+  final int generation;
+  final String? requestKey;
+}
+
+class InteractionStepTrack {
+  int generation = 0;
+  String? activeRequestKey;
+  bool hasActiveRequest = false;
+  bool activeIsExplicitWaiting = false;
+  bool terminal = false;
+  bool settled = false;
+  String? terminalRequestKey;
+  bool timedOut = false;
+  final Set<String> retiredRequestKeys = {};
+}
 
 bool sameSidebarSummary(ConversationSummary? a, ConversationSummary? b) =>
     identical(a, b) ||
@@ -83,6 +127,9 @@ class ConversationState {
   final Map<String, ConversationSummary> sessionCloudConversations = {};
   final Map<String, String> trajectoryIdsByCascadeId = {};
   final Set<(String, int)> pendingInteractions = {};
+  final Map<(String, int), AnsweredInteraction> answeredInteractions = {};
+  final Map<(String, int), InteractionStepTrack> interactionTracks = {};
+  final Map<(String, int), Timer> _interactionTimers = {};
   String? activeCascadeId;
   String? splitCascadeId;
   bool splitIsSideQuestion = false;
@@ -342,6 +389,311 @@ class ConversationState {
   bool isInteractionPending(String? cascadeId, int stepIndex) =>
       cascadeId != null && pendingInteractions.contains((cascadeId, stepIndex));
 
+  bool isInteractionAnswered(String? cascadeId, int stepIndex) =>
+      cascadeId != null &&
+      answeredInteractions.containsKey((cascadeId, stepIndex));
+
+  bool canRespondToInteraction(String? cascadeId, int stepIndex) {
+    if (cascadeId == null) return false;
+    final key = (cascadeId, stepIndex);
+    if (pendingInteractions.contains(key) ||
+        answeredInteractions.containsKey(key)) {
+      return false;
+    }
+    final track = interactionTracks[key];
+    if (track == null || track.timedOut) return true;
+    if (track.terminal) return false;
+    if (track.settled && !track.hasActiveRequest) return false;
+    return true;
+  }
+
+  InteractionStepTrack ensureInteractionTrack(String cascadeId, int stepIndex) =>
+      interactionTracks.putIfAbsent(
+        (cascadeId, stepIndex),
+        InteractionStepTrack.new,
+      );
+
+  void markInteractionAnswered(
+    String cascadeId,
+    int stepIndex, {
+    required DateTime answeredAt,
+    required int generation,
+    required String? requestKey,
+    Timer? timer,
+  }) {
+    final key = (cascadeId, stepIndex);
+    _interactionTimers.remove(key)?.cancel();
+    interactionTracks[key]?.timedOut = false;
+    answeredInteractions[key] = AnsweredInteraction(
+      answeredAt: answeredAt,
+      generation: generation,
+      requestKey: requestKey,
+    );
+    if (timer != null) _interactionTimers[key] = timer;
+  }
+
+  bool clearAnsweredInteraction(String cascadeId, int stepIndex) {
+    final key = (cascadeId, stepIndex);
+    _interactionTimers.remove(key)?.cancel();
+    return answeredInteractions.remove(key) != null;
+  }
+
+  bool expireAnsweredInteraction(
+    String cascadeId,
+    int stepIndex, {
+    required int expectedGeneration,
+    required DateTime expectedAnsweredAt,
+  }) {
+    final key = (cascadeId, stepIndex);
+    final current = answeredInteractions[key];
+    if (current == null ||
+        current.generation != expectedGeneration ||
+        current.answeredAt != expectedAnsweredAt) {
+      return false;
+    }
+    _interactionTimers.remove(key)?.cancel();
+    answeredInteractions.remove(key);
+    final track = interactionTracks[key];
+    if (track != null &&
+        !track.terminal &&
+        track.generation == expectedGeneration) {
+      track.timedOut = true;
+    }
+    for (final (map, isSplit) in [
+      (activeStepsByIndex, false),
+      (splitStepsByIndex, true),
+    ]) {
+      final matchesPane = isSplit
+          ? splitCascadeId == cascadeId
+          : activeCascadeId == cascadeId;
+      if (!matchesPane) continue;
+      final existing = map[stepIndex];
+      if (existing != null &&
+          !ChatStep.isTerminalStepStatus(existing.status) &&
+          existing.requestedInteraction?.isNotEmpty == true &&
+          !existing.waitingForInteraction) {
+        map[stepIndex] = ChatStep.fromJson(
+          stepIndex,
+          existing.raw,
+          interactionResumed: false,
+        );
+        invalidateSteps(split: isSplit);
+      }
+    }
+    return true;
+  }
+
+  void clearInteractionsFor(String cascadeId) {
+    pendingInteractions.removeWhere((k) => k.$1 == cascadeId);
+    answeredInteractions.removeWhere((k, _) => k.$1 == cascadeId);
+    interactionTracks.removeWhere((k, _) => k.$1 == cascadeId);
+    final timerKeys = [
+      for (final k in _interactionTimers.keys)
+        if (k.$1 == cascadeId) k,
+    ];
+    for (final k in timerKeys) {
+      _interactionTimers.remove(k)?.cancel();
+    }
+  }
+
+  void clearInteractions() {
+    pendingInteractions.clear();
+    answeredInteractions.clear();
+    interactionTracks.clear();
+    for (final timer in _interactionTimers.values) {
+      timer.cancel();
+    }
+    _interactionTimers.clear();
+  }
+
+  /// Resolves an incoming step update against tracked interaction state so
+  /// stale `RUNNING`/`DONE` events from superseded requests cannot roll back
+  /// newer waiting/pending/answered interactions or wipe received stdout.
+  ChatStep? resolveIncomingStep(
+    String cascadeId,
+    int stepIndex,
+    Map<String, dynamic> stepMap, {
+    ChatStep? existingStep,
+  }) {
+    final key = (cascadeId, stepIndex);
+    final status = stepMap['status']?.toString() ?? '';
+    final isTerminal = ChatStep.isTerminalStepStatus(status);
+    final isExplicitWaiting =
+        !isTerminal && status.toUpperCase().contains('WAITING');
+    final incomingKey = interactionRequestKey(
+      stepMap['requestedInteraction'] ?? stepMap['requested_interaction'],
+    );
+    var track = interactionTracks[key];
+    final answered = answeredInteractions[key];
+    final pending = pendingInteractions.contains(key);
+
+    if (isTerminal) {
+      // Ignore a delayed terminal snapshot for a previously superseded request
+      // while a newer non-terminal request is active on the same step index.
+      if (track != null &&
+          !track.terminal &&
+          incomingKey != null &&
+          incomingKey != track.activeRequestKey &&
+          track.retiredRequestKeys.contains(incomingKey)) {
+        return null;
+      }
+      final existingKey = interactionRequestKey(
+        existingStep?.requestedInteraction,
+      );
+      final parsed = ChatStep.fromJson(stepIndex, stepMap);
+      final hadInteraction =
+          track != null ||
+          answered != null ||
+          pending ||
+          incomingKey != null ||
+          existingKey != null ||
+          existingStep?.waitingForInteraction == true;
+      if (hadInteraction) {
+        track ??= ensureInteractionTrack(cascadeId, stepIndex);
+        final prevActive = track.activeRequestKey;
+        if (prevActive != null) track.retiredRequestKeys.add(prevActive);
+        if (existingKey != null) track.retiredRequestKeys.add(existingKey);
+        if (incomingKey != null) {
+          track.retiredRequestKeys.add(incomingKey);
+          track.terminalRequestKey = incomingKey;
+        }
+        track.terminal = true;
+        track.settled =
+            track.settled ||
+            answered != null ||
+            prevActive != null ||
+            existingKey != null ||
+            incomingKey != null ||
+            existingStep?.waitingForInteraction == true;
+        track.hasActiveRequest = false;
+        track.activeRequestKey = null;
+        track.activeIsExplicitWaiting = false;
+        track.timedOut = false;
+      }
+      if (answered != null) {
+        clearAnsweredInteraction(cascadeId, stepIndex);
+      }
+      if (existingStep != null &&
+          ChatStep.isTerminalStepStatus(existingStep.status) &&
+          parsed.codeOrOutput.isEmpty &&
+          existingStep.codeOrOutput.isNotEmpty &&
+          parsed.exitCode == existingStep.exitCode) {
+        return null;
+      }
+      return parsed;
+    }
+
+    if (isExplicitWaiting) {
+      if (track != null &&
+          !track.terminal &&
+          incomingKey != null &&
+          incomingKey != track.activeRequestKey &&
+          track.retiredRequestKeys.contains(incomingKey)) {
+        return null;
+      }
+      if (track != null &&
+          !track.terminal &&
+          track.hasActiveRequest &&
+          (incomingKey == track.activeRequestKey ||
+              (incomingKey == null && track.activeRequestKey != null))) {
+        track.activeIsExplicitWaiting = true;
+        return ChatStep.fromJson(
+          stepIndex,
+          stepMap,
+          interactionResumed: answered != null,
+        );
+      }
+      track ??= ensureInteractionTrack(cascadeId, stepIndex);
+      final prevActive = track.activeRequestKey;
+      if (prevActive != null && prevActive != incomingKey) {
+        track.retiredRequestKeys.add(prevActive);
+      }
+      if (answered != null) {
+        clearAnsweredInteraction(cascadeId, stepIndex);
+      }
+      track.generation++;
+      track.activeRequestKey = incomingKey;
+      track.hasActiveRequest = true;
+      track.activeIsExplicitWaiting = true;
+      track.terminal = false;
+      track.settled = false;
+      track.timedOut = false;
+      return ChatStep.fromJson(stepIndex, stepMap, interactionResumed: false);
+    }
+
+    if (incomingKey != null) {
+      if (track != null &&
+          !track.terminal &&
+          track.hasActiveRequest &&
+          incomingKey == track.activeRequestKey) {
+        return ChatStep.fromJson(
+          stepIndex,
+          stepMap,
+          interactionResumed: answered != null,
+        );
+      }
+      if (track != null && track.retiredRequestKeys.contains(incomingKey)) {
+        final existingKey = interactionRequestKey(
+          existingStep?.requestedInteraction,
+        );
+        if (existingStep != null &&
+            !ChatStep.isTerminalStepStatus(existingStep.status) &&
+            existingStep.waitingForInteraction &&
+            existingKey == incomingKey) {
+          return ChatStep.fromJson(
+            stepIndex,
+            stepMap,
+            interactionResumed: true,
+          );
+        }
+        return null;
+      }
+      if (track != null &&
+          track.terminal &&
+          incomingKey == track.terminalRequestKey) {
+        return null;
+      }
+      if (pending) {
+        return null;
+      }
+      track ??= ensureInteractionTrack(cascadeId, stepIndex);
+      final prevActive = track.activeRequestKey;
+      if (prevActive != null && prevActive != incomingKey) {
+        track.retiredRequestKeys.add(prevActive);
+      }
+      if (answered != null) {
+        clearAnsweredInteraction(cascadeId, stepIndex);
+      }
+      track.generation++;
+      track.activeRequestKey = incomingKey;
+      track.hasActiveRequest = true;
+      track.activeIsExplicitWaiting = false;
+      track.terminal = false;
+      track.settled = false;
+      track.timedOut = false;
+      return ChatStep.fromJson(stepIndex, stepMap, interactionResumed: false);
+    }
+
+    // Non-terminal, not explicitly waiting, and no requestedInteraction.
+    if (track != null && track.terminal) {
+      return null;
+    }
+    if (track != null && !pending) {
+      if (answered != null) {
+        if (track.activeRequestKey != null) {
+          track.retiredRequestKeys.add(track.activeRequestKey!);
+        }
+        track.settled = true;
+        clearAnsweredInteraction(cascadeId, stepIndex);
+      }
+      track.hasActiveRequest = false;
+      track.activeRequestKey = null;
+      track.activeIsExplicitWaiting = false;
+      track.timedOut = false;
+    }
+    return ChatStep.fromJson(stepIndex, stepMap, interactionResumed: false);
+  }
+
   ({String status, bool idle}) stateFor(String? cascadeId) {
     if (cascadeId == null) return (status: '', idle: true);
     final state = conversationRunStates[cascadeId];
@@ -392,6 +744,7 @@ class ConversationState {
   }
 
   void resetRunState() {
+    clearInteractions();
     conversationRunStates.clear();
     activeExecutionStatus = '';
     activeOpenElsewhere = false;
