@@ -21,6 +21,7 @@ import 'composer.dart';
 import 'mcp.dart';
 import 'queued_message.dart';
 import 'suggestions.dart';
+import 'voice_controls.dart';
 
 class ChatComposer extends StatefulWidget {
   const ChatComposer({
@@ -29,11 +30,13 @@ class ChatComposer extends StatefulWidget {
     required this.isEmptyDraft,
     required this.onOpenPlugins,
     required this.onSend,
+    this.onOpenSettings,
   });
 
   final AgyController controller;
   final bool isEmptyDraft;
   final VoidCallback onOpenPlugins;
+  final VoidCallback? onOpenSettings;
   final Future<void> Function(String, List<PendingAttachment>) onSend;
 
   @override
@@ -62,6 +65,7 @@ class ChatComposerState extends State<ChatComposer> {
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
+  VoidCallback? _unregisterVoiceHandler;
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
   static const MethodChannel _linuxFilePickerChannel = MethodChannel(
     'agy_client/file_picker',
@@ -85,6 +89,10 @@ class ChatComposerState extends State<ChatComposer> {
     _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
     ctrl.mainConversationChanges.addListener(_syncDraft);
     ctrl.draftChanges.addListener(_syncDraft);
+    _unregisterVoiceHandler = ctrl.registerVoiceTranscriptHandler(
+      'main',
+      _insertVoiceTranscript,
+    );
     _dropChannel.setMethodCallHandler(_handleNativeDrop);
   }
 
@@ -92,11 +100,23 @@ class ChatComposerState extends State<ChatComposer> {
   void didUpdateWidget(covariant ChatComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller == widget.controller) return;
+    _unregisterVoiceHandler?.call();
     oldWidget.controller.mainConversationChanges.removeListener(_syncDraft);
     oldWidget.controller.draftChanges.removeListener(_syncDraft);
     widget.controller.mainConversationChanges.addListener(_syncDraft);
     widget.controller.draftChanges.addListener(_syncDraft);
+    _unregisterVoiceHandler = widget.controller.registerVoiceTranscriptHandler(
+      'main',
+      _insertVoiceTranscript,
+    );
     _syncDraft();
+  }
+
+  bool _insertVoiceTranscript(String transcript) {
+    if (!mounted) return false;
+    insertTranscriptAtSelection(_inputCtrl, transcript);
+    _inputFocusNode.requestFocus();
+    return true;
   }
 
   void _syncDraft() {
@@ -387,6 +407,15 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
 
+    if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+      final voice = widget.controller.voiceState;
+      if ((voice.isRecording || voice.isTranscribing) &&
+          (voice.targetKey == null || voice.targetKey == 'main')) {
+        widget.controller.cancelVoiceInput();
+        return KeyEventResult.handled;
+      }
+    }
+
     if (isChatSendKey(
       event,
       widget.controller.settings.sendKeyMode,
@@ -557,6 +586,8 @@ class ChatComposerState extends State<ChatComposer> {
 
   @override
   void dispose() {
+    _unregisterVoiceHandler?.call();
+    _unregisterVoiceHandler = null;
     _dropChannel.setMethodCallHandler(null);
     widget.controller.mainConversationChanges.removeListener(_syncDraft);
     widget.controller.draftChanges.removeListener(_syncDraft);
@@ -944,6 +975,11 @@ class ChatComposerState extends State<ChatComposer> {
               ],
             ),
           ),
+        ComposerVoiceStrip(
+          controller: ctrl,
+          targetKey: 'main',
+          onOpenSettings: widget.onOpenSettings,
+        ),
         if (mentionMatches.isNotEmpty)
           MentionSuggestions(
             key: ValueKey((_mentionQuery, _mentionStartOffset)),
@@ -1141,6 +1177,12 @@ class ChatComposerState extends State<ChatComposer> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    ComposerVoiceButton(
+                      controller: ctrl,
+                      targetKey: 'main',
+                      enabled: ctrl.serverStatus.isRunning,
+                    ),
+                    const SizedBox(width: 6),
                     ComposerSendButton(
                       generating: ctrl.activeGenerating,
                       hasContent: _hasInput || _attachments.isNotEmpty,

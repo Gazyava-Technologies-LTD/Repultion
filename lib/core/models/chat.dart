@@ -60,6 +60,186 @@ class AgentChecklistItem {
 
   final String title;
   final String status; // pending | in_progress | done | skipped | failed
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AgentChecklistItem &&
+          other.title == title &&
+          other.status == status;
+
+  @override
+  int get hashCode => Object.hash(title, status);
+}
+
+String _normalizeToolName(String raw) {
+  var name = raw.trim();
+  final colon = name.lastIndexOf(':');
+  if (colon >= 0 && colon + 1 < name.length) {
+    name = name.substring(colon + 1);
+  }
+  final dot = name.lastIndexOf('.');
+  if (dot >= 0 && dot + 1 < name.length) {
+    name = name.substring(dot + 1);
+  }
+  return name.toLowerCase().replaceAll(RegExp(r'[_-]'), '');
+}
+
+bool _isStepsToolName(String normalized) => const {
+  'updatesteps',
+  'setsteps',
+  'plansteps',
+  'updatetodos',
+  'writetodos',
+  'todowrite',
+}.contains(normalized);
+
+bool _isFocusToolName(String normalized) =>
+    normalized == 'updatefocus' || normalized == 'setfocus';
+
+Map<String, dynamic>? _decodeJsonObject(Object? raw, String tag) {
+  if (raw is Map<String, dynamic>) return raw;
+  if (raw is Map) {
+    return raw.map((k, v) => MapEntry(k.toString(), v));
+  }
+  if (raw is String && raw.trim().isNotEmpty) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+    } catch (e) {
+      reportCaughtError(tag, e, null, 'DEBUG');
+    }
+  }
+  return null;
+}
+
+Map<String, dynamic>? _extractToolCallArgs(Map<String, dynamic>? toolCall) {
+  if (toolCall == null) return null;
+  final fromArguments = _decodeJsonObject(toolCall['arguments'], 'STEP_ARGS');
+  if (fromArguments != null) return fromArguments;
+  final fromArgs = _decodeJsonObject(toolCall['args'], 'STEP_ARGS');
+  if (fromArgs != null) return fromArgs;
+  final fromJson = _decodeJsonObject(toolCall['argumentsJson'], 'STEP_ARGS');
+  if (fromJson != null) return fromJson;
+  return _decodeJsonObject(toolCall['input'], 'STEP_ARGS');
+}
+
+String _normalizeChecklistStatus(Object? raw, {Map? item}) {
+  if (raw is int) {
+    return switch (raw) {
+      2 => 'in_progress',
+      3 => 'done',
+      4 => 'skipped',
+      5 => 'failed',
+      _ => 'pending',
+    };
+  }
+  if (raw is bool) {
+    return raw ? 'done' : 'pending';
+  }
+  final text = raw?.toString().trim() ?? '';
+  if (text.isNotEmpty) {
+    final compact = text.toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+    if (compact.contains('inprogress') ||
+        compact.contains('running') ||
+        compact.contains('active') ||
+        compact.contains('working')) {
+      return 'in_progress';
+    }
+    if (compact.contains('done') ||
+        compact.contains('complete') ||
+        compact.contains('finished')) {
+      return 'done';
+    }
+    if (compact.contains('skip') || compact.contains('cancel')) {
+      return 'skipped';
+    }
+    if (compact.contains('fail') || compact.contains('error')) {
+      return 'failed';
+    }
+    if (compact.contains('pending') ||
+        compact.contains('todo') ||
+        compact.contains('notstarted') ||
+        compact.contains('unspecified')) {
+      return 'pending';
+    }
+  }
+  if (item != null) {
+    if (item['done'] == true || item['completed'] == true) {
+      return 'done';
+    }
+  }
+  return 'pending';
+}
+
+List<AgentChecklistItem> _parseChecklistItems(Object? raw) {
+  Object? value = raw;
+  if (value is String && value.trim().isNotEmpty) {
+    try {
+      value = jsonDecode(value);
+    } catch (e) {
+      reportCaughtError('STEP_CHECKLIST', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+  if (value is Map) {
+    for (final key in const ['steps', 'items', 'tasks', 'todos', 'checklist']) {
+      if (value.containsKey(key)) {
+        return _parseChecklistItems(value[key]);
+      }
+    }
+    return const [];
+  }
+  if (value is! List) return const [];
+  final items = <AgentChecklistItem>[];
+  for (final entry in value) {
+    if (entry is String) {
+      final title = entry.trim();
+      if (title.isNotEmpty) {
+        items.add(AgentChecklistItem(title: title, status: 'pending'));
+      }
+      continue;
+    }
+    if (entry is Map) {
+      String title = '';
+      for (final key in const [
+        'title',
+        'label',
+        'text',
+        'description',
+        'content',
+        'name',
+        'task',
+      ]) {
+        final candidate = entry[key]?.toString().trim() ?? '';
+        if (candidate.isNotEmpty) {
+          title = candidate;
+          break;
+        }
+      }
+      if (title.isEmpty) continue;
+      final status = _normalizeChecklistStatus(
+        entry['status'] ?? entry['state'],
+        item: entry,
+      );
+      items.add(AgentChecklistItem(title: title, status: status));
+    }
+  }
+  return items;
+}
+
+String _extractFocusString(Object? raw) {
+  if (raw is String) return raw.trim();
+  final map = _decodeJsonObject(raw, 'STEP_ARGS');
+  if (map == null) return '';
+  for (final key in const ['focus', 'text', 'title', 'message', 'status']) {
+    final value = map[key]?.toString().trim() ?? '';
+    if (value.isNotEmpty) return value;
+  }
+  return '';
 }
 
 class ChatStep {
@@ -85,6 +265,8 @@ class ChatStep {
     this.requestedInteraction,
     this.mediaBase64 = const [],
     this.checklistItems = const [],
+    this.inlineChecklistItems = const [],
+    this.inlineFocus = '',
     this.mcpAppView,
     this.mcpServerName = '',
     this.mcpToolName = '',
@@ -116,6 +298,8 @@ class ChatStep {
   final Map<String, dynamic>? requestedInteraction;
   final List<PendingAttachment> mediaBase64;
   final List<AgentChecklistItem> checklistItems;
+  final List<AgentChecklistItem> inlineChecklistItems;
+  final String inlineFocus;
   final McpAppViewInfo? mcpAppView;
   final String mcpServerName;
   final String mcpToolName;
@@ -187,6 +371,7 @@ class ChatStep {
 
   factory ChatStep.fromJson(int index, Map<String, dynamic> json) {
     final rawType = json['type']?.toString() ?? '';
+    final upperType = rawType.toUpperCase();
     final status = json['status']?.toString() ?? '';
     final reqInteraction = json.object('requestedInteraction');
     final waiting =
@@ -199,18 +384,8 @@ class ChatStep {
         parseTimestamp(meta?['completedAt']);
     final toolCall = meta?.object('toolCall');
     final toolCallName = toolCall?['name']?.toString() ?? '';
-    Map<String, dynamic>? toolCallArgs;
-    final rawArgsJson = toolCall?['argumentsJson']?.toString() ?? '';
-    if (rawArgsJson.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawArgsJson);
-        if (decoded is Map<String, dynamic>) {
-          toolCallArgs = decoded;
-        }
-      } catch (e) {
-        reportCaughtError('STEP_ARGS', e, null, 'DEBUG');
-      }
-    }
+    final normToolCallName = _normalizeToolName(toolCallName);
+    final toolCallArgs = _extractToolCallArgs(toolCall);
     final toolSummary = (meta?['toolSummary']?.toString() ?? '').trim().isNotEmpty
         ? meta!['toolSummary'].toString().trim()
         : (toolCallArgs?['toolSummary']?.toString() ?? '').trim();
@@ -220,32 +395,57 @@ class ChatStep {
         '';
 
     // Antigravity 2.0 live checklist (`update_steps`) & live focus (`update_focus`)
-    // emitted via CortexStepGeneric + metadata.toolCall.
+    // emitted via CortexStepGeneric, dedicated fields, or metadata.toolCall.
     final genericMap = json.object('generic');
-    final genericArgs = genericMap?.object('args');
-    if (toolCallName == 'update_steps' ||
-        rawType.toUpperCase().contains('UPDATE_STEPS') ||
-        (genericArgs != null && genericArgs.containsKey('steps'))) {
-      Object? rawSteps = toolCallArgs?['steps'] ?? genericArgs?['steps'];
-      if (rawSteps is String && rawSteps.trim().isNotEmpty) {
-        try {
-          rawSteps = jsonDecode(rawSteps);
-        } catch (e) {
-          reportCaughtError('STEP_CHECKLIST', e, null, 'DEBUG');
-        }
+    final genericToolName = _normalizeToolName(
+      (genericMap?['toolName'] ?? genericMap?['name'])?.toString() ?? '',
+    );
+    final genericArgs =
+        _decodeJsonObject(genericMap?['args'], 'STEP_ARGS') ??
+        _decodeJsonObject(genericMap?['arguments'], 'STEP_ARGS') ??
+        _decodeJsonObject(genericMap?['argumentsJson'], 'STEP_ARGS') ??
+        _decodeJsonObject(genericMap?['payload'], 'STEP_ARGS') ??
+        _decodeJsonObject(genericMap?['input'], 'STEP_ARGS');
+
+    Object? rawStepsPayload;
+    for (final key in const [
+      'updateSteps',
+      'update_steps',
+      'planSteps',
+      'plan_steps',
+      'stepChecklist',
+      'step_checklist',
+      'checklist',
+      'todoList',
+      'todo_list',
+    ]) {
+      if (json[key] != null) {
+        rawStepsPayload = json[key];
+        break;
       }
-      final items = <AgentChecklistItem>[];
-      if (rawSteps is List) {
-        for (final it in rawSteps) {
-          if (it is Map) {
-            final title = it['title']?.toString().trim() ?? '';
-            final st = it['status']?.toString().trim().toLowerCase() ?? 'pending';
-            if (title.isNotEmpty) {
-              items.add(AgentChecklistItem(title: title, status: st));
-            }
-          }
-        }
-      }
+    }
+    if (rawStepsPayload == null &&
+        (_isStepsToolName(normToolCallName) ||
+            _isStepsToolName(genericToolName) ||
+            upperType.contains('UPDATE_STEPS') ||
+            upperType.contains('PLAN_STEPS') ||
+            upperType.contains('CHECKLIST'))) {
+      rawStepsPayload =
+          toolCallArgs ??
+          genericArgs ??
+          genericMap?['steps'] ??
+          json['steps'];
+    } else if (rawStepsPayload == null &&
+        genericArgs != null &&
+        (genericArgs.containsKey('steps') ||
+            genericArgs.containsKey('todos') ||
+            genericArgs.containsKey('checklist'))) {
+      rawStepsPayload = genericArgs;
+    } else if (rawStepsPayload == null && genericMap?['steps'] != null) {
+      rawStepsPayload = genericMap?['steps'];
+    }
+    if (rawStepsPayload != null) {
+      final items = _parseChecklistItems(rawStepsPayload);
       if (items.isNotEmpty) {
         return ChatStep(
           index: index,
@@ -261,13 +461,31 @@ class ChatStep {
       }
     }
 
-    if (toolCallName == 'update_focus' ||
-        rawType.toUpperCase().contains('UPDATE_FOCUS') ||
-        (genericArgs != null && genericArgs.containsKey('focus'))) {
-      final focus = (toolCallArgs?['focus'] ?? genericArgs?['focus'])
-              ?.toString()
-              .trim() ??
-          '';
+    Object? rawFocusPayload;
+    for (final key in const ['updateFocus', 'update_focus']) {
+      if (json[key] != null) {
+        rawFocusPayload = json[key];
+        break;
+      }
+    }
+    if (rawFocusPayload == null &&
+        (_isFocusToolName(normToolCallName) ||
+            _isFocusToolName(genericToolName) ||
+            upperType.contains('UPDATE_FOCUS'))) {
+      rawFocusPayload =
+          toolCallArgs ??
+          genericArgs ??
+          genericMap?['focus'] ??
+          json['focus'];
+    } else if (rawFocusPayload == null &&
+        genericArgs != null &&
+        genericArgs.containsKey('focus')) {
+      rawFocusPayload = genericArgs;
+    } else if (rawFocusPayload == null && genericMap?['focus'] != null) {
+      rawFocusPayload = genericMap?['focus'];
+    }
+    if (rawFocusPayload != null) {
+      final focus = _extractFocusString(rawFocusPayload);
       if (focus.isNotEmpty) {
         return ChatStep(
           index: index,
@@ -348,6 +566,35 @@ class ChatStep {
           : (pr['response']?.toString() ?? '');
       final thinking = pr['thinking']?.toString() ?? pr['rawThinking']?.toString() ?? '';
       final thinkDur = _parseProtoDuration(pr['thinkingDuration']);
+
+      var inlineSteps = const <AgentChecklistItem>[];
+      var inlineFocus = '';
+      void scanToolCall(Object? rawTc) {
+        final tc = _decodeJsonObject(rawTc, 'STEP_ARGS');
+        if (tc == null) return;
+        final tcName = _normalizeToolName(tc['name']?.toString() ?? '');
+        final tcArgs = _extractToolCallArgs(tc);
+        if (_isStepsToolName(tcName)) {
+          final parsed = _parseChecklistItems(tcArgs ?? tc['steps']);
+          if (parsed.isNotEmpty) inlineSteps = parsed;
+        } else if (_isFocusToolName(tcName)) {
+          final parsed = _extractFocusString(tcArgs ?? tc['focus']);
+          if (parsed.isNotEmpty) inlineFocus = parsed;
+        }
+      }
+
+      if (pr['toolCalls'] is List) {
+        for (final tc in pr['toolCalls'] as List) {
+          scanToolCall(tc);
+        }
+      }
+      if (pr['toolCall'] != null) scanToolCall(pr['toolCall']);
+      if (meta?['toolCalls'] is List) {
+        for (final tc in meta!['toolCalls'] as List) {
+          scanToolCall(tc);
+        }
+      }
+
       return ChatStep(
         index: index,
         kind: ChatStepKind.plannerResponse,
@@ -364,6 +611,8 @@ class ChatStep {
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
         mediaBase64: parseMedia(pr['media']),
+        inlineChecklistItems: inlineSteps,
+        inlineFocus: inlineFocus,
         raw: json,
       );
     }

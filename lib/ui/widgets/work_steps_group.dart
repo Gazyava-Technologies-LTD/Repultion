@@ -46,7 +46,17 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   bool get _hasRunningStep => widget.steps.any((s) => s.isRunning);
   bool get _isLive => widget.isActiveTurn || _hasRunningStep;
 
+  bool get _hasExpandableSteps => widget.steps.any((s) {
+    if (s.kind == ChatStepKind.updateFocus) return false;
+    if (s.kind == ChatStepKind.plannerResponse) {
+      return (widget.showThinking && s.thinking.trim().isNotEmpty) ||
+          s.text.trim().isNotEmpty;
+    }
+    return true;
+  });
+
   bool get _expanded {
+    if (!_hasExpandableSteps) return false;
     if (_userExpandedOverride != null) return _userExpandedOverride!;
     // Match Antigravity 2.0: auto-expand only the live active focus phase;
     // all completed previous phases stay collapsed as `Worked for Xm >`.
@@ -204,6 +214,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final visibleSteps = widget.steps.where((s) {
+      if (s.kind == ChatStepKind.updateFocus) return false;
       if (s.kind == ChatStepKind.plannerResponse) {
         return (widget.showThinking && s.thinking.trim().isNotEmpty) ||
             s.text.trim().isNotEmpty;
@@ -211,25 +222,35 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       return true;
     }).toList();
 
-    if (visibleSteps.isEmpty) return const SizedBox.shrink();
+    final focus = widget.focusTitle?.trim() ?? '';
+    final hasLiveFocusOnly =
+        visibleSteps.isEmpty && widget.isActiveTurn && focus.isNotEmpty;
+    if (visibleSteps.isEmpty && !hasLiveFocusOnly) {
+      return const SizedBox.shrink();
+    }
 
     final isRunning = _hasRunningStep;
     final taskStepCount = widget.steps
         .where((s) => s.kind == ChatStepKind.taskBoundary)
         .length;
+    final headerColor = (_isLive && focus.isNotEmpty)
+        ? scheme.onSurface.withValues(alpha: 0.88)
+        : scheme.onSurfaceVariant;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         InkWell(
           borderRadius: BorderRadius.circular(8),
-          onTap: () => setState(() => _userExpandedOverride = !_expanded),
+          onTap: hasLiveFocusOnly
+              ? null
+              : () => setState(() => _userExpandedOverride = !_expanded),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (isRunning && (widget.focusTitle == null || widget.focusTitle!.isEmpty)) ...[
+                if (isRunning && focus.isEmpty) ...[
                   ChatRunningIndicator(
                     size: 12,
                     strokeWidth: 1.8,
@@ -243,25 +264,27 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                     anchor: _groupStartTime(),
                     label: _groupHeaderLabel,
                     style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+                      color: headerColor,
                       fontWeight: FontWeight.w500,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                AnimatedRotation(
-                  turns: _expanded ? 0.25 : 0.0,
-                  duration: MediaQuery.disableAnimationsOf(context)
-                      ? Duration.zero
-                      : ExpressiveMotion.durationFast,
-                  curve: ExpressiveMotion.emphasizedDecelerate,
-                  child: Icon(
-                    Icons.keyboard_arrow_right_rounded,
-                    size: 16,
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                if (!hasLiveFocusOnly) ...[
+                  const SizedBox(width: 4),
+                  AnimatedRotation(
+                    turns: _expanded ? 0.25 : 0.0,
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : ExpressiveMotion.durationFast,
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    child: Icon(
+                      Icons.keyboard_arrow_right_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                    ),
                   ),
-                ),
+                ],
                 if (taskStepCount > 0) ...[
                   const SizedBox(width: 10),
                   Icon(
@@ -285,7 +308,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
           duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topLeft,
-          child: _expanded
+          child: (_expanded && !hasLiveFocusOnly)
               ? Padding(
                   padding: const EdgeInsets.only(left: 12, top: 2, bottom: 4),
                   child: Column(

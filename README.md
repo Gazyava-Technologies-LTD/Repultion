@@ -147,7 +147,8 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to op
 | Task | How to do it |
 | --- | --- |
 | Give the agent context | Type `@` to attach files, folders or symbols. Use `@git` for repository context and `@terminal` for terminal context. |
-| Plan a change | Choose **Planning** or **Fast** in the composer, or start a message with `/plan`. Expand work steps to inspect tool calls and command output. |
+| Plan a change | Choose **Planning** or **Fast** in the composer, or start a message with `/plan`. Follow live step checklists and focus status in chat, and expand work steps to inspect tool calls and command output. |
+| Dictate a prompt | Click the microphone button beside **Send** in the main or split composer to record and transcribe speech automatically (`Esc` cancels). Configure offline `sherpa-onnx` models or an OpenAI-compatible API in **Settings → General → Voice Input**. |
 | Switch accounts | Open the account switcher in the bottom-left corner. Each Google profile has separate sign-in credentials and shows its plan when available. |
 | Run a task across accounts | Open **Account Cluster** from the account switcher. Use **Auto-Split** to divide the task, **Custom** to assign work yourself or **Broadcast** to send the same prompt to each account. |
 | Control file access in a cluster | Select **Read-Only**, isolate changes in Git **Worktrees** or use a **Shared** workspace. Review permission requests and results for each account. |

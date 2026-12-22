@@ -54,7 +54,11 @@
             ];
           buildInputs = libraries;
           nativeBuildInputs = [ pkgs.clang ];
-          runtimeDependencies = [ pkgs.libglvnd ];
+          runtimeDependencies = [
+            pkgs.libglvnd
+            pkgs.libpulseaudio
+            pkgs.alsa-lib
+          ];
           preBuild = setupNativeHooks + ''
             mkdir -p rust/target/release
             cp ${core}/lib/libagy_core.so rust/target/release/
@@ -64,7 +68,14 @@
             test -s "$out/app/repultion/lib/libagy_core.so"
           '';
           extraWrapProgramArgs = [
-            "--suffix" "PATH" ":" (lib.makeBinPath [ pkgs.git pkgs.xdg-utils pkgs.wl-clipboard pkgs.xclip ])
+            "--suffix" "PATH" ":" (lib.makeBinPath [
+              pkgs.git
+              pkgs.xdg-utils
+              pkgs.wl-clipboard
+              pkgs.xclip
+              pkgs.gnutar
+              pkgs.bzip2
+            ])
           ];
           meta.mainProgram = "repultion";
         };

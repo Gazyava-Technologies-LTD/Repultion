@@ -42,6 +42,7 @@ class ChatPage extends StatefulWidget {
     this.onOpenSidecar,
     this.onOpenConversation,
     this.onOpenMcpAppInSidePane,
+    this.onOpenSettings,
   });
 
   final AgyController controller;
@@ -56,6 +57,7 @@ class ChatPage extends StatefulWidget {
   final void Function(String sidecarId, String viewPath)? onOpenSidecar;
   final ValueChanged<String>? onOpenConversation;
   final OpenMcpAppCallback? onOpenMcpAppInSidePane;
+  final VoidCallback? onOpenSettings;
 
   @override
   State<ChatPage> createState() => _ChatPageHostState();
@@ -366,6 +368,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                 controller: ctrl,
                 onSend: _sendMessage,
                 onOpenPlugins: () => _page.onOpenPlugins?.call(),
+                onOpenSettings: _page.onOpenSettings == null
+                    ? null
+                    : () => _page.onOpenSettings?.call(),
                 isEmptyDraft: isEmptyDraft,
               ),
             ),

@@ -30,6 +30,14 @@ class ClientSettings {
     this.alphaChannelOverride = false,
     this.conversationWidth = 'standard',
     this.showContextWindow = true,
+    this.voiceEngine = 'local',
+    this.voiceModelId = 'giga-am-v4-ru-en',
+    this.voiceLanguage = 'auto',
+    this.voiceInputDevice,
+    this.voiceRuntimePath,
+    this.voiceApiUrl = 'https://api.groq.com/openai/v1/audio/transcriptions',
+    this.voiceApiModel = 'whisper-large-v3-turbo',
+    this.voiceApiKey = '',
   });
 
   final String? languageServerPath;
@@ -60,6 +68,14 @@ class ClientSettings {
   final bool alphaChannelOverride;
   final String conversationWidth; // compact | standard | wide | full
   final bool showContextWindow;
+  final String voiceEngine; // local | openai_compatible
+  final String voiceModelId;
+  final String voiceLanguage; // auto | ru | en | ...
+  final String? voiceInputDevice;
+  final String? voiceRuntimePath;
+  final String voiceApiUrl;
+  final String voiceApiModel;
+  final String voiceApiKey;
 
   double get conversationMaxWidth => switch (conversationWidth) {
         'compact' => 700.0,
@@ -101,6 +117,16 @@ class ClientSettings {
     bool? alphaChannelOverride,
     String? conversationWidth,
     bool? showContextWindow,
+    String? voiceEngine,
+    String? voiceModelId,
+    String? voiceLanguage,
+    String? voiceInputDevice,
+    bool clearVoiceInputDevice = false,
+    String? voiceRuntimePath,
+    bool clearVoiceRuntimePath = false,
+    String? voiceApiUrl,
+    String? voiceApiModel,
+    String? voiceApiKey,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
@@ -141,6 +167,18 @@ class ClientSettings {
       alphaChannelOverride: alphaChannelOverride ?? this.alphaChannelOverride,
       conversationWidth: conversationWidth ?? this.conversationWidth,
       showContextWindow: showContextWindow ?? this.showContextWindow,
+      voiceEngine: voiceEngine ?? this.voiceEngine,
+      voiceModelId: voiceModelId ?? this.voiceModelId,
+      voiceLanguage: voiceLanguage ?? this.voiceLanguage,
+      voiceInputDevice: clearVoiceInputDevice
+          ? null
+          : (voiceInputDevice ?? this.voiceInputDevice),
+      voiceRuntimePath: clearVoiceRuntimePath
+          ? null
+          : (voiceRuntimePath ?? this.voiceRuntimePath),
+      voiceApiUrl: voiceApiUrl ?? this.voiceApiUrl,
+      voiceApiModel: voiceApiModel ?? this.voiceApiModel,
+      voiceApiKey: voiceApiKey ?? this.voiceApiKey,
     );
   }
 
@@ -181,6 +219,18 @@ class ClientSettings {
         alphaChannelOverride: json['alphaChannelOverride'] as bool? ?? false,
         conversationWidth: json['conversationWidth'] as String? ?? 'standard',
         showContextWindow: json['showContextWindow'] as bool? ?? true,
+        voiceEngine: json['voiceEngine'] == 'openai_compatible'
+            ? 'openai_compatible'
+            : 'local',
+        voiceModelId: json['voiceModelId'] as String? ?? 'giga-am-v4-ru-en',
+        voiceLanguage: json['voiceLanguage'] as String? ?? 'auto',
+        voiceInputDevice: json['voiceInputDevice'] as String?,
+        voiceRuntimePath: json['voiceRuntimePath'] as String?,
+        voiceApiUrl: json['voiceApiUrl'] as String? ??
+            'https://api.groq.com/openai/v1/audio/transcriptions',
+        voiceApiModel:
+            json['voiceApiModel'] as String? ?? 'whisper-large-v3-turbo',
+        voiceApiKey: json['voiceApiKey'] as String? ?? '',
       );
 
   Map<String, dynamic> toJson() => {
@@ -212,6 +262,14 @@ class ClientSettings {
         'alphaChannelOverride': alphaChannelOverride,
         'conversationWidth': conversationWidth,
         'showContextWindow': showContextWindow,
+        'voiceEngine': voiceEngine,
+        'voiceModelId': voiceModelId,
+        'voiceLanguage': voiceLanguage,
+        'voiceInputDevice': voiceInputDevice,
+        'voiceRuntimePath': voiceRuntimePath,
+        'voiceApiUrl': voiceApiUrl,
+        'voiceApiModel': voiceApiModel,
+        'voiceApiKey': voiceApiKey,
       };
 }
 

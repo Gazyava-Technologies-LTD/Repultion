@@ -82,6 +82,15 @@ abstract class AgyCoreBackend {
     String method,
     Map<String, dynamic> body,
   );
+  bool get supportsVoiceInput => false;
+  VoiceStatus getVoiceStatus() => const VoiceStatus();
+  VoiceState startVoiceRecording({String targetKey = 'main'}) =>
+      throw StateError('Voice input is not supported by this native library.');
+  VoiceState stopVoiceRecording() => const VoiceState();
+  VoiceState cancelVoiceInput() => const VoiceState();
+  VoiceState installLocalVoice({String? modelId}) =>
+      throw StateError('Voice input is not supported by this native library.');
+  bool deleteLocalVoiceModel(String modelId) => false;
   void shutdown();
 }
 
@@ -175,6 +184,27 @@ class AgyCoreFfi extends AgyCoreBackend {
       'agy_core_pool_stream_start',
     );
     _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
+    if (_lib.providesSymbol('agy_core_voice_status') &&
+        _lib.providesSymbol('agy_core_voice_start') &&
+        _lib.providesSymbol('agy_core_voice_stop') &&
+        _lib.providesSymbol('agy_core_voice_cancel') &&
+        _lib.providesSymbol('agy_core_voice_install_local') &&
+        _lib.providesSymbol('agy_core_voice_delete_model')) {
+      _voiceStatus =
+          _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_voice_status');
+      _voiceStart =
+          _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_voice_start');
+      _voiceStop =
+          _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_voice_stop');
+      _voiceCancel =
+          _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_voice_cancel');
+      _voiceInstallLocal = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+        'agy_core_voice_install_local',
+      );
+      _voiceDeleteModel = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+        'agy_core_voice_delete_model',
+      );
+    }
   }
 
   final DynamicLibrary _lib;
@@ -208,6 +238,12 @@ class AgyCoreFfi extends AgyCoreBackend {
   late final _NoArgDart _poolStatuses;
   late final _Str1Dart _poolRpcAsync;
   late final _Str1Dart _poolStreamStart;
+  _NoArgDart? _voiceStatus;
+  _Str1Dart? _voiceStart;
+  _NoArgDart? _voiceStop;
+  _NoArgDart? _voiceCancel;
+  _Str1Dart? _voiceInstallLocal;
+  _Str1Dart? _voiceDeleteModel;
   late final _NoArgDart _shutdown;
 
   @override
@@ -621,6 +657,69 @@ class AgyCoreFfi extends AgyCoreBackend {
         'body': body,
       }),
     );
+  }
+
+  @override
+  bool get supportsVoiceInput =>
+      _voiceStatus != null &&
+      _voiceStart != null &&
+      _voiceStop != null &&
+      _voiceCancel != null &&
+      _voiceInstallLocal != null &&
+      _voiceDeleteModel != null;
+
+  @override
+  VoiceStatus getVoiceStatus() {
+    final fn = _voiceStatus;
+    if (fn == null) return const VoiceStatus();
+    final data = _consume(fn());
+    return VoiceStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  VoiceState startVoiceRecording({String targetKey = 'main'}) {
+    final fn = _voiceStart;
+    if (fn == null) {
+      throw StateError('Voice input is not supported by this native library.');
+    }
+    final data = _call1(fn, jsonEncode({'targetKey': targetKey}));
+    return VoiceState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  VoiceState stopVoiceRecording() {
+    final fn = _voiceStop;
+    if (fn == null) return const VoiceState();
+    final data = _consume(fn());
+    return VoiceState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  VoiceState cancelVoiceInput() {
+    final fn = _voiceCancel;
+    if (fn == null) return const VoiceState();
+    final data = _consume(fn());
+    return VoiceState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  VoiceState installLocalVoice({String? modelId}) {
+    final fn = _voiceInstallLocal;
+    if (fn == null) {
+      throw StateError('Voice input is not supported by this native library.');
+    }
+    final data = _call1(
+      fn,
+      jsonEncode({if (modelId != null && modelId.isNotEmpty) 'modelId': modelId}),
+    );
+    return VoiceState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  bool deleteLocalVoiceModel(String modelId) {
+    final fn = _voiceDeleteModel;
+    if (fn == null) return false;
+    return _call1(fn, modelId) == true;
   }
 
   @override

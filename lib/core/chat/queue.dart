@@ -727,6 +727,8 @@ class MessageQueue {
       requestedInteraction: step.requestedInteraction,
       mediaBase64: optimistic.mediaBase64,
       checklistItems: step.checklistItems,
+      inlineChecklistItems: step.inlineChecklistItems,
+      inlineFocus: step.inlineFocus,
       raw: step.raw,
     );
   }

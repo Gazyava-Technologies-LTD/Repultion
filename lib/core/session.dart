@@ -27,6 +27,7 @@ enum ChangeSlice {
   terminal,
   extensions,
   sidebar,
+  voice,
 }
 
 bool jsonEquals(Object? a, Object? b) {

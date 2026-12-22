@@ -47,6 +47,13 @@ pub enum CoreEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    VoiceState {
+        state: crate::voice::VoiceState,
+    },
+    VoiceTranscript {
+        target_key: String,
+        text: String,
+    },
 }
 
 #[derive(Default)]
@@ -56,7 +63,7 @@ pub(super) struct StreamBacklog {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) enum EventOwner {
+pub(crate) enum EventOwner {
     Primary { generation: u64 },
     Pool { profile_id: String, generation: u64 },
     Global,
@@ -107,7 +114,7 @@ impl QueuedEvent {
 
 pub(super) type WakeupCallback = Arc<RwLock<Option<extern "C" fn()>>>;
 
-pub(super) struct EventQueue {
+pub(crate) struct EventQueue {
     pub(super) events: VecDeque<QueuedEvent>,
     pub(super) log_count: usize,
     pub(super) url_count: usize,
@@ -138,7 +145,7 @@ impl Default for EventQueue {
 }
 
 impl EventQueue {
-    pub(super) fn push_owned(
+    pub(crate) fn push_owned(
         &mut self,
         owner: EventOwner,
         mut event: CoreEvent,
@@ -165,6 +172,10 @@ impl EventQueue {
             CoreEvent::PoolWorkerStatus { profile_id, .. } => self.events.iter().position(|item| {
                 matches!(&item.event, CoreEvent::PoolWorkerStatus { profile_id: id, .. } if id == profile_id)
             }),
+            CoreEvent::VoiceState { .. } => self
+                .events
+                .iter()
+                .position(|item| matches!(item.event, CoreEvent::VoiceState { .. })),
             _ => None,
         };
         let item = QueuedEvent::new(owner, event);
@@ -185,7 +196,7 @@ impl EventQueue {
         Some(Arc::clone(&self.wakeup_cb))
     }
 
-    pub(super) fn notify_wakeup(events: &Mutex<Self>, wakeup: Option<WakeupCallback>) {
+    pub(crate) fn notify_wakeup(events: &Mutex<Self>, wakeup: Option<WakeupCallback>) {
         let Some(wakeup) = wakeup else { return };
         let callback = wakeup.read().unwrap_or_else(|err| err.into_inner());
         if let Some(cb) = *callback {

@@ -408,3 +408,68 @@ fn statuses_coalesce_and_urls_keep_only_the_most_recent_entries() {
     }
     assert_eq!(queue.url_count, 0);
 }
+
+#[test]
+fn voice_state_coalesces_without_dropping_voice_transcripts() {
+    let mut queue = EventQueue::default();
+    let push_state = |q: &mut EventQueue, level: f32, ms: u64| {
+        q.push_owned(
+            EventOwner::Global,
+            CoreEvent::VoiceState {
+                state: crate::voice::VoiceState {
+                    phase: "recording".to_string(),
+                    target_key: Some("main".to_string()),
+                    level,
+                    elapsed_ms: ms,
+                    progress: 0.0,
+                    status_message: None,
+                    error: None,
+                },
+            },
+        );
+    };
+    push_state(&mut queue, 0.1, 60);
+    push_state(&mut queue, 0.5, 120);
+    queue.push_owned(
+        EventOwner::Global,
+        CoreEvent::VoiceTranscript {
+            target_key: "main".to_string(),
+            text: "первая фраза".to_string(),
+        },
+    );
+    queue.push_owned(
+        EventOwner::Global,
+        CoreEvent::VoiceTranscript {
+            target_key: "main".to_string(),
+            text: "вторая фраза".to_string(),
+        },
+    );
+    push_state(&mut queue, 0.9, 180);
+
+    // Switching primary server owner must not drop global voice events.
+    queue.discard_owner_events(&TEST_OWNER);
+
+    let batch = queue.drain_batch();
+    assert_eq!(batch.len(), 3);
+    match &batch[0] {
+        CoreEvent::VoiceState { state } => {
+            assert_eq!(state.elapsed_ms, 180);
+            assert!((state.level - 0.9).abs() < 1e-6);
+        }
+        other => panic!("expected coalesced VoiceState, got {other:?}"),
+    }
+    match &batch[1] {
+        CoreEvent::VoiceTranscript { target_key, text } => {
+            assert_eq!(target_key, "main");
+            assert_eq!(text, "первая фраза");
+        }
+        other => panic!("expected first transcript, got {other:?}"),
+    }
+    match &batch[2] {
+        CoreEvent::VoiceTranscript { target_key, text } => {
+            assert_eq!(target_key, "main");
+            assert_eq!(text, "вторая фраза");
+        }
+        other => panic!("expected second transcript, got {other:?}"),
+    }
+}
