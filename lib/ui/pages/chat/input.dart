@@ -187,6 +187,10 @@ class ChatComposerState extends State<ChatComposer> {
       final trimmed = rawPath.trim();
       if (trimmed.isEmpty) continue;
       final path = fileUriToPath(trimmed);
+      if (path.isEmpty) {
+        skippedUnreadable++;
+        continue;
+      }
       final type = await FileSystemEntity.type(path);
       if (!mounted || !identical(widget.controller, ctrl)) return;
       if (type == FileSystemEntityType.directory) {

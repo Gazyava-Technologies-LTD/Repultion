@@ -173,7 +173,9 @@ class WorkspaceController {
   }
 
   static String fileKey(String uri) {
-    final path = p.normalize(p.absolute(fileUriToPath(uri)));
+    final localPath = fileUriToPath(uri);
+    if (localPath.isEmpty) return uri;
+    final path = p.normalize(p.absolute(localPath));
     return Platform.isWindows ? path.toLowerCase() : path;
   }
 
@@ -403,13 +405,17 @@ class WorkspaceController {
   }
 
   Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
+    final parsed = parseFileLineFragment(fileUri);
+    final path = fileUriToPath(parsed.cleanUri);
+    if (path.isEmpty) return;
+    final normalizedUri = parsed.cleanUri.startsWith('file://')
+        ? parsed.cleanUri
+        : pathToFileUri(path);
+    final fsPath = fileUriToPath(normalizedUri);
+    if (fsPath.isEmpty) return;
     _recordBreadcrumb('open_file:${p.basename(fileUri)}');
     final request = ++openRequest;
     final workingTreeRevision = currentWorkingTreeRevision;
-    final parsed = parseFileLineFragment(fileUri);
-    final normalizedUri = parsed.cleanUri.startsWith('file://')
-        ? parsed.cleanUri
-        : pathToFileUri(parsed.cleanUri);
     _openedFileHighlightStart = parsed.startLine;
     _openedFileHighlightEnd = parsed.endLine;
     if (recordHistory) {
@@ -424,7 +430,6 @@ class WorkspaceController {
     }
     final key = fileKey(normalizedUri);
     lastOpenKey = key;
-    final fsPath = fileUriToPath(normalizedUri);
     var kind = classifyFilePreviewKind(fsPath);
     final serverContext = _session.serverContext;
     var usedServer = false;

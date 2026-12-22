@@ -1076,17 +1076,19 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (_filenameSearching) {
       return const Center(child: CircularProgressIndicator());
     }
-    final results = ctrl.searchResults;
-    if (results.isEmpty) {
+    final workspacePath = fileUriToPath(workspaceUri);
+    final results = ctrl.searchResults
+        .map(fileUriToPath)
+        .where((path) => path.isNotEmpty)
+        .toList();
+    if (workspacePath.isEmpty || results.isEmpty) {
       return const Center(child: Text('No matching files'));
     }
-    final workspacePath = fileUriToPath(workspaceUri);
     return ListView.builder(
       padding: const EdgeInsets.all(6),
       itemCount: results.length,
       itemBuilder: (context, index) {
-        final result = results[index];
-        final resultPath = fileUriToPath(result);
+        final resultPath = results[index];
         final path = p.isAbsolute(resultPath)
             ? resultPath
             : p.join(workspacePath, resultPath);

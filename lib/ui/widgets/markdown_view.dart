@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart' show AgyController, launchSafeExternalUri;
-import '../../core/models.dart' show boundedImageCachePxForDpr;
+import '../../core/diag_reporter.dart';
+import '../../core/models.dart'
+    show boundedImageCachePxForDpr, fileUriToPath, safeDecodeUri;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'file_icon.dart';
@@ -513,7 +516,9 @@ class AgyMarkdownView extends StatelessWidget {
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
       child: Tooltip(
-        message: isFile ? Uri.decodeFull(target.replaceFirst('file:///', '')) : target,
+        message: isFile
+            ? safeDecodeUri(target.replaceFirst('file:///', ''))
+            : target,
         waitDuration: const Duration(milliseconds: 450),
         child: Semantics(
           link: true,
@@ -963,25 +968,76 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
 }
 
 /// Resolves a Markdown image target (`file:///...` or local path) to a local
-/// filesystem path, or returns `null` for remote URLs.
+/// absolute filesystem path, or returns `null` for unsupported targets.
 String? resolveMarkdownImagePath(String raw) {
-  final trimmed = raw.trim().replaceAll('"', '');
-  if (trimmed.isEmpty) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  final path = fileUriToPath(raw.replaceAll('"', '').trim());
+  return p.isAbsolute(path) ? path : null;
+}
+
+const int kMaxMarkdownLocalImageBytes = 15 * 1024 * 1024;
+
+Future<File?> checkLocalImageFile(String path) async {
+  final localPath = fileUriToPath(path);
+  if (!p.isAbsolute(localPath)) return null;
+  try {
+    final file = File(localPath);
+    final stat = await file.stat();
+    // On POSIX, the mode also distinguishes regular files from devices.
+    const fileTypeMask = 0xf000;
+    const regularFileType = 0x8000;
+    if (stat.type != FileSystemEntityType.file ||
+        (!Platform.isWindows && (stat.mode & fileTypeMask) != regularFileType) ||
+        stat.size > kMaxMarkdownLocalImageBytes) {
+      return null;
+    }
+    return file;
+  } on FileSystemException catch (error, stack) {
+    reportCaughtError('LOCAL_IMAGE_STAT', error, stack, 'DEBUG');
     return null;
   }
-  if (trimmed.startsWith('file://')) {
-    try {
-      return Uri.parse(trimmed).toFilePath(windows: Platform.isWindows);
-    } catch (_) {
-      var p = Uri.decodeFull(trimmed.replaceFirst(RegExp(r'^file:///'), ''));
-      if (Platform.isWindows && p.startsWith('/') && p.length > 2 && p[2] == ':') {
-        p = p.substring(1);
-      }
-      return p;
-    }
+}
+
+class CheckedLocalImage extends StatefulWidget {
+  const CheckedLocalImage({
+    super.key,
+    required this.path,
+    required this.placeholder,
+    required this.buildImage,
+  });
+
+  final String path;
+  final Widget placeholder;
+  final Widget Function(File) buildImage;
+
+  @override
+  State<CheckedLocalImage> createState() => _CheckedLocalImageState();
+}
+
+class _CheckedLocalImageState extends State<CheckedLocalImage> {
+  late Future<File?> _file;
+
+  @override
+  void initState() {
+    super.initState();
+    _file = checkLocalImageFile(widget.path);
   }
-  return trimmed;
+
+  @override
+  void didUpdateWidget(covariant CheckedLocalImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) _file = checkLocalImageFile(widget.path);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<File?>(
+    future: _file,
+    builder: (context, snapshot) {
+      final file = snapshot.connectionState == ConnectionState.done
+          ? snapshot.data
+          : null;
+      return file == null ? widget.placeholder : widget.buildImage(file);
+    },
+  );
 }
 
 class _MarkdownImageCard extends StatelessWidget {
@@ -1001,9 +1057,12 @@ class _MarkdownImageCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final isRemote = source.startsWith('http://') || source.startsWith('https://');
     final localPath = isRemote ? null : resolveMarkdownImagePath(source);
-    final file = localPath != null ? File(localPath) : null;
 
-    Widget buildImage(BuildContext context, {bool zoomable = false}) {
+    Widget buildImage(
+      BuildContext context, {
+      File? file,
+      bool zoomable = false,
+    }) {
       final cacheWidth = boundedImageCachePxForDpr(
         zoomable ? 1920 : 960,
         MediaQuery.devicePixelRatioOf(context),
@@ -1022,7 +1081,7 @@ class _MarkdownImageCard extends StatelessWidget {
           file,
           fit: BoxFit.contain,
           cacheWidth: cacheWidth,
-          errorBuilder: (_, _, _) => _brokenPlaceholder(context, localPath!),
+          errorBuilder: (_, _, _) => _brokenPlaceholder(context, file.path),
         );
       }
       return _brokenPlaceholder(context, localPath ?? source);
@@ -1037,9 +1096,12 @@ class _MarkdownImageCard extends StatelessWidget {
         children: [
           ChatImagePreview(
             label: alt.isNotEmpty ? alt : source,
-            onTap: (isRemote || file != null)
+            onTap: (isRemote || localPath != null)
                 ? () async {
-                    if (file != null && !await file.exists()) return;
+                    final file = localPath == null
+                        ? null
+                        : await checkLocalImageFile(localPath);
+                    if (!isRemote && file == null) return;
                     if (!context.mounted) return;
                     await showDialog<void>(
                       context: context,
@@ -1055,7 +1117,11 @@ class _MarkdownImageCard extends StatelessWidget {
                               child: InteractiveViewer(
                                 minScale: 0.5,
                                 maxScale: 4.0,
-                                child: buildImage(dialogContext, zoomable: true),
+                                child: buildImage(
+                                  dialogContext,
+                                  file: file,
+                                  zoomable: true,
+                                ),
                               ),
                             ),
                             Padding(
@@ -1092,7 +1158,13 @@ class _MarkdownImageCard extends StatelessWidget {
                 : null,
             image: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 340),
-              child: buildImage(context),
+              child: localPath == null
+                  ? buildImage(context)
+                  : CheckedLocalImage(
+                      path: localPath,
+                      placeholder: _brokenPlaceholder(context, localPath),
+                      buildImage: (file) => buildImage(context, file: file),
+                    ),
             ),
           ),
           if (alt.isNotEmpty || (onOpenFile != null && localPath != null))
@@ -1263,6 +1335,7 @@ Future<bool> launchSafeMarkdownLink(
   if (trimmed.toLowerCase().startsWith('file://')) {
     if (trimmed.startsWith('file://') && onOpenFile != null) {
       final cleanUri = trimmed.split('#').first;
+      if (fileUriToPath(cleanUri).isEmpty) return false;
       onOpenFile(cleanUri);
       return true;
     }

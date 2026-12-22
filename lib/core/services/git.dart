@@ -229,6 +229,8 @@ class GitService {
     if (!_isCurrentVcsSnapshot(snapshot)) return null;
     final workspace = activeRepoFsPath;
     if (workspace == null) return null;
+    final declaredPath = fileUriToPath(snapshot.repoPath);
+    if (snapshot.repoPath.isNotEmpty && declaredPath.isEmpty) return null;
     final generation = _workspace.workspaceGeneration;
     try {
       final resolvedWorkspace =
@@ -242,9 +244,8 @@ class GitService {
         resolved: resolvedWorkspace,
       );
       if (root == null) return null;
-      if (snapshot.repoPath.isNotEmpty) {
-        final declared = await Directory(fileUriToPath(snapshot.repoPath))
-            .resolveSymbolicLinks();
+      if (declaredPath.isNotEmpty) {
+        final declared = await Directory(declaredPath).resolveSymbolicLinks();
         if (!p.equals(root, declared)) return null;
       }
       final currentWorkspace = await Directory(workspace)

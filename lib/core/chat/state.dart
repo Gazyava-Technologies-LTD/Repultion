@@ -308,8 +308,14 @@ class ConversationState {
   int get debugSessionCloudConversationCount =>
       sessionCloudConversations.length;
 
-  bool sameWorkspace(String first, String second) =>
-      p.equals(fileUriToPath(first), fileUriToPath(second));
+  bool sameWorkspace(String first, String second) {
+    if (first == second) return true;
+    final firstPath = fileUriToPath(first);
+    final secondPath = fileUriToPath(second);
+    return firstPath.isNotEmpty &&
+        secondPath.isNotEmpty &&
+        p.equals(firstPath, secondPath);
+  }
 
   ConversationSummary? summaryFor(String cascadeId) =>
       streamedSummaries[cascadeId] ?? listedSummary(cascadeId);

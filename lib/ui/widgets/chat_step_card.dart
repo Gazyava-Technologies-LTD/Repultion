@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import '../design/design.dart';
@@ -571,8 +570,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
     Uint8List? bytes,
   ) async {
     final path = att.filePath;
-    final file = path == null ? null : File(path);
-    if (bytes == null && (file == null || !await file.exists())) return;
+    final file = bytes == null && path != null
+        ? await checkLocalImageFile(path)
+        : null;
+    if (bytes == null && file == null) return;
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
@@ -683,14 +684,19 @@ class _ChatStepCardState extends State<ChatStepCard> {
         gaplessPlayback: true,
       );
     } else if (path != null) {
-      img = Image.file(
-        File(path),
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        cacheHeight: cacheHeight,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
+      const placeholder = Icon(Icons.broken_image_outlined);
+      img = CheckedLocalImage(
+        path: path,
+        placeholder: SizedBox.square(dimension: size, child: placeholder),
+        buildImage: (file) => Image.file(
+          file,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          cacheHeight: cacheHeight,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => placeholder,
+        ),
       );
     }
     if (img == null) return const SizedBox.shrink();

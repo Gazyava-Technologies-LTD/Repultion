@@ -293,11 +293,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     final workspace = _currentWorkspace;
     final wsUri = workspace.$3;
     if (wsUri == null || wsUri.isEmpty) return;
+    final rootPath = fileUriToPath(wsUri);
+    if (rootPath.isEmpty) return;
     final request = ++_scanRequest;
     bool isCurrent() =>
         mounted && workspace == _currentWorkspace && request == _scanRequest;
     setState(() => _loadingPreviews = true);
-    final rootPath = fileUriToPath(wsUri);
     final found = <({String filePath, String fnName})>[];
     final previewRe = RegExp(
       r'@Preview[\s\S]{0,180}?fun\s+([A-Za-z_][A-Za-z0-9_]*)',
@@ -340,6 +341,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
 
   Future<void> _renderComposePreview(String filePath, String fnName) async {
     final workspace = _currentWorkspace;
+    final wsUri = workspace.$3;
+    final wsPath = wsUri == null ? p.dirname(filePath) : fileUriToPath(wsUri);
+    if (wsPath.isEmpty) return;
     final request = ++_renderRequest;
     bool isCurrent() =>
         mounted && workspace == _currentWorkspace && request == _renderRequest;
@@ -352,8 +356,6 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       tempDir = await Directory.systemTemp.createTemp('agy_compose_');
       if (!isCurrent()) return;
       final tmpOut = p.join(tempDir.path, 'preview.png');
-      final wsUri = workspace.$3;
-      final wsPath = wsUri == null ? p.dirname(filePath) : fileUriToPath(wsUri);
       final res = await Process.run('android', [
         'preview',
         'render',

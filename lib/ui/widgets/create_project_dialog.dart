@@ -164,6 +164,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     if (!mounted || picked == null || picked.trim().isEmpty) return;
 
     final fsPath = fileUriToPath(picked.trim());
+    if (fsPath.isEmpty) return;
     final alreadyAdded = _folders.any(
       (existing) => p.equals(fileUriToPath(existing), fsPath),
     );

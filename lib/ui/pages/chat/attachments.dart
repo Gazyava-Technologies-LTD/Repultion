@@ -75,6 +75,10 @@ Future<AttachmentReadResult> readPendingAttachmentsDetailed(
     final trimmed = rawPath.trim();
     if (trimmed.isEmpty) continue;
     final path = fileUriToPath(trimmed);
+    if (path.isEmpty) {
+      skippedUnreadable++;
+      continue;
+    }
     try {
       final f = openFile(path);
       if (!await f.exists()) {

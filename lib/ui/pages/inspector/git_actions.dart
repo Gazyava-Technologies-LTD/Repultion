@@ -259,6 +259,8 @@ class InspectorGitActions {
         (!force && (loadingWorktrees || worktreesRepoPath == repoPath))) {
       return;
     }
+    final root = fileUriToPath(repoPath);
+    if (root.isEmpty) return;
     final request = ++_worktreesRequest;
     worktreesRepoPath = repoPath;
     loadingWorktrees = true;
@@ -267,7 +269,7 @@ class InspectorGitActions {
         'worktree',
         'list',
         '--porcelain',
-      ], workingDirectory: fileUriToPath(repoPath));
+      ], workingDirectory: root);
       if (res.exitCode != 0 ||
           !isGitScopeCurrent(scope) ||
           request != _worktreesRequest ||
@@ -352,6 +354,7 @@ class InspectorGitActions {
       return;
     }
     final root = fileUriToPath(repoPath);
+    if (root.isEmpty) return;
     final safeDir = branch.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     final targetDir = p.join(p.dirname(root), '${p.basename(root)}-$safeDir');
     await withGitAction(scope, (isCurrent) async {

@@ -31,6 +31,9 @@ class GitWorktrees {
       throw StateError('Worktrees mode requires an active Git workspace.');
     }
     final fsPath = fileUriToPath(wsUri);
+    if (fsPath.isEmpty) {
+      throw StateError('Worktrees mode requires a local Git workspace.');
+    }
     final res = await _gitRunner([
       '-C',
       fsPath,
