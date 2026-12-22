@@ -29,7 +29,11 @@ pub fn read_clipboard_media() -> ClipboardMedia {
     {
         win32::read_clipboard_media_win()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::read_clipboard_media_linux()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         ClipboardMedia::none()
     }
@@ -347,6 +351,385 @@ mod win32 {
                   \x01\x05\x00\xfa\xff\x00\x03\x02\x01\xff\
                   \x07\x91\x02\x14\x2c\x1d\x57\x13"
             );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use base64::Engine;
+    use url::Url;
+
+    use super::ClipboardMedia;
+
+    // Keep aligned with kMaxAttachmentBytes (15 MiB) in lib/ui/pages/chat/attachments.dart.
+    const MAX_CLIPBOARD_BYTES: usize = 15 * 1024 * 1024;
+    const MAX_TARGETS_BYTES: usize = 64 * 1024;
+    const MAX_FILES_LIST_BYTES: usize = 256 * 1024;
+    const MAX_CLIPBOARD_FILES: usize = 12;
+    const CMD_TIMEOUT: Duration = Duration::from_millis(500);
+
+    #[derive(Clone, Copy)]
+    enum LinuxClipboardTool {
+        WlPaste,
+        XClip,
+    }
+
+    impl LinuxClipboardTool {
+        fn program(self) -> &'static str {
+            match self {
+                Self::WlPaste => "wl-paste",
+                Self::XClip => "xclip",
+            }
+        }
+
+        fn list_args(self) -> &'static [&'static str] {
+            match self {
+                Self::WlPaste => &["--list-types"],
+                Self::XClip => &["-selection", "clipboard", "-t", "TARGETS", "-o"],
+            }
+        }
+
+        fn read_args(self, target: &str) -> Vec<&str> {
+            match self {
+                Self::WlPaste => vec!["--no-newline", "--type", target],
+                Self::XClip => vec!["-selection", "clipboard", "-t", target, "-o"],
+            }
+        }
+    }
+
+    pub fn read_clipboard_media_linux() -> ClipboardMedia {
+        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+
+        if has_wayland {
+            if let Some(media) = read_with_backend(LinuxClipboardTool::WlPaste) {
+                return media;
+            }
+        }
+        if has_x11 {
+            if let Some(media) = read_with_backend(LinuxClipboardTool::XClip) {
+                return media;
+            }
+        }
+        ClipboardMedia::none()
+    }
+
+    /// Returns `Some(media)` when the backend responded with a valid target list
+    /// (even if no image/file targets matched, so we avoid stalling on XWayland xclip),
+    /// or `None` when the backend was unavailable/errored/timed out.
+    fn read_with_backend(tool: LinuxClipboardTool) -> Option<ClipboardMedia> {
+        let program = tool.program();
+        let raw_targets =
+            run_cmd_bounded(program, tool.list_args(), CMD_TIMEOUT, MAX_TARGETS_BYTES)?;
+        let targets_text = std::str::from_utf8(&raw_targets).ok()?;
+        let targets: Vec<&str> = targets_text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        // 1. Copied files from file managers (Nautilus, Dolphin, Thunar, etc.).
+        for file_target in matching_file_list_targets(&targets) {
+            let args = tool.read_args(file_target);
+            if let Some(bytes) =
+                run_cmd_bounded(program, &args, CMD_TIMEOUT, MAX_FILES_LIST_BYTES)
+            {
+                let text = String::from_utf8_lossy(&bytes);
+                let paths = parse_clipboard_file_uris(&text);
+                if !paths.is_empty() {
+                    return Some(ClipboardMedia {
+                        kind: "files".to_string(),
+                        mime_type: None,
+                        base64_data: None,
+                        paths,
+                    });
+                }
+            }
+        }
+
+        // 2. Copied images / screenshots.
+        for (target_token, canonical_mime) in matching_image_mimes(&targets) {
+            let args = tool.read_args(target_token);
+            if let Some(bytes) =
+                run_cmd_bounded(program, &args, CMD_TIMEOUT, MAX_CLIPBOARD_BYTES)
+            {
+                if matches_image_magic(canonical_mime, &bytes) {
+                    return Some(ClipboardMedia {
+                        kind: "image".to_string(),
+                        mime_type: Some(canonical_mime.to_string()),
+                        base64_data: Some(
+                            base64::engine::general_purpose::STANDARD.encode(bytes),
+                        ),
+                        paths: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        Some(ClipboardMedia::none())
+    }
+
+    fn kill_process_group_and_child(child: &mut std::process::Child) {
+        let pid = child.id();
+        if pid > 0 {
+            if let Ok(pgid) = i32::try_from(pid) {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn run_cmd_bounded(
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .ok()?;
+
+        let mut stdout = child.stdout.take()?;
+        let limit = (max_bytes as u64).saturating_add(1);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let read_ok = stdout.by_ref().take(limit).read_to_end(&mut buf).is_ok();
+            let _ = tx.send((read_ok, buf));
+        });
+
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        kill_process_group_and_child(&mut child);
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => {
+                    kill_process_group_and_child(&mut child);
+                    break None;
+                }
+            }
+        };
+
+        let status = status?;
+        if !status.success() {
+            return None;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (read_ok, buf) = rx.recv_timeout(remaining).ok()?;
+        if !read_ok || buf.is_empty() || buf.len() > max_bytes {
+            return None;
+        }
+        Some(buf)
+    }
+
+    fn base_mime(target: &str) -> &str {
+        target.split(';').next().unwrap_or("").trim()
+    }
+
+    fn matching_file_list_targets<'a>(targets: &[&'a str]) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        for preferred in ["x-special/gnome-copied-files", "text/uri-list"] {
+            for &target in targets {
+                if base_mime(target).eq_ignore_ascii_case(preferred) && !out.contains(&target) {
+                    out.push(target);
+                }
+            }
+        }
+        out
+    }
+
+    fn matching_image_mimes<'a>(targets: &[&'a str]) -> Vec<(&'a str, &'static str)> {
+        let mut out = Vec::new();
+        for canonical in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+            for &target in targets {
+                if base_mime(target).eq_ignore_ascii_case(canonical)
+                    && !out.iter().any(|(existing, _)| *existing == target)
+                {
+                    out.push((target, canonical));
+                }
+            }
+        }
+        out
+    }
+
+    fn matches_image_magic(canonical_mime: &str, bytes: &[u8]) -> bool {
+        match canonical_mime {
+            "image/png" => bytes.len() > 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg" => bytes.len() > 3 && bytes.starts_with(b"\xFF\xD8\xFF"),
+            "image/webp" => {
+                bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+            }
+            "image/gif" => {
+                bytes.len() > 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_clipboard_file_uris(raw: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut first_non_empty = true;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if first_non_empty {
+                first_non_empty = false;
+                if trimmed == "copy" || trimmed == "cut" {
+                    continue;
+                }
+            }
+            let Ok(url) = Url::parse(trimmed) else {
+                continue;
+            };
+            if url.scheme() != "file" {
+                continue;
+            }
+            if let Some(host) = url.host_str() {
+                if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                    continue;
+                }
+            }
+            let Ok(path_buf) = url.to_file_path() else {
+                continue;
+            };
+            let Ok(path) = path_buf.into_os_string().into_string() else {
+                continue;
+            };
+            if !path.is_empty() {
+                out.push(path);
+                if out.len() >= MAX_CLIPBOARD_FILES {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parses_gnome_and_uri_list_file_uris() {
+            let raw = "copy\n# comment\n\nfile:///tmp/my%20file.txt\r\nfile:///home/user/%D0%BF%D1%80%D0%B8%D0%BC%D0%B5%D1%80.png\nhttps://example.com/a.png\nfile://remote/share/a.txt\nfile://localhost/tmp/ok.md\n";
+            let paths = parse_clipboard_file_uris(raw);
+            assert_eq!(
+                paths,
+                vec![
+                    "/tmp/my file.txt",
+                    "/home/user/пример.png",
+                    "/tmp/ok.md",
+                ]
+            );
+        }
+
+        #[test]
+        fn skips_cut_prefix_and_caps_at_twelve_paths() {
+            let mut lines = vec!["cut".to_string()];
+            for i in 0..20 {
+                lines.push(format!("file:///tmp/f{i}.txt"));
+            }
+            let paths = parse_clipboard_file_uris(&lines.join("\n"));
+            assert_eq!(paths.len(), 12);
+            assert_eq!(paths[0], "/tmp/f0.txt");
+            assert_eq!(paths[11], "/tmp/f11.txt");
+        }
+
+        #[test]
+        fn ignores_non_file_urls() {
+            let paths = parse_clipboard_file_uris("https://example.com\nftp://host/a\nnot a uri");
+            assert!(paths.is_empty());
+        }
+
+        #[test]
+        fn picks_preferred_targets_and_image_mime_with_fallbacks() {
+            let targets = ["text/plain", "text/uri-list", "x-special/gnome-copied-files"];
+            assert_eq!(
+                matching_file_list_targets(&targets),
+                vec!["x-special/gnome-copied-files", "text/uri-list"]
+            );
+            assert!(matching_file_list_targets(&["text/plain"]).is_empty());
+
+            let img_targets = ["image/gif", "image/jpeg;charset=binary", "text/html"];
+            assert_eq!(
+                matching_image_mimes(&img_targets),
+                vec![
+                    ("image/jpeg;charset=binary", "image/jpeg"),
+                    ("image/gif", "image/gif"),
+                ]
+            );
+            let png_targets = ["image/webp", "image/png"];
+            assert_eq!(
+                matching_image_mimes(&png_targets),
+                vec![("image/png", "image/png"), ("image/webp", "image/webp")]
+            );
+            assert!(matching_image_mimes(&["text/plain"]).is_empty());
+        }
+
+        #[test]
+        fn validates_image_magic_bytes() {
+            assert!(matches_image_magic("image/png", b"\x89PNG\r\n\x1a\nxxxx"));
+            assert!(!matches_image_magic("image/png", b"not a png"));
+            assert!(matches_image_magic("image/jpeg", b"\xFF\xD8\xFF\xE0"));
+            assert!(!matches_image_magic("image/jpeg", b"\xFF\xD8"));
+            assert!(matches_image_magic("image/webp", b"RIFF1234WEBPx"));
+            assert!(!matches_image_magic("image/webp", b"RIFF1234WEBP"));
+            assert!(!matches_image_magic("image/webp", b"RIFF1234WAVEx"));
+            assert!(matches_image_magic("image/gif", b"GIF89a\x01\x00"));
+            assert!(!matches_image_magic("image/gif", b"GIF88a\x01\x00"));
+        }
+
+        #[test]
+        fn bounded_command_handles_success_timeout_size_cap_and_inherited_stdout() {
+            let ok = run_cmd_bounded("printf", &["hello"], Duration::from_secs(2), 16);
+            assert_eq!(ok.as_deref(), Some(b"hello".as_slice()));
+
+            let over = run_cmd_bounded("printf", &["123456789"], Duration::from_secs(2), 4);
+            assert!(over.is_none());
+
+            let timed_out = run_cmd_bounded("sleep", &["2"], Duration::from_millis(80), 64);
+            assert!(timed_out.is_none());
+
+            let started = Instant::now();
+            let grandchild = run_cmd_bounded(
+                "sh",
+                &["-c", "sleep 5 & echo hi"],
+                Duration::from_millis(120),
+                64,
+            );
+            assert!(grandchild.is_none());
+            assert!(started.elapsed() < Duration::from_secs(2));
+
+            let missing = run_cmd_bounded(
+                "__repultion_nonexistent_cmd__",
+                &[],
+                Duration::from_millis(200),
+                64,
+            );
+            assert!(missing.is_none());
         }
     }
 }

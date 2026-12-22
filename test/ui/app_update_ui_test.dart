@@ -95,6 +95,8 @@ class _TestHttpClient implements HttpClient {
 Map<String, dynamic> _releasePayload({
   String tag = 'v0.2.2',
   String body = '## What changed\n- Faster updates\n- New Windows installer',
+  String? createdAt,
+  String? targetCommitish,
 }) => {
   'tag_name': tag,
   'name': 'Repultion $tag',
@@ -103,6 +105,8 @@ Map<String, dynamic> _releasePayload({
   'body': body,
   'html_url': 'https://github.com/$kRepultionReleasesRepo/releases/tag/$tag',
   'published_at': '2026-12-20T12:00:00Z',
+  'created_at': ?createdAt,
+  'target_commitish': ?targetCommitish,
   'assets': [
     {
       'name': 'Repultion-windows-x64-setup.exe',
@@ -162,7 +166,7 @@ Future<void> _openApplicationSettingsPage(
 Future<void> _flushUntil(
   WidgetTester tester,
   bool Function() done, {
-  int maxTurns = 40,
+  int maxTurns = 120,
 }) async {
   for (var i = 0; i < maxTurns; i++) {
     await tester.pump();
@@ -573,6 +577,154 @@ void main() {
         findsNothing,
       );
       expect(rootShellBuilds, buildsBeforeUpdate);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  Future<void> deleteTempDir(Directory dir) async {
+    for (var attempt = 0; attempt < 10; attempt++) {
+      if (!dir.existsSync()) return;
+      try {
+        await dir.delete(recursive: true);
+        return;
+      } on FileSystemException {
+        if (attempt == 9) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+    }
+  }
+
+  testWidgets(
+    'Nix flake build resolves version from commit SHA in Settings',
+    (tester) async {
+      const revLatest = 'd7a559e578132425729dadc14bd72e17c48e3028';
+      const revOld = '672ad626abe0b25318f82b31fcdfdac257f9449e';
+
+      final tmpLatest = Directory.systemTemp.createTempSync('repultion_ui_nix_1_');
+      final tmpOld = Directory.systemTemp.createTempSync('repultion_ui_nix_2_');
+      addTearDown(() => deleteTempDir(tmpLatest));
+      addTearDown(() => deleteTempDir(tmpOld));
+
+      final releasesJson = jsonEncode([
+        _releasePayload(
+          tag: 'v0.2.4',
+          createdAt: '2026-12-21T19:35:12Z',
+          targetCommitish: revLatest,
+        ),
+        _releasePayload(
+          tag: 'v0.2.2',
+          createdAt: '2026-12-20T17:55:11Z',
+          targetCommitish: revOld,
+        ),
+      ]);
+
+      HttpClient makeClient() => _TestHttpClient((uri) async {
+        final bytes = utf8.encode(releasesJson);
+        return _TestResponse(
+          statusCode: 200,
+          contentLength: bytes.length,
+          stream: Stream.value(bytes),
+        );
+      });
+
+      // 1. Up-to-date Nix build matching v0.2.4 commit SHA.
+      final latestUpdater = AppUpdateController(
+        currentVersion: '0.2.0+d7a559e',
+        currentGitRev: revLatest,
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmpLatest,
+        httpClientFactory: makeClient,
+      );
+      addTearDown(latestUpdater.dispose);
+
+      final latestCtrl = AgyController(
+        backend: FakeNativeBackend(
+          initialSettings: const ClientSettings(autoStartServer: false),
+        ),
+        appUpdater: latestUpdater,
+      );
+      addTearDown(latestCtrl.dispose);
+
+      await _openApplicationSettingsPage(tester, latestCtrl);
+      final checkButton = find.byKey(
+        const ValueKey('settings_check_app_updates_button'),
+      );
+      await tester.scrollUntilVisible(
+        checkButton,
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Repultion v0.2.0+d7a559e'), findsOneWidget);
+
+      await tester.tap(checkButton);
+      await _flushUntil(
+        tester,
+        () =>
+            latestUpdater.state.phase == AppUpdatePhase.upToDate &&
+            File('${tmpLatest.path}/app_update_state.json').existsSync(),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Repultion v0.2.4'), findsOneWidget);
+      expect(find.text('Up to date'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings_app_update_card')),
+        findsNothing,
+      );
+      expect(latestUpdater.shouldShowBanner, isFalse);
+
+      // 2. Older Nix build pinned to v0.2.2 commit SHA shows update to v0.2.4.
+      final oldUpdater = AppUpdateController(
+        currentVersion: '0.2.0+672ad62',
+        currentGitRev: revOld,
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxReadOnly,
+        dataDirResolver: () async => tmpOld,
+        httpClientFactory: makeClient,
+      );
+      addTearDown(oldUpdater.dispose);
+
+      final oldCtrl = AgyController(
+        backend: FakeNativeBackend(
+          initialSettings: const ClientSettings(autoStartServer: false),
+        ),
+        appUpdater: oldUpdater,
+      );
+      addTearDown(oldCtrl.dispose);
+
+      // Unmount first SettingsPage before mounting the older Nix build scenario.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+
+      await _openApplicationSettingsPage(tester, oldCtrl);
+      final oldCheckButton = find.byKey(
+        const ValueKey('settings_check_app_updates_button'),
+      );
+      await tester.scrollUntilVisible(
+        oldCheckButton,
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(oldCheckButton);
+      await _flushUntil(
+        tester,
+        () =>
+            oldUpdater.state.phase == AppUpdatePhase.available &&
+            File('${tmpOld.path}/app_update_state.json').existsSync(),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Repultion v0.2.2'), findsOneWidget);
+      expect(find.text('Repultion v0.2.2 → v0.2.4'), findsOneWidget);
+      expect(find.textContaining('Read-Only / Nix'), findsOneWidget);
+      expect(find.text('Open release'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

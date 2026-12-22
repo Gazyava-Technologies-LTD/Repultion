@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
@@ -1090,11 +1092,12 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }
 
   Widget _buildInteractionSection(BuildContext context, ChatStep step) {
-    final askSpec = step.requestedInteraction?['askQuestion'] as Map<String, dynamic>?;
+    final askSpec = resolveAskQuestionSpec(step);
     if (askSpec != null && widget.onSubmitAskQuestion != null) {
       return Padding(
         padding: const EdgeInsets.only(top: 10),
         child: _AskQuestionCard(
+          key: ValueKey('ask_question_${step.index}'),
           spec: askSpec,
           onSubmit: widget.onSubmitAskQuestion!,
         ),
@@ -1151,13 +1154,170 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }
 }
 
+@visibleForTesting
+class AskQuestionOptionItem {
+  const AskQuestionOptionItem({
+    required this.payloadId,
+    required this.label,
+  });
+
+  final String payloadId;
+  final String label;
+}
+
+@visibleForTesting
+class AskQuestionItem {
+  const AskQuestionItem({
+    required this.question,
+    required this.options,
+    required this.isMultiSelect,
+  });
+
+  final String question;
+  final List<AskQuestionOptionItem> options;
+  final bool isMultiSelect;
+}
+
+@visibleForTesting
+class AskQuestionSpec {
+  const AskQuestionSpec({required this.questions});
+
+  final List<AskQuestionItem> questions;
+}
+
+String? _nonEmptyText(Object? value) {
+  if (value == null) return null;
+  final trimmed = value.toString().trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+List<AskQuestionItem> _parseAskQuestions(Map<dynamic, dynamic> raw) {
+  final rawList = raw['questions'];
+  if (rawList is! List) return const [];
+  final parsed = <AskQuestionItem>[];
+  for (final q in rawList) {
+    if (q is! Map) continue;
+    final question =
+        _nonEmptyText(q['question']) ??
+        _nonEmptyText(q['prompt']) ??
+        _nonEmptyText(q['title']) ??
+        '';
+    final isMultiSelect =
+        q['isMultiSelect'] == true || q['is_multi_select'] == true;
+    final rawOptions = q['options'];
+    final options = <AskQuestionOptionItem>[];
+    if (rawOptions is List) {
+      for (final rawOpt in rawOptions) {
+        if (rawOpt is String) {
+          final text = rawOpt.trim();
+          if (text.isNotEmpty) {
+            options.add(AskQuestionOptionItem(payloadId: text, label: text));
+          }
+        } else if (rawOpt is Map) {
+          final rawId = _nonEmptyText(rawOpt['id']);
+          final rawLabel =
+              _nonEmptyText(rawOpt['text']) ??
+              _nonEmptyText(rawOpt['label']) ??
+              _nonEmptyText(rawOpt['title']) ??
+              _nonEmptyText(rawOpt['value']);
+          final label = rawLabel ?? rawId;
+          if (label == null) continue;
+          options.add(
+            AskQuestionOptionItem(
+              payloadId: rawId ?? label,
+              label: label,
+            ),
+          );
+        }
+      }
+    }
+    if (question.isNotEmpty || options.isNotEmpty) {
+      parsed.add(
+        AskQuestionItem(
+          question: question,
+          options: options,
+          isMultiSelect: isMultiSelect,
+        ),
+      );
+    }
+  }
+  return parsed;
+}
+
+@visibleForTesting
+AskQuestionSpec? resolveAskQuestionSpec(ChatStep step) {
+  var hasAskMarker = step.rawType.toUpperCase().contains('ASK_QUESTION');
+
+  final req = step.requestedInteraction;
+  if (req != null) {
+    final reqAsk = req['askQuestion'] ?? req['ask_question'];
+    if (reqAsk is Map) {
+      hasAskMarker = true;
+      final questions = _parseAskQuestions(reqAsk);
+      if (questions.isNotEmpty) {
+        return AskQuestionSpec(questions: questions);
+      }
+    } else if (req.containsKey('askQuestion') || req.containsKey('ask_question')) {
+      hasAskMarker = true;
+    }
+  }
+
+  final rawAsk = step.raw['askQuestion'] ?? step.raw['ask_question'];
+  if (rawAsk is Map) {
+    hasAskMarker = true;
+    final questions = _parseAskQuestions(rawAsk);
+    if (questions.isNotEmpty) {
+      return AskQuestionSpec(questions: questions);
+    }
+  }
+
+  final meta = step.raw['metadata'];
+  if (meta is Map) {
+    final toolCall = meta['toolCall'];
+    if (toolCall is Map) {
+      final name = toolCall['name']?.toString().toLowerCase() ?? '';
+      final isAskTool =
+          hasAskMarker || name == 'ask_question' || name == 'askquestion';
+      if (isAskTool) {
+        final rawArgs = toolCall['arguments'];
+        if (rawArgs is Map) {
+          final questions = _parseAskQuestions(rawArgs);
+          if (questions.isNotEmpty) {
+            return AskQuestionSpec(questions: questions);
+          }
+        }
+        final argsJson = toolCall['argumentsJson']?.toString() ?? '';
+        if (argsJson.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(argsJson);
+            if (decoded is Map) {
+              final questions = _parseAskQuestions(decoded);
+              if (questions.isNotEmpty) {
+                return AskQuestionSpec(questions: questions);
+              }
+            }
+          } catch (e, st) {
+            reportCaughtError('ASK_QUESTION_ARGS', e, st, 'DEBUG');
+          }
+        }
+      }
+    }
+  }
+
+  if (hasAskMarker) {
+    return const AskQuestionSpec(questions: []);
+  }
+  return null;
+}
+
 class _AskQuestionCard extends StatefulWidget {
   const _AskQuestionCard({
+    super.key,
     required this.spec,
     required this.onSubmit,
   });
 
-  final Map<String, dynamic> spec;
+  final AskQuestionSpec spec;
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled}) onSubmit;
 
   @override
@@ -1165,13 +1325,25 @@ class _AskQuestionCard extends StatefulWidget {
 }
 
 class _AskQuestionCardState extends State<_AskQuestionCard> {
-  final Map<int, Set<String>> _selected = {};
+  final Map<int, Set<int>> _selected = {};
   final Map<int, TextEditingController> _writeIns = {};
 
-  List<Map<String, dynamic>> get _questions =>
-      (widget.spec['questions'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
+  @override
+  void didUpdateWidget(covariant _AskQuestionCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final qs = widget.spec.questions;
+    _selected.removeWhere((qi, _) => qi < 0 || qi >= qs.length);
+    for (final entry in _selected.entries) {
+      final optionCount = qs[entry.key].options.length;
+      entry.value.removeWhere((oi) => oi < 0 || oi >= optionCount);
+    }
+    final staleControllers = _writeIns.keys
+        .where((qi) => qi < 0 || qi >= qs.length)
+        .toList();
+    for (final qi in staleControllers) {
+      _writeIns.remove(qi)?.dispose();
+    }
+  }
 
   @override
   void dispose() {
@@ -1181,18 +1353,41 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
     super.dispose();
   }
 
+  void _toggleOption(int qi, int oi, {required bool isMultiSelect}) {
+    setState(() {
+      final set = _selected.putIfAbsent(qi, () => <int>{});
+      final alreadySelected = set.contains(oi);
+      if (isMultiSelect) {
+        if (alreadySelected) {
+          set.remove(oi);
+        } else {
+          set.add(oi);
+        }
+      } else {
+        set.clear();
+        if (!alreadySelected) {
+          set.add(oi);
+        }
+      }
+    });
+  }
+
   void _submit({bool cancelled = false}) {
-    final qs = _questions;
+    final qs = widget.spec.questions;
     final responses = <Map<String, dynamic>>[];
     for (var i = 0; i < qs.length; i++) {
       final q = qs[i];
-      final sel = (_selected[i] ?? const <String>{}).toList();
+      final indices = (_selected[i] ?? const <int>{}).toList()..sort();
+      final selIds = [
+        for (final oi in indices)
+          if (oi >= 0 && oi < q.options.length) q.options[oi].payloadId,
+      ];
       final custom = _writeIns[i]?.text.trim() ?? '';
       responses.add({
-        'question': q['question']?.toString() ?? '',
-        'selectedOptionIds': sel,
+        'question': q.question,
+        'selectedOptionIds': selIds,
         if (custom.isNotEmpty) 'writeInResponse': custom,
-        'skipped': cancelled || (sel.isEmpty && custom.isEmpty),
+        'skipped': cancelled || (selIds.isEmpty && custom.isEmpty),
       });
     }
     widget.onSubmit(responses, cancelled: cancelled);
@@ -1201,7 +1396,8 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final qs = _questions;
+    final textTheme = Theme.of(context).textTheme;
+    final qs = widget.spec.questions;
     return ExpressiveCard(
       color: scheme.surfaceContainer,
       corner: 10,
@@ -1209,64 +1405,127 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (var qi = 0; qi < qs.length; qi++) ...[
-            if (qi > 0) const SizedBox(height: 14),
+          if (qs.isEmpty)
             Text(
-              qs[qi]['question']?.toString() ?? '',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final rawOpt in (qs[qi]['options'] as List<dynamic>? ?? const []))
-                  if (rawOpt is Map<String, dynamic>)
-                    () {
-                      final oid = rawOpt['id']?.toString() ??
-                          rawOpt['label']?.toString() ??
-                          rawOpt['text']?.toString() ??
-                          '';
-                      final label = rawOpt['label']?.toString() ??
-                          rawOpt['text']?.toString() ??
-                          oid;
-                      final multi = qs[qi]['isMultiSelect'] == true;
-                      final isSel = (_selected[qi] ?? const <String>{}).contains(oid);
-                      return FilterChip(
-                        selected: isSel,
-                        label: Text(label),
-                        onSelected: (v) {
-                          setState(() {
-                            final set = _selected.putIfAbsent(qi, () => <String>{});
-                            if (!multi) set.clear();
-                            if (v) {
-                              set.add(oid);
-                            } else {
-                              set.remove(oid);
-                            }
-                          });
-                        },
-                      );
-                    }(),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Material(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(12),
-              child: TextField(
-                controller: _writeIns.putIfAbsent(qi, () => TextEditingController()),
-                style: Theme.of(context).textTheme.bodySmall,
-                decoration: const InputDecoration(
-                  hintText: 'Other (optional)…',
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              'Waiting for question details…',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            )
+          else
+            for (var qi = 0; qi < qs.length; qi++) ...[
+              if (qi > 0) const SizedBox(height: 14),
+              Text(
+                qs[qi].question,
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var oi = 0; oi < qs[qi].options.length; oi++) ...[
+                    if (oi > 0) const SizedBox(height: 6),
+                    () {
+                      final opt = qs[qi].options[oi];
+                      final multi = qs[qi].isMultiSelect;
+                      final isSel =
+                          (_selected[qi] ?? const <int>{}).contains(oi);
+                      final icon = multi
+                          ? (isSel
+                                ? Icons.check_box_rounded
+                                : Icons.check_box_outline_blank_rounded)
+                          : (isSel
+                                ? Icons.radio_button_checked_rounded
+                                : Icons.radio_button_unchecked_rounded);
+                      return Semantics(
+                        inMutuallyExclusiveGroup: !multi,
+                        selected: isSel,
+                        child: Material(
+                          color: isSel
+                              ? scheme.secondaryContainer
+                              : scheme.surfaceContainerLow,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(
+                              color: isSel
+                                  ? scheme.primary
+                                  : scheme.outlineVariant,
+                              width: isSel ? 1.5 : 1,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            mouseCursor: SystemMouseCursors.click,
+                            onTap: () => _toggleOption(
+                              qi,
+                              oi,
+                              isMultiSelect: multi,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 1),
+                                    child: Icon(
+                                      icon,
+                                      size: 18,
+                                      color: isSel
+                                          ? scheme.primary
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      opt.label,
+                                      style: textTheme.bodyMedium?.copyWith(
+                                        color: isSel
+                                            ? scheme.onSecondaryContainer
+                                            : scheme.onSurface,
+                                        fontWeight: isSel
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }(),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              Material(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                child: TextField(
+                  controller: _writeIns.putIfAbsent(
+                    qi,
+                    () => TextEditingController(),
+                  ),
+                  style: textTheme.bodySmall,
+                  decoration: const InputDecoration(
+                    hintText: 'Other (optional)…',
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           const SizedBox(height: 12),
           OverflowBar(
             alignment: MainAxisAlignment.end,
@@ -1278,10 +1537,11 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
                 onPressed: () => _submit(cancelled: true),
                 child: const Text('Skip'),
               ),
-              FilledButton(
-                onPressed: () => _submit(),
-                child: const Text('Submit'),
-              ),
+              if (qs.isNotEmpty)
+                FilledButton(
+                  onPressed: () => _submit(),
+                  child: const Text('Submit'),
+                ),
             ],
           ),
         ],
@@ -1396,14 +1656,19 @@ class _ToolPillHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final icon = switch (step.kind) {
-      ChatStepKind.runCommand => Icons.terminal_rounded,
-      ChatStepKind.viewFile => Icons.visibility_outlined,
-      ChatStepKind.codeAction => Icons.edit_note_rounded,
-      ChatStepKind.mcpTool => Icons.extension_rounded,
-      ChatStepKind.search => Icons.search_rounded,
-      _ => Icons.handyman_outlined,
-    };
+    final isAskQuestion =
+        step.rawType.toUpperCase().contains('ASK_QUESTION') ||
+        resolveAskQuestionSpec(step) != null;
+    final icon = isAskQuestion
+        ? Icons.help_outline_rounded
+        : switch (step.kind) {
+            ChatStepKind.runCommand => Icons.terminal_rounded,
+            ChatStepKind.viewFile => Icons.visibility_outlined,
+            ChatStepKind.codeAction => Icons.edit_note_rounded,
+            ChatStepKind.mcpTool => Icons.extension_rounded,
+            ChatStepKind.search => Icons.search_rounded,
+            _ => Icons.handyman_outlined,
+          };
 
     final stepDur = step.effectiveThinkingDuration;
     return Padding(

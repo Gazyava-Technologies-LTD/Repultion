@@ -8,6 +8,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
+import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
 import '../../widgets/composer_popovers.dart';
@@ -62,6 +63,9 @@ class ChatComposerState extends State<ChatComposer> {
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
+  static const MethodChannel _linuxFilePickerChannel = MethodChannel(
+    'agy_client/file_picker',
+  );
 
   @override
   void initState() {
@@ -138,20 +142,37 @@ class ChatComposerState extends State<ChatComposer> {
     if (call.method != 'onFilesDropped') return;
     final raw = call.arguments;
     if (raw is! List) return;
-    final ctrl = widget.controller;
-    final draft = ctrl.captureChatDraft();
+    final paths = raw
+        .map((item) => item?.toString() ?? '')
+        .where((s) => s.trim().isNotEmpty)
+        .toList();
+    if (paths.isEmpty) return;
+    await _attachDroppedOrPastedPaths(paths);
+  }
+
+  Future<void> _attachDroppedOrPastedPaths(
+    List<String> rawPaths, {
+    ChatDraftTarget? target,
+    AgyController? controller,
+  }) async {
+    final ctrl = controller ?? widget.controller;
+    final draft = target ?? ctrl.captureChatDraft();
     final cascadeId = ctrl.activeCascadeId;
     final filePaths = <String>[];
     final folderMentions = StringBuffer();
-    for (final item in raw) {
-      final path = item?.toString().trim() ?? '';
-      if (path.isEmpty) continue;
+    var skippedUnreadable = 0;
+    for (final rawPath in rawPaths) {
+      final trimmed = rawPath.trim();
+      if (trimmed.isEmpty) continue;
+      final path = fileUriToPath(trimmed);
       final type = await FileSystemEntity.type(path);
       if (!mounted || !identical(widget.controller, ctrl)) return;
       if (type == FileSystemEntityType.directory) {
         folderMentions.write('@$path ');
       } else if (type == FileSystemEntityType.file) {
         filePaths.add(path);
+      } else {
+        skippedUnreadable++;
       }
     }
     if (folderMentions.isNotEmpty &&
@@ -159,10 +180,56 @@ class ChatComposerState extends State<ChatComposer> {
         ctrl.activeCascadeId == cascadeId) {
       _inputFocusNode.requestFocus();
     }
+    var skippedTooLarge = 0;
     if (filePaths.isNotEmpty) {
-      final attachments = await readPendingAttachmentsFromPaths(filePaths);
-      if (!mounted || !identical(widget.controller, ctrl)) return;
-      ctrl.addChatDraftAttachments(draft, attachments);
+      final result = await _attachFilePaths(
+        filePaths,
+        target: draft,
+        controller: ctrl,
+        reportSkipped: false,
+      );
+      skippedTooLarge += result.skippedTooLarge;
+      skippedUnreadable += result.skippedUnreadable;
+    }
+    if (mounted && identical(widget.controller, ctrl)) {
+      _reportSkippedAttachments(
+        ctrl,
+        skippedTooLarge: skippedTooLarge,
+        skippedUnreadable: skippedUnreadable,
+      );
+    }
+  }
+
+  static bool _isNonLatinKey(LogicalKeyboardKey key) {
+    final id = key.keyId;
+    // Plane-0/supplementary non-Latin scripts (Greek, Cyrillic, Hebrew, Arabic,
+    // Indic, Thai, CJK, Hangul, etc.) start at U+0370; Latin/Dvorak/Colemak/Bepo
+    // stay below it so their remapped Ctrl shortcuts are never hijacked.
+    return id >= 0x00000370 && id <= 0x0010FFFF;
+  }
+
+  void _reportSkippedAttachments(
+    AgyController ctrl, {
+    required int skippedTooLarge,
+    required int skippedUnreadable,
+  }) {
+    if (skippedTooLarge == 0 && skippedUnreadable == 0) return;
+    if (skippedTooLarge > 0 && skippedUnreadable == 0) {
+      ctrl.setInAppNotice(
+        skippedTooLarge == 1
+            ? 'Attachment exceeds 15 MB limit'
+            : '$skippedTooLarge attachments exceed 15 MB limit',
+      );
+    } else if (skippedUnreadable > 0 && skippedTooLarge == 0) {
+      ctrl.setInAppNotice(
+        skippedUnreadable == 1
+            ? 'Could not read selected file'
+            : 'Could not read $skippedUnreadable selected files',
+      );
+    } else {
+      ctrl.setInAppNotice(
+        'Skipped $skippedTooLarge oversized and $skippedUnreadable unreadable attachments',
+      );
     }
   }
 
@@ -180,10 +247,22 @@ class ChatComposerState extends State<ChatComposer> {
     final isPlainEnter =
         isKeyDown && isEnterKey && !isCtrlOrMeta && !keyboard.isShiftPressed;
 
-    // Native Ctrl+V / Cmd+V paste for screenshots (CF_DIB / PNG) & Explorer files (CF_HDROP).
-    if (isKeyDown &&
+    // Native Ctrl+V / Cmd+V (supports non-Latin layouts via physicalKey) and
+    // Shift+Insert paste for screenshots & copied files.
+    final isCtrlV =
+        isKeyDown &&
         isCtrlOrMeta &&
-        event.logicalKey == LogicalKeyboardKey.keyV) {
+        !keyboard.isAltPressed &&
+        (event.logicalKey == LogicalKeyboardKey.keyV ||
+            (event.physicalKey == PhysicalKeyboardKey.keyV &&
+                _isNonLatinKey(event.logicalKey)));
+    final isShiftInsert =
+        isKeyDown &&
+        !isCtrlOrMeta &&
+        !keyboard.isAltPressed &&
+        keyboard.isShiftPressed &&
+        event.logicalKey == LogicalKeyboardKey.insert;
+    if (isCtrlV || isShiftInsert) {
       final clip = widget.controller.readClipboardMediaSync();
       final kind = clip['kind']?.toString() ?? 'none';
       if (kind == 'image') {
@@ -191,10 +270,11 @@ class ChatComposerState extends State<ChatComposer> {
         final mime = clip['mimeType']?.toString() ?? 'image/png';
         if (b64.isNotEmpty) {
           final ts = DateTime.now().millisecondsSinceEpoch;
+          final ext = extensionForImageMime(mime);
           setState(() {
             _attachments.add(
               PendingAttachment(
-                name: 'pasted_image_$ts.png',
+                name: 'pasted_image_$ts$ext',
                 mimeType: mime,
                 base64Data: b64,
               ),
@@ -210,10 +290,10 @@ class ChatComposerState extends State<ChatComposer> {
         final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
         final paths = rawPaths
             .map((e) => e.toString())
-            .where((s) => s.isNotEmpty)
+            .where((s) => s.trim().isNotEmpty)
             .toList();
         if (paths.isNotEmpty) {
-          _attachFilePaths(paths);
+          _attachDroppedOrPastedPaths(paths);
           return KeyEventResult.handled;
         }
       }
@@ -345,15 +425,26 @@ class ChatComposerState extends State<ChatComposer> {
     }
   }
 
-  Future<void> _attachFilePaths(
+  Future<AttachmentReadResult> _attachFilePaths(
     List<String> paths, {
     ChatDraftTarget? target,
     AgyController? controller,
+    bool reportSkipped = true,
   }) async {
     final ctrl = controller ?? widget.controller;
     final draft = target ?? ctrl.captureChatDraft();
-    final added = await readPendingAttachmentsFromPaths(paths);
-    ctrl.addChatDraftAttachments(draft, added);
+    final result = await readPendingAttachmentsDetailed(paths);
+    if (result.added.isNotEmpty) {
+      ctrl.addChatDraftAttachments(draft, result.added);
+    }
+    if (reportSkipped && mounted && identical(widget.controller, ctrl)) {
+      _reportSkippedAttachments(
+        ctrl,
+        skippedTooLarge: result.skippedTooLarge,
+        skippedUnreadable: result.skippedUnreadable,
+      );
+    }
+    return result;
   }
 
   void _applySlashCommand(SlashCommandItem cmd) {
@@ -512,12 +603,38 @@ class ChatComposerState extends State<ChatComposer> {
   Future<void> _pickFolderContext() async {
     final ctrl = widget.controller;
     final target = ctrl.captureChatDraft();
-    final uri = await FilePicker.pickDirectory(
-      dialogTitle: 'Add folder to context',
-    );
-    if (uri != null) {
-      final fsPath = fileUriToPath(uri.toString());
-      ctrl.appendToChatDraft('@$fsPath ', target: target);
+    String? folderPath;
+    try {
+      final uri = await FilePicker.pickDirectory(
+        dialogTitle: 'Add folder to context',
+      );
+      if (uri != null) {
+        folderPath = fileUriToPath(uri.toString());
+      }
+    } catch (e, st) {
+      if (Platform.isLinux) {
+        try {
+          folderPath = await _linuxFilePickerChannel.invokeMethod<String>(
+            'pickDirectory',
+            {'title': 'Add folder to context'},
+          );
+        } catch (fallbackError, fallbackSt) {
+          reportCaughtError('PICK_FOLDER', fallbackError, fallbackSt);
+          if (mounted && identical(widget.controller, ctrl)) {
+            ctrl.setInAppNotice('Could not open folder picker');
+          }
+          return;
+        }
+      } else {
+        reportCaughtError('PICK_FOLDER', e, st);
+        if (mounted && identical(widget.controller, ctrl)) {
+          ctrl.setInAppNotice('Could not open folder picker');
+        }
+        return;
+      }
+    }
+    if (folderPath != null && folderPath.isNotEmpty) {
+      ctrl.appendToChatDraft('@${fileUriToPath(folderPath)} ', target: target);
     }
   }
 
@@ -534,14 +651,92 @@ class ChatComposerState extends State<ChatComposer> {
   Future<void> _pickAttachment() async {
     final ctrl = widget.controller;
     final target = ctrl.captureChatDraft();
-    final files = await FilePicker.pickFiles(
-      dialogTitle: 'Attach image or file',
-    );
-    final paths = files
-        .map((file) => file.path)
-        .nonNulls
-        .where((path) => path.isNotEmpty);
-    await _attachFilePaths(paths.toList(), target: target, controller: ctrl);
+    final paths = <String>[];
+    final virtualAttachments = <PendingAttachment>[];
+    var skippedTooLarge = 0;
+    var skippedUnreadable = 0;
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: 'Attach image or file',
+      );
+      for (final file in files) {
+        final rawPath = file.path;
+        final localPath = (rawPath != null && rawPath.isNotEmpty)
+            ? rawPath
+            : (file.uri.scheme == 'file'
+                  ? fileUriToPath(file.uri.toString())
+                  : null);
+        if (localPath != null && localPath.isNotEmpty) {
+          paths.add(localPath);
+          continue;
+        }
+        try {
+          final reportedLength = await file.length();
+          if (reportedLength != null && reportedLength > kMaxAttachmentBytes) {
+            skippedTooLarge++;
+            continue;
+          }
+          final bytes = await file.readAsBytes();
+          final att = pendingAttachmentFromBytes(
+            name: file.name,
+            bytes: bytes,
+          );
+          if (att != null) {
+            virtualAttachments.add(att);
+          } else {
+            skippedTooLarge++;
+          }
+        } catch (e, st) {
+          skippedUnreadable++;
+          reportCaughtError('ATTACH_FILE', e, st);
+        }
+      }
+    } catch (e, st) {
+      if (Platform.isLinux) {
+        try {
+          final fallbackPaths = await _linuxFilePickerChannel
+              .invokeListMethod<String>(
+                'pickFiles',
+                {'title': 'Attach image or file', 'allowMultiple': true},
+              );
+          if (fallbackPaths != null) {
+            paths.addAll(fallbackPaths.where((p) => p.isNotEmpty));
+          }
+        } catch (fallbackError, fallbackSt) {
+          reportCaughtError('PICK_ATTACHMENT', fallbackError, fallbackSt);
+          if (mounted && identical(widget.controller, ctrl)) {
+            ctrl.setInAppNotice('Could not open file picker');
+          }
+          return;
+        }
+      } else {
+        reportCaughtError('PICK_ATTACHMENT', e, st);
+        if (mounted && identical(widget.controller, ctrl)) {
+          ctrl.setInAppNotice('Could not open file picker');
+        }
+        return;
+      }
+    }
+    if (virtualAttachments.isNotEmpty) {
+      ctrl.addChatDraftAttachments(target, virtualAttachments);
+    }
+    if (paths.isNotEmpty) {
+      final result = await _attachFilePaths(
+        paths,
+        target: target,
+        controller: ctrl,
+        reportSkipped: false,
+      );
+      skippedTooLarge += result.skippedTooLarge;
+      skippedUnreadable += result.skippedUnreadable;
+    }
+    if (mounted && identical(widget.controller, ctrl)) {
+      _reportSkippedAttachments(
+        ctrl,
+        skippedTooLarge: skippedTooLarge,
+        skippedUnreadable: skippedUnreadable,
+      );
+    }
   }
 
   void _removeAttachment(int index) {

@@ -759,12 +759,23 @@ class ChatStep {
       );
     }
 
+    final isAskQuestion =
+        json.object('askQuestion') != null ||
+        json.object('ask_question') != null ||
+        reqInteraction?.containsKey('askQuestion') == true ||
+        reqInteraction?.containsKey('ask_question') == true ||
+        rawType.toUpperCase().contains('ASK_QUESTION') ||
+        toolCallName.toLowerCase() == 'ask_question' ||
+        toolCallName.toLowerCase() == 'askquestion';
+
     return ChatStep(
       index: index,
       kind: ChatStepKind.other,
       rawType: rawType,
       status: status,
-      title: toolSummary.isNotEmpty ? toolSummary : _prettyStepType(rawType),
+      title: toolSummary.isNotEmpty
+          ? toolSummary
+          : (isAskQuestion ? 'Question' : _prettyStepType(rawType)),
       startedAt: startedAt,
       completedAt: completedAt,
       waitingForInteraction: waiting,

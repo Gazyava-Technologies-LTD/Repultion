@@ -28,6 +28,8 @@ const Duration _kLeftoverRetention = Duration(minutes: 10);
 class AppUpdateController extends ChangeNotifier {
   AppUpdateController({
     String currentVersion = kRepultionAppVersion,
+    String currentGitRev = kRepultionGitRev,
+    DateTime? currentCommitTimestamp,
     String? operatingSystem,
     this._executablePath,
     this._environment,
@@ -46,7 +48,13 @@ class AppUpdateController extends ChangeNotifier {
     this._autoCheckThrottle = kAppUpdateAutoThrottle,
     this._autoCheckInterval = kAppUpdateAutoInterval,
     this._releasesApiUrl = kRepultionReleasesApiUrl,
-  }) : _operatingSystem = operatingSystem ?? Platform.operatingSystem,
+  }) : _baseCurrentVersion = normalizeReleaseVersion(currentVersion),
+       _currentGitRev = normalizeGitRev(currentGitRev),
+       _currentCommitTimestamp =
+           (currentCommitTimestamp ??
+                   parseBuildCommitTimestamp(kRepultionCommitTimestampRaw))
+               ?.toUtc(),
+       _operatingSystem = operatingSystem ?? Platform.operatingSystem,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _processRunner = processRunner ?? Process.run,
        _processStarter = processStarter ?? _defaultProcessStart,
@@ -59,6 +67,9 @@ class AppUpdateController extends ChangeNotifier {
          currentVersion: normalizeReleaseVersion(currentVersion),
        );
 
+  final String _baseCurrentVersion;
+  final String _currentGitRev;
+  final DateTime? _currentCommitTimestamp;
   final String _operatingSystem;
   final String? _executablePath;
   final Map<String, String>? _environment;
@@ -83,8 +94,12 @@ class AppUpdateController extends ChangeNotifier {
   bool get shouldShowBanner => _state.showBanner;
 
   bool _disposed = false;
-  bool _persistedLoaded = false;
+  Future<void>? _persistedLoadFuture;
+  Future<void> _persistQueue = Future<void>.value();
   bool _autoChecksEnabled = false;
+  String? _persistedResolvedGitRev;
+  String? _persistedResolvedVersion;
+  bool _resolvedVersionSaved = false;
   Timer? _autoCheckTimer;
   Future<AppUpdateCheckResult?>? _inFlightCheck;
   bool _inFlightCheckForced = false;
@@ -92,7 +107,7 @@ class AppUpdateController extends ChangeNotifier {
 
   late final _transfer = AppUpdateTransfer(
     httpClientFactory: _httpClientFactory,
-    currentVersion: _state.currentVersion,
+    currentVersion: () => _state.currentVersion,
     isCancelled: _isCancelled,
   );
 
@@ -155,10 +170,17 @@ class AppUpdateController extends ChangeNotifier {
     return Directory.systemTemp;
   }
 
-  /// Loads `skippedVersion` and `lastAutoPromptAt` asynchronously from disk.
-  Future<void> loadPersistedState() async {
-    if (_persistedLoaded || _disposed) return;
-    _persistedLoaded = true;
+  /// Loads `skippedVersion`, `lastAutoPromptAt`, and commit-scoped resolved version from disk.
+  Future<void> loadPersistedState() {
+    if (_disposed) return Future<void>.value();
+    final existing = _persistedLoadFuture;
+    if (existing != null) return existing;
+    final future = _readPersistedState();
+    _persistedLoadFuture = future;
+    return future;
+  }
+
+  Future<void> _readPersistedState() async {
     try {
       final file = await _stateFile();
       if (!await file.exists()) return;
@@ -169,9 +191,27 @@ class AppUpdateController extends ChangeNotifier {
       final prompted = DateTime.tryParse(
         decoded['lastAutoPromptAt']?.toString() ?? '',
       );
+      final savedGitRev = normalizeGitRev(
+        decoded['resolvedGitRev']?.toString() ?? '',
+      );
+      final savedVersionRaw = decoded['resolvedVersion']?.toString().trim() ?? '';
+      final savedVersion = savedVersionRaw.isNotEmpty
+          ? normalizeReleaseVersion(savedVersionRaw)
+          : '';
       if (_disposed) return;
+      String? resolvedCurrentVersion;
+      if (_currentGitRev.isNotEmpty &&
+          matchesGitCommit(_currentGitRev, savedGitRev) &&
+          savedVersion.isNotEmpty &&
+          compareSemver(savedVersion, _baseCurrentVersion) >= 0) {
+        _persistedResolvedGitRev = _currentGitRev;
+        _persistedResolvedVersion = savedVersion;
+        _resolvedVersionSaved = true;
+        resolvedCurrentVersion = savedVersion;
+      }
       _emit(
         _state.copyWith(
+          currentVersion: resolvedCurrentVersion,
           skippedVersion: (skipped != null && skipped.isNotEmpty)
               ? normalizeReleaseVersion(skipped)
               : null,
@@ -184,7 +224,13 @@ class AppUpdateController extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistState() async {
+  Future<bool> _persistState() {
+    final next = _persistQueue.then((_) => _writePersistedState());
+    _persistQueue = next.then((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  Future<bool> _writePersistedState() async {
     try {
       final file = await _stateFile();
       await file.parent.create(recursive: true);
@@ -195,6 +241,13 @@ class AppUpdateController extends ChangeNotifier {
           'lastAutoPromptAt': _state.lastAutoPromptAt!
               .toUtc()
               .toIso8601String(),
+        if (_persistedResolvedGitRev != null &&
+            _persistedResolvedGitRev!.isNotEmpty &&
+            _persistedResolvedVersion != null &&
+            _persistedResolvedVersion!.isNotEmpty) ...{
+          'resolvedGitRev': _persistedResolvedGitRev,
+          'resolvedVersion': _persistedResolvedVersion,
+        },
       });
       final tmp = File(
         '${file.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
@@ -216,8 +269,10 @@ class AppUpdateController extends ChangeNotifier {
           );
         }
       }
+      return true;
     } catch (e, st) {
       reportCaughtError('APP_UPDATER_SAVE', e, st, 'DEBUG');
+      return false;
     }
   }
 
@@ -415,7 +470,15 @@ class AppUpdateController extends ChangeNotifier {
       }
 
       final latest = releases.first;
-      final isNewer = compareSemver(latest.version, _state.currentVersion) > 0;
+      final resolved = resolveInstalledBuild(
+        baseVersion: _baseCurrentVersion,
+        releases: releases,
+        gitRev: _currentGitRev,
+        commitTimestamp: _currentCommitTimestamp,
+        cachedExactVersion: _persistedResolvedVersion,
+      );
+      final effectiveCurrentVersion = resolved.version;
+      final isNewer = resolved.updateAvailable;
       final asset = isNewer
           ? selectReleaseAsset(latest.assets, installKind)
           : null;
@@ -427,7 +490,7 @@ class AppUpdateController extends ChangeNotifier {
           compareSemver(_state.skippedVersion!, latest.version) == 0;
 
       final result = AppUpdateCheckResult(
-        currentVersion: _state.currentVersion,
+        currentVersion: effectiveCurrentVersion,
         release: latest,
         asset: asset,
         installKind: installKind,
@@ -444,8 +507,20 @@ class AppUpdateController extends ChangeNotifier {
                   prevResult.latestVersion != latest.version));
 
       if (isStale()) return _state.result;
+      final shouldPersistResolved =
+          resolved.matchedRelease != null &&
+          _currentGitRev.isNotEmpty &&
+          (!_resolvedVersionSaved ||
+              _persistedResolvedGitRev != _currentGitRev ||
+              _persistedResolvedVersion != effectiveCurrentVersion);
+      if (shouldPersistResolved) {
+        _persistedResolvedGitRev = _currentGitRev;
+        _persistedResolvedVersion = effectiveCurrentVersion;
+        _resolvedVersionSaved = false;
+      }
       _emit(
         _state.copyWith(
+          currentVersion: effectiveCurrentVersion,
           phase: isNewer ? AppUpdatePhase.available : AppUpdatePhase.upToDate,
           result: result,
           lastCheckedAt: now,
@@ -454,6 +529,15 @@ class AppUpdateController extends ChangeNotifier {
           bannerDismissed: bannerReset ? false : _state.bannerDismissed,
         ),
       );
+      if (shouldPersistResolved && !_disposed) {
+        final saved = await _persistState();
+        if (saved &&
+            !_disposed &&
+            _persistedResolvedGitRev == _currentGitRev &&
+            _persistedResolvedVersion == effectiveCurrentVersion) {
+          _resolvedVersionSaved = true;
+        }
+      }
       return result;
     } catch (e, st) {
       reportCaughtError('APP_UPDATER_CHECK', e, st, force ? 'WARN' : 'DEBUG');
