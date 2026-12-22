@@ -221,6 +221,15 @@ class ClusterTurns {
       });
     }
 
+    bool stepChanged(ChatStep? prev, ChatStep next) =>
+        prev == null ||
+        prev.kind != next.kind ||
+        prev.status != next.status ||
+        prev.text != next.text ||
+        prev.thinking != next.thinking ||
+        prev.codeOrOutput != next.codeOrOutput ||
+        prev.waitingForInteraction != next.waitingForInteraction;
+
     bool handleStepsUpdate(Map<String, dynamic> stepsUpdate) {
       final indices = stepsUpdate['indices'] as List<dynamic>? ?? const [];
       final rawSteps = stepsUpdate['steps'] as List<dynamic>? ?? const [];
@@ -233,8 +242,10 @@ class ClusterTurns {
         final raw = rawSteps[i];
         if (idx != null && raw is Map<String, dynamic>) {
           final parsed = ChatStep.fromJson(idx, raw);
+          if (stepChanged(steps[idx], parsed)) {
+            updated = true;
+          }
           steps[idx] = parsed;
-          updated = true;
           if (parsed.kind == ChatStepKind.plannerResponse) {
             observedRunningOrResponse = true;
           }
@@ -322,6 +333,12 @@ class ClusterTurns {
           isWaiting = false;
           onWaitingChanged(false, null);
           if (wasWaiting || hadStepUpdate) resetInactivityTimer();
+        } else if (upperStatus.contains('IDLE') && isWaiting) {
+          isWaiting = false;
+          onWaitingChanged(false, null);
+          finishFromStatus(status);
+          if (!completer.isCompleted) resetInactivityTimer();
+          return;
         } else if (prevWaitingStep != null && isWaiting) {
           isWaiting = false;
           onWaitingChanged(false, null);
@@ -394,15 +411,8 @@ class ClusterTurns {
           for (var i = 0; i < raw.length; i++) {
             final item = raw[i];
             if (item is Map<String, dynamic>) {
-              final prev = steps[i];
               final parsed = ChatStep.fromJson(i, item);
-              if (prev == null ||
-                  prev.kind != parsed.kind ||
-                  prev.status != parsed.status ||
-                  prev.text != parsed.text ||
-                  prev.thinking != parsed.thinking ||
-                  prev.codeOrOutput != parsed.codeOrOutput ||
-                  prev.waitingForInteraction != parsed.waitingForInteraction) {
+              if (stepChanged(steps[i], parsed)) {
                 stepsChanged = true;
               }
               steps[i] = parsed;
@@ -432,6 +442,7 @@ class ClusterTurns {
               kLanguageServerService,
               const Duration(seconds: 12),
             );
+            if (completer.isCompleted || isCancelled()) return;
             final byId = summaries['trajectorySummaries'];
             final summary = byId is Map ? byId[cascadeId] : null;
             if (summary is Map) {
@@ -439,13 +450,20 @@ class ClusterTurns {
               status = summary['status'];
             }
           }
+          final currentWaitingStep = findWaitingStep();
           final upperPollStatus = (status?.toString() ?? '').toUpperCase();
-          if (upperPollStatus.contains('WAITING') || waitingStep != null) {
+          if (upperPollStatus.contains('WAITING') ||
+              currentWaitingStep != null) {
             isWaiting = true;
             cancelInactivityTimer();
           } else if (upperPollStatus.contains('RUNNING') && isWaiting) {
             isWaiting = false;
             resetInactivityTimer();
+          } else if (upperPollStatus.contains('IDLE') && isWaiting) {
+            isWaiting = false;
+            finishFromStatus(status?.toString() ?? '');
+            if (!completer.isCompleted) resetInactivityTimer();
+            return;
           } else if (prevWaitingStep != null && isWaiting) {
             isWaiting = false;
             resetInactivityTimer();

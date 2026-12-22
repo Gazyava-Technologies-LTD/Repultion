@@ -61,6 +61,8 @@ class _FakeClusterHost implements ClusterHost {
 
   void Function(String profileId, String cascadeId, Completer<Map<String, dynamic>>)?
       onStartCascade;
+  Future<Map<String, dynamic>> Function(String profileId)?
+      onGetAllCascadeTrajectories;
 
   @override
   AccountProfile get activeAccount => accounts.first;
@@ -148,6 +150,8 @@ class _FakeClusterHost implements ClusterHost {
         if (st != null) result['status'] = st;
         return result;
       case 'GetAllCascadeTrajectories':
+        final handler = onGetAllCascadeTrajectories;
+        if (handler != null) return handler(profileId);
         return const {'trajectorySummaries': <String, dynamic>{}};
       case 'CancelCascadeInvocation':
         return const {};
@@ -518,6 +522,206 @@ void main() {
     },
   );
 
+  testWidgets(
+    'pollTimer preserves waiting state when stream enters WAITING during GetAllCascadeTrajectories',
+    (tester) async {
+      late _StreamHandle activeStream;
+      final started = Completer<void>();
+      final trajectoriesStarted = Completer<void>();
+      final trajectoriesGate = Completer<Map<String, dynamic>>();
+      final host = _FakeClusterHost(
+        accounts: _oneAccount,
+        onSendMessage: (profileId, cid, prompt, stream, attempt) {
+          activeStream = stream;
+          stream.emitStatus('CASCADE_RUN_STATUS_RUNNING');
+          if (!started.isCompleted) started.complete();
+        },
+      );
+      host.onGetAllCascadeTrajectories = (_) {
+        if (!trajectoriesStarted.isCompleted) trajectoriesStarted.complete();
+        return trajectoriesGate.future;
+      };
+      final harness = AccountHarnessOrchestrator(
+        host,
+        turnInactivityTimeout: const Duration(seconds: 2),
+      );
+      addTearDown(harness.dispose);
+      harness.setMode(HarnessMode.broadcast);
+      harness.setAutoSleepMinutes(0);
+
+      final runFuture = harness.startRun('poll race test');
+      await tester.pump();
+      expect(started.isCompleted, isTrue);
+
+      // Keep the turn active until the 3s poll tick fires.
+      await tester.pump(const Duration(seconds: 1));
+      activeStream.emitStatus(
+        'CASCADE_RUN_STATUS_RUNNING',
+        indices: [0],
+        steps: [
+          {
+            'status': 'CORTEX_STEP_STATUS_RUNNING',
+            'runCommand': {'commandLine': 'preparing'},
+          },
+        ],
+      );
+      await tester.pump(const Duration(seconds: 1));
+      activeStream.emitStatus(
+        'CASCADE_RUN_STATUS_RUNNING',
+        indices: [0],
+        steps: [
+          {
+            'status': 'CORTEX_STEP_STATUS_DONE',
+            'runCommand': {'commandLine': 'preparing'},
+          },
+        ],
+      );
+
+      // Advance to the 3s poll tick; GetAllCascadeTrajectories stays pending.
+      await tester.pump(const Duration(seconds: 1));
+      expect(trajectoriesStarted.isCompleted, isTrue);
+
+      // Stream enters WAITING while GetAllCascadeTrajectories is in flight.
+      activeStream.emitStatus(
+        'CASCADE_RUN_STATUS_WAITING',
+        indices: [1],
+        steps: [
+          {
+            'status': 'CORTEX_STEP_STATUS_WAITING',
+            'runCommand': {'commandLine': 'echo approve'},
+          },
+        ],
+      );
+      await tester.pump();
+      expect(harness.slices.single.status, HarnessNodeRunStatus.waiting);
+
+      // Stale RUNNING summary arrives after the stream already entered WAITING.
+      trajectoriesGate.complete({
+        'trajectorySummaries': {
+          activeStream.cascadeId: {'status': 'CASCADE_RUN_STATUS_RUNNING'},
+        },
+      });
+      await tester.pump();
+      await tester.pump();
+
+      // Must stay paused in WAITING past the 2s inactivity window (before next 3s poll tick).
+      await tester.pump(const Duration(milliseconds: 2500));
+      await tester.pump();
+      expect(harness.slices.single.status, HarnessNodeRunStatus.waiting);
+
+      activeStream.emitStatus(
+        'CASCADE_RUN_STATUS_IDLE',
+        indices: [1, 2],
+        steps: [
+          {
+            'status': 'CORTEX_STEP_STATUS_DONE',
+            'runCommand': {'commandLine': 'echo approve'},
+          },
+          {
+            'status': 'CORTEX_STEP_STATUS_DONE',
+            'plannerResponse': {'response': 'done after waiting'},
+          },
+        ],
+      );
+      await runFuture;
+      expect(harness.slices.single.status, HarnessNodeRunStatus.completed);
+    },
+  );
+
+  testWidgets(
+    'identical step update in stream does not reset inactivity timeout',
+    (tester) async {
+      late _StreamHandle activeStream;
+      final started = Completer<void>();
+      final host = _FakeClusterHost(
+        accounts: _oneAccount,
+        onSendMessage: (profileId, cid, prompt, stream, attempt) {
+          activeStream = stream;
+          stream.emitStatus('CASCADE_RUN_STATUS_RUNNING');
+          if (!started.isCompleted) started.complete();
+        },
+      );
+      final harness = AccountHarnessOrchestrator(
+        host,
+        turnInactivityTimeout: const Duration(seconds: 10),
+      );
+      addTearDown(harness.dispose);
+      harness.setMode(HarnessMode.broadcast);
+      harness.setAutoSleepMinutes(0);
+
+      final runFuture = harness.startRun('duplicate step update');
+      await tester.pump();
+      expect(started.isCompleted, isTrue);
+
+      final step = {
+        'status': 'CORTEX_STEP_STATUS_RUNNING',
+        'runCommand': {'commandLine': 'step 1'},
+      };
+      activeStream.emitStatus(
+        'CASCADE_RUN_STATUS_RUNNING',
+        indices: [0],
+        steps: [step],
+      );
+      await tester.pump(const Duration(seconds: 6));
+      expect(harness.slices.single.status, HarnessNodeRunStatus.running);
+
+      // Re-emitting the exact same step must not reset the inactivity window.
+      activeStream.emitStatus(
+        'CASCADE_RUN_STATUS_RUNNING',
+        indices: [0],
+        steps: [Map<String, dynamic>.from(step)],
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+
+      expect(harness.slices.single.status, HarnessNodeRunStatus.timedOut);
+      await runFuture;
+    },
+  );
+
+  testWidgets(
+    'status-only WAITING followed by non-terminal IDLE clears waiting state and resumes timeout',
+    (tester) async {
+      late _StreamHandle activeStream;
+      final started = Completer<void>();
+      final host = _FakeClusterHost(
+        accounts: _oneAccount,
+        onSendMessage: (profileId, cid, prompt, stream, attempt) {
+          activeStream = stream;
+          stream.emitStatus('CASCADE_RUN_STATUS_WAITING');
+          if (!started.isCompleted) started.complete();
+        },
+      );
+      final harness = AccountHarnessOrchestrator(
+        host,
+        turnInactivityTimeout: const Duration(seconds: 2),
+      );
+      addTearDown(harness.dispose);
+      harness.setMode(HarnessMode.broadcast);
+      harness.setAutoSleepMinutes(0);
+
+      final runFuture = harness.startRun('status-only waiting');
+      await tester.pump();
+      expect(started.isCompleted, isTrue);
+      expect(harness.slices.single.status, HarnessNodeRunStatus.waiting);
+
+      // Past the 2s inactivity timeout, still paused in WAITING (before 3s poll tick).
+      await tester.pump(const Duration(milliseconds: 2500));
+      expect(harness.slices.single.status, HarnessNodeRunStatus.waiting);
+
+      // IDLE without observedRunningOrResponse/output/error does not finish the turn.
+      activeStream.emitStatus('CASCADE_RUN_STATUS_IDLE');
+      await tester.pump();
+      expect(harness.slices.single.status, HarnessNodeRunStatus.running);
+
+      // Inactivity timer restarted on leaving WAITING and fires after 2s.
+      await tester.pump(const Duration(milliseconds: 2500));
+      await tester.pump();
+      expect(harness.slices.single.status, HarnessNodeRunStatus.timedOut);
+      await runFuture;
+    },
+  );
+
   test('uuid containing 429 is not failover eligible', () {
     expect(
       isFailoverEligibleError(StateError('Cascade 1a429b ended with ERROR')),
@@ -540,6 +744,45 @@ void main() {
     expect(
       isFailoverEligibleError(
         StateError('Error for 550e8400-0429-41d4-a716-446655440000'),
+      ),
+      isFalse,
+    );
+    expect(
+      isFailoverEligibleError(StateError('HTTP 429'), cascadeId: '429'),
+      isTrue,
+    );
+    expect(
+      isFailoverEligibleError(
+        StateError('Cascade failed: foo-429'),
+        cascadeId: 'foo-429',
+      ),
+      isFalse,
+    );
+    expect(
+      isFailoverEligibleError(
+        StateError('Cascade failed: FOO-429'),
+        cascadeId: 'foo-429',
+      ),
+      isFalse,
+    );
+    expect(
+      isFailoverEligibleError(
+        StateError('foo-429: HTTP 429'),
+        cascadeId: 'foo-429',
+      ),
+      isTrue,
+    );
+    expect(
+      isFailoverEligibleError(
+        StateError('Error CID_429_503_UPPER'),
+        cascadeId: 'cid_429_503_upper',
+      ),
+      isFalse,
+    );
+    expect(
+      isFailoverEligibleError(
+        StateError('Error cid_503_long'),
+        cascadeId: 'CID_503_LONG',
       ),
       isFalse,
     );

@@ -34,8 +34,10 @@ bool isFailoverEligibleError(Object error, {String? cascadeId}) {
       RegExp(r'\bCascade\s+' + escaped + r'\b', caseSensitive: false),
       'Cascade',
     );
-    if (cascadeId.length >= 8) {
-      message = message.replaceAll(cascadeId, '');
+    final isBareNumericCode = RegExp(r'^\d+$').hasMatch(cascadeId);
+    if (cascadeId.length >= 8 ||
+        (!isBareNumericCode && RegExp(r'\d').hasMatch(cascadeId))) {
+      message = message.replaceAll(RegExp(escaped, caseSensitive: false), '');
     }
   }
   message = message
