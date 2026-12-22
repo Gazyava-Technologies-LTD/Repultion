@@ -201,6 +201,8 @@ You can also open a workspace directly from the release directory.
 .\repultion.exe --workspace "file:///C:/Projects/atlas"
 ```
 
+Pass `--new-window` to open a second window instead of focusing the running instance. Each account profile can be active in only one window at a time; starting a server for an account already open elsewhere shows `Account is open in another Repultion window`.
+
 ## Architecture
 
 ```text

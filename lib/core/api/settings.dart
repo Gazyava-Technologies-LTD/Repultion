@@ -178,7 +178,9 @@ mixin SettingsApi {
   Future<void> openSystemNotificationSettings() =>
       desktopService.openSystemNotificationSettings();
 
-  /// Launches a new independent AgyClient window, optionally opening [workspaceUri].
+  /// Launches a new Repultion window, optionally opening [workspaceUri].
+  /// The new window must use another account profile; an account already open
+  /// in this window is refused on startup.
   Future<void> openNewWindow({String? workspaceUri}) =>
       desktopService.openNewWindow(workspaceUri: workspaceUri);
 

@@ -61,6 +61,20 @@ pub struct StartServerOptions {
     pub disable_sidecars: bool,
 }
 
+struct ProcessLease {
+    // Unlock and drop the OS file lock before releasing the in-process mutex
+    // so waiters in this process cannot observe our own lease file as busy,
+    // including across concurrent fork()+exec() in sibling threads.
+    file: std::fs::File,
+    _in_process: OwnedMutexGuard<()>,
+}
+
+impl Drop for ProcessLease {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 #[derive(Default)]
 struct ServerState {
     pool_profile: Option<String>,
@@ -71,7 +85,7 @@ struct ServerState {
     starting: Option<PendingStart>,
     running: Option<RunningServer>,
     stop_monitor: Option<oneshot::Sender<()>>,
-    process_lease: Option<OwnedMutexGuard<()>>,
+    process_lease: Option<ProcessLease>,
     terminating: Option<watch::Receiver<bool>>,
 }
 

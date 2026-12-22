@@ -386,3 +386,148 @@ fn start_server_options_parses_disable_sidecars_flag() {
         serde_json::from_str(r#"{"profileId":"p1","disableSidecars":true}"#).unwrap();
     assert!(probe_opts.disable_sidecars);
 }
+
+#[test]
+fn second_process_lease_on_same_profile_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = crate::config::acquire_profile_lease(dir.path(), "default")
+        .unwrap()
+        .expect("first lease must succeed");
+    assert!(dir
+        .path()
+        .join("profiles")
+        .join("default")
+        .join(".lease")
+        .is_file());
+
+    let second = crate::config::acquire_profile_lease(dir.path(), "default").unwrap();
+    assert!(second.is_none(), "second lease on same profile must be refused");
+
+    let other = crate::config::acquire_profile_lease(dir.path(), "other")
+        .unwrap()
+        .expect("lease on another profile must succeed");
+    drop(other);
+
+    let traversal_path = crate::config::profile_gemini_dir(Some(dir.path()), "../escape");
+    assert!(traversal_path.starts_with(dir.path().join("profiles")));
+    let traversal_lease = crate::config::acquire_profile_lease(dir.path(), "../escape")
+        .unwrap()
+        .expect("traversal profile id must resolve inside profiles/");
+    assert!(traversal_path.join(".lease").is_file());
+    assert!(!dir.path().join("escape").join(".lease").exists());
+    assert!(crate::config::acquire_profile_lease(dir.path(), "escape")
+        .unwrap()
+        .is_some());
+    traversal_lease.unlock().unwrap();
+    drop(traversal_lease);
+
+    first.unlock().unwrap();
+    drop(first);
+    assert!(
+        crate::config::acquire_profile_lease(dir.path(), "default")
+            .unwrap()
+            .is_some(),
+        "lease must be acquirable again after release"
+    );
+}
+
+#[test]
+fn second_service_start_on_leased_profile_reports_account_open_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join(if cfg!(windows) {
+        "stub.exe"
+    } else {
+        "stub"
+    });
+    std::fs::write(&executable, b"not a real server").unwrap();
+
+    let primary_lease = crate::config::acquire_profile_lease(dir.path(), "default")
+        .unwrap()
+        .unwrap();
+    let worker_lease = crate::config::acquire_profile_lease(dir.path(), "worker_1")
+        .unwrap()
+        .unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let base_opts = StartServerOptions {
+        binary_path: Some(executable.to_string_lossy().into_owned()),
+        ..StartServerOptions::default()
+    };
+
+    let err = service
+        .start_server(StartServerOptions {
+            profile_id: Some("default".to_owned()),
+            ..base_opts.clone()
+        })
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Account is open in another Repultion window"),
+        "unexpected error: {err}"
+    );
+    let primary_status = service.get_status();
+    assert_eq!(primary_status.state, "error");
+    assert_eq!(
+        primary_status.last_error.as_deref(),
+        Some("Account is open in another Repultion window")
+    );
+
+    service
+        .pool_start_worker_async(StartServerOptions {
+            profile_id: Some("worker_1".to_owned()),
+            ..base_opts.clone()
+        })
+        .unwrap();
+    until(|| {
+        let status = service.pool_statuses().get("worker_1")?.clone();
+        (status.state == "error").then(|| {
+            assert_eq!(
+                status.last_error.as_deref(),
+                Some("Account is open in another Repultion window")
+            );
+        })
+    });
+
+    primary_lease.unlock().unwrap();
+    drop(primary_lease);
+    worker_lease.unlock().unwrap();
+    drop(worker_lease);
+    let after_release = service
+        .start_server(StartServerOptions {
+            profile_id: Some("default".to_owned()),
+            ..base_opts
+        })
+        .unwrap_err();
+    assert!(
+        !after_release
+            .to_string()
+            .contains("Account is open in another Repultion window"),
+        "lease was not released: {after_release}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_lease_is_held_until_running_server_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let (path, options) = stalled_backend(&dir, "leased");
+    service.start_server_async(options);
+    let pid = child_pid(&service, &path);
+
+    assert!(
+        crate::config::acquire_profile_lease(dir.path(), "default")
+            .unwrap()
+            .is_none(),
+        "lease must stay held while the backend is active"
+    );
+
+    assert_eq!(service.stop_server().unwrap().state, "stopped");
+    assert_child_gone(pid);
+    assert!(
+        crate::config::acquire_profile_lease(dir.path(), "default")
+            .unwrap()
+            .is_some(),
+        "lease must be released once the backend stops"
+    );
+}
+

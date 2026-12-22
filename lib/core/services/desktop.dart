@@ -162,6 +162,12 @@ bool isSafeWslDistroName(String distro) {
   );
 }
 
+typedef ProcessStarter = Future<void> Function(
+  String executable,
+  List<String> arguments, {
+  ProcessStartMode mode,
+});
+
 class DesktopService {
   DesktopService({
     required this._backend,
@@ -170,6 +176,7 @@ class DesktopService {
     required this._settings,
     required this._reportCaught,
     required this._reportUserError,
+    this._processStarter = Process.start,
   });
 
   final AgyCoreBackend _backend;
@@ -178,6 +185,7 @@ class DesktopService {
   final SettingsController _settings;
   final ReportCaught _reportCaught;
   final void Function(String, String, Object, [StackTrace?]) _reportUserError;
+  final ProcessStarter _processStarter;
   List<String> _wslDistros = const [];
   String? _inAppNotice;
   Timer? _noticeTimer;
@@ -351,17 +359,20 @@ class DesktopService {
     }
   }
 
-  /// Launches a new independent AgyClient window, optionally opening [workspaceUri].
+  /// Launches a new Repultion window, optionally opening [workspaceUri].
+  /// The new window must use another account profile; an account already open
+  /// in this window is refused on startup.
   Future<void> openNewWindow({String? workspaceUri}) async {
     try {
       final exe = Platform.resolvedExecutable;
       final args = <String>[
+        '--new-window',
         if (workspaceUri != null && workspaceUri.isNotEmpty) ...[
           '--workspace',
           workspaceUri,
         ],
       ];
-      await Process.start(exe, args, mode: ProcessStartMode.detached);
+      await _processStarter(exe, args, mode: ProcessStartMode.detached);
     } catch (e) {
       _session.lastError = 'Failed to open new window: $e';
       _notify({});

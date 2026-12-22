@@ -20,6 +20,19 @@ std::string ExtractWorkspaceArg(const std::vector<std::string>& args) {
   return {};
 }
 
+bool HasNewWindowFlag(const std::vector<std::string>& args) {
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--workspace") {
+      ++i;
+      continue;
+    }
+    if (args[i] == "--new-window") {
+      return true;
+    }
+  }
+  return false;
+}
+
 HWND FindPrimaryInstanceWindow(DWORD* out_pid) {
   const DWORD current_pid = ::GetCurrentProcessId();
   HANDLE mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE,
@@ -222,8 +235,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
+  const bool new_window = HasNewWindowFlag(command_line_arguments);
   SingleInstanceGuard single_instance;
-  if (!single_instance.AcquireOrActivateExisting(command_line_arguments)) {
+  if (!new_window &&
+      !single_instance.AcquireOrActivateExisting(command_line_arguments)) {
     return EXIT_SUCCESS;
   }
 

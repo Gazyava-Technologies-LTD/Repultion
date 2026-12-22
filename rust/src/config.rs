@@ -891,6 +891,27 @@ pub fn profile_gemini_dir(override_dir: Option<&Path>, profile_id: &str) -> Path
     base.join("profiles").join(folder)
 }
 
+/// Acquires an exclusive cross-process lease on `<data_dir>/profiles/<id>/.lease`.
+/// Returns `Ok(None)` when another process or open handle already holds the lease.
+/// Call `File::unlock` before dropping if sibling threads may `fork` concurrently,
+/// so an in-flight `fork`..`exec` child cannot extend the `flock` lifetime.
+pub fn acquire_profile_lease(data_dir: &Path, profile_id: &str) -> io::Result<Option<fs::File>> {
+    let profile_dir = profile_gemini_dir(Some(data_dir), profile_id);
+    fs::create_dir_all(&profile_dir)?;
+    let lease_path = profile_dir.join(".lease");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lease_path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(err)) => Err(err),
+    }
+}
+
 /// Builds the exact base CLI arguments expected by standalone `language_server`.
 pub fn build_ls_args(
     ide_version: &str,

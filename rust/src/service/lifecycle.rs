@@ -1,7 +1,10 @@
 use super::events::{EventOwner, EventQueue, WakeupCallback};
 use super::rpc::RpcRegistry;
-use super::{AgyService, CoreEvent, PendingStart, ServerState, StartServerOptions};
-use crate::config::{apply_prevent_sleep, discover_language_server_binary_in, profile_gemini_dir};
+use super::{AgyService, CoreEvent, PendingStart, ProcessLease, ServerState, StartServerOptions};
+use crate::config::{
+    acquire_profile_lease, apply_prevent_sleep, discover_language_server_binary_in,
+    profile_gemini_dir, resolve_data_dir,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::server::{append_log, spawn_language_server_cancellable, ServerEvent, ServerStatus};
@@ -15,6 +18,8 @@ use std::task::Poll;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
+
+const PROFILE_BUSY_ERROR: &str = "Account is open in another Repultion window";
 
 pub(super) struct StartupCompletion {
     pub(super) server: Arc<Mutex<ServerState>>,
@@ -316,6 +321,8 @@ impl AgyService {
         let rpcs = Arc::clone(&self.rpcs);
         let next_generation = Arc::clone(&self.next_generation);
         let data_dir = lock_or_recover(&self.data_dir).clone();
+        let lease_data_dir = resolve_data_dir(data_dir.as_deref());
+        let lease_profile_id = profile_id.to_owned();
         let isolate = opts.isolated || (!is_primary && profile_id != "default");
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(Some(profile_id), isolate);
@@ -333,7 +340,7 @@ impl AgyService {
                 let _ = done.wait_for(|done| *done).await;
             }
             let binary_path = binary?;
-            let lease = tokio::select! {
+            let in_process_lease = tokio::select! {
                 biased;
                 _ = cancelled.wait_for(|cancelled| *cancelled) => return Err(CoreError::StartSuperseded),
                 lease = profile_lock.lock_owned() => lease,
@@ -341,6 +348,37 @@ impl AgyService {
             {
                 let current = lock_or_recover(&server);
                 if current.generation != generation {
+                    return Err(CoreError::StartSuperseded);
+                }
+            }
+            let file_lease = match tokio::task::spawn_blocking(move || {
+                acquire_profile_lease(&lease_data_dir, &lease_profile_id)
+            })
+            .await
+            {
+                Ok(Ok(Some(file))) => file,
+                Ok(Ok(None)) => {
+                    startup.fail(PROFILE_BUSY_ERROR);
+                    return Err(CoreError::Transport(PROFILE_BUSY_ERROR.to_string()));
+                }
+                Ok(Err(err)) => {
+                    startup.fail(err.to_string());
+                    return Err(CoreError::Io(err));
+                }
+                Err(err) => {
+                    let message = format!("failed to acquire profile lease: {err}");
+                    startup.fail(message.clone());
+                    return Err(CoreError::Transport(message));
+                }
+            };
+            let lease = ProcessLease {
+                file: file_lease,
+                _in_process: in_process_lease,
+            };
+            {
+                let current = lock_or_recover(&server);
+                if current.generation != generation {
+                    drop(lease);
                     return Err(CoreError::StartSuperseded);
                 }
                 if is_primary {
