@@ -19,7 +19,8 @@ Future<void> verifyInstalledLanguageServer(
   SignatureCommandRunner runCommand = Process.run,
 }) async {
   final binary = File(path).absolute;
-  if (await FileSystemEntity.type(binary.path, followLinks: false) !=
+  if (!hasOriginalLanguageServerName(binary.path) ||
+      await FileSystemEntity.type(binary.path, followLinks: false) !=
       FileSystemEntityType.file) {
     throw FileSystemException('Expected a regular language_server executable', path);
   }

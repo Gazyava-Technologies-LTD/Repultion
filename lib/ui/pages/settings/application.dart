@@ -904,6 +904,12 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
           const SizedBox(height: 12),
           _buildVersionActions(context, versions, selected),
         ],
+        if (ctrl.lastError case final error?
+            when error.startsWith('Cannot reinstall ') ||
+                error.startsWith('Failed to reinstall ')) ...[
+          const SizedBox(height: 8),
+          Text(error, style: textTheme.bodySmall?.copyWith(color: scheme.error)),
+        ],
         if (ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty) ...[
           const SizedBox(height: 10),
           LinearProgressIndicator(
@@ -931,6 +937,10 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
     final textTheme = Theme.of(context).textTheme;
     final selectedRelease = upd.releaseByVersion(selected);
     final selectedInstalled = upd.installedByVersion(selected);
+    final needsReinstall = upd.installedBackends.any(
+      (installed) =>
+          installed.version == selected && ctrl.backendNeedsReinstall(installed),
+    );
     final isSelectedActive =
         upd.currentVersion.isNotEmpty &&
         compareSemver(selected, upd.currentVersion) == 0;
@@ -999,7 +1009,14 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          if (isSelectedActive)
+          if (needsReinstall)
+            FilledButton.tonal(
+              onPressed: ctrl.applyingBackendUpdate
+                  ? null
+                  : () => ctrl.reinstallBackendVersion(selected),
+              child: Text('Reinstall v$selected'),
+            )
+          else if (isSelectedActive)
             FilledButton.tonal(onPressed: null, child: const Text('Active'))
           else if (selectedInstalled != null)
             FilledButton.tonal(

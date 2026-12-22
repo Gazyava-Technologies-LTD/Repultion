@@ -211,6 +211,25 @@ class ServerController {
     _notify(slices);
   }
 
+  Future<void> _announceBackendSwitch(ServerStatus status) async {
+    final context = _session.serverContext;
+    await _updates.localRefresh;
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        !status.sameRunningProcess(_session.serverStatus) ||
+        status.binaryPath != _session.serverStatus.binaryPath) {
+      return;
+    }
+    _updates.backendUpdateBannerDismissed =
+        !_updates.backendUpdateStatus.updateAvailable;
+    final version = _updates.backendUpdateStatus.currentVersion;
+    _desktop.setInAppNotice(
+      version.isEmpty
+          ? 'Switched language_server binary.'
+          : 'Switched language_server to v$version.',
+    );
+  }
+
   void applyServerStatus(ServerStatus status, Set<ChangeSlice> slices) {
     if (status.state != _session.serverStatus.state ||
         status.port != _session.serverStatus.port ||
@@ -282,7 +301,10 @@ class ServerController {
             previous.binaryPath != status.binaryPath ||
             previous.state != status.state)) {
       _updates.invalidateBackendUpdateCheck();
-      _updates.refreshLocalBackendsState();
+      unawaited(_updates.refreshLocalBackendsState());
+    } else if (!status.isStarting &&
+        (previous.pid != status.pid || previous.port != status.port)) {
+      unawaited(_updates.refreshAlphaGateState());
     }
     if (!status.isStarting && _updates.switchingBackendPath != null) {
       final requested = _updates.switchingBackendPath!;
@@ -291,14 +313,7 @@ class ServerController {
       if (status.isRunning &&
           path != null &&
           p.equals(p.absolute(requested), p.absolute(path))) {
-        _updates.backendUpdateBannerDismissed =
-            !_updates.backendUpdateStatus.updateAvailable;
-        final version = _updates.backendUpdateStatus.currentVersion;
-        _desktop.setInAppNotice(
-          version.isEmpty
-              ? 'Switched language_server binary.'
-              : 'Switched language_server to v$version.',
-        );
+        unawaited(_announceBackendSwitch(status));
       }
     }
     if (serverChanged ||

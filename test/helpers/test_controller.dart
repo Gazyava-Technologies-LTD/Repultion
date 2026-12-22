@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/app_updater.dart';
+import 'package:agy_client/core/updates/backend.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -19,12 +20,14 @@ AgyController createHermeticController({
   String? managedBackendsDir,
   DateTime Function()? quotaNow,
   AppUpdateController? appUpdater,
+  Future<Map<String, dynamic>> Function()? readAlphaGateState,
 }) => HermeticTestController(
   backend: backend,
   geminiConfigFile: geminiConfigFile,
   managedBackendsDir: managedBackendsDir,
   quotaNow: quotaNow,
   appUpdater: appUpdater,
+  readAlphaGateState: readAlphaGateState,
 );
 
 class HermeticTestController extends AgyController {
@@ -37,6 +40,7 @@ class HermeticTestController extends AgyController {
     Duration? quotaRefreshInterval,
     File? quotaCacheFile,
     AppUpdateController? appUpdater,
+    Future<Map<String, dynamic>> Function()? readAlphaGateState,
   }) : this._(
          _createTempDir(),
          backend: backend ?? MockAgyCoreBackend(),
@@ -47,6 +51,7 @@ class HermeticTestController extends AgyController {
          quotaRefreshInterval: quotaRefreshInterval,
          quotaCacheFile: quotaCacheFile,
          appUpdater: appUpdater,
+         readAlphaGateState: readAlphaGateState,
        );
 
   HermeticTestController._(
@@ -59,7 +64,12 @@ class HermeticTestController extends AgyController {
     required super.quotaRefreshInterval,
     required super.quotaCacheFile,
     required super.appUpdater,
+    required Future<Map<String, dynamic>> Function()? readAlphaGateState,
   }) : super(
+         readAlphaGateState:
+             readAlphaGateState ?? () async => backend.getAlphaGateState(),
+         readLocalBackends: (active, discovered, root) async =>
+             readLocalBackendFiles(active, discovered, root),
          geminiConfigFile:
              geminiConfigFile?.path ?? p.join(_tempDir.path, 'gemini.json'),
          managedBackendsDir:

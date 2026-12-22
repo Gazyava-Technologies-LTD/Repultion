@@ -23,7 +23,6 @@ class SettingsController {
     required this._readManagedBackendsOverrideDir,
     required this._updates,
     required this._readActiveAccount,
-    required this._refreshAlphaGateState,
     required this._quota,
   });
 
@@ -35,7 +34,6 @@ class SettingsController {
   final Directory? Function() _readManagedBackendsOverrideDir;
   final BackendUpdates _updates;
   final AccountProfile Function() _readActiveAccount;
-  final void Function() _refreshAlphaGateState;
   final QuotaService _quota;
   static Future<void> geminiSettingsWrite = Future.value();
 
@@ -412,6 +410,7 @@ class SettingsController {
 
   Future<void> _refreshBackendsAfterSettingsWrite(bool notify) async {
     final status = _session.serverStatus;
+    final alphaRead = _updates.captureAlphaGateRead();
     final local = await _readNativeBackends(
       status.binaryPath,
       _session.settings.languageServerPath,
@@ -419,13 +418,19 @@ class SettingsController {
       _readManagedBackendsOverrideDir(),
     );
     if (_session.disposed || _queuedClientSettings != null) return;
+    final alphaCurrent = _updates.isCurrentAlphaGateRead(alphaRead);
     _session.discoveredBinaryPath = local.discovered;
+    final alphaChanged = alphaCurrent &&
+        _updates.applyAlphaGateState(local.alpha, _updates.captureAlphaGateRead());
     if (status.binaryPath == _session.serverStatus.binaryPath &&
         status.isError == _session.serverStatus.isError) {
       _updates.applyLocalBackends(local.version, local.installed);
-      _updates.applyAlphaGateState(local.alpha);
     }
-    if (notify) _notify({ChangeSlice.settings, ChangeSlice.server});
+    if (notify) {
+      _notify({ChangeSlice.settings, ChangeSlice.server});
+    } else if (alphaChanged) {
+      _notify({ChangeSlice.server});
+    }
   }
 
   File clientSettingsFile(String? dataDir) {
@@ -559,9 +564,9 @@ class SettingsController {
     if (refreshBackends) {
       _session.discoveredBinaryPath = _backend.discoverBinary();
       if (backendPathsChanged) {
-        _updates.refreshLocalBackendsState();
+        unawaited(_updates.refreshLocalBackendsState());
       } else {
-        _refreshAlphaGateState();
+        unawaited(_updates.refreshAlphaGateState());
       }
     }
     if (notify) {

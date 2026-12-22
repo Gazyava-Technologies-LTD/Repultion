@@ -87,6 +87,24 @@ String normalizedCpuArch() => switch (Abi.current()) {
 String languageServerBinaryName() =>
     Platform.isWindows ? 'language_server.exe' : 'language_server';
 
+bool hasOriginalLanguageServerName(String path) {
+  final name = p.basename(path);
+  return (Platform.isWindows ? name.toLowerCase() : name) ==
+      languageServerBinaryName();
+}
+
+String? managedBackendBinaryPath(Directory root, String version) {
+  final absoluteRoot = p.normalize(p.absolute(root.path));
+  if (p.equals(absoluteRoot, p.rootPrefix(absoluteRoot)) ||
+      !_releaseVersion.hasMatch(version)) {
+    return null;
+  }
+  return p.join(absoluteRoot, version, languageServerBinaryName());
+}
+
+bool sameBackendPath(String first, String second) =>
+    p.equals(p.normalize(p.absolute(first)), p.normalize(p.absolute(second)));
+
 /// Root directory where AgyClient stores standalone extracted `language_server`
 /// binaries by version (`<root>/<version>/language_server(.exe)`).
 Directory managedBackendsRootDir() {
@@ -239,17 +257,30 @@ List<InstalledBackendVersion> scanInstalledBackends({
 
   void addCandidate(String? pathStr, String source) {
     final trimmed = pathStr?.trim() ?? '';
-    if (trimmed.isEmpty) return;
-    final file = File(trimmed);
+    if (trimmed.isEmpty || !hasOriginalLanguageServerName(trimmed)) return;
+    final norm = p.normalize(p.absolute(trimmed));
+    final file = File(norm);
     try {
-      if (!file.existsSync() || file.lengthSync() == 0) return;
+      if (FileSystemEntity.typeSync(norm, followLinks: false) !=
+              FileSystemEntityType.file ||
+          file.lengthSync() == 0) {
+        return;
+      }
     } on FileSystemException {
       return;
     }
-    final norm = p.normalize(file.path);
-    if (p.isWithin(p.absolute(managedRoot.path), p.absolute(norm)) &&
-        !isManagedBackendReady(Directory(p.dirname(norm)))) {
-      return;
+    final rootPath = p.normalize(p.absolute(managedRoot.path));
+    if (p.isWithin(rootPath, norm)) {
+      final dir = Directory(p.dirname(norm));
+      final expected = managedBackendBinaryPath(managedRoot, p.basename(dir.path));
+      if (expected == null ||
+          !sameBackendPath(expected, norm) ||
+          FileSystemEntity.typeSync(rootPath, followLinks: false) !=
+              FileSystemEntityType.directory ||
+          !isManagedBackendReady(dir)) {
+        return;
+      }
+      source = 'managed';
     }
     final key = Platform.isWindows ? norm.toLowerCase() : norm;
     if (byPath.containsKey(key)) return;
@@ -261,17 +292,18 @@ List<InstalledBackendVersion> scanInstalledBackends({
     );
   }
 
-  if (managedRoot.existsSync()) {
-    try {
+  try {
+    if (FileSystemEntity.typeSync(managedRoot.path, followLinks: false) ==
+        FileSystemEntityType.directory) {
       final binName = languageServerBinaryName();
       for (final entity in managedRoot.listSync(followLinks: false)) {
-        if (entity is Directory && isManagedBackendReady(entity)) {
+        if (entity is Directory) {
           addCandidate(p.join(entity.path, binName), 'managed');
         }
       }
-    } catch (e) {
-      reportCaughtError('SCAN_BACKENDS', e, null, 'DEBUG');
     }
+  } catch (e) {
+    reportCaughtError('SCAN_BACKENDS', e, null, 'DEBUG');
   }
 
   addCandidate(discoveredBinaryPath, 'system');

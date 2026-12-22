@@ -156,13 +156,108 @@ Future<void> _checkInstallTargets(Directory destDir, List<String> names) =>
     Isolate.run(() => _assertNoSymlinkedInstallTargets(destDir, names));
 
 Future<void> _publishPreparedBackend(
-  Directory prepared, Directory destDir, String binName, Directory root,
-) => Isolate.run(() => commitPreparedBackend(
-  prepared: prepared,
-  destDir: destDir,
-  binName: binName,
-  backupParent: root,
-));
+  Directory prepared,
+  Directory destDir,
+  String binName,
+  Directory root,
+  _ManagedBackendReinstall? reinstall,
+) => Isolate.run(() {
+  reinstall?.checkSync();
+  commitPreparedBackend(
+    prepared: prepared,
+    destDir: destDir,
+    binName: binName,
+    backupParent: root,
+  );
+});
+
+class _ManagedBackendReinstall {
+  _ManagedBackendReinstall._(
+    this.configuredRoot,
+    this.root,
+    this.version,
+    this.requestedPath,
+    this._directoryBefore,
+    this._binaryBefore,
+  );
+
+  final Directory configuredRoot;
+  final Directory root;
+  final String version;
+  final String requestedPath;
+  final FileStat _directoryBefore;
+  final FileStat _binaryBefore;
+
+  Directory get _destination => Directory(p.join(root.path, version));
+
+  static Future<_ManagedBackendReinstall> prepare(
+    Directory configuredRoot,
+    String version,
+    String binaryPath,
+  ) async {
+    final expected = managedBackendBinaryPath(configuredRoot, version);
+    if (expected == null || !sameBackendPath(expected, binaryPath)) {
+      throw FileSystemException(
+        'Reinstall requires a managed backend',
+        binaryPath,
+      );
+    }
+    final root = await Isolate.run(() => _resolveRootSync(configuredRoot));
+    final resolvedBinary = managedBackendBinaryPath(root, version);
+    if (resolvedBinary == null) {
+      throw FileSystemException(
+        'Cannot reinstall at the filesystem root',
+        root.path,
+      );
+    }
+    final reinstall = _ManagedBackendReinstall._(
+      configuredRoot,
+      root,
+      version,
+      binaryPath,
+      await Directory(p.dirname(resolvedBinary)).stat(),
+      await File(resolvedBinary).stat(),
+    );
+    await reinstall.check();
+    return reinstall;
+  }
+
+  static Directory _resolveRootSync(Directory root) {
+    if (FileSystemEntity.typeSync(root.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'Reinstall requires a regular managed directory',
+        root.path,
+      );
+    }
+    return Directory(root.resolveSymbolicLinksSync());
+  }
+
+  Future<void> check() => Isolate.run(checkSync);
+
+  void checkSync() {
+    final currentRoot = _resolveRootSync(configuredRoot);
+    final destination = _destination;
+    final binary = File(p.join(destination.path, languageServerBinaryName()));
+    if (!sameBackendPath(currentRoot.path, root.path) ||
+        !isManagedBackendReady(destination) ||
+        !_sameFile(_directoryBefore, destination.statSync()) ||
+        !_sameFile(_binaryBefore, binary.statSync())) {
+      throw FileSystemException(
+        'Managed installation changed before reinstall',
+        requestedPath,
+      );
+    }
+    _assertNoSymlinkedInstallTargets(root, const ['.agy-install.lock']);
+  }
+
+  static bool _sameFile(FileStat before, FileStat after) =>
+      before.type == after.type &&
+      before.size == after.size &&
+      before.mode == after.mode &&
+      before.modified == after.modified &&
+      before.changed == after.changed;
+}
 
 /// Downloads the official Antigravity release archive for [release] and extracts
 /// ONLY `language_server(.exe)` into AgyClient's managed backends directory,
@@ -171,6 +266,7 @@ Future<String> installLanguageServerVersion(
   HubReleaseInfo release, {
   void Function(String stage, double? progress)? onProgress,
   Directory? managedRootOverride,
+  String? reinstallBinaryPath,
   SignatureCommandRunner signatureCommandRunner = Process.run,
 }) async {
   if (release.executionId.isEmpty) {
@@ -184,7 +280,15 @@ Future<String> installLanguageServerVersion(
     release.version,
     release.executionId,
   );
-  final root = managedRootOverride ?? managedBackendsRootDir();
+  final configuredRoot = managedRootOverride ?? managedBackendsRootDir();
+  final reinstall = reinstallBinaryPath == null
+      ? null
+      : await _ManagedBackendReinstall.prepare(
+          configuredRoot,
+          release.version,
+          reinstallBinaryPath,
+        );
+  final root = reinstall?.root ?? configuredRoot;
   final destDir = Directory(p.join(root.path, release.version));
   final binName = languageServerBinaryName();
   final finalBin = File(p.join(destDir.path, binName));
@@ -192,16 +296,19 @@ Future<String> installLanguageServerVersion(
 
   await _checkInstallTargets(destDir, targetNames);
 
-  // Already extracted locally.
-  if (await _isVerifiedManagedBackendReady(
-    destDir,
-    finalBin,
-    signatureCommandRunner,
-  )) {
+  // An explicit reinstall always validates a fresh package.
+  if (reinstall == null &&
+      await _isVerifiedManagedBackendReady(
+        destDir,
+        finalBin,
+        signatureCommandRunner,
+      )) {
     return finalBin.path;
   }
 
-  final sevenZip = Platform.isWindows ? await Isolate.run(_findSevenZipWindows) : null;
+  final sevenZip = Platform.isWindows
+      ? await Isolate.run(_findSevenZipWindows)
+      : null;
   if (Platform.isWindows && sevenZip == null) {
     throw StateError(
       '7-Zip (7z.exe) is required on Windows to extract language_server.exe without running the Electron installer. '
@@ -241,7 +348,12 @@ Future<String> installLanguageServerVersion(
     final archive = await archiveFile.open(mode: FileMode.write);
     try {
       await for (final chunk in boundedResponse(
-        resp, uri, maxInstallerBytes, elapsed, deadline, idleTimeout,
+        resp,
+        uri,
+        maxInstallerBytes,
+        elapsed,
+        deadline,
+        idleTimeout,
       )) {
         await archive.writeFrom(chunk);
         receivedBytes += chunk.length;
@@ -269,9 +381,14 @@ Future<String> installLanguageServerVersion(
     }
 
     onProgress?.call('Extracting $binName only (skipping Electron app)…', null);
-    await root.create(recursive: true);
+    if (reinstall == null) {
+      await root.create(recursive: true);
+    } else {
+      await reinstall.check();
+    }
     staging = await root.createTemp('.agy-backend-');
-    final prepared = await Directory(p.join(staging.path, release.version)).create();
+    final prepared = await Directory(p.join(staging.path, release.version))
+        .create();
 
     if (sevenZip != null) {
       await _extractWindowsLanguageServer(
@@ -289,7 +406,10 @@ Future<String> installLanguageServerVersion(
     }
 
     final binary = File(p.join(prepared.path, binName));
-    await verifyInstalledLanguageServer(binary.path, runCommand: signatureCommandRunner);
+    await verifyInstalledLanguageServer(
+      binary.path,
+      runCommand: signatureCommandRunner,
+    );
     await File(p.join(prepared.path, '.install-size'))
         .writeAsString('${await binary.length()}', flush: true);
     await File(p.join(prepared.path, 'version.txt'))
@@ -301,19 +421,20 @@ Future<String> installLanguageServerVersion(
     _backendInstallCommit = commitDone.future;
     await previousCommit;
     try {
+      await reinstall?.check();
       final lock = await File(p.join(root.path, '.agy-install.lock'))
           .open(mode: FileMode.append);
       try {
         await lock.lock(FileLock.blockingExclusive);
         await _checkInstallTargets(destDir, targetNames);
-        if (await _isVerifiedManagedBackendReady(
+        if (reinstall == null && await _isVerifiedManagedBackendReady(
           destDir,
           finalBin,
           signatureCommandRunner,
         )) {
           return finalBin.path;
         }
-        await _publishPreparedBackend(prepared, destDir, binName, root);
+        await _publishPreparedBackend(prepared, destDir, binName, root, reinstall);
       } finally {
         await lock.close();
       }

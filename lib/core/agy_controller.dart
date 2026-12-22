@@ -75,6 +75,8 @@ class AgyController extends ControllerNotifications
     DateTime Function()? quotaNow,
     Duration? quotaRefreshInterval,
     AppUpdateController? appUpdater,
+    this._readAlphaGateState,
+    this._readLocalBackends,
   }) : _quotaNow = quotaNow ?? DateTime.now,
        _quotaRefreshInterval = quotaRefreshInterval ?? quotaAutoRefreshInterval,
        _geminiConfigOverride = geminiConfigFile,
@@ -101,6 +103,8 @@ class AgyController extends ControllerNotifications
   final Directory? _managedBackendsDir;
   final bool _watchSettings;
   final File? _quotaCacheOverride;
+  final Future<Map<String, dynamic>> Function()? _readAlphaGateState;
+  final LocalBackendsReader? _readLocalBackends;
   late final AppUpdateController _appUpdater;
   final bool _ownsAppUpdater;
   String? _initializedDataDir;
@@ -153,11 +157,13 @@ class AgyController extends ControllerNotifications
       }
       _logs.clear();
       _backend.getServerLogs().forEach(_appendLog);
-      backendUpdates.refreshLocalBackendsState();
+      final localBackends = backendUpdates.refreshLocalBackendsState();
+      await Future.wait([localBackends, refreshAlphaGateState()]);
     } catch (e, stack) {
       _session.lastError = e.toString();
       reportCaughtError('CORE_INIT', e, stack, 'ERROR');
     }
+    if (_session.disposed) return;
     registerDiagLogSink(_diagSink);
 
     unawaited(loadGeminiUserSettings());
@@ -910,7 +916,8 @@ class AgyController extends ControllerNotifications
     readManagedBackendsOverrideDir: () =>
         managedBackendsOverrideDir ?? _managedBackendsDir,
     readActiveBackendBinaryPath: () => activeBackendBinaryPath,
-    callRefreshAlphaGateState: refreshAlphaGateState,
+    readAlphaGateState: _readAlphaGateState,
+    readLocalBackends: _readLocalBackends,
     backend: _backend,
     setInAppNotice: _setInAppNotice,
     updateClientSettings: updateClientSettings,
@@ -932,7 +939,6 @@ class AgyController extends ControllerNotifications
         managedBackendsOverrideDir ?? _managedBackendsDir,
     updates: backendUpdates,
     readActiveAccount: () => activeAccount,
-    refreshAlphaGateState: refreshAlphaGateState,
     quota: quotaService,
   );
 

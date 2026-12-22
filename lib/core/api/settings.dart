@@ -126,7 +126,7 @@ mixin SettingsApi {
   String get effectiveBackendsFolderPath =>
       backendUpdates.effectiveBackendsFolderPath;
 
-  void refreshAlphaGateState() => backendUpdates.refreshAlphaGateState();
+  Future<void> refreshAlphaGateState() => backendUpdates.refreshAlphaGateState();
 
   void setAlphaChannelOverride(bool next) =>
       backendUpdates.setAlphaChannelOverride(next);
@@ -139,6 +139,16 @@ mixin SettingsApi {
 
   Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) =>
       backendUpdates.installAndSwitchBackendVersion(release);
+
+  bool backendNeedsReinstall(InstalledBackendVersion installed) =>
+      backendUpdates.backendNeedsReinstall(installed);
+
+  Future<void> reinstallBackendVersion(String version) =>
+      backendUpdates.reinstallBackendVersion(version);
+
+  @visibleForTesting
+  set debugVerifyInstalledBackend(Future<void> Function(String path)? verify) =>
+      backendUpdates.debugVerifyInstalledBackend = verify;
 
   Future<void> applyBackendUpdate() => backendUpdates.applyBackendUpdate();
 
