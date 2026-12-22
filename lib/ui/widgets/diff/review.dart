@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -974,7 +973,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       child: SelectionArea(
         child: CustomScrollView(
           controller: scrollCtrl,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(400),
           slivers: slivers,
         ),
       ),
