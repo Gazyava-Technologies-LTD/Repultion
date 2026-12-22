@@ -28,7 +28,7 @@ class TerminalController {
   final Map<String, TerminalSession> sessionsById = {};
   final Map<String, String> _terminalDrafts = {};
   final Set<String> _terminalStreams = {};
-  final Map<String, TerminalOutputDecoder> _terminalDecoders = {};
+  final Map<String, TerminalOutputBuffer> _terminalOutputs = {};
   final Map<String, Completer<void>> _closingTerminals = {};
   final Map<
     String,
@@ -117,8 +117,8 @@ class TerminalController {
         method,
       );
       _backend.startStream('term_$id', service, method, {'terminalId': id});
-      _terminalDecoders
-          .putIfAbsent(id, TerminalOutputDecoder.new)
+      _terminalOutputs
+          .putIfAbsent(id, TerminalOutputBuffer.new)
           .expectReplay(session.output);
     } catch (e) {
       _terminalStreams.remove(id);
@@ -128,7 +128,7 @@ class TerminalController {
 
   void _removeTerminal(String terminalId) {
     _inputChains.remove(terminalId);
-    _terminalDecoders.remove(terminalId);
+    _terminalOutputs.remove(terminalId);
     _closingTerminals.remove(terminalId)?.complete();
     if (_terminalStreams.remove(terminalId)) {
       _backend.stopStream('term_$terminalId');
@@ -290,7 +290,11 @@ class TerminalController {
       if (existing == null || !_terminalStreams.contains(tid)) return;
       var next = existing;
       if (payload['output'] case final String output) {
-        next = _appendTerminalOutput(next, _terminalDecoders[tid]!.add(output));
+        final updated = _terminalOutputs[tid]!.append(existing.output, output);
+        if (updated != existing.output) {
+          _session.receivedTerminalOutput = true;
+          next = next.copyWith(output: updated);
+        }
       }
       if (payload['title'] is String &&
           (payload['title'] as String).isNotEmpty) {
@@ -309,21 +313,10 @@ class TerminalController {
     }
   }
 
-  TerminalSession _appendTerminalOutput(TerminalSession session, String text) {
-    if (text.isEmpty) return session;
-    _session.receivedTerminalOutput = true;
-    return session.copyWith(output: trimTerminalBuffer(session.output + text));
-  }
-
   void onTerminalClosed(String streamId) {
     final terminalId = streamId.substring(5);
     if (_terminalStreams.remove(terminalId)) {
-      final session = sessionsById[terminalId]!;
-      final pending = _terminalDecoders[terminalId]!.finishReplay();
-      if (pending.isNotEmpty) {
-        sessionsById[terminalId] = _appendTerminalOutput(session, pending);
-        _notify({ChangeSlice.terminal});
-      }
+      _terminalOutputs[terminalId]!.finishReplay();
       unawaited(_reconcileTerminals(restartStreams: false));
     }
   }

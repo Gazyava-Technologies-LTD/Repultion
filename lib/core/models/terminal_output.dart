@@ -1,82 +1,109 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../diag_reporter.dart';
 
 /// Decodes the byte stream of one terminal, including split UTF-8 characters.
 class TerminalOutputDecoder {
   final _output = StringBuffer();
-  late ByteConversionSink _utf8 = _newSink();
-  List<int> _replay = const [];
-  int _matched = 0;
-
-  ByteConversionSink _newSink() =>
-      const Utf8Decoder(allowMalformed: true)
-          .startChunkedConversion(StringConversionSink.fromStringSink(_output));
-
-  /// Defers publishing a matching prefix until the subscription either
-  /// replays the whole retained history or proves to be a continuation.
-  void expectReplay(String retainedOutput) {
-    _replay = utf8.encode(retainedOutput);
-  }
+  late final _utf8 = const Utf8Decoder(allowMalformed: true)
+      .startChunkedConversion(StringConversionSink.fromStringSink(_output));
 
   String add(String base64Chunk) {
-    final List<int> bytes;
-    try {
-      bytes = base64Decode(base64Chunk);
-    } on FormatException {
-      reportCaughtError(
-        'TERMINAL_OUTPUT',
-        const FormatException('Invalid base64 terminal output'),
-      );
-      return '';
-    }
-
-    var offset = 0;
-    if (_replay.isNotEmpty) {
-      while (offset < bytes.length &&
-          _matched < _replay.length &&
-          bytes[offset] == _replay[_matched]) {
-        offset++;
-        _matched++;
-      }
-      if (_matched == _replay.length) {
-        // Reset any incomplete rune from before the interruption. Seed the
-        // new decoder with the replay before emitting the suffix, so a BOM
-        // within the stream is preserved.
-        _utf8 = _newSink();
-        _utf8.add(_replay);
-        _output.clear();
-        _clearReplay();
-      } else if (offset == bytes.length) {
-        return '';
-      } else {
-        _decodeMatchedPrefix();
-      }
-    }
-    _utf8.addSlice(bytes, offset, bytes.length, false);
-    return _takeOutput();
+    final bytes = _decodeChunk(base64Chunk);
+    return bytes == null ? '' : _addBytes(bytes);
   }
 
-  /// If the subscription ends during a partial match, keep those bytes.
-  String finishReplay() {
-    _decodeMatchedPrefix();
-    return _takeOutput();
-  }
-
-  void _decodeMatchedPrefix() {
-    if (_matched > 0) _utf8.addSlice(_replay, 0, _matched, false);
-    _clearReplay();
-  }
-
-  void _clearReplay() {
-    _replay = const [];
-    _matched = 0;
-  }
-
-  String _takeOutput() {
+  String _addBytes(Uint8List bytes, [int start = 0]) {
+    _utf8.addSlice(bytes, start, bytes.length, false);
     final text = _output.toString();
     _output.clear();
     return text;
+  }
+}
+
+Uint8List? _decodeChunk(String base64Chunk) {
+  try {
+    return base64Decode(base64Chunk);
+  } on FormatException {
+    reportCaughtError(
+      'TERMINAL_OUTPUT',
+      const FormatException('Invalid base64 terminal output'),
+    );
+    return null;
+  }
+}
+
+/// Preserves output across subscriptions to the same terminal.
+class TerminalOutputBuffer {
+  // At most three UTF-8 bytes per retained UTF-16 unit, plus an initial BOM
+  // and a partial trailing character. Larger histories use plain append.
+  static const _maxReplayBytes = 3 * _maxTerminalBuffer + 6;
+  BytesBuilder? _history = BytesBuilder();
+  TerminalOutputDecoder _decoder = TerminalOutputDecoder();
+  ({Uint8List bytes, String output})? _replay;
+  int _matched = 0;
+
+  void expectReplay(String output) {
+    final history = _history;
+    if (history != null && history.isNotEmpty) {
+      _replay = (bytes: history.toBytes(), output: output);
+    }
+  }
+
+  String append(String output, String base64Chunk) {
+    final bytes = _decodeChunk(base64Chunk);
+    if (bytes == null || bytes.isEmpty) return output;
+    final replay = _replay;
+    if (replay != null) {
+      var offset = 0;
+      while (offset < bytes.length &&
+          _matched + offset < replay.bytes.length &&
+          bytes[offset] == replay.bytes[_matched + offset]) {
+        offset++;
+      }
+      if (_matched + offset == replay.bytes.length) {
+        // Rebuild the decoder at the replay boundary, including a possible
+        // partial UTF-8 character, and replace the provisional display.
+        _decoder = TerminalOutputDecoder().._addBytes(replay.bytes);
+        _clearReplay();
+        _remember(Uint8List.sublistView(bytes, offset));
+        return trimTerminalBuffer(
+          replay.output + _decoder._addBytes(bytes, offset),
+        );
+      }
+      if (offset == bytes.length) {
+        _matched += offset;
+        // Show a possible prompt immediately while the replay is ambiguous.
+        return trimTerminalBuffer(output + _decoder._addBytes(bytes));
+      }
+      finishReplay();
+    }
+    _remember(bytes);
+    return trimTerminalBuffer(output + _decoder._addBytes(bytes));
+  }
+
+  void finishReplay() {
+    final replay = _replay;
+    if (replay != null && _matched > 0) {
+      _remember(Uint8List.sublistView(replay.bytes, 0, _matched));
+    }
+    _clearReplay();
+  }
+
+  void _remember(Uint8List bytes) {
+    final history = _history;
+    if (history == null) return;
+    if (history.length + bytes.length > _maxReplayBytes) {
+      _history = null;
+    } else {
+      history.add(bytes);
+    }
+  }
+
+  void _clearReplay() {
+    _replay = null;
+    _matched = 0;
   }
 }
 
@@ -172,9 +199,15 @@ TerminalEscape _scanOsc(String text, int offset, int bytes) {
 bool _isHighSurrogate(int unit) => unit >= 0xd800 && unit <= 0xdbff;
 bool _isLowSurrogate(int unit) => unit >= 0xdc00 && unit <= 0xdfff;
 
+const _maxTerminalBuffer = 100000;
+
 /// Drops old terminal output at a line break when possible. A long line
 /// without a break is cut at a complete character or ANSI control boundary.
-String trimTerminalBuffer(String text, {int max = 100000, int keep = 80000}) {
+String trimTerminalBuffer(
+  String text, {
+  int max = _maxTerminalBuffer,
+  int keep = 80000,
+}) {
   assert(keep >= 0 && keep <= max);
   if (text.length <= max) return text;
 

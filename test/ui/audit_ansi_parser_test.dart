@@ -25,6 +25,21 @@ void main() {
     expect(style.fontWeight, FontWeight.w700);
   });
 
+  test('numeric SGR color modes accept leading zeroes', () {
+    for (final ansi in [
+      '\x1b[38;02;255;0;0m',
+      '\x1b[38;05;196m',
+      '\x1b[38:02::255:0:0m',
+      '\x1b[38:05:196m',
+    ]) {
+      expect(
+        _style('${ansi}text').color,
+        const Color(0xFFFF0000),
+        reason: ansi,
+      );
+    }
+  });
+
   test('colon colors work with other SGR parameters and underline styles', () {
     final style = _style('\x1b[48:2:0:2:3:4;4:3;58:5:196;3mtext');
     expect(

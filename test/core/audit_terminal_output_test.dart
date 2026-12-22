@@ -186,12 +186,63 @@ void main() {
     expect(backend.subscriptions.where((id) => id == 'term_one'), hasLength(2));
     backend.emitText('first');
     await _drain(controller);
-    expect(_output(controller), 'first line\nПривет\n');
+    expect(_output(controller), 'first line\nПривет\nfirst');
     final bytes = utf8.encode(' line\nПривет\nnew line');
     backend.emitBytes(bytes.sublist(0, 7));
     backend.emitBytes(bytes.sublist(7));
     await _drain(controller);
     expect(_output(controller), 'first line\nПривет\nnew line');
+  });
+
+  test('a continuation prompt appears while the stream stays open', () async {
+    final backend = _TerminalBackend();
+    final controller = await _controller(backend);
+    backend.emitText('prompt old\n');
+    await _drain(controller);
+    backend.closeStream('one');
+    await _drain(controller);
+    controller.selectTerminal('one');
+    backend.emitText('prompt ');
+    backend.emitText('other terminal is live', id: 'two');
+    await _drain(controller);
+    expect(_output(controller, 'two'), 'other terminal is live');
+    expect(_output(controller), 'prompt old\nprompt ');
+  });
+
+  for (final (label, bytes, decoded) in [
+    ('malformed UTF-8', [...utf8.encode('old '), 0xff, 0x0a], 'old �\n'),
+    ('a UTF-8 BOM', [0xef, 0xbb, 0xbf, ...utf8.encode('old\n')], 'old\n'),
+  ]) {
+    test('an exact byte replay with $label is deduplicated', () async {
+      final backend = _TerminalBackend();
+      final controller = await _controller(backend);
+      backend.emitBytes(bytes);
+      await _drain(controller);
+      expect(_output(controller), decoded);
+      backend.closeStream('one');
+      await _drain(controller);
+      controller.selectTerminal('one');
+      backend.emitBytes(bytes.sublist(0, 2));
+      await _drain(controller);
+      backend.emitBytes([...bytes.sublist(2), ...utf8.encode('new')]);
+      await _drain(controller);
+      expect(_output(controller), '${decoded}new');
+    });
+  }
+
+  test('a replay restores the UTF-8 tail from before the disconnect', () async {
+    final backend = _TerminalBackend();
+    final controller = await _controller(backend);
+    final bytes = [0xef, 0xbb, 0xbf, ...utf8.encode('old\n'), 0xf0, 0x9f];
+    backend.emitBytes(bytes);
+    await _drain(controller);
+    backend.closeStream('one');
+    await _drain(controller);
+    controller.selectTerminal('one');
+    backend.emitBytes(bytes);
+    backend.emitBytes([0x99, 0x82]);
+    await _drain(controller);
+    expect(_output(controller), 'old\n🙂');
   });
 
   test(

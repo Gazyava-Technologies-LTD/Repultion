@@ -839,9 +839,9 @@ class _AnsiLineBuffer {
       } else if (c >= 100 && c <= 107) {
         bg = bright[c - 100].withValues(alpha: 0.35);
       } else if ((c == 38 || c == 48 || c == 58) && i + 1 < params.length) {
-        final count = switch (params[i + 1]) {
-          '2' => 4,
-          '5' => 2,
+        final count = switch (int.tryParse(params[i + 1])) {
+          2 => 4,
+          5 => 2,
           _ => 0,
         };
         if (count > 0 && i + count < params.length) {
@@ -870,8 +870,8 @@ class _AnsiLineBuffer {
       case '58':
         // The colon form can include an empty or default RGB color space.
         if (params.length == 6 &&
-            params[1] == '2' &&
-            (params[2].isEmpty || params[2] == '0')) {
+            int.tryParse(params[1]) == 2 &&
+            (params[2].isEmpty || int.tryParse(params[2]) == 0)) {
           params.removeAt(2);
         }
         _applySgrColor(int.parse(params.first), params.sublist(1));
@@ -879,12 +879,13 @@ class _AnsiLineBuffer {
   }
 
   void _applySgrColor(int code, List<String> params) {
+    final mode = int.tryParse(params.first);
     Color color;
-    if (params.length == 2 && params[0] == '5') {
+    if (params.length == 2 && mode == 5) {
       final index = _colorComponent(params[1]);
       if (index == null) return;
       color = _ansi256Color(index, standard, bright);
-    } else if (params.length == 4 && params[0] == '2') {
+    } else if (params.length == 4 && mode == 2) {
       final r = _colorComponent(params[1]);
       final g = _colorComponent(params[2]);
       final b = _colorComponent(params[3]);
