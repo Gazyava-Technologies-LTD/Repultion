@@ -26,7 +26,7 @@
 | 1.11-fix | WS-2, WS-3 | merged | high | `fix/1.11-fix` | `905817c` | 2 | Возвращена защита dirty-правок при same-file refresh (`SHELL-11`, сломано в `499f8cb`) без потери BOM-сдвига, перехода View → Edit, смены контроллера и `Replace`. Полный прогон Flutter зелёный (949 + 3 пропуска). |
 | 1.12 | UC-1, UC-2, UC-6, CH-12 | queued | high | `fix/1.12` | | 0 | |
 | 1.13 | CH-1, CH-10, CH-6, CH-7, CH-23 | queued | high | `fix/1.13` | | 0 | |
-| 1.14 | X-1, PL-2, PL-1, PL-28 | queued | high | `fix/1.14` | | 0 | |
+| 1.14 | X-1, PL-2, PL-1, PL-28 | merged | high | `fix/1.14` | `994688c` | 2 | Классификация MCP переведена на `McpServerItem` по явному `pluginName` (без префиксов и голого `originalServerName`, фолбэк только на квалифицированное имя). В `PluginDetailView` добавлены глубокое слияние `mcp`/`variables`, проверка карты `variables`, блокировка Save во время загрузки, `mergeMap: true` и `_savedOverrides` для цикла отката. `plugins_manager_ui_test.dart` переведён на реальный `PluginController`. Ревью подтвердило RED на базе и на цикле 1, итог 58 тестов и analyze чист; интеграция 52 теста и analyze чист. |
 | 1.15 | CL-1, CL-4, CL-24, CL-18 | queued | high | `fix/1.15` | | 0 | |
 | 1.16 | CL-2, CL-5, CL-27, CL-14 | queued | high | `fix/1.16` | | 0 | |
 | 1.17 | US-1, US-4, AC-14, US-27 | merged | high | `fix/1.17` | `51a160f` | 3 | CR, ввод по порядку, Ctrl/Alt/F и полный перенос прежних сценариев TerminalPage в инспектор. Сохранены принятые клавиши после отказа CloseTerminal. Третий цикл изолировал Git worktree list после 1.10. Ревью подтвердило 9 исходных сбоев, потерю клавиши и таймер. Интеграция 81 + 2 пробы нового хоста и сеанса, analyze чист. |
@@ -217,6 +217,12 @@
 - N-12, flaky, RC (обнаружено в 1.21). Тест `service::tests::streams::monitor_server_aborts_active_streams_on_process_exit` (`rust/src/service/tests/streams.rs:198`) дважды разово упал под нагрузкой (`parked.await` вернул `Ok(Err(StartSuperseded))` вместо `JoinError::Cancelled`), на повторах прошёл. Проверить стабильность в раунде 1, срез 5 / задаче 5.3.
 
 - N-13, nit, CL-1 (из 1.15). Если `errorMessage` приходит как Map с общим `userErrorMessage` и кодом `429`/`RESOURCE_EXHAUSTED` только в `shortError` (`ChatStep.codeOrOutput`), передача только `errorStep.text` теряет признак failover. Проверить в раунде 1, срез 4.
+
+- N-14, low, DT (из 1.14). Статический `SettingsController.geminiSettingsWrite` (`lib/core/controllers/settings.dart:52`) при первом обращении внутри `testWidgets` привязывается к `FakeAsync`-зоне первого теста; в следующих тестах файла цепочка `.then(...)` зависает. Проверить в раунде 1, срез 5 / задаче 5.3.
+
+- N-15, low, PL-1 (ревью 1.14). В `lib/ui/pages/plugin_detail_view.dart:604-606` нет проверки `(_varControllers[key]?.text.trim() ?? '') == nextValue` перед `_dirtyVars.remove(key)` (в текущем UI поля выключены через `_busyAction = true`, риск минимален). Проверить в раунде 1, срез 3.
+
+- N-16, low, UP-5 (из 2.7). Верхний баннер `lib/ui/shell/banners.dart` показывает только `shouldShowBanner` (наличие обновления), но не `AppUpdatePhase.error` после неудачной установки из `last_update_result.json` (ошибка видна только в диалоге/настройках). Проверить в раунде 1, срез 5.
 
 ## Раунд 1
 
