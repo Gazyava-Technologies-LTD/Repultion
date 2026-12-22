@@ -140,6 +140,7 @@ Future<bool> discardGitFile({
   required Future<bool> Function()? confirmDelete,
   DiscardFileStamp? initialStamp,
   FutureOr<void> Function()? beforeIndexCheck,
+  Map<String, String>? gitEnvironment,
 }) async {
   final parts = p.split(relativePath);
   if (relativePath.isEmpty ||
@@ -189,6 +190,7 @@ Future<bool> discardGitFile({
       'git',
       ['--literal-pathspecs', ...args],
       workingDirectory: repo,
+      environment: gitEnvironment,
       stdoutEncoding: utf8,
     ),
   );

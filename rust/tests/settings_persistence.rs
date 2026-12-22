@@ -274,7 +274,7 @@ fn blank_data_dir_normalizes_to_default_settings_path() {
 fn service_init_with_blank_data_dir_avoids_relative_path_failure() {
     if let Some(isolated_home) = std::env::var_os("AGY_INIT_BLANK_CONFIG_HOME") {
         let isolated_home = Path::new(&isolated_home);
-        let service = AgyService::new().unwrap();
+        let service = AgyService::new_with_data_dir(isolated_home.to_path_buf());
         for raw in ["", "   "] {
             let loaded = service
                 .init(InitOptions {
@@ -283,16 +283,21 @@ fn service_init_with_blank_data_dir_avoids_relative_path_failure() {
                 .unwrap();
             assert_eq!(service.read_settings().unwrap().theme_mode, loaded.theme_mode);
         }
-        if settings_file_path(None).starts_with(isolated_home) {
-            let current = service.get_settings();
-            let updated = ClientSettings {
-                theme_mode: "dark".to_string(),
-                ..current.clone()
-            };
-            let saved = service.save_settings(Some(current), updated).unwrap();
-            assert_eq!(saved.theme_mode, "dark");
-            assert_eq!(load_settings(None).unwrap().theme_mode, "dark");
-        }
+        assert_eq!(
+            agy_core::diag_log::current_log_path(),
+            Some(isolated_home.join("logs").join("agy_client.log")),
+        );
+        let current = service.get_settings();
+        let updated = ClientSettings {
+            theme_mode: "dark".to_string(),
+            ..current.clone()
+        };
+        let saved = service.save_settings(Some(current), updated).unwrap();
+        assert_eq!(saved.theme_mode, "dark");
+        assert_eq!(
+            load_settings(Some(isolated_home)).unwrap().theme_mode,
+            "dark"
+        );
         return;
     }
 
@@ -322,6 +327,7 @@ fn service_init_with_blank_data_dir_avoids_relative_path_failure() {
 
 #[test]
 fn failed_init_preserves_prior_valid_data_dir_and_settings() {
+    let default_dir = tempfile::tempdir().unwrap();
     let valid_dir = tempfile::tempdir().unwrap();
     let corrupt_dir = tempfile::tempdir().unwrap();
     let valid_path = settings_file_path(Some(valid_dir.path()));
@@ -334,7 +340,7 @@ fn failed_init_preserves_prior_valid_data_dir_and_settings() {
     .unwrap();
     fs::write(&corrupt_path, "{corrupt").unwrap();
 
-    let service = AgyService::new().unwrap();
+    let service = AgyService::new_with_data_dir(default_dir.path().to_path_buf());
     let initial = service
         .init(InitOptions {
             data_dir: Some(valid_dir.path().to_string_lossy().into_owned()),

@@ -27,7 +27,7 @@ class SettingsController {
     required this._quota,
   });
 
-  final File? _geminiConfigOverride;
+  final String? _geminiConfigOverride;
   final ServerSession _session;
   final ReportCaught _reportCaught;
   final NotifyChanges _notify;
@@ -56,7 +56,8 @@ class SettingsController {
   GeminiUserSettings geminiUserSettings = const GeminiUserSettings();
 
   File? geminiConfigFile() {
-    if (_geminiConfigOverride != null) return _geminiConfigOverride;
+    final override = _geminiConfigOverride;
+    if (override != null) return File(override);
     final home =
         Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
     if (home == null || home.isEmpty) return null;

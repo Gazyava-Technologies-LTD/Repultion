@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -12,8 +11,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(Directory root)
     : super(
         backend: FakeNativeBackend(
@@ -66,7 +66,12 @@ void main() {
   late _Controller ctrl;
   File file(String name) => File(p.join(root.path, name));
   Future<void> git(List<String> args) async {
-    final res = await Process.run('git', args, workingDirectory: root.path);
+    final res = await Process.run(
+      'git',
+      args,
+      workingDirectory: root.path,
+      environment: hermeticGitEnvironment,
+    );
     expect(res.exitCode, 0, reason: res.stderr.toString());
   }
 
@@ -93,6 +98,8 @@ void main() {
         'user.name=Test',
         '-c',
         'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
         'commit',
         '-qm',
         'base',
@@ -121,10 +128,14 @@ void main() {
     );
 
     test('discard refuses non-regular index entries even with a regular file on disk', () async {
-      final oid = (await Process.run('git', [
-        'rev-parse',
-        'HEAD:doc1.txt',
-      ], workingDirectory: root.path)).stdout.toString().trim();
+      final revParse = await Process.run(
+        'git',
+        ['rev-parse', 'HEAD:doc1.txt'],
+        workingDirectory: root.path,
+        environment: hermeticGitEnvironment,
+      );
+      expect(revParse.exitCode, 0, reason: revParse.stderr.toString());
+      final oid = revParse.stdout.toString().trim();
       await git([
         'update-index',
         '--add',

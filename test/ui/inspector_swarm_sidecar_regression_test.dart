@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show SemanticsAction;
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -16,11 +15,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _imageUri = 'file:///workspace/preview.png';
 const _branch = '__create__';
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller() : super(backend: FakeNativeBackend(nativeLoaded: false));
 
   final List<String> checkedOut = [];

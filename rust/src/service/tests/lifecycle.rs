@@ -49,10 +49,8 @@ async fn startup_panic_and_task_abort_publish_error_for_the_current_owner() {
 
 #[test]
 fn primary_and_pool_publish_async_spawn_failure() {
-    let service = AgyService::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    *lock_or_recover(&service.data_dir) = Some(dir.path().to_path_buf());
-    *lock_or_recover(&service.settings) = ClientSettings::default();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
     let executable = dir.path().join(if cfg!(windows) {
         "invalid.exe"
     } else {
@@ -93,7 +91,7 @@ fn primary_and_pool_publish_async_spawn_failure() {
 
 #[test]
 fn service_recovers_poisoned_server_mutex() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let server = Arc::clone(&service.server);
     assert!(std::thread::spawn(move || {
         let mut server = lock_or_recover(&server);
@@ -111,7 +109,7 @@ fn service_recovers_poisoned_server_mutex() {
 #[cfg(any(unix, windows))]
 #[test]
 fn lifecycle_async_stop_returns_before_reaping_the_backend() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     #[cfg(unix)]
     let dir = tempfile::tempdir().unwrap();
     #[cfg(unix)]
@@ -204,7 +202,7 @@ fn lifecycle_async_stop_returns_before_reaping_the_backend() {
 #[test]
 fn lifecycle_stop_during_startup_reaps_the_backend() {
     let dir = tempfile::tempdir().unwrap();
-    let service = AgyService::new().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
     let (path, options) = stalled_backend(&dir, "stopped");
     service.start_server_async(options);
     let pid = child_pid(&service, &path);
@@ -218,7 +216,7 @@ fn lifecycle_stop_during_startup_reaps_the_backend() {
 #[test]
 fn lifecycle_stop_discards_queued_and_late_auth_events() {
     let dir = tempfile::tempdir().unwrap();
-    let service = AgyService::new().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
     let (path, options) = stalled_backend(&dir, "stopped");
     service.start_server_async(options);
     until(|| {
@@ -273,7 +271,7 @@ fn lifecycle_stop_discards_queued_and_late_auth_events() {
 #[test]
 fn lifecycle_rapid_restart_reaps_superseded_backend() {
     let dir = tempfile::tempdir().unwrap();
-    let service = AgyService::new().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
     let (old_path, old_options) = stalled_backend(&dir, "old");
     let (new_path, new_options) = stalled_backend(&dir, "new");
     service.start_server_async(old_options);
@@ -311,7 +309,7 @@ fn explicit_missing_backend_does_not_fall_back_to_discovered_binary() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&available, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     lock_or_recover(&service.settings).language_server_path =
         Some(available.to_string_lossy().into_owned());
     assert_eq!(service.discover_binary().as_deref(), available.to_str());
@@ -328,7 +326,7 @@ fn explicit_missing_backend_does_not_fall_back_to_discovered_binary() {
 #[cfg(unix)]
 #[test]
 fn child_exit_clears_the_current_server_and_notifies_clients() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     service.rt.block_on(async {
         let mut command = tokio::process::Command::new("sh");
         command.args(["-c", "exit 7"]);

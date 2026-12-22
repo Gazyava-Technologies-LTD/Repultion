@@ -25,6 +25,7 @@ class GitService {
     required this._reportCaught,
     required this._refreshActiveDiffs,
     required this._callGitShowHeadBytes,
+    this._environment,
   });
 
   final Future<({bool ok, String output})> Function(
@@ -45,6 +46,7 @@ class GitService {
   final ReportCaught _reportCaught;
   final Future<void> Function() _refreshActiveDiffs;
   final Future<Uint8List?> Function(String) _callGitShowHeadBytes;
+  final Map<String, String>? _environment;
 
   Future<({bool ok, String output})> Function(List<String> args, String repo)?
   debugGitRunner;
@@ -198,6 +200,7 @@ class GitService {
                 'git',
                 ['rev-parse', '--show-toplevel'],
                 workingDirectory: resolvedWorkspace,
+                environment: _environment,
                 stdoutEncoding: utf8,
               ));
       if (result.exitCode != 0) return null;
@@ -263,7 +266,12 @@ class GitService {
     repo ??= activeRepoFsPath;
     if (repo == null) return (ok: false, output: 'No active workspace');
     try {
-      final res = await Process.run('git', args, workingDirectory: repo);
+      final res = await Process.run(
+        'git',
+        args,
+        workingDirectory: repo,
+        environment: _environment,
+      );
       final out = [
         res.stdout.toString().trim(),
         res.stderr.toString().trim(),
@@ -500,6 +508,7 @@ class GitService {
         confirmDelete: confirmDelete,
         initialStamp: before,
         beforeIndexCheck: debugBeforeIndexCheck,
+        gitEnvironment: _environment,
       );
       if (!_session.disposed) {
         // An in-flight ReadFile for the discarded file must read again.
@@ -608,10 +617,12 @@ class GitService {
         : WorkspaceController.maxTextPreviewBytes;
     try {
       final norm = p.posix.joinAll(p.split(relPath));
-      final process = await Process.start('git', [
-        'show',
-        '$revision:$norm',
-      ], workingDirectory: repo);
+      final process = await Process.start(
+        'git',
+        ['show', '$revision:$norm'],
+        workingDirectory: repo,
+        environment: _environment,
+      );
       final stderr = process.stderr.drain<void>();
       final bytes = BytesBuilder(copy: false);
       try {

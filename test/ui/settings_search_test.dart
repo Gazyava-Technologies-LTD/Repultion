@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
@@ -10,8 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _ProjectsController extends AgyController {
+class _ProjectsController extends HermeticTestController {
   _ProjectsController(this._visible) : super(backend: FakeNativeBackend());
 
   final List<ProjectItem> _visible;
@@ -100,7 +100,7 @@ void main() {
   testWidgets('settings search matches multiword controls and hides unrelated sections', (
     tester,
   ) async {
-    final ctrl = AgyController(backend: FakeNativeBackend());
+    final ctrl = createHermeticController(backend: FakeNativeBackend());
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
       MaterialApp(
@@ -202,7 +202,7 @@ void main() {
   testWidgets('ExtensionsPage(initialTab: 4) automatically loads Marketplace', (
     tester,
   ) async {
-    final ctrl = AgyController(backend: FakeNativeBackend());
+    final ctrl = createHermeticController(backend: FakeNativeBackend());
     addTearDown(ctrl.dispose);
 
     var marketplaceRequests = 0;

@@ -8,11 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _firstWorkspace = 'file:///git-scope-first';
 const _secondWorkspace = 'file:///git-scope-second';
 
-class _GitController extends AgyController {
+class _GitController extends HermeticTestController {
   _GitController() : super(backend: FakeNativeBackend()) {
     updateClientSettings(
       const ClientSettings(activeWorkspaceUri: _firstWorkspace),

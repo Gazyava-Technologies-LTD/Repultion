@@ -6,6 +6,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 AccountProfile _profile(String id) => AccountProfile(
   id: id,
@@ -278,7 +279,7 @@ class _QuotaBackend extends FakeNativeBackend {
   }
 }
 
-class _TestQuotaController extends AgyController {
+class _TestQuotaController extends HermeticTestController {
   _TestQuotaController({
     required super.backend,
     super.quotaCacheFile,
@@ -321,7 +322,7 @@ void main() {
     _QuotaBackend backend, {
     DateTime Function()? quotaNow,
   }) async {
-    final ctrl = AgyController(backend: backend, quotaNow: quotaNow);
+    final ctrl = createHermeticController(backend: backend, quotaNow: quotaNow);
     addTearDown(ctrl.dispose);
     await ctrl.initialize();
     await _poll(tester);
@@ -1480,7 +1481,7 @@ void main() {
     (tester) async {
       var now = DateTime.utc(2026, 6, 1, 12, 0);
       final backend = _QuotaBackend([primary]);
-      final ctrl = AgyController(backend: backend, quotaNow: () => now);
+      final ctrl = createHermeticController(backend: backend, quotaNow: () => now);
       try {
         await ctrl.initialize();
         await _poll(tester);

@@ -1,8 +1,8 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _Streams extends FakeNativeBackend {
   _Streams() : super(nativeLoaded: false, serverState: 'running');
@@ -62,7 +62,7 @@ void main() {
     tester,
   ) async {
     final backend = _Streams();
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     try {
       await ctrl.initialize();
       Future<void> advance(int seconds) async {
@@ -131,7 +131,7 @@ void main() {
 
       final backend = _Streams()..handleRpc = true;
       backend.stepsById['split'] = [user('q1'), reply('a1')];
-      final ctrl = AgyController(backend: backend);
+      final ctrl = createHermeticController(backend: backend);
       try {
         await ctrl.initialize();
         Future<void> advance(int seconds) async {

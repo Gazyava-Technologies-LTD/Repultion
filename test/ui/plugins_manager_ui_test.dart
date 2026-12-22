@@ -1,4 +1,3 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
@@ -11,8 +10,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _ManagerTestController extends AgyController {
+class _ManagerTestController extends HermeticTestController {
   _ManagerTestController({
     List<PluginItem>? plugins,
     List<MarketplaceItem>? marketplaceItems,

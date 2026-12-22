@@ -1,13 +1,13 @@
 import 'dart:async';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _InteractionRpcController extends AgyController {
+class _InteractionRpcController extends HermeticTestController {
   _InteractionRpcController({
     required super.backend,
     Map<String, Future<Map<String, dynamic>> Function(Map<String, dynamic>)>?

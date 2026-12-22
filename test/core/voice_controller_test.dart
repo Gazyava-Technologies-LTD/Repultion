@@ -1,11 +1,11 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/events.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _VoiceTestController extends AgyController {
+class _VoiceTestController extends HermeticTestController {
   _VoiceTestController(FakeNativeBackend backend) : super(backend: backend);
 
   @override

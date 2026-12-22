@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -12,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _Backend extends FakeNativeBackend {
   _Backend(Directory workspace)
@@ -68,7 +68,7 @@ class _Backend extends FakeNativeBackend {
   }
 }
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_Backend backend) : super(backend: backend);
 
   final directories = <String, Completer<Map<String, dynamic>>>{};
@@ -147,13 +147,20 @@ class _Controller extends AgyController {
 }
 
 void _git(Directory dir, List<String> args) {
-  final result = Process.runSync('git', [
-    '-c',
-    'user.name=Test',
-    '-c',
-    'user.email=test@example.invalid',
-    ...args,
-  ], workingDirectory: dir.path);
+  final result = Process.runSync(
+    'git',
+    [
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      ...args,
+    ],
+    workingDirectory: dir.path,
+    environment: hermeticGitEnvironment,
+  );
   expect(result.exitCode, 0, reason: result.stderr.toString());
 }
 

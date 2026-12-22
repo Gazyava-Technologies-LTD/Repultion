@@ -88,6 +88,25 @@ impl Default for VoiceController {
     }
 }
 
+#[cfg(test)]
+type StatusProbe = fn(&ClientSettings, &Path) -> (Option<PathBuf>, Vec<VoiceInputDevice>);
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_STATUS_PROBE: std::cell::Cell<Option<StatusProbe>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn probe_status_environment(
+    settings: &ClientSettings,
+    root: &Path,
+) -> (Option<PathBuf>, Vec<VoiceInputDevice>) {
+    (
+        discover_sherpa_binary(settings.voice_runtime_path.as_deref(), root),
+        list_input_devices(),
+    )
+}
+
 impl VoiceController {
     pub fn new() -> Self {
         Self {
@@ -101,11 +120,13 @@ impl VoiceController {
 
     pub fn status(&self, settings: &ClientSettings, data_dir: Option<&Path>) -> VoiceStatus {
         let root = voice_root_dir(data_dir);
-        let runtime = discover_sherpa_binary(settings.voice_runtime_path.as_deref(), &root);
+        let probe = probe_status_environment;
+        #[cfg(test)]
+        let probe = TEST_STATUS_PROBE.get().unwrap_or(probe);
+        let (runtime, devices) = probe(settings, &root);
         let active_model_id = effective_model_id(&settings.voice_model_id);
         let active_model_installed = is_model_installed(&root, &active_model_id);
         let models = list_model_statuses(&root);
-        let devices = list_input_devices();
         let state = self.current_state();
 
         VoiceStatus {

@@ -7,7 +7,7 @@ fn pending_events_wake_once_per_burst_and_rearm_after_emptying() {
         WAKEUPS.fetch_add(1, Ordering::Relaxed);
     }
 
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let push_log = || {
         let wakeup = lock_or_recover(&service.events).push_owned(
             TEST_OWNER,
@@ -47,7 +47,7 @@ fn registration_wakes_pending_events_and_unregistration_stops_callbacks() {
         WAKEUPS.fetch_add(1, Ordering::Relaxed);
     }
 
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     service.stop_server_async();
     assert!(service.has_pending_events());
     service.set_event_wakeup(Some(wakeup));
@@ -72,7 +72,7 @@ fn wakeup_holds_the_callback_read_lock_without_holding_queue_or_server_locks() {
         }
     }
 
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     service.set_event_wakeup(Some(wakeup));
     let (entered, wait) = channel();
     let (resume, paused) = channel();
@@ -198,7 +198,7 @@ fn stream_byte_budget_leaves_room_for_other_streams_and_resets_after_drain() {
 
 #[test]
 fn poll_events_splits_stream_bytes_at_four_mib_in_fifo_order() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let half_batch = MAX_BATCH_EVENTS_BYTES / 2 - 2;
     {
         let mut queue = lock_or_recover(&service.events);
@@ -257,7 +257,7 @@ fn drain_batch_delivers_an_oversized_stream_event_on_its_own() {
 
 #[test]
 fn log_burst_preserves_rpc_result_and_status() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     {
         let mut queue = lock_or_recover(&service.events);
         queue.push(CoreEvent::RpcResult {
@@ -317,7 +317,7 @@ fn serializes_core_event_fields_as_camel_case() {
 
 #[test]
 fn batch_byte_limit_counts_rpc_payloads_and_releases_budget_in_fifo_order() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let enqueue = |id: &str, data: Value| {
         AgyService::finish_rpc(
             &service.events,

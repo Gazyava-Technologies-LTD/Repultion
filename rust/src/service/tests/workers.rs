@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn pool_restart_and_primary_promotion_reap_previous_process() {
     let dir = tempfile::tempdir().unwrap();
-    let service = AgyService::new().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
     let (old_path, mut old) = stalled_backend(&dir, "worker-old");
     let (new_path, mut new) = stalled_backend(&dir, "worker-new");
     let (primary_path, mut primary) = stalled_backend(&dir, "primary");
@@ -50,7 +50,7 @@ fn pool_restart_and_primary_promotion_reap_previous_process() {
 
 #[test]
 fn starts_wait_for_the_same_profile_lease_during_stop_and_promotion() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let bad_backend = tempfile::NamedTempFile::new().unwrap();
     let options = StartServerOptions {
         profile_id: Some("default".to_string()),
@@ -96,7 +96,7 @@ fn starts_wait_for_the_same_profile_lease_during_stop_and_promotion() {
 
 #[test]
 fn pool_limit_keeps_pending_workers_and_prunes_inactive_entries() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let bad_backend = tempfile::NamedTempFile::new().unwrap();
     let options = |id: &str| StartServerOptions {
         profile_id: Some(id.to_owned()),
@@ -143,7 +143,7 @@ fn pool_limit_keeps_pending_workers_and_prunes_inactive_entries() {
 
 #[test]
 fn primary_restart_and_worker_stop_discard_only_their_own_events() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let (a, b) = {
         let mut pool = lock_or_recover(&service.pool);
         let mut create = |id: &str| {
@@ -253,7 +253,7 @@ fn primary_restart_and_worker_stop_discard_only_their_own_events() {
 
 #[test]
 fn pool_rpc_async_reports_not_running_for_offline_worker() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     service
         .pool_rpc_async(
             "req-pool-1".to_string(),
@@ -274,7 +274,7 @@ fn pool_rpc_async_reports_not_running_for_offline_worker() {
 
 #[test]
 fn pool_start_worker_missing_binary_emits_error_status_and_updates_statuses() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let status = service
         .pool_start_worker_async(StartServerOptions {
             binary_path: Some("Z:\\nonexistent_repultion_ls.exe".to_string()),
@@ -304,7 +304,7 @@ fn pool_start_worker_missing_binary_emits_error_status_and_updates_statuses() {
 
 #[test]
 fn pool_start_worker_requires_non_empty_profile_id() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let err = service
         .pool_start_worker_async(StartServerOptions {
             profile_id: Some("   ".to_string()),

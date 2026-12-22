@@ -1,9 +1,9 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../helpers/test_controller.dart';
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller() : super(backend: MockAgyCoreBackend());
 
   final calls = <String>[];

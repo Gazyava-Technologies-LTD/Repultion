@@ -1,4 +1,3 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/create_project_dialog.dart';
@@ -6,8 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _CreateProjectController extends AgyController {
+class _CreateProjectController extends HermeticTestController {
   _CreateProjectController({this.failCreate = false})
       : super(backend: FakeNativeBackend(nativeLoaded: false, serverState: 'running'));
 

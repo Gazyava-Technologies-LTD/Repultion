@@ -14,7 +14,6 @@ use super::{
     MAX_BATCH_EVENTS_BYTES, MAX_EVENT_QUEUE, MAX_OPEN_URLS, MAX_PENDING_RPCS, MAX_POOL_WORKERS,
     MAX_RPC_BYTES, MAX_STREAM_BYTES_PER_ID, MAX_STREAM_EVENTS_PER_ID, RPC_RESULT_RESERVE,
 };
-use crate::config::ClientSettings;
 use crate::connect::ConnectClient;
 use crate::error::CoreError;
 use crate::lock_or_recover;
@@ -52,6 +51,12 @@ impl EventQueue {
         item.event_bytes = item.event_bytes.max(stream_bytes);
         self.push_stream(item).0.map(|item| item.event)
     }
+}
+
+fn test_service() -> (tempfile::TempDir, AgyService) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    (dir, service)
 }
 
 fn test_close_slot() -> OwnedSemaphorePermit {

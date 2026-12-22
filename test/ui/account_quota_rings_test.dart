@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
@@ -11,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _primary = AccountProfile(
   id: 'default',
@@ -28,7 +28,7 @@ const _secondary = AccountProfile(
   isolated: true,
 );
 
-class _QuotaController extends AgyController {
+class _QuotaController extends HermeticTestController {
   _QuotaController() : super(backend: FakeNativeBackend(nativeLoaded: false));
 
   final _snapshots = <String, AccountQuotaSnapshot>{};

@@ -67,16 +67,20 @@ class AgyController extends ControllerNotifications
   static const Duration quotaAutoRefreshInterval = Duration(minutes: 5);
 
   AgyController({
-    AgyCoreBackend? backend,
-    File? geminiConfigFile,
+    required this._backend,
+    String? geminiConfigFile,
+    String? managedBackendsDir,
+    this._watchSettings = true,
     File? quotaCacheFile,
     DateTime Function()? quotaNow,
     Duration? quotaRefreshInterval,
     AppUpdateController? appUpdater,
-  }) : _backend = backend ?? AgyCoreFfi.loadOrMock(),
-       _quotaNow = quotaNow ?? DateTime.now,
+  }) : _quotaNow = quotaNow ?? DateTime.now,
        _quotaRefreshInterval = quotaRefreshInterval ?? quotaAutoRefreshInterval,
        _geminiConfigOverride = geminiConfigFile,
+       _managedBackendsDir = managedBackendsDir == null
+           ? null
+           : Directory(managedBackendsDir),
        _quotaCacheOverride = quotaCacheFile,
        _ownsAppUpdater = appUpdater == null {
     _appUpdater =
@@ -93,7 +97,9 @@ class AgyController extends ControllerNotifications
   late final DiagLogSink _diagSink = logDiag;
   final DateTime Function() _quotaNow;
   final Duration _quotaRefreshInterval;
-  final File? _geminiConfigOverride;
+  final String? _geminiConfigOverride;
+  final Directory? _managedBackendsDir;
+  final bool _watchSettings;
   final File? _quotaCacheOverride;
   late final AppUpdateController _appUpdater;
   final bool _ownsAppUpdater;
@@ -161,7 +167,9 @@ class AgyController extends ControllerNotifications
     quotaService.scheduleQuotaRefreshTimer();
     if (_backend.isNativeLoaded) {
       _tray.startHeartbeat();
-      settingsController.startWatching(dataDir, loadGeminiUserSettings);
+      if (_watchSettings) {
+        settingsController.startWatching(dataDir, loadGeminiUserSettings);
+      }
     }
     _notify({ChangeSlice.server, ChangeSlice.settings});
 
@@ -176,10 +184,8 @@ class AgyController extends ControllerNotifications
       unawaited(_server.bootstrapAfterConnect());
     }
 
-    if (_backend.isNativeLoaded) {
-      unawaited(checkBackendUpdates(silent: true));
-    }
     if (_shouldRunAppAutoChecks && !_session.disposed) {
+      unawaited(checkBackendUpdates(silent: true));
       _appUpdater.startAutoChecks(checkImmediately: true);
     }
   }
@@ -901,7 +907,8 @@ class AgyController extends ControllerNotifications
   late final BackendUpdates backendUpdates = BackendUpdates(
     session: _session,
     notify: _notify,
-    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
+    readManagedBackendsOverrideDir: () =>
+        managedBackendsOverrideDir ?? _managedBackendsDir,
     readActiveBackendBinaryPath: () => activeBackendBinaryPath,
     callRefreshAlphaGateState: refreshAlphaGateState,
     backend: _backend,
@@ -921,7 +928,8 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     notify: _notify,
     backend: _backend,
-    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
+    readManagedBackendsOverrideDir: () =>
+        managedBackendsOverrideDir ?? _managedBackendsDir,
     updates: backendUpdates,
     readActiveAccount: () => activeAccount,
     refreshAlphaGateState: refreshAlphaGateState,
@@ -982,6 +990,9 @@ class AgyController extends ControllerNotifications
     refreshActiveDiffs: refreshActiveDiffs,
   );
 
+  @protected
+  Map<String, String>? get gitEnvironment => null;
+
   @override
   @protected
   late final GitService gitService = GitService(
@@ -995,6 +1006,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     refreshActiveDiffs: refreshActiveDiffs,
     callGitShowHeadBytes: gitShowHeadBytes,
+    environment: gitEnvironment,
   );
 
   @override

@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _Backend extends FakeNativeBackend {
   _Backend({super.nativeLoaded})
@@ -27,8 +27,8 @@ class _Backend extends FakeNativeBackend {
   void shutdown() => shutdownCalls++;
 }
 
-class _Controller extends AgyController {
-  _Controller(_Backend backend)
+class _Controller extends HermeticTestController {
+  _Controller(_Backend backend, {super.watchSettings})
     : super(
         backend: backend,
         geminiConfigFile: File('gemini-test/config.json'),
@@ -114,7 +114,7 @@ void main() {
       backend.getClientSettings().copyWith(activeWorkspaceUri: workspace),
     );
     final initialReads = backend.settingsReads;
-    final controller = _Controller(backend);
+    final controller = _Controller(backend, watchSettings: true);
     addTearDown(controller.dispose);
     final watchers = <String, StreamController<FileSystemEvent>>{};
     controller.debugSettingsWatcher = (directory) {
@@ -176,7 +176,7 @@ void main() {
       'settings fall back to 5s polling (stream error: $streamError)',
       (tester) async {
         final backend = _Backend();
-        final controller = _Controller(backend);
+        final controller = _Controller(backend, watchSettings: true);
         addTearDown(controller.dispose);
         final client = StreamController<FileSystemEvent>();
         final gemini = StreamController<FileSystemEvent>();
@@ -214,7 +214,7 @@ void main() {
       );
       addTearDown(() => directory.deleteSync(recursive: true));
       final file = File(p.join(directory.path, 'config.json'));
-      final controller = AgyController(
+      final controller = createHermeticController(
         backend: _Backend(nativeLoaded: false),
         geminiConfigFile: file,
       );
@@ -287,10 +287,12 @@ void main() {
       final repoA = Directory(p.join(root.path, 'repo-A'))..createSync();
       final repoB = Directory(p.join(root.path, 'repo-B'))..createSync();
       for (final repo in [repoA, repoB]) {
-        final result = Process.runSync('git', [
-          'init',
-          '-q',
-        ], workingDirectory: repo.path);
+        final result = Process.runSync(
+          'git',
+          ['init', '-q'],
+          workingDirectory: repo.path,
+          environment: hermeticGitEnvironment,
+        );
         expect(result.exitCode, 0, reason: result.stderr.toString());
       }
       final noteA = File(p.join(repoA.path, 'note.txt'))

@@ -117,7 +117,7 @@ async fn replacing_stream_discards_queued_message_and_close() {
 
 #[test]
 fn start_stream_rejects_oversized_body_before_server_check() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let huge_body = format!(r#"{{"blob":"{}"}}"#, "a".repeat(16 * 1024 * 1024));
     let error = service
         .start_stream(
@@ -135,7 +135,7 @@ fn start_stream_rejects_oversized_body_before_server_check() {
 #[cfg(unix)]
 #[test]
 fn monitor_server_aborts_active_streams_on_process_exit() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     service.rt.block_on(async {
         let mut command = tokio::process::Command::new("sh");
         command.args(["-c", "exit 3"]);
@@ -208,7 +208,7 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
 #[cfg(any(unix, windows))]
 #[test]
 fn active_stream_limit_is_shared_by_primary_and_pool() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     lock_or_recover(&service.server).running = Some(test_server(&service, port));

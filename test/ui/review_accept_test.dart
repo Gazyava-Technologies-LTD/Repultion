@@ -1,17 +1,17 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _fileUri = 'file:///workspace/review.txt';
 const _original = 'top\nunchanged\nbottom\n';
 const _lowerEdit = 'top\nunchanged\nnew bottom\n';
 const _twoEdits = 'new top\nunchanged\nnew bottom\n';
 
-class _ReviewController extends AgyController {
+class _ReviewController extends HermeticTestController {
   _ReviewController() : super(backend: FakeNativeBackend());
 
   @override

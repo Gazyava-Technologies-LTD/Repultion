@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 final _workspacePath = p.join(Directory.systemTemp.path, 'agy-files-test');
 final _workspaceUri = pathToFileUri(_workspacePath);
@@ -22,7 +23,7 @@ Map<String, dynamic> _entry(String path, {bool directory = false}) => {
   'fileType': directory ? 'DIRECTORY' : 'FILE',
 };
 
-class _FilesController extends AgyController {
+class _FilesController extends HermeticTestController {
   _FilesController() : super(backend: FakeNativeBackend());
 
   final searches = <String, Completer<Map<String, dynamic>>>{};

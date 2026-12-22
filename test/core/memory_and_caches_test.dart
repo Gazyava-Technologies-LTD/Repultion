@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _mib = 1024 * 1024;
 
@@ -414,7 +415,7 @@ Widget _inspector(
   onClose: () {},
 );
 
-class _CacheController extends AgyController {
+class _CacheController extends HermeticTestController {
   _CacheController({bool running = false})
     : super(
         backend: FakeNativeBackend(

@@ -20,6 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _running = 'CASCADE_RUN_STATUS_RUNNING';
 const _waiting = 'CASCADE_RUN_STATUS_WAITING';
@@ -125,7 +126,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final backend = _StreamingBackend();
-      final ctrl = AgyController(backend: backend);
+      final ctrl = createHermeticController(backend: backend);
       addTearDown(ctrl.dispose);
       await _ready(tester, ctrl);
       final selection = ctrl.selectConversation('main');
@@ -189,7 +190,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final backend = _StreamingBackend();
-      final ctrl = AgyController(backend: backend);
+      final ctrl = createHermeticController(backend: backend);
       addTearDown(ctrl.dispose);
       await _ready(tester, ctrl);
       final selection = ctrl.selectConversation('main');
@@ -393,7 +394,7 @@ void main() {
   testWidgets('palette navigation only updates the affected rows', (
     tester,
   ) async {
-    final ctrl = AgyController(backend: FakeNativeBackend(nativeLoaded: false));
+    final ctrl = createHermeticController(backend: FakeNativeBackend(nativeLoaded: false));
     addTearDown(ctrl.dispose);
     var openedOverview = false;
     await tester.pumpWidget(
@@ -466,7 +467,7 @@ void main() {
     tester,
   ) async {
     final backend = _StreamingBackend();
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     addTearDown(ctrl.dispose);
     await _ready(tester, ctrl);
     final events = <String>[];
@@ -543,7 +544,7 @@ void main() {
   });
 
   test('direct notifications reach all listeners and disposal is clean', () {
-    final ctrl = AgyController(backend: FakeNativeBackend(nativeLoaded: false));
+    final ctrl = createHermeticController(backend: FakeNativeBackend(nativeLoaded: false));
     final listenables = _listenables(ctrl);
     final events = <String>[];
     for (final entry in listenables.entries) {

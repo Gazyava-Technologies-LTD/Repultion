@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _settings = ClientSettings(
   autoStartServer: false,
@@ -111,7 +112,7 @@ Future<void> _settle(WidgetTester tester, Future<void> future) async {
   await future;
 }
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_Backend backend) : super(backend: backend);
 
   @override
@@ -400,6 +401,7 @@ void main() {
           'git',
           args,
           workingDirectory: root.path,
+          environment: hermeticGitEnvironment,
         );
         expect(result.exitCode, 0, reason: result.stderr.toString());
       }

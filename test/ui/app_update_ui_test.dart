@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _TestHeaders implements HttpHeaders {
   @override
@@ -212,7 +213,7 @@ void main() {
       );
       addTearDown(updater.dispose);
 
-      final ctrl = AgyController(
+      final ctrl = createHermeticController(
         backend: FakeNativeBackend(
           initialSettings: const ClientSettings(autoStartServer: false),
         ),
@@ -347,7 +348,7 @@ void main() {
         updater.dispose();
       });
 
-      final ctrl = AgyController(
+      final ctrl = createHermeticController(
         backend: FakeNativeBackend(
           initialSettings: const ClientSettings(autoStartServer: false),
         ),
@@ -511,7 +512,7 @@ void main() {
       );
       addTearDown(updater.dispose);
 
-      final ctrl = AgyController(
+      final ctrl = createHermeticController(
         backend: FakeNativeBackend(
           initialSettings: const ClientSettings(autoStartServer: false),
         ),
@@ -640,7 +641,7 @@ void main() {
       );
       addTearDown(latestUpdater.dispose);
 
-      final latestCtrl = AgyController(
+      final latestCtrl = createHermeticController(
         backend: FakeNativeBackend(
           initialSettings: const ClientSettings(autoStartServer: false),
         ),
@@ -689,7 +690,7 @@ void main() {
       );
       addTearDown(oldUpdater.dispose);
 
-      final oldCtrl = AgyController(
+      final oldCtrl = createHermeticController(
         backend: FakeNativeBackend(
           initialSettings: const ClientSettings(autoStartServer: false),
         ),

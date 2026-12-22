@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
 import '../helpers/layout_fixtures.dart';
+import '../helpers/test_controller.dart';
 
 final _rail = find.byKey(const ValueKey('chat_timeline_scrollbar'));
 final _timeline = find.byType(ChatTimelineView);
@@ -376,7 +377,7 @@ ChatStep _message(int index, String text, {bool withImage = false}) => ChatStep(
       : const [],
 );
 
-class _SplitController extends AgyController {
+class _SplitController extends HermeticTestController {
   _SplitController()
     : super(
         backend: FakeNativeBackend(nativeLoaded: false, serverState: 'running'),

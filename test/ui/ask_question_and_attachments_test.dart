@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _ClipboardBackend extends FakeNativeBackend {
   _ClipboardBackend()
@@ -30,7 +31,7 @@ class _ClipboardBackend extends FakeNativeBackend {
   Map<String, dynamic> readClipboardMedia() => clipboard;
 }
 
-class _TestController extends AgyController {
+class _TestController extends HermeticTestController {
   _TestController({required super.backend});
 
   @override

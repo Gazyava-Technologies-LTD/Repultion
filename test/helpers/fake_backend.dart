@@ -43,6 +43,7 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   int stopServerCalls = 0;
   int stopServerAsyncCalls = 0;
   String? lastStartedBinaryPath;
+  String? initializedDataDir;
 
   @override
   bool get isNativeLoaded => nativeLoaded;
@@ -72,7 +73,10 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   }
 
   @override
-  ClientSettings init({String? dataDir}) => _storedSettings;
+  ClientSettings init({String? dataDir}) {
+    initializedDataDir = dataDir;
+    return _storedSettings;
+  }
 
   @override
   ClientSettings getClientSettings() => _storedSettings;

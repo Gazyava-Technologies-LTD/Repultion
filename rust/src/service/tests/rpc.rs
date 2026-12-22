@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn rpc_slots_remain_reserved_for_undelivered_results() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let enqueue =
         |id: usize| service.rpc_async(id.to_string(), String::new(), String::new(), String::new());
     for id in 0..MAX_PENDING_RPCS {
@@ -23,7 +23,7 @@ fn rpc_slots_remain_reserved_for_undelivered_results() {
 fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let listener = service
         .rt
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -70,7 +70,7 @@ fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
 fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
     use tokio::io::AsyncReadExt;
 
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let listener = service
         .rt
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
@@ -8,11 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _result = ComputedDiff(rawRows: [], addedCount: 1, removedCount: 1);
 const _mib = 1024 * 1024;
 
-class _ReviewController extends AgyController {
+class _ReviewController extends HermeticTestController {
   _ReviewController() : super(backend: FakeNativeBackend(nativeLoaded: false));
 
   @override

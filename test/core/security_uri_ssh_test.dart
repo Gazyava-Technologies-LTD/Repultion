@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _MarketplaceClient implements HttpClient {
   _MarketplaceClient(this.payload);
@@ -209,7 +210,7 @@ void main() {
     launched.clear();
     final tempDir = Directory.systemTemp.createTempSync('agy-sec-uri-');
     addTearDown(() => tempDir.deleteSync(recursive: true));
-    final ctrl = AgyController(
+    final ctrl = createHermeticController(
       backend: FakeNativeBackend(nativeLoaded: false, serverState: 'running'),
       geminiConfigFile: File('${tempDir.path}/gemini.json'),
     );
@@ -317,7 +318,7 @@ void main() {
     ]);
 
     launched.clear();
-    final ctrl = AgyController(backend: FakeNativeBackend());
+    final ctrl = createHermeticController(backend: FakeNativeBackend());
     addTearDown(ctrl.dispose);
     final payload = utf8.encode(
       jsonEncode({

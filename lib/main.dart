@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/agy_controller.dart';
+import 'core/agy_ffi.dart';
 import 'core/diag_reporter.dart';
 import 'core/models.dart' show PluginThemeInfo;
 import 'ui/app_shell.dart';
@@ -56,7 +57,7 @@ Future<void> main(List<String> args) async {
       }
     }
 
-    final controller = AgyController();
+    final controller = AgyController(backend: AgyCoreFfi.loadOrMock());
     unawaited(controller.initialize().then((_) {
       controller.logDiag(
         'INFO',

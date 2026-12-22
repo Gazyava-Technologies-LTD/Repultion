@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/session.dart';
@@ -15,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _SshFakeBackend extends FakeNativeBackend {
   _SshFakeBackend()
@@ -126,7 +126,7 @@ class _SshFakeBackend extends FakeNativeBackend {
   }
 }
 
-class _TestSshController extends AgyController {
+class _TestSshController extends HermeticTestController {
   _TestSshController(_SshFakeBackend backend) : super(backend: backend);
 
   @override

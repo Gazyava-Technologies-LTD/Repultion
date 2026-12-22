@@ -15,13 +15,24 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(not(test))]
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 
 use crate::config::ClientSettings;
 use crate::service::{AgyService, InitOptions, StartServerOptions};
 
+#[cfg(not(test))]
 static SERVICE: OnceCell<AgyService> = OnceCell::new();
+
+#[cfg(test)]
+use std::rc::Rc;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SERVICE: once_cell::unsync::OnceCell<(Rc<AgyService>, tempfile::TempDir)> =
+        const { once_cell::unsync::OnceCell::new() };
+}
 
 #[derive(Serialize)]
 struct FfiResponse<T: Serialize> {
@@ -67,10 +78,35 @@ unsafe fn read_c_str(ptr: *const c_char) -> String {
     CStr::from_ptr(ptr).to_string_lossy().into_owned()
 }
 
+#[cfg(not(test))]
 fn get_service() -> Result<&'static AgyService, String> {
     SERVICE
         .get_or_try_init(AgyService::new)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+fn get_service() -> Result<Rc<AgyService>, String> {
+    TEST_SERVICE.with(|fixture| {
+        fixture
+            .get_or_try_init(|| {
+                let dir = tempfile::tempdir()?;
+                let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+                Ok::<_, std::io::Error>((Rc::new(service), dir))
+            })
+            .map(|(service, _)| Rc::clone(service))
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[cfg(not(test))]
+fn existing_service() -> Option<&'static AgyService> {
+    SERVICE.get()
+}
+
+#[cfg(test)]
+fn existing_service() -> Option<Rc<AgyService>> {
+    TEST_SERVICE.with(|fixture| fixture.get().map(|(service, _)| Rc::clone(service)))
 }
 
 fn ffi_boundary<T>(
@@ -132,9 +168,8 @@ pub unsafe extern "C" fn agy_core_init(options_json: *const c_char) -> *mut c_ch
         match get_service().and_then(|s| s.init(opts).map_err(|e| e.to_string())) {
             Ok(settings) => {
                 diag_log::start_watchdog(|| {
-                    SERVICE
-                        .get()
-                        .map(AgyService::diagnostic_snapshot)
+                    existing_service()
+                        .map(|service| service.diagnostic_snapshot())
                         .unwrap_or_else(|| "service: uninitialized".to_string())
                 });
                 ok_json(settings)
@@ -334,13 +369,13 @@ pub extern "C" fn agy_core_poll_events() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn agy_core_has_pending_events() -> u8 {
-    u8::from(SERVICE.get().is_some_and(AgyService::has_pending_events))
+    u8::from(existing_service().is_some_and(|service| service.has_pending_events()))
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_set_event_wakeup(callback: Option<extern "C" fn()>) {
     if let Err(payload) = catch_unwind(|| {
-        if let Some(service) = SERVICE.get() {
+        if let Some(service) = existing_service() {
             service.set_event_wakeup(callback);
         }
     }) {
@@ -632,7 +667,7 @@ pub unsafe extern "C" fn agy_core_voice_delete_model(model_id: *const c_char) ->
 #[no_mangle]
 pub extern "C" fn agy_core_shutdown() -> *mut c_char {
     ffi_boundary("agy_core_shutdown", err_json, || {
-        if let Some(s) = SERVICE.get() {
+        if let Some(s) = existing_service() {
             s.shutdown();
         }
         ok_json(true)
@@ -680,12 +715,23 @@ mod tests {
 
     #[test]
     fn ffi_voice_status_cancel_stop_and_delete_validation() {
+        crate::voice::TEST_STATUS_PROBE.set(Some(|_, _| {
+            (
+                None,
+                vec![crate::voice::audio::VoiceInputDevice {
+                    id: "test-mic".to_owned(),
+                    name: "Test microphone".to_owned(),
+                    is_default: true,
+                }],
+            )
+        }));
         let ptr = agy_core_voice_status();
         let status_json = unsafe { read_c_str(ptr) };
         unsafe { agy_core_free_string(ptr) };
         let status_val: Value = serde_json::from_str(&status_json).unwrap();
         assert_eq!(status_val["ok"], true);
         assert_eq!(status_val["data"]["state"]["phase"], "idle");
+        assert_eq!(status_val["data"]["devices"][0]["id"], "test-mic");
         assert!(status_val["data"]["models"].as_array().is_some_and(|m| !m.is_empty()));
 
         let ptr = agy_core_voice_cancel();
@@ -708,5 +754,6 @@ mod tests {
         unsafe { agy_core_free_string(ptr) };
         let del_val: Value = serde_json::from_str(&del_json).unwrap();
         assert_eq!(del_val["ok"], false);
+        crate::voice::TEST_STATUS_PROBE.set(None);
     }
 }

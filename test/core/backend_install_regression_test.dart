@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _VersionBackend extends FakeNativeBackend {
   _VersionBackend(this.initialPath) : super(serverState: 'running');
@@ -22,7 +22,7 @@ class _VersionBackend extends FakeNativeBackend {
   );
 }
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_VersionBackend backend) : super(backend: backend);
 
   @override

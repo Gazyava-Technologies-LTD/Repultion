@@ -88,6 +88,7 @@ struct PendingStart {
 
 pub struct AgyService {
     rt: Runtime,
+    default_data_dir: Option<PathBuf>,
     data_dir: Mutex<Option<PathBuf>>,
     settings: Mutex<ClientSettings>,
     active_profile_id: Mutex<String>,
@@ -108,6 +109,15 @@ pub struct AgyService {
 
 impl AgyService {
     pub fn new() -> CoreResult<Self> {
+        Self::with_data_dir(None)
+    }
+
+    /// Uses an explicit data directory, including when init omits it.
+    pub fn new_with_data_dir(dir: PathBuf) -> Self {
+        Self::with_data_dir(Some(dir)).expect("create service runtime")
+    }
+
+    fn with_data_dir(data_dir: Option<PathBuf>) -> CoreResult<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(4)
@@ -115,7 +125,7 @@ impl AgyService {
             .build()
             .map_err(|e| CoreError::Transport(format!("tokio runtime: {e}")))?;
 
-        let settings = load_settings(None).unwrap_or_default();
+        let settings = load_settings(data_dir.as_deref()).unwrap_or_default();
         let active_profile_id = if settings.active_account_id.trim().is_empty() {
             "default".to_string()
         } else {
@@ -124,7 +134,8 @@ impl AgyService {
         let events = EventQueue::default();
         Ok(Self {
             rt,
-            data_dir: Mutex::new(None),
+            default_data_dir: data_dir.clone(),
+            data_dir: Mutex::new(data_dir),
             settings: Mutex::new(settings),
             active_profile_id: Mutex::new(active_profile_id),
             server: Arc::new(Mutex::new(ServerState::default())),
@@ -149,7 +160,8 @@ impl AgyService {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .or_else(|| self.default_data_dir.clone());
         let loaded = load_settings(dir.as_deref())?;
         let log_path = crate::diag_log::init_log_path(dir.as_deref());
         crate::diag_log::log_line(

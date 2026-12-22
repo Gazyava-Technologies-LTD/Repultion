@@ -6,6 +6,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/main.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 Future<void> _openApplicationSettings(WidgetTester tester, AgyController ctrl) async {
   tester.view.physicalSize = const Size(1280, 900);
@@ -33,7 +34,7 @@ void main() {
     final fake = FakeNativeBackend(
       initialSettings: const ClientSettings(autoStartServer: false),
     );
-    final ctrl = AgyController(backend: fake);
+    final ctrl = createHermeticController(backend: fake);
 
     await _openApplicationSettings(tester, ctrl);
 
@@ -64,7 +65,7 @@ void main() {
         languageServerPath: r'D:\MyBackends\language_server.exe',
       ),
     );
-    final ctrl = AgyController(backend: fake);
+    final ctrl = createHermeticController(backend: fake);
 
     await _openApplicationSettings(tester, ctrl);
     expect(find.text('Backends folder'), findsOneWidget);
@@ -88,7 +89,7 @@ void main() {
           alphaChannelOverride: true,
         ),
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
 
       await _openApplicationSettings(tester, ctrl);
       expect(find.text('Region fix (experimental)'), findsOneWidget);
@@ -111,7 +112,7 @@ void main() {
           alphaChannelOverride: false,
         ),
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
 
       await _openApplicationSettings(tester, ctrl);
       expect(find.text('Region fix (experimental)'), findsOneWidget);

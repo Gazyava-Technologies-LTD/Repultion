@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _TerminalBackend extends FakeNativeBackend {
   _TerminalBackend() : super(nativeLoaded: false);
@@ -44,7 +45,7 @@ class _TerminalBackend extends FakeNativeBackend {
   }
 }
 
-class _TerminalController extends AgyController {
+class _TerminalController extends HermeticTestController {
   _TerminalController(this.terminalBackend) : super(backend: terminalBackend);
 
   final _TerminalBackend terminalBackend;

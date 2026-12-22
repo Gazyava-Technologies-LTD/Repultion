@@ -1,8 +1,8 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 
 import 'fake_backend.dart';
+import 'test_controller.dart';
 
 const sweepProjectName = 'Desktop workspace preview';
 const sweepAccountEmail = 'research.workspace@example.test';
@@ -11,7 +11,7 @@ const _workspaceUri = 'file:///layout-sweep-workspace';
 const _fileName = 'desktop_layout_preview.dart';
 const _fileUri = '$_workspaceUri/lib/$_fileName';
 
-class LayoutSweepController extends AgyController {
+class LayoutSweepController extends HermeticTestController {
   LayoutSweepController()
     : super(backend: FakeNativeBackend(nativeLoaded: false));
 
