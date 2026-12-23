@@ -182,11 +182,16 @@ fn save_does_not_hold_service_mutex_during_fsync() {
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
             service_ref
-                .save_settings_with(None, updated_for_writer, |d, before, after| {
-                    entered_tx.send(()).unwrap();
-                    release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-                    crate::config::save_settings(d, before, after)
-                })
+                .save_settings_with(
+                    None,
+                    updated_for_writer,
+                    |d, before, after| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                        crate::config::save_settings(d, before, after)
+                    },
+                    crate::config::apply_prevent_sleep,
+                )
                 .unwrap()
         });
 
@@ -216,5 +221,121 @@ fn save_does_not_hold_service_mutex_during_fsync() {
             .unwrap()
             .theme_mode,
         "dark"
+    );
+}
+
+#[test]
+fn save_does_not_clobber_concurrent_read_or_init_settings() {
+    for mode in ["read_settings", "same_dir_init"] {
+        let (dir, service) = test_service();
+        let settings_path = crate::config::settings_file_path(Some(dir.path()));
+        let stale_save = crate::config::ClientSettings {
+            theme_mode: "dark".to_string(),
+            prevent_sleep: true,
+            ..service.get_settings()
+        };
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let applied_sleep: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let applied_for_writer = Arc::clone(&applied_sleep);
+        let service_ref = &service;
+        let stale_for_writer = stale_save.clone();
+
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                service_ref
+                    .save_settings_with(
+                        None,
+                        stale_for_writer.clone(),
+                        |d, before, after| {
+                            entered_tx.send(()).unwrap();
+                            release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                            crate::config::save_settings(d, before, after)
+                        },
+                        move |enabled| {
+                            lock_or_recover(&applied_for_writer).push(enabled);
+                        },
+                    )
+                    .unwrap()
+            });
+
+            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+            std::fs::write(
+                &settings_path,
+                r#"{"themeMode":"light","preventSleep":false}"#,
+            )
+            .unwrap();
+            match mode {
+                "read_settings" => {
+                    let loaded = service.read_settings().unwrap();
+                    assert_eq!(loaded.theme_mode, "light");
+                    assert!(!loaded.prevent_sleep);
+                }
+                "same_dir_init" => {
+                    let loaded = service
+                        .init(super::InitOptions {
+                            data_dir: Some(dir.path().to_string_lossy().into_owned()),
+                        })
+                        .unwrap();
+                    assert_eq!(loaded.theme_mode, "light");
+                    assert!(!loaded.prevent_sleep);
+                }
+                _ => unreachable!(),
+            }
+
+            release_tx.send(()).unwrap();
+            let _ = writer.join().unwrap();
+        });
+
+        let current = service.get_settings();
+        assert_eq!(
+            current.theme_mode, "light",
+            "{mode}: stale save reverted theme_mode"
+        );
+        assert!(
+            !current.prevent_sleep,
+            "{mode}: stale save reverted prevent_sleep"
+        );
+        assert!(
+            lock_or_recover(&applied_sleep).is_empty(),
+            "{mode}: stale save invoked apply_prevent_sleep: {:?}",
+            *lock_or_recover(&applied_sleep)
+        );
+    }
+
+    // Verify normal (non-racing) save still applies state and calls prevent_sleep under lock.
+    let (_dir, service) = test_service();
+    let applied_sleep: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let applied_for_hook = Arc::clone(&applied_sleep);
+    let service_ref = &service;
+    let next = crate::config::ClientSettings {
+        theme_mode: "dark".to_string(),
+        prevent_sleep: true,
+        ..service.get_settings()
+    };
+    let mut locks_held_during_hook = (false, false);
+    service
+        .save_settings_with(
+            None,
+            next,
+            crate::config::save_settings,
+            |enabled| {
+                locks_held_during_hook = (
+                    service_ref.data_dir.try_lock().is_err(),
+                    service_ref.settings.try_lock().is_err(),
+                );
+                lock_or_recover(&applied_for_hook).push(enabled);
+            },
+        )
+        .unwrap();
+    assert_eq!(service.get_settings().theme_mode, "dark");
+    assert!(service.get_settings().prevent_sleep);
+    assert_eq!(*lock_or_recover(&applied_sleep), vec![true]);
+    assert_eq!(
+        locks_held_during_hook,
+        (true, true),
+        "apply_prevent_sleep must execute while data_dir and settings locks are held"
     );
 }

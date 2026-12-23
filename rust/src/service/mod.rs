@@ -11,7 +11,7 @@ use rpc::RpcRegistry;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::runtime::Runtime;
 use tokio::sync::{
@@ -106,6 +106,7 @@ pub struct AgyService {
     data_dir: Mutex<Option<PathBuf>>,
     settings: Mutex<ClientSettings>,
     settings_write: Mutex<()>,
+    settings_epoch: AtomicU64,
     active_profile_id: Mutex<String>,
     server: Arc<Mutex<ServerState>>,
     pool: Mutex<HashMap<String, Arc<Mutex<ServerState>>>>,
@@ -153,6 +154,7 @@ impl AgyService {
             data_dir: Mutex::new(data_dir),
             settings: Mutex::new(settings),
             settings_write: Mutex::new(()),
+            settings_epoch: AtomicU64::new(0),
             active_profile_id: Mutex::new(active_profile_id),
             server: Arc::new(Mutex::new(ServerState::default())),
             pool: Mutex::new(HashMap::new()),
@@ -197,6 +199,7 @@ impl AgyService {
             apply_prevent_sleep(loaded.prevent_sleep);
             *data_dir = dir;
             *settings = loaded.clone();
+            self.settings_epoch.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(backup_path) = recovered_backup {
             let warning = format!(
@@ -238,6 +241,7 @@ impl AgyService {
             apply_prevent_sleep(loaded.prevent_sleep);
         }
         *current = loaded.clone();
+        self.settings_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(loaded)
     }
 
@@ -246,9 +250,7 @@ impl AgyService {
         before: Option<ClientSettings>,
         next: ClientSettings,
     ) -> CoreResult<ClientSettings> {
-        self.save_settings_with(before, next, |dir, base, after| {
-            save_settings(dir, base, after)
-        })
+        self.save_settings_with(before, next, save_settings, apply_prevent_sleep)
     }
 
     fn save_settings_with(
@@ -260,26 +262,25 @@ impl AgyService {
             &ClientSettings,
             &ClientSettings,
         ) -> std::io::Result<ClientSettings>,
+        on_prevent_sleep: impl FnOnce(bool),
     ) -> CoreResult<ClientSettings> {
         let _write = lock_or_recover(&self.settings_write);
-        let dir = lock_or_recover(&self.data_dir).clone();
-        let base = match before {
-            Some(base) => base,
-            None => lock_or_recover(&self.settings).clone(),
+        let (dir, base, start_epoch) = {
+            let dir = lock_or_recover(&self.data_dir).clone();
+            let current = lock_or_recover(&self.settings);
+            let base = before.unwrap_or_else(|| current.clone());
+            let epoch = self.settings_epoch.load(Ordering::Relaxed);
+            (dir, base, epoch)
         };
         let merged = persist(dir.as_deref(), &base, &next)?;
-        let applied = {
+        {
             let current_dir = lock_or_recover(&self.data_dir);
-            if *current_dir == dir {
-                let mut current = lock_or_recover(&self.settings);
+            let mut current = lock_or_recover(&self.settings);
+            if *current_dir == dir && self.settings_epoch.load(Ordering::Relaxed) == start_epoch {
                 *current = merged.clone();
-                true
-            } else {
-                false
+                self.settings_epoch.fetch_add(1, Ordering::Relaxed);
+                on_prevent_sleep(merged.prevent_sleep);
             }
-        };
-        if applied {
-            apply_prevent_sleep(merged.prevent_sleep);
         }
         Ok(merged)
     }
