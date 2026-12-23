@@ -43,6 +43,8 @@ abstract class AgyCoreBackend {
   bool hasPendingEvents() => true;
   void setEventWakeup(VoidCallback? onWakeup) {}
   Map<String, dynamic> readClipboardMedia();
+  Future<Map<String, dynamic>> readClipboardMediaAsync() =>
+      Future<Map<String, dynamic>>.sync(readClipboardMedia);
   Map<String, dynamic> getAlphaGateState();
   void logDiag(String level, String tag, String message);
   void uiHeartbeat(String breadcrumb, {bool paused = false});
@@ -84,8 +86,14 @@ abstract class AgyCoreBackend {
   );
   bool get supportsVoiceInput => false;
   VoiceStatus getVoiceStatus() => const VoiceStatus();
+  Future<VoiceStatus> getVoiceStatusAsync() =>
+      Future<VoiceStatus>.sync(getVoiceStatus);
   VoiceState startVoiceRecording({String targetKey = 'main'}) =>
       throw StateError('Voice input is not supported by this native library.');
+  Future<VoiceState> startVoiceRecordingAsync({String targetKey = 'main'}) =>
+      Future<VoiceState>.sync(
+        () => startVoiceRecording(targetKey: targetKey),
+      );
   VoiceState stopVoiceRecording() => const VoiceState();
   VoiceState cancelVoiceInput() => const VoiceState();
   VoiceState installLocalVoice({String? modelId}) =>
@@ -519,6 +527,10 @@ class AgyCoreFfi extends AgyCoreBackend {
   }
 
   @override
+  Future<Map<String, dynamic>> readClipboardMediaAsync() =>
+      Isolate.run(() => AgyCoreFfi.loadOrMock().readClipboardMedia());
+
+  @override
   Map<String, dynamic> getAlphaGateState() {
     try {
       final data = _consume(_getAlphaGateState());
@@ -684,6 +696,10 @@ class AgyCoreFfi extends AgyCoreBackend {
   }
 
   @override
+  Future<VoiceStatus> getVoiceStatusAsync() =>
+      Isolate.run(() => AgyCoreFfi.loadOrMock().getVoiceStatus());
+
+  @override
   VoiceState startVoiceRecording({String targetKey = 'main'}) {
     final fn = _voiceStart;
     if (fn == null) {
@@ -692,6 +708,12 @@ class AgyCoreFfi extends AgyCoreBackend {
     final data = _call1(fn, jsonEncode({'targetKey': targetKey}));
     return VoiceState.fromJson((data as Map<String, dynamic>?) ?? const {});
   }
+
+  @override
+  Future<VoiceState> startVoiceRecordingAsync({String targetKey = 'main'}) =>
+      Isolate.run(
+        () => AgyCoreFfi.loadOrMock().startVoiceRecording(targetKey: targetKey),
+      );
 
   @override
   VoiceState stopVoiceRecording() {

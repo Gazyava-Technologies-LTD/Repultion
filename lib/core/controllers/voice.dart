@@ -46,6 +46,7 @@ class VoiceController {
   int? _capturedTargetGeneration;
   int _currentGeneration = 0;
   bool _droppedAfterCancel = false;
+  bool _startingRecording = false;
 
   bool get isRecording => state.isRecording;
   bool get isTranscribing => state.isTranscribing;
@@ -76,7 +77,7 @@ class VoiceController {
     if (_session.disposed || loadingStatus) return;
     loadingStatus = true;
     try {
-      final fetched = _backend.getVoiceStatus();
+      final fetched = await _backend.getVoiceStatusAsync();
       if (_session.disposed) return;
       status = fetched;
       final fetchedState = fetched.state;
@@ -126,7 +127,7 @@ class VoiceController {
       }
       return;
     }
-    if (state.isInstalling || state.isCancelling) {
+    if (state.isInstalling || state.isCancelling || _startingRecording) {
       return;
     }
 
@@ -153,6 +154,8 @@ class VoiceController {
       return;
     }
 
+    if (_startingRecording) return;
+    _startingRecording = true;
     needsLocalSetupPrompt = false;
     setupPromptTargetKey = null;
     _activeTargetKey = targetKey;
@@ -165,7 +168,9 @@ class VoiceController {
     }
 
     try {
-      final started = _backend.startVoiceRecording(targetKey: targetKey);
+      final started = await _backend.startVoiceRecordingAsync(
+        targetKey: targetKey,
+      );
       if (_session.disposed) return;
       if (started.generation < _currentGeneration) {
         _clearCapturedTarget();
@@ -193,6 +198,8 @@ class VoiceController {
       transientError = msg;
       _reportCaught('VOICE_START', e, st);
       _emit();
+    } finally {
+      _startingRecording = false;
     }
   }
 

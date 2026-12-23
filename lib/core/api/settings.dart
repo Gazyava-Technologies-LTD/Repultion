@@ -158,8 +158,10 @@ mixin SettingsApi {
 
   String? get inAppNotice => desktopService.inAppNotice;
 
-  Map<String, dynamic> readClipboardMediaSync() =>
-      desktopService.readClipboardMediaSync();
+  Future<Map<String, dynamic>> readClipboardMedia() =>
+      desktopService.readClipboardMedia();
+
+  void setLastError(String message) => desktopService.setLastError(message);
 
   void setInAppNotice(String message) => desktopService.setInAppNotice(message);
 

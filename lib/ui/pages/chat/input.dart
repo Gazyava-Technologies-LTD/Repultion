@@ -308,6 +308,99 @@ class ChatComposerState extends State<ChatComposer> {
     ctrl.setInAppNotice('Skipped ${reasons.join(', ')} attachments');
   }
 
+  Future<void> _handlePasteShortcut() async {
+    final cascadeId = widget.controller.activeCascadeId;
+    final Map<String, dynamic> clip;
+    try {
+      clip = await widget.controller.readClipboardMedia();
+    } catch (e, st) {
+      reportCaughtError('CLIPBOARD_PASTE', e, st);
+      return;
+    }
+    if (!mounted || widget.controller.activeCascadeId != cascadeId) return;
+
+    final kind = clip['kind']?.toString() ?? 'none';
+    if (kind == 'image') {
+      final b64 = clip['base64Data']?.toString() ?? '';
+      final mime = clip['mimeType']?.toString() ?? 'image/png';
+      if (b64.isNotEmpty) {
+        final byteLen = estimateBase64DecodedBytes(b64);
+        final existingBytes = _attachments.fold<int>(
+          0,
+          (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+        );
+        if (byteLen > kMaxAttachmentBytes) {
+          final sizeMb = (byteLen / (1024 * 1024)).toStringAsFixed(1);
+          widget.controller.setInAppNotice('Attachment exceeds 15 MB limit');
+          widget.controller.setLastError(
+            'Pasted image is $sizeMb MB, which exceeds the 15 MB attachment limit.',
+          );
+          return;
+        }
+        if (_attachments.any((att) => att.base64Data == b64)) {
+          widget.controller.setInAppNotice('Skipped duplicate attachment');
+          return;
+        }
+        if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
+          final totalMb = ((existingBytes + byteLen) / (1024 * 1024))
+              .toStringAsFixed(1);
+          widget.controller.setInAppNotice(
+            'Total attachments exceed 30 MB limit',
+          );
+          widget.controller.setLastError(
+            'Total attachments ($totalMb MB) exceed the 30 MB limit.',
+          );
+          return;
+        }
+        final ts = DateTime.now().millisecondsSinceEpoch;
+        final ext = extensionForImageMime(mime);
+        setState(() {
+          _attachments.add(
+            PendingAttachment(
+              name: 'pasted_image_$ts$ext',
+              mimeType: mime,
+              base64Data: b64,
+            ),
+          );
+        });
+        widget.controller.setDraftAttachments(cascadeId, _attachments);
+        return;
+      }
+    } else if (kind == 'files') {
+      final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
+      final paths = rawPaths
+          .map((e) => e.toString())
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+      if (paths.isNotEmpty) {
+        _attachDroppedOrPastedPaths(paths);
+        return;
+      }
+    }
+    await _pastePlainText();
+  }
+
+  Future<void> _pastePlainText() async {
+    if (!mounted || !widget.controller.serverStatus.isRunning) return;
+    EditableTextState? editableState;
+    void findEditable(Element element) {
+      if (editableState != null) return;
+      if (element is StatefulElement && element.state is EditableTextState) {
+        final candidate = element.state as EditableTextState;
+        if (identical(candidate.widget.focusNode, _inputFocusNode)) {
+          editableState = candidate;
+          return;
+        }
+      }
+      element.visitChildElements(findEditable);
+    }
+
+    (context as Element).visitChildElements(findEditable);
+    if (editableState != null) {
+      await editableState!.pasteText(SelectionChangedCause.keyboard);
+    }
+  }
+
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -338,60 +431,8 @@ class ChatComposerState extends State<ChatComposer> {
         keyboard.isShiftPressed &&
         event.logicalKey == LogicalKeyboardKey.insert;
     if (isCtrlV || isShiftInsert) {
-      final clip = widget.controller.readClipboardMediaSync();
-      final kind = clip['kind']?.toString() ?? 'none';
-      if (kind == 'image') {
-        final b64 = clip['base64Data']?.toString() ?? '';
-        final mime = clip['mimeType']?.toString() ?? 'image/png';
-        if (b64.isNotEmpty) {
-          final byteLen = estimateBase64DecodedBytes(b64);
-          final existingBytes = _attachments.fold<int>(
-            0,
-            (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
-          );
-          if (byteLen > kMaxAttachmentBytes) {
-            widget.controller.setInAppNotice('Attachment exceeds 15 MB limit');
-            return KeyEventResult.handled;
-          }
-          if (_attachments.any((att) => att.base64Data == b64)) {
-            widget.controller.setInAppNotice('Skipped duplicate attachment');
-            return KeyEventResult.handled;
-          }
-          if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
-            widget.controller.setInAppNotice(
-              'Total attachments exceed 30 MB limit',
-            );
-            return KeyEventResult.handled;
-          }
-          final ts = DateTime.now().millisecondsSinceEpoch;
-          final ext = extensionForImageMime(mime);
-          setState(() {
-            _attachments.add(
-              PendingAttachment(
-                name: 'pasted_image_$ts$ext',
-                mimeType: mime,
-                base64Data: b64,
-              ),
-            );
-          });
-          widget.controller.setDraftAttachments(
-            widget.controller.activeCascadeId,
-            _attachments,
-          );
-          return KeyEventResult.handled;
-        }
-      } else if (kind == 'files') {
-        final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
-        final paths = rawPaths
-            .map((e) => e.toString())
-            .where((s) => s.trim().isNotEmpty)
-            .toList();
-        if (paths.isNotEmpty) {
-          _attachDroppedOrPastedPaths(paths);
-          return KeyEventResult.handled;
-        }
-      }
-      return KeyEventResult.ignored;
+      unawaited(_handlePasteShortcut());
+      return KeyEventResult.handled;
     }
 
     if (isImeComposing(_inputCtrl.value)) {

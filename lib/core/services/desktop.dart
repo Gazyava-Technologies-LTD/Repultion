@@ -193,8 +193,13 @@ class DesktopService {
 
   String? get inAppNotice => _inAppNotice;
 
-  Map<String, dynamic> readClipboardMediaSync() =>
-      _backend.readClipboardMedia();
+  Future<Map<String, dynamic>> readClipboardMedia() =>
+      _backend.readClipboardMediaAsync();
+
+  void setLastError(String message) {
+    _session.lastError = message;
+    _notify({}, shellVisible: true);
+  }
 
   void setInAppNotice(String message) {
     _inAppNotice = message;

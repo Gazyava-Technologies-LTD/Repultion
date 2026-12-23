@@ -653,7 +653,21 @@ void main() {
         await tester.pump();
         expect(controller.getDraftAttachments(null), hasLength(3));
 
-        // 5. Shift+Insert with plain-text clipboard (kind: none) passes through.
+        // 5. Shift+Insert with plain-text clipboard (kind: none) falls back to normal text paste.
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.getData') {
+            return <String, dynamic>{'text': 'plain shift insert'};
+          }
+          if (call.method == 'Clipboard.hasStrings') {
+            return <String, dynamic>{'value': true};
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        });
         backend.clipboard = const {'kind': 'none'};
         await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
         try {
@@ -665,10 +679,17 @@ void main() {
               timeStamp: Duration.zero,
             ),
           );
-          expect(plainResult, KeyEventResult.ignored);
+          expect(plainResult, KeyEventResult.handled);
         } finally {
           await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
         }
+        await tester.pump();
+        await tester.pump();
+        expect(
+          tester.widget<EditableText>(editable).controller.text,
+          'plain shift insert',
+        );
+        expect(controller.getDraftAttachments(null), hasLength(3));
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
