@@ -544,12 +544,21 @@ class _MarketplaceItemCard extends StatelessWidget {
                     ),
                   ),
                 ],
-                if (item.forceDisabled) ...[
+                if (item.forceDisabled ||
+                    (update?.customization?.forceDisabled ?? false)) ...[
                   const SizedBox(height: 6),
                   Text(
-                    item.disabledReason.isNotEmpty
-                        ? item.disabledReason
-                        : 'Disabled by policy',
+                    () {
+                      if (update?.customization?.forceDisabled == true &&
+                          update!.customization!.disabledReason.isNotEmpty) {
+                        return update.customization!.disabledReason;
+                      }
+                      if (item.forceDisabled &&
+                          item.disabledReason.isNotEmpty) {
+                        return item.disabledReason;
+                      }
+                      return 'Disabled by policy';
+                    }(),
                     style: textTheme.bodySmall?.copyWith(color: scheme.error),
                   ),
                 ],
@@ -606,16 +615,51 @@ class _MarketplaceItemCard extends StatelessWidget {
                         label: const Text('Installed · Manage'),
                       ),
                       if (update != null)
-                        FilledButton.tonal(
-                          onPressed: installing || item.forceDisabled
-                              ? null
-                              : () => unawaited(
-                                  controller.installMarketplaceCustomization(
-                                    item.id,
-                                    isUpgrade: true,
-                                  ),
-                                ),
-                          child: const Text('Update'),
+                        Builder(
+                          builder: (context) {
+                            final custom = update.customization;
+                            final customId = custom?.id.trim() ?? '';
+                            final updateId = customId.isNotEmpty
+                                ? customId
+                                : item.id.trim();
+                            final updateBlocked =
+                                (custom?.forceDisabled ?? false) ||
+                                item.forceDisabled;
+                            final updateReason =
+                                custom?.forceDisabled == true &&
+                                    custom!.disabledReason.isNotEmpty
+                                ? custom.disabledReason
+                                : (item.disabledReason.isNotEmpty
+                                      ? item.disabledReason
+                                      : 'Disabled by policy');
+                            final updateBundleId =
+                                custom?.bundleId.trim().isNotEmpty == true
+                                ? custom!.bundleId.trim()
+                                : (item.bundleId.trim().isNotEmpty
+                                      ? item.bundleId.trim()
+                                      : null);
+                            return Tooltip(
+                              message: updateBlocked ? updateReason : '',
+                              child: FilledButton.tonal(
+                                onPressed:
+                                    installing ||
+                                        updateBlocked ||
+                                        updateId.isEmpty
+                                    ? null
+                                    : () => unawaited(
+                                        confirmAndInstallMarketplaceItem(
+                                          context,
+                                          controller,
+                                          catalogId: updateId,
+                                          item: custom ?? item,
+                                          bundleId: updateBundleId,
+                                          isUpgrade: true,
+                                        ),
+                                      ),
+                                child: const Text('Update'),
+                              ),
+                            );
+                          },
                         ),
                     ],
                     TextButton(

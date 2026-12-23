@@ -148,6 +148,18 @@ Widget buildHeroCard(
             style: textTheme.bodySmall?.copyWith(color: scheme.error),
           ),
         ],
+        if (update?.customization?.forceDisabled == true &&
+            !(plugin.forceDisabled &&
+                plugin.disabledReason ==
+                    update!.customization!.disabledReason)) ...[
+          const SizedBox(height: 10),
+          Text(
+            update!.customization!.disabledReason.isNotEmpty
+                ? update.customization!.disabledReason
+                : 'Update disabled by policy',
+            style: textTheme.bodySmall?.copyWith(color: scheme.error),
+          ),
+        ],
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
@@ -155,23 +167,46 @@ Widget buildHeroCard(
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (update != null)
-              FilledButton.tonalIcon(
-                onPressed: isUpdating || updateCatalogId.isEmpty
-                    ? null
-                    : () => unawaited(
-                        ctrl.installMarketplaceCustomization(
-                          updateCatalogId,
-                          isUpgrade: true,
-                        ),
+              Builder(
+                builder: (context) {
+                  final updateBlocked =
+                      update.customization?.forceDisabled == true;
+                  final updateReason =
+                      updateBlocked &&
+                          update.customization!.disabledReason.isNotEmpty
+                      ? update.customization!.disabledReason
+                      : 'Update disabled by policy';
+                  return Tooltip(
+                    message: updateBlocked ? updateReason : '',
+                    child: FilledButton.tonalIcon(
+                      onPressed:
+                          isUpdating ||
+                              updateCatalogId.isEmpty ||
+                              updateBlocked
+                          ? null
+                          : () => unawaited(
+                              confirmAndInstallMarketplaceItem(
+                                context,
+                                ctrl,
+                                catalogId: updateCatalogId,
+                                item: update.customization,
+                                isUpgrade: true,
+                              ),
+                            ),
+                      icon: const Icon(
+                        Icons.system_update_alt_rounded,
+                        size: 16,
                       ),
-                icon: const Icon(Icons.system_update_alt_rounded, size: 16),
-                label: Text(
-                  isUpdating
-                      ? 'Updating…'
-                      : (update.latestVersion.isNotEmpty
-                            ? 'Update to v${update.latestVersion}'
-                            : 'Update'),
-                ),
+                      label: Text(
+                        isUpdating
+                            ? 'Updating…'
+                            : (update.latestVersion.isNotEmpty
+                                  ? 'Update to v${update.latestVersion}'
+                                  : 'Update'),
+                      ),
+                    ),
+                  );
+                },
               ),
             if (plugin.homepage.isNotEmpty)
               OutlinedButton.icon(

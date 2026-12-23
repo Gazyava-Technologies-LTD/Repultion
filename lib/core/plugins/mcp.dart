@@ -177,13 +177,16 @@ class PluginMcp {
             .firstOrNull;
     var provider = entry?.pluginAuthProvider.trim() ?? '';
     final ownerKey = owner.pluginKey.encode();
-    if (provider.isEmpty) {
-      var providers = _callPluginAuthProvidersFor(ownerKey);
-      if (providers.isEmpty) {
-        providers = await _callRefreshPluginAuthProviders(ownerKey);
-        if (_session.disposed || context != _session.serverContext) return;
-      }
-      final picked =
+    var providers = _callPluginAuthProvidersFor(ownerKey);
+    if (providers.isEmpty) {
+      providers = await _callRefreshPluginAuthProviders(ownerKey);
+      if (_session.disposed || context != _session.serverContext) return;
+    }
+    PluginAuthProviderInfo? picked;
+    if (provider.isNotEmpty) {
+      picked = providers.where((p) => p.provider == provider).firstOrNull;
+    } else {
+      picked =
           providers.where((p) => p.needsAuth).firstOrNull ??
           providers.where((p) => !p.connected).firstOrNull ??
           providers.firstOrNull;
@@ -195,7 +198,20 @@ class PluginMcp {
       );
       return;
     }
-    await _callStartPluginAuthSignIn(plugin: ownerKey, provider: provider);
+    if (picked != null && picked.isApiKeyOrSecret) {
+      _desktop.setInAppNotice(
+        'Open "${owner.effectiveDisplayName}" in the Plugins tab to enter credentials for "${picked.provider}".',
+      );
+      return;
+    }
+    final reauthAccount = picked?.accounts
+        .where((a) => a.needsAuth && a.accountId.trim().isNotEmpty)
+        .firstOrNull;
+    await _callStartPluginAuthSignIn(
+      plugin: ownerKey,
+      provider: provider,
+      accountId: reauthAccount?.accountId.trim(),
+    );
   }
 
   Future<void> startMcpOAuthSignIn(McpServerItem server) async {

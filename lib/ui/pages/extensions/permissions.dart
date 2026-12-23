@@ -17,27 +17,35 @@ Future<void> _confirmRevokeGrant(
   final label = grant.actionLabel.isNotEmpty
       ? grant.actionLabel
       : (grant.description.isNotEmpty ? grant.description : grant.grant);
+  var submitted = false;
   final confirmed = await showManagedDialog<bool>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('Revoke permission?'),
-      content: Text(
-        'Revoke "$label"${grant.resourceName.isNotEmpty ? ' for ${grant.resourceName}' : ''}?',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('Cancel'),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => AlertDialog(
+        title: const Text('Revoke permission?'),
+        content: Text(
+          'Revoke "$label"${grant.resourceName.isNotEmpty ? ' for ${grant.resourceName}' : ''}?',
         ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: Theme.of(ctx).colorScheme.error,
-            foregroundColor: Theme.of(ctx).colorScheme.onError,
+        actions: [
+          TextButton(
+            onPressed: submitted ? null : () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
           ),
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: const Text('Revoke'),
-        ),
-      ],
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: submitted
+                ? null
+                : () {
+                    setState(() => submitted = true);
+                    Navigator.of(ctx).pop(true);
+                  },
+            child: const Text('Revoke'),
+          ),
+        ],
+      ),
     ),
   );
   if (confirmed != true || !context.mounted) return;

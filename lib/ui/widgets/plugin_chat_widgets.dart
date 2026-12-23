@@ -626,7 +626,8 @@ class _InlinePluginMarketplaceCardState
                                   foreground: scheme.onSurfaceVariant,
                                 ),
                               if ((item?.hasHooks ?? false) ||
-                                  (preview?.hasHooks ?? false))
+                                  (preview?.hasHooks ?? false) ||
+                                  (update?.customization?.hasHooks ?? false))
                                 _MetaPill(
                                   label: 'Hooks',
                                   background: scheme.errorContainer,
@@ -721,12 +722,22 @@ class _InlinePluginMarketplaceCardState
                     ),
                   ),
                 ],
-                if (installed == null && item?.forceDisabled == true) ...[
+                if ((installed == null && item?.forceDisabled == true) ||
+                    (update?.customization?.forceDisabled == true) ||
+                    (update != null && item?.forceDisabled == true)) ...[
                   const SizedBox(height: 8),
                   Text(
-                    item!.disabledReason.isNotEmpty
-                        ? item.disabledReason
-                        : 'Disabled by policy',
+                    () {
+                      if (update?.customization?.forceDisabled == true &&
+                          update!.customization!.disabledReason.isNotEmpty) {
+                        return update.customization!.disabledReason;
+                      }
+                      if (item?.forceDisabled == true &&
+                          item!.disabledReason.isNotEmpty) {
+                        return item.disabledReason;
+                      }
+                      return 'Disabled by policy';
+                    }(),
                     style: textTheme.bodySmall?.copyWith(color: scheme.error),
                   ),
                 ],
@@ -760,7 +771,8 @@ class _InlinePluginMarketplaceCardState
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final policyBlocked = _item?.forceDisabled == true;
+    final updateBlocked = update?.customization?.forceDisabled == true;
+    final policyBlocked = (_item?.forceDisabled == true) || updateBlocked;
 
     if (installed == null) {
       final disabledReason = _item?.disabledReason.isNotEmpty == true
@@ -768,9 +780,10 @@ class _InlinePluginMarketplaceCardState
           : 'Disabled by policy';
       return [
         Tooltip(
-          message: policyBlocked ? disabledReason : '',
+          message: _item?.forceDisabled == true ? disabledReason : '',
           child: FilledButton.icon(
-            onPressed: ctrl == null || isInstalling || policyBlocked
+            onPressed:
+                ctrl == null || isInstalling || (_item?.forceDisabled == true)
                 ? null
                 : () => unawaited(
                       confirmAndInstallMarketplaceItem(
@@ -863,21 +876,34 @@ class _InlinePluginMarketplaceCardState
     if (update != null && ctrl != null) {
       final customId = update.customization?.id.trim() ?? '';
       final updateId = customId.isNotEmpty ? customId : widget.catalogId.trim();
+      final updateReason =
+          updateBlocked && update.customization!.disabledReason.isNotEmpty
+          ? update.customization!.disabledReason
+          : (_item?.forceDisabled == true && _item!.disabledReason.isNotEmpty
+                ? _item!.disabledReason
+                : 'Disabled by policy');
       actions.add(
-        FilledButton.tonalIcon(
-          onPressed: isInstalling || policyBlocked || updateId.isEmpty
-              ? null
-              : () => unawaited(
-                    ctrl.installMarketplaceCustomization(
-                      updateId,
-                      isUpgrade: true,
+        Tooltip(
+          message: policyBlocked ? updateReason : '',
+          child: FilledButton.tonalIcon(
+            onPressed: isInstalling || policyBlocked || updateId.isEmpty
+                ? null
+                : () => unawaited(
+                      confirmAndInstallMarketplaceItem(
+                        context,
+                        ctrl,
+                        catalogId: updateId,
+                        item: update.customization ?? _item,
+                        previewPlugin: _preview,
+                        isUpgrade: true,
+                      ),
                     ),
-                  ),
-          icon: const Icon(Icons.system_update_alt_rounded, size: 16),
-          label: Text(
-            update.latestVersion.isNotEmpty
-                ? 'Update to v${update.latestVersion}'
-                : 'Update',
+            icon: const Icon(Icons.system_update_alt_rounded, size: 16),
+            label: Text(
+              update.latestVersion.isNotEmpty
+                  ? 'Update to v${update.latestVersion}'
+                  : 'Update',
+            ),
           ),
         ),
       );

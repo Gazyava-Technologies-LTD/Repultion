@@ -16,27 +16,35 @@ Future<void> _confirmSignOutAccount(
   PluginAuthProviderInfo provider,
   PluginAuthAccountInfo account,
 ) async {
+  var submitted = false;
   final confirmed = await showManagedDialog<bool>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('Sign out account?'),
-      content: Text(
-        'Sign out "${account.displayLabel}" from ${provider.provider}?',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('Cancel'),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => AlertDialog(
+        title: const Text('Sign out account?'),
+        content: Text(
+          'Sign out "${account.displayLabel}" from ${provider.provider}?',
         ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: Theme.of(ctx).colorScheme.error,
-            foregroundColor: Theme.of(ctx).colorScheme.onError,
+        actions: [
+          TextButton(
+            onPressed: submitted ? null : () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
           ),
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: const Text('Sign out'),
-        ),
-      ],
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: submitted
+                ? null
+                : () {
+                    setState(() => submitted = true);
+                    Navigator.of(ctx).pop(true);
+                  },
+            child: const Text('Sign out'),
+          ),
+        ],
+      ),
     ),
   );
   if (confirmed != true || !context.mounted) return;

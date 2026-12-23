@@ -429,9 +429,20 @@ class PluginMarketplace {
     _pendingBatchRefresh = false;
     _notify({ChangeSlice.extensions});
     var updatedCount = 0;
+    final skippedDisabled = <String>[];
     try {
       for (final upd in snapshot) {
         if (_session.disposed || context != _session.serverContext) break;
+        if (upd.customization?.forceDisabled == true) {
+          final label = upd.displayName.trim().isNotEmpty
+              ? upd.displayName.trim()
+              : upd.pluginId.trim();
+          final reason = upd.customization!.disabledReason.trim();
+          skippedDisabled.add(
+            reason.isNotEmpty ? '$label ($reason)' : label,
+          );
+          continue;
+        }
         final customId = upd.customization?.id.trim() ?? '';
         final cid = customId.isNotEmpty ? customId : upd.pluginId.trim();
         if (cid.isEmpty) continue;
@@ -442,9 +453,17 @@ class PluginMarketplace {
           !_session.disposed &&
           context == _session.serverContext) {
         await _refreshPluginDependents(includeUpdates: true);
-        if (!_session.disposed &&
-            context == _session.serverContext &&
-            updatedCount > 0) {
+      }
+      if (!_session.disposed && context == _session.serverContext) {
+        if (updatedCount > 0 && skippedDisabled.isNotEmpty) {
+          _desktop.setInAppNotice(
+            'Updated $updatedCount plugin${updatedCount == 1 ? '' : 's'}. Skipped ${skippedDisabled.length} disabled by policy: ${skippedDisabled.join(', ')}.',
+          );
+        } else if (skippedDisabled.isNotEmpty) {
+          _desktop.setInAppNotice(
+            'Skipped ${skippedDisabled.length} update${skippedDisabled.length == 1 ? '' : 's'} disabled by policy: ${skippedDisabled.join(', ')}.',
+          );
+        } else if (_pendingBatchRefresh && updatedCount > 0) {
           _desktop.setInAppNotice(
             'Updated $updatedCount plugin${updatedCount == 1 ? '' : 's'}.',
           );

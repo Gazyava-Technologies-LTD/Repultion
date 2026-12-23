@@ -551,11 +551,15 @@ class PluginController {
         try {
           await _rpc('RefreshMcpServers', {'serverName': refreshName});
         } catch (e) {
-          _reportCaught('MCP', e, null, 'DEBUG');
+          final error = SettingsController.sanitizeConfigError(e);
+          _reportCaught('MCP', error);
           if (_session.disposed || context != _session.serverContext) {
             return false;
           }
-          await _rpc('RefreshMcpServers');
+          _session.lastError =
+              'Saved MCP variables for $serverName, but failed to restart $refreshName: $error';
+          _notify({ChangeSlice.extensions}, shellVisible: true);
+          return false;
         }
         if (_session.disposed || context != _session.serverContext) {
           return false;

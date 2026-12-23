@@ -294,6 +294,9 @@ void main() {
 
     await tester.tap(find.text('Update to v1.2.0'));
     await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Update'));
+    await tester.pumpAndSettle();
     expect(find.text('Update to v1.2.0'), findsNothing);
     expect(tester.takeException(), isNull);
   });
