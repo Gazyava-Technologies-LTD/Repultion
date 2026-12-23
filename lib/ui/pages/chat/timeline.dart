@@ -72,9 +72,8 @@ class ConversationTurnNavigator extends StatefulWidget {
     required this.onSelectTurn,
   });
 
-  final List<({int turnNumber, String preview, double targetScrollOffset})>
-  turns;
-  final ValueChanged<double> onSelectTurn;
+  final List<({int turnNumber, String preview, String entryId})> turns;
+  final ValueChanged<String> onSelectTurn;
 
   @override
   State<ConversationTurnNavigator> createState() =>
@@ -151,7 +150,7 @@ class _ConversationTurnNavigatorState extends State<ConversationTurnNavigator> {
         waitDuration: const Duration(milliseconds: 220),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () => widget.onSelectTurn(turn.targetScrollOffset),
+          onTap: () => widget.onSelectTurn(turn.entryId),
           child: SizedBox(
             width: 24,
             height: 12,
