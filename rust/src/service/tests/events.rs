@@ -329,6 +329,51 @@ fn serializes_core_event_fields_as_camel_case() {
         event_json_bytes(&err_ev),
         serde_json::to_vec(&err_ev).unwrap().len()
     );
+
+    let both_ev = CoreEvent::RpcResult {
+        request_id: "req_3\n\"x\"".to_string(),
+        ok: false,
+        data: Some(raw_value(json!({"detail": "a\\b\nя"}))),
+        error: Some("partial\tfail".to_string()),
+    };
+    assert_eq!(
+        event_json_bytes(&both_ev),
+        serde_json::to_vec(&both_ev).unwrap().len()
+    );
+
+    let special_stream = CoreEvent::StreamMessage {
+        stream_id: "id/\"\\ \nпривет".to_string(),
+        payload: raw_value(json!({"msg": "line1\nline2\t\"q\"", "arr": [1, true, null]})),
+    };
+    assert_eq!(
+        event_json_bytes(&special_stream),
+        serde_json::to_vec(&special_stream).unwrap().len()
+    );
+
+    for ev in [
+        CoreEvent::StreamClosed {
+            stream_id: "s1".to_string(),
+            error: Some("closed".to_string()),
+        },
+        CoreEvent::ServerStatus {
+            status: ServerStatus {
+                state: "running".to_string(),
+                port: 1234,
+                ..ServerStatus::default()
+            },
+        },
+        CoreEvent::PoolWorkerStatus {
+            profile_id: "p1".to_string(),
+            status: ServerStatus::default(),
+        },
+        CoreEvent::VoiceTranscript {
+            target_key: "main".to_string(),
+            text: "тест".to_string(),
+            generation: 7,
+        },
+    ] {
+        assert_eq!(event_json_bytes(&ev), serde_json::to_vec(&ev).unwrap().len());
+    }
 }
 
 #[test]
@@ -932,8 +977,8 @@ fn queued_payload_heap_is_close_to_json_size() {
     let after = crate::test_alloc::live_bytes();
     let live = (after - before).max(0) as usize;
     assert!(
-        live < json_len * 2,
-        "queued payload live heap {live} bytes >= 2x json size {json_len} bytes (ratio {:.2}x)",
+        live >= json_len / 2 && live < json_len * 2,
+        "queued payload live heap {live} bytes outside [0.5x, 2x) of json size {json_len} bytes (ratio {:.2}x)",
         live as f64 / json_len as f64
     );
     drop(item);

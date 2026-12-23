@@ -16,6 +16,7 @@ pub const CONNECT_FLAG_END_STREAM: u8 = 0x02;
 pub(crate) const MAX_CONNECT_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_RPC_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_RPC_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn check_rpc_body_size(len: usize, operation: &str) -> CoreResult<()> {
     if len > MAX_RPC_REQUEST_BYTES {
@@ -260,16 +261,19 @@ impl ConnectClient {
 
         let status = resp.status();
         reject_redirect(status, method)?;
-        let bytes = read_rpc_body(resp, method, reserve_response).await?;
+        let max_bytes = if status.is_success() {
+            MAX_RPC_RESPONSE_BYTES
+        } else {
+            MAX_ERROR_BODY_BYTES
+        };
+        let bytes = read_rpc_body(resp, method, max_bytes, reserve_response).await?;
 
         if !status.is_success() {
             return Err(parse_connect_http_error(status, &bytes));
         }
 
-        let text = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-        };
+        let text = String::from_utf8(bytes)
+            .map_err(|e| CoreError::Transport(format!("{method} invalid utf-8: {e}")))?;
         if text.trim().is_empty() {
             return Ok(RawValue::from_string("{}".to_owned()).expect("static valid json"));
         }
@@ -357,15 +361,17 @@ impl ConnectClient {
         let status = resp.status();
         reject_redirect(status, method)?;
         if !status.is_success() {
-            let bytes =
-                tokio::time::timeout(timeouts.error_body, read_rpc_body(resp, method, |_| Ok(())))
-                    .await
-                    .map_err(|_| {
-                        CoreError::Transport(format!(
-                            "{method} stream: timed out reading HTTP {status} error body after {}",
-                            format_timeout(timeouts.error_body)
-                        ))
-                    })??;
+            let bytes = tokio::time::timeout(
+                timeouts.error_body,
+                read_rpc_body(resp, method, MAX_ERROR_BODY_BYTES, |_| Ok(())),
+            )
+            .await
+            .map_err(|_| {
+                CoreError::Transport(format!(
+                    "{method} stream: timed out reading HTTP {status} error body after {}",
+                    format_timeout(timeouts.error_body)
+                ))
+            })??;
             return Err(parse_connect_http_error(status, &bytes));
         }
 
@@ -382,12 +388,13 @@ impl ConnectClient {
 async fn read_rpc_body(
     mut response: reqwest::Response,
     method: &str,
+    max_bytes: usize,
     mut reserve: impl FnMut(usize) -> CoreResult<()>,
 ) -> CoreResult<Vec<u8>> {
     let too_large = || CoreError::Transport(format!("{method}: response body too large"));
     if response
         .content_length()
-        .is_some_and(|len| len > MAX_RPC_RESPONSE_BYTES as u64)
+        .is_some_and(|len| len > max_bytes as u64)
     {
         return Err(too_large());
     }
@@ -397,7 +404,7 @@ async fn read_rpc_body(
         .await
         .map_err(|error| CoreError::Transport(format!("{method} body: {error}")))?
     {
-        if chunk.len() > MAX_RPC_RESPONSE_BYTES - body.len() {
+        if chunk.len() > max_bytes - body.len() {
             return Err(too_large());
         }
         reserve(chunk.len())?;
@@ -903,6 +910,25 @@ mod tests {
             );
             socket.write_all(headers.as_bytes()).await.unwrap();
             socket.flush().await.unwrap();
+
+            // Chunked response > 64 MiB without Content-Length.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            if socket.write_all(headers.as_bytes()).await.is_ok() {
+                let chunk = vec![b'a'; 1024 * 1024];
+                let chunk_hdr = format!("{:x}\r\n", chunk.len());
+                for _ in 0..65 {
+                    if socket.write_all(chunk_hdr.as_bytes()).await.is_err()
+                        || socket.write_all(&chunk).await.is_err()
+                        || socket.write_all(b"\r\n").await.is_err()
+                    {
+                        break;
+                    }
+                }
+                let _ = socket.write_all(b"0\r\n\r\n").await;
+            }
         });
 
         let ok = client
@@ -924,6 +950,92 @@ mod tests {
         assert!(
             err.to_string().contains("response body too large"),
             "response over 64 MiB must be rejected, got: {err}"
+        );
+
+        let chunked_err = client
+            .call_unary_json("svc", "GetCascadeTrajectorySteps", b"{}".to_vec(), |_| {
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            chunked_err.to_string().contains("response body too large"),
+            "chunked response over 64 MiB must be rejected, got: {chunked_err}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_error_body_and_invalid_utf8_unary_response_are_rejected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ConnectClient::new_with_scheme(
+            listener.local_addr().unwrap().port(),
+            false,
+            "test-token".to_string(),
+        )
+        .unwrap();
+
+        let err_too_big = 1024 * 1024 + 1;
+        let server = tokio::spawn(async move {
+            // 1) Unary 503 with Content-Length > 1 MiB.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let headers = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {err_too_big}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+
+            // 2) Stream 503 with Content-Length > 1 MiB.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let headers = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {err_too_big}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+
+            // 3) Unary 200 with invalid UTF-8 bytes.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let bad = b"{\"k\":\"\xff\xfe\"}";
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bad.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(bad).await.unwrap();
+            socket.flush().await.unwrap();
+        });
+
+        let unary_err = client
+            .call_unary_json("svc", "Unary", b"{}".to_vec(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(
+            unary_err.to_string().contains("response body too large"),
+            "oversized unary error body must be rejected, got: {unary_err}"
+        );
+
+        let stream_err = client
+            .call_server_stream("svc", "Stream", &serde_json::json!({}), |_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            stream_err.to_string().contains("response body too large"),
+            "oversized stream error body must be rejected, got: {stream_err}"
+        );
+
+        let utf8_err = client
+            .call_unary_json("svc", "Unary", b"{}".to_vec(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(utf8_err, CoreError::Transport(ref msg) if msg.contains("invalid utf-8")),
+            "invalid utf-8 unary response must return Transport error, got: {utf8_err:?}"
         );
         server.await.unwrap();
     }

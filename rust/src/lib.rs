@@ -707,6 +707,7 @@ pub(crate) mod test_alloc {
 
     thread_local! {
         static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
+        static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
     }
 
     struct CountingAlloc;
@@ -716,6 +717,7 @@ pub(crate) mod test_alloc {
             let ptr = System.alloc(layout);
             if !ptr.is_null() {
                 let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_add(layout.size() as isize)));
+                let _ = ALLOC_BYTES.try_with(|c| c.set(c.get().wrapping_add(layout.size())));
             }
             ptr
         }
@@ -730,6 +732,12 @@ pub(crate) mod test_alloc {
             if !new_ptr.is_null() {
                 let delta = new_size as isize - layout.size() as isize;
                 let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_add(delta)));
+                let charged = if new_ptr != ptr {
+                    new_size
+                } else {
+                    new_size.saturating_sub(layout.size())
+                };
+                let _ = ALLOC_BYTES.try_with(|c| c.set(c.get().wrapping_add(charged)));
             }
             new_ptr
         }
@@ -741,6 +749,10 @@ pub(crate) mod test_alloc {
     pub(crate) fn live_bytes() -> isize {
         LIVE_BYTES.with(Cell::get)
     }
+
+    pub(crate) fn total_alloc_bytes() -> usize {
+        ALLOC_BYTES.with(Cell::get)
+    }
 }
 
 #[cfg(test)]
@@ -750,22 +762,39 @@ mod tests {
 
     #[test]
     fn to_c_string_does_not_copy_twice() {
-        let mut s = String::with_capacity(4096);
-        s.push_str(r#"{"ok":true,"data":""#);
-        s.push_str(&"x".repeat(4000));
-        s.push_str(r#""}"#);
-        let expected = s.clone();
-        let cap = s.capacity();
+        let mut payload = String::from(r#"{"ok":true,"data":""#);
+        payload.push_str(&"x".repeat(4000));
+        payload.push_str(r#""}"#);
+        let expected = payload.clone();
+        // Reserve exact room for the trailing NUL so CString::new reuses the buffer in place.
+        let mut s = String::with_capacity(payload.len() + 1);
+        s.push_str(&payload);
+        assert_eq!(s.capacity(), s.len() + 1);
+        let orig_ptr = s.as_ptr() as usize;
+        let alloc_before = crate::test_alloc::total_alloc_bytes();
         let before = crate::test_alloc::live_bytes();
         let ptr = to_c_string(s);
         let after = crate::test_alloc::live_bytes();
+        let alloc_after = crate::test_alloc::total_alloc_bytes();
+        let ptr_addr = ptr as usize;
         let roundtrip = unsafe { read_c_str(ptr) };
         unsafe { agy_core_free_string(ptr) };
         assert_eq!(roundtrip, expected);
         // CString::new(String) reuses the buffer without allocating a replacement copy.
-        assert!(
-            after - before <= 64,
-            "to_c_string grew live heap by {} bytes (orig cap {cap})",
+        assert_eq!(
+            ptr_addr, orig_ptr,
+            "to_c_string reallocated/copied instead of reusing the String buffer"
+        );
+        assert_eq!(
+            alloc_after, alloc_before,
+            "to_c_string allocated {} bytes for {}-byte string",
+            alloc_after.wrapping_sub(alloc_before),
+            expected.len()
+        );
+        assert_eq!(
+            after - before,
+            0,
+            "to_c_string grew live heap by {} bytes",
             after - before
         );
 
