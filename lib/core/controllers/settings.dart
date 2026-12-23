@@ -38,6 +38,7 @@ class SettingsController {
     required this._updates,
     required this._readActiveAccount,
     required this._quota,
+    this._refreshSlashCommands,
   });
 
   final String? _geminiConfigOverride;
@@ -49,6 +50,7 @@ class SettingsController {
   final BackendUpdates _updates;
   final AccountProfile Function() _readActiveAccount;
   final QuotaService _quota;
+  final Future<void> Function()? _refreshSlashCommands;
   static Future<void> geminiSettingsWrite = Future.value();
 
   ({Map<String, dynamic> after, Set<String> edited, Completer<void> done})?
@@ -361,6 +363,7 @@ class SettingsController {
               persisted,
               localContext: previous,
               refreshBackends: false,
+              refreshSlashOnModelChange: true,
             );
           }
           _notify({});
@@ -522,6 +525,7 @@ class SettingsController {
       _adoptClientSettings(
         _backend.getClientSettings(),
         localContext: _session.settings,
+        refreshSlashOnModelChange: true,
       );
     } catch (e) {
       final error = 'Could not load client settings: $e';
@@ -536,6 +540,7 @@ class SettingsController {
     required ClientSettings localContext,
     bool notify = true,
     bool refreshBackends = true,
+    bool refreshSlashOnModelChange = false,
   }) {
     final selectedId = localContext.activeAccountId;
     final knownSelected = localContext.accounts
@@ -558,11 +563,19 @@ class SettingsController {
     final backendPathsChanged =
         merged.managedBackendsDir != _session.settings.managedBackendsDir ||
         merged.languageServerPath != _session.settings.languageServerPath;
+    final selectedModelChanged =
+        merged.selectedModel != _session.settings.selectedModel;
     final previous = _readActiveAccount();
     _session.settings = merged;
     _quota.syncQuotaProfiles(previous);
     if (backendPathsChanged) {
       _updates.invalidateBackendUpdateCheck();
+    }
+    if (refreshSlashOnModelChange &&
+        selectedModelChanged &&
+        _session.serverStatus.isRunning) {
+      final refresh = _refreshSlashCommands;
+      if (refresh != null) unawaited(refresh());
     }
     if (refreshBackends) {
       _session.discoveredBinaryPath = _backend.discoverBinary();

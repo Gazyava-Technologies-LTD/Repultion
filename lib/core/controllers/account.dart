@@ -206,7 +206,7 @@ class AccountController {
     final sel = _session.settings.selectedModel;
     if (sel != null && sel.isNotEmpty) {
       for (final m in models) {
-        if (m.id == sel || m.label == sel) return m;
+        if ((m.id == sel || m.label == sel) && !m.disabled) return m;
       }
     }
     for (final m in models) {
@@ -850,7 +850,6 @@ class AccountController {
   Future<void> refreshModels() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
-    final previousModelId = selectedModelOption?.id;
     var loaded = false;
     try {
       final resp = await _rpc('GetCascadeModelConfigData');
@@ -887,9 +886,7 @@ class AccountController {
     if (_session.disposed || context != _session.serverContext) return;
     if (loaded || models.isNotEmpty) {
       cancelModelsRetry();
-      final nextModelId = selectedModelOption?.id;
-      if (nextModelId != null &&
-          (previousModelId == null || previousModelId != nextModelId)) {
+      if (selectedModelOption?.id != null) {
         unawaited(_refreshSlashCommands());
       }
     } else if (_session.serverStatus.isRunning &&

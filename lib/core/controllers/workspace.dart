@@ -91,7 +91,7 @@ class WorkspaceController {
   final bool Function() _readCanNavigateFileForward;
   final ServerSession _session;
   final RpcCall _rpc;
-  final Future<void> Function() _refreshSlashCommands;
+  final Future<void> Function({bool force}) _refreshSlashCommands;
   final NotifyChanges _notify;
   final ReportCaught _reportCaught;
   final void Function(String) _stopWatch;
@@ -378,7 +378,10 @@ class WorkspaceController {
         recentWorkspaces: recent,
       ),
     );
-    if (!trackedWorkspaces.any((w) => fileKey(w) == targetKey)) {
+    final alreadyTracked = trackedWorkspaces.any(
+      (w) => fileKey(w) == targetKey,
+    );
+    if (!alreadyTracked) {
       trackedWorkspaces = [targetUri, ...trackedWorkspaces];
     }
 
@@ -420,7 +423,7 @@ class WorkspaceController {
                 context == _session.serverContext &&
                 generation == workspaceGeneration &&
                 _session.serverStatus.isRunning) {
-              await _refreshSlashCommands();
+              await _refreshSlashCommands(force: !alreadyTracked);
             }
           }),
         );

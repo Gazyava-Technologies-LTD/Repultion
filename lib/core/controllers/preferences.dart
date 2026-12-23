@@ -17,6 +17,7 @@ class ServerPreferences {
     required this._refreshServerSettings,
     required this._refreshCloudEnvironments,
     required this._refreshSlashCommands,
+    required this._readSelectedModelOption,
   });
 
   final ServerSession _session;
@@ -29,8 +30,10 @@ class ServerPreferences {
   final Future<void> Function() _refreshServerSettings;
   final Future<void> Function() _refreshCloudEnvironments;
   final Future<void> Function() _refreshSlashCommands;
+  final ModelOption? Function() _readSelectedModelOption;
 
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+  int _permissionPresetRequest = 0;
   Map<String, dynamic> _permissionSettingsRaw = const {};
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
   String? _cloudUnavailableReason;
@@ -43,6 +46,7 @@ class ServerPreferences {
       _state.localPermissionPreset ?? _globalPermissionPreset;
 
   void resetProfile() {
+    _permissionPresetRequest++;
     _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _state.localPermissionPreset = null;
     _permissionSettingsRaw = const {};
@@ -53,19 +57,32 @@ class ServerPreferences {
 
   void setPlannerMode(String mode) {
     if (mode != 'planning' && mode != 'fast') return;
+    final changed = _session.settings.plannerMode != mode;
     updateClientSettings(_session.settings.copyWith(plannerMode: mode));
     _notify({ChangeSlice.mainConversation});
+    if (changed && _session.serverStatus.isRunning) {
+      unawaited(_refreshSlashCommands());
+    }
   }
 
   void setExecutionMode(String mode) {
     if (mode != 'local' && mode != 'cloud') return;
+    final changed = _session.settings.executionMode != mode;
     updateClientSettings(_session.settings.copyWith(executionMode: mode));
+    if (changed && _session.serverStatus.isRunning) {
+      unawaited(_refreshSlashCommands());
+    }
   }
 
   Future<void> setPermissionPreset(
     String preset, {
     bool saveAsGlobal = false,
   }) async {
+    final previousLocal = _state.localPermissionPreset;
+    final previousGlobal = _globalPermissionPreset;
+    final request = saveAsGlobal
+        ? ++_permissionPresetRequest
+        : _permissionPresetRequest;
     _state.localPermissionPreset = preset;
     if (saveAsGlobal) {
       _globalPermissionPreset = preset;
@@ -81,15 +98,25 @@ class ServerPreferences {
         if (_session.disposed || context != _session.serverContext) return;
         await _refreshServerSettings();
       } catch (e) {
-        if (_session.disposed || context != _session.serverContext) return;
-        _session.lastError = e.toString();
-        _notify({});
+        if (_session.disposed ||
+            context != _session.serverContext ||
+            request != _permissionPresetRequest) {
+          return;
+        }
+        if (_state.localPermissionPreset == preset) {
+          _state.localPermissionPreset = previousLocal;
+        }
+        if (_globalPermissionPreset == preset) {
+          _globalPermissionPreset = previousGlobal;
+        }
+        _session.lastError = 'Failed to save permission preset: $e';
+        _notify({ChangeSlice.mainConversation, ChangeSlice.settings});
       }
     }
   }
 
   void selectModel(ModelOption option) {
-    final changed = _session.settings.selectedModel != option.id;
+    final changed = _readSelectedModelOption()?.id != option.id;
     updateClientSettings(_session.settings.copyWith(selectedModel: option.id));
     if (changed && _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());

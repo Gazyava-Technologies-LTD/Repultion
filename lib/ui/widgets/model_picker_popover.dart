@@ -791,7 +791,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget _fallbackQuotaRow(BuildContext context, ModelFamilyGroup group) {
     return _quotaRow(
       context,
-      fraction: group.quotaRemainingFraction ?? 1.0,
+      fraction: group.quotaRemainingFraction,
       label: Text(
         group.familyName,
         style: Theme.of(context).textTheme.bodySmall,
@@ -801,21 +801,26 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   Widget _quotaRow(
     BuildContext context, {
-    required double fraction,
+    required double? fraction,
     required Widget label,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final pct = (fraction * 100).round().clamp(0, 100);
-    final ringColor = _quotaColor(context, fraction);
+    final hasFraction = fraction != null && fraction.isFinite;
+    final pct = hasFraction ? (fraction * 100).round().clamp(0, 100) : null;
+    final ringColor = hasFraction
+        ? _quotaColor(context, fraction)
+        : scheme.outlineVariant;
     final value = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(
           child: Text(
-            '$pct% left',
+            hasFraction ? '$pct% left' : '—',
             style: theme.textTheme.labelSmall?.copyWith(
-              color: fraction < 0.12 ? scheme.error : scheme.onSurfaceVariant,
+              color: hasFraction && fraction < 0.12
+                  ? scheme.error
+                  : scheme.onSurfaceVariant,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -824,7 +829,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         SizedBox.square(
           dimension: 16,
           child: CircularProgressIndicator(
-            value: fraction.clamp(0.0, 1.0),
+            value: hasFraction ? fraction.clamp(0.0, 1.0) : 0.0,
             strokeWidth: 2,
             backgroundColor: scheme.surfaceContainerHighest,
             color: ringColor,

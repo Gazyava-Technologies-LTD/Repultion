@@ -57,7 +57,7 @@ class PluginController {
   final Future<void> Function() _callRefreshPlugins;
   final Future<void> Function() _callRefreshCustomizations;
   final Future<void> Function() _callRefreshTriggersAndSidecars;
-  final Future<void> Function() _refreshSlashCommands;
+  final Future<void> Function({bool force}) _refreshSlashCommands;
   final Future<void> Function() _callRefreshPluginUpdates;
   final PluginItem? Function(String) _callInstalledPluginForCatalogId;
   final List<PluginAuthProviderInfo> Function(String)
@@ -448,7 +448,7 @@ class PluginController {
       _callRefreshMcpServers(),
       _callRefreshCustomizations(),
       _callRefreshTriggersAndSidecars(),
-      _refreshSlashCommands(),
+      _refreshSlashCommands(force: true),
       if (includeUpdates) _callRefreshPluginUpdates(),
     ]);
   }
@@ -1007,6 +1007,9 @@ class PluginController {
   void clearPluginSession() {
     _pluginRefreshSeq++;
     _sidecarRefreshSeq++;
+    _lastSlashModelId = null;
+    _lastSlashConfigKey = null;
+    _inFlightSlashConfigKey = null;
     _plugins = const [];
     _pluginsLoading = true;
     _sidecars = const [];
@@ -1024,16 +1027,29 @@ class PluginController {
   List<SlashCommandItem> _slashCommands = const [];
   List<SlashCommandItem> get slashCommands => _slashCommands;
   int _slashCommandsRequest = 0;
+  String? _lastSlashModelId;
+  String? _lastSlashConfigKey;
+  String? _inFlightSlashConfigKey;
 
-  Future<void> refreshSlashCommands() async {
+  String? get lastSlashModelId => _lastSlashModelId;
+
+  Future<void> refreshSlashCommands({bool force = false}) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
     final model = _readSelectedModelOption();
     if (model == null) return;
+    final cascadeConfig = _buildSlashCommandCascadeConfig(model);
+    final configKey = jsonEncode(cascadeConfig);
+    if (!force &&
+        (configKey == _lastSlashConfigKey ||
+            configKey == _inFlightSlashConfigKey)) {
+      return;
+    }
     final context = _session.serverContext;
     final request = ++_slashCommandsRequest;
+    _inFlightSlashConfigKey = configKey;
     try {
       final cmds = await _rpc('GetSlashCommands', {
-        'cascadeConfig': _buildSlashCommandCascadeConfig(model),
+        'cascadeConfig': cascadeConfig,
       });
       if (_session.disposed ||
           context != _session.serverContext ||
@@ -1044,8 +1060,15 @@ class PluginController {
         cmds['commands'],
         SlashCommandItem.fromJson,
       ).where((command) => command.name.length > 1).toList();
+      _lastSlashModelId = model.id;
+      _lastSlashConfigKey = configKey;
     } catch (e) {
       _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
+    } finally {
+      if (context == _session.serverContext &&
+          request == _slashCommandsRequest) {
+        _inFlightSlashConfigKey = null;
+      }
     }
     if (_session.disposed ||
         context != _session.serverContext ||
@@ -1058,6 +1081,9 @@ class PluginController {
   void resetPlugins() {
     _slashCommandsRequest++;
     _pluginRefreshSeq++;
+    _lastSlashModelId = null;
+    _lastSlashConfigKey = null;
+    _inFlightSlashConfigKey = null;
     _slashCommands = const [];
     mcp.reset();
     _skills = const [];

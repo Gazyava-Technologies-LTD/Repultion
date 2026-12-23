@@ -121,8 +121,8 @@ mixin PluginApi {
     String pluginName,
   ) => pluginController.access.pluginPermissionGrantsFor(pluginName);
 
-  Future<void> refreshSlashCommands() =>
-      pluginController.refreshSlashCommands();
+  Future<void> refreshSlashCommands({bool force = false}) =>
+      pluginController.refreshSlashCommands(force: force);
 
   Future<void> refreshMcpServers() => pluginController.mcp.refreshMcpServers();
 

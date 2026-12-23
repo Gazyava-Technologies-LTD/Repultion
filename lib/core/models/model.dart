@@ -61,6 +61,12 @@ class ModelOption {
         ? json['modelId'] as String
         : (modelEnum?.toString() ?? alias?.toString() ?? json['label']?.toString() ?? '');
     final quota = json['quotaInfo'] as Map<String, dynamic>?;
+    final rawFraction = quota?['remainingFraction'];
+    final double? quotaRemainingFraction = quota == null
+        ? null
+        : (rawFraction is num && rawFraction.isFinite
+              ? rawFraction.toDouble()
+              : (rawFraction == null ? 0.0 : null));
     return ModelOption(
       label: json['label']?.toString() ?? modelId,
       id: modelId,
@@ -74,7 +80,7 @@ class ModelOption {
       isPremium: json['isPremium'] == true,
       disabled: json['disabled'] == true,
       supportsImages: json['supportsImages'] == true,
-      quotaRemainingFraction: (quota?['remainingFraction'] as num?)?.toDouble(),
+      quotaRemainingFraction: quotaRemainingFraction,
       quotaResetTime: quota?['resetTime']?.toString(),
     );
   }
@@ -109,7 +115,10 @@ class ModelFamilyGroup {
     for (final v in variants) {
       if (v.variantLabel.toLowerCase() == 'high' && !v.disabled) return v;
     }
-    return variants.first;
+    return variants.firstWhere(
+      (v) => !v.disabled,
+      orElse: () => variants.first,
+    );
   }
 
   static List<ModelFamilyGroup> fromModels(List<ModelOption> models) {

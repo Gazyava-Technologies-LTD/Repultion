@@ -816,6 +816,7 @@ class AgyController extends ControllerNotifications
     refreshServerSettings: refreshServerSettings,
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
+    readSelectedModelOption: () => selectedModelOption,
   );
 
   @override
@@ -966,6 +967,7 @@ class AgyController extends ControllerNotifications
     updates: backendUpdates,
     readActiveAccount: () => activeAccount,
     quota: quotaService,
+    refreshSlashCommands: refreshSlashCommands,
   );
 
   @override

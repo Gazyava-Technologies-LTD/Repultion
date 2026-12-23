@@ -76,15 +76,22 @@ class QuotaSummaryGroup {
   factory QuotaSummaryGroup.fromJson(
     Map<String, dynamic> json, {
     bool requireFraction = false,
+    DateTime? now,
   }) => QuotaSummaryGroup(
         displayName: json['displayName']?.toString() ?? 'Models',
         description: json['description']?.toString() ?? '',
         buckets: (json['buckets'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
             .where((bucket) {
-              // Missing data in the switcher must not look like a zero balance.
+              // Missing data in the switcher must not look like a zero balance,
+              // unless proto3 omitted a zero remainingFraction for an active window.
               final value = bucket['remainingFraction'];
-              return !requireFraction || (value is num && value.isFinite);
+              if (value != null) {
+                return !requireFraction || (value is num && value.isFinite);
+              }
+              if (!requireFraction) return true;
+              final reset = parseTimestamp(bucket['resetTime']);
+              return reset != null && reset.isAfter(now ?? DateTime.now());
             })
             .map(QuotaBucketInfo.fromJson)
             .toList(),
@@ -150,14 +157,19 @@ class AccountQuotaSnapshot {
   }
 
   factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json, {DateTime? fetchedAt}) {
+    final effectiveFetchedAt = fetchedAt ?? DateTime.now();
     final response = (json['response'] as Map<String, dynamic>?) ?? json;
     final groups = response['groups'] as List? ?? const [];
     return AccountQuotaSnapshot(
       groups: [
         for (final group in groups.whereType<Map<String, dynamic>>())
-          QuotaSummaryGroup.fromJson(group, requireFraction: true),
+          QuotaSummaryGroup.fromJson(
+            group,
+            requireFraction: true,
+            now: effectiveFetchedAt,
+          ),
       ],
-      fetchedAt: fetchedAt ?? DateTime.now(),
+      fetchedAt: effectiveFetchedAt,
     );
   }
 }
