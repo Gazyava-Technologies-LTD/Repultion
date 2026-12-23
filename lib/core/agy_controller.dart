@@ -427,6 +427,7 @@ class AgyController extends ControllerNotifications
 
   void _advanceServerContext() {
     _session.serverContext++;
+    _streams.closeCustomStreamsForProfile(null, 'Server restarted');
     pluginController.clearPluginSession();
   }
 

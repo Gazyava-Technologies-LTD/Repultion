@@ -349,12 +349,15 @@ class ClusterTurns {
         finishFromStatus(status);
       },
       onClose: (err) {
-        if (!completer.isCompleted &&
-            !isCancelled() &&
-            err != null &&
-            err.isNotEmpty) {
-          completer.completeError(StateError(err));
-        }
+        if (completer.isCompleted || isCancelled()) return;
+        final trimmed = err?.trim() ?? '';
+        if (trimmed.isEmpty) return;
+        final lower = trimmed.toLowerCase();
+        final message =
+            lower == 'server stopped' || lower == 'server restarted'
+                ? 'Worker unavailable: $trimmed'
+                : trimmed;
+        completer.completeError(StateError(message));
       },
     );
 

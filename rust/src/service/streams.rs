@@ -7,10 +7,21 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 impl ServerState {
-    pub(super) fn abort_streams(&mut self) {
-        for (_, subscription) in self.subscriptions.drain() {
-            subscription.task.abort();
-        }
+    pub(super) fn take_aborted_streams(&mut self) -> Vec<(String, Subscription)> {
+        self.subscriptions
+            .drain()
+            .map(|(stream_id, subscription)| {
+                subscription.task.abort();
+                (stream_id, subscription)
+            })
+            .collect()
+    }
+
+    pub(super) fn abort_streams(&mut self) -> Vec<String> {
+        self.take_aborted_streams()
+            .into_iter()
+            .map(|(stream_id, _)| stream_id)
+            .collect()
     }
 
     pub(super) fn is_current_stream(&self, stream_id: &str, generation: u64) -> bool {

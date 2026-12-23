@@ -202,7 +202,18 @@ class EventPoller {
               if (profileId != _rpc.primaryProfileId &&
                   _readAccounts().any((account) => account.id == profileId)) {
                 final next = ServerStatus.fromJson(rawStatus);
+                final previous = _workers.poolWorkers[profileId]?.status;
                 _workers.updatePoolWorker(profileId, next);
+                final workerChanged =
+                    previous != null &&
+                    previous.isRunning &&
+                    !previous.sameRunningProcess(next);
+                if (next.state == 'stopped' || next.isError || workerChanged) {
+                  _streams.closeCustomStreamsForProfile(
+                    profileId,
+                    'Server restarted',
+                  );
+                }
                 harness.onWorkerStatusChanged();
               }
 

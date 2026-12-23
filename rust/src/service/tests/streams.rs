@@ -62,7 +62,11 @@ async fn blocked_stream_does_not_enqueue_after_server_generation_changes() {
         .await
         .unwrap();
     assert!(matches!(resumed, Err(CoreError::StartSuperseded)));
-    assert!(lock_or_recover(&events).drain_batch().is_empty());
+    assert!(matches!(
+        lock_or_recover(&events).drain_batch().as_slice(),
+        [CoreEvent::StreamClosed { stream_id, error: Some(err) }]
+            if stream_id == "agent_state" && err == "server stopped"
+    ));
 }
 
 #[tokio::test]
@@ -199,9 +203,112 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
 
         assert!(matches!(
             service.poll_events().as_slice(),
-            [CoreEvent::ServerStatus { status }] if status.state == "error"
+            [
+                CoreEvent::StreamClosed { stream_id, error: Some(err) },
+                CoreEvent::ServerStatus { status },
+            ] if stream_id == "agent_state" && err == "server stopped" && status.state == "error"
         ));
         assert!(service.poll_events().is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn advance_generation_reports_stream_closed_for_aborted_streams() {
+    let (_data_dir, service) = test_service();
+    service.rt.block_on(async {
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        let running = RunningServer::spawn_test(command);
+        let initial_generation = service.new_generation();
+        let old_owner = EventOwner::Primary {
+            generation: initial_generation,
+        };
+
+        let mut msg = QueuedEvent::new(
+            old_owner.clone(),
+            stream_message("stream_a", json!(1)),
+        );
+        msg.stream_generation = Some(1);
+        msg.stream_bytes = 1;
+        assert!(lock_or_recover(&service.events)
+            .push_stream(msg)
+            .0
+            .is_none());
+
+        let slot_a = Arc::clone(&service.stream_slots)
+            .try_acquire_owned()
+            .unwrap();
+        let slot_b = Arc::clone(&service.stream_slots)
+            .try_acquire_owned()
+            .unwrap();
+        let task_a = tokio::spawn(std::future::pending::<()>());
+        let task_b = tokio::spawn(std::future::pending::<()>());
+        {
+            let mut server = lock_or_recover(&service.server);
+            server.generation = initial_generation;
+            server.running = Some(running);
+            server.subscriptions.insert(
+                "stream_a".to_string(),
+                Subscription {
+                    generation: 1,
+                    task: task_a.abort_handle(),
+                    close_slot: slot_a,
+                },
+            );
+            server.subscriptions.insert(
+                "stream_b".to_string(),
+                Subscription {
+                    generation: 2,
+                    task: task_b.abort_handle(),
+                    close_slot: slot_b,
+                },
+            );
+        }
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            AgyService::monitor_server(
+                Arc::clone(&service.server),
+                Arc::clone(&service.events),
+                Arc::clone(&service.rpcs),
+                Arc::clone(&service.next_generation),
+                initial_generation,
+            ),
+        )
+        .await
+        .unwrap();
+
+        assert!(lock_or_recover(&service.server).subscriptions.is_empty());
+        assert!(task_a.await.unwrap_err().is_cancelled());
+        assert!(task_b.await.unwrap_err().is_cancelled());
+
+        // StreamClosed events must survive discarding events of the old generation.
+        lock_or_recover(&service.events).discard_owner_events(&old_owner);
+
+        let closed_before_poll = service.stream_slots.available_permits();
+        let events = service.poll_events();
+        let mut closed_ids: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::StreamClosed {
+                    stream_id,
+                    error: Some(err),
+                } if err == "server stopped" => Some(stream_id.clone()),
+                _ => None,
+            })
+            .collect();
+        closed_ids.sort();
+        assert_eq!(closed_ids, vec!["stream_a", "stream_b"], "events: {events:?}");
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::StreamMessage { .. })));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CoreEvent::ServerStatus { status } if status.state == "error"
+        )));
+        assert_eq!(closed_before_poll, MAX_ACTIVE_STREAMS - 2);
+        assert_eq!(service.stream_slots.available_permits(), MAX_ACTIVE_STREAMS);
     });
 }
 

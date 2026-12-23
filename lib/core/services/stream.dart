@@ -33,6 +33,7 @@ class StreamSubscriptions {
   final Map<
     String,
     ({
+      String? profileId,
       void Function(Map<String, dynamic> payload) onMessage,
       void Function(String? error)? onClose,
     })
@@ -145,10 +146,15 @@ class StreamSubscriptions {
   }) {
     if (_session.disposed) return;
     _streamGenerations[streamId] = ++_nextStreamGeneration;
-    _customStreamListeners[streamId] = (onMessage: onMessage, onClose: onClose);
     final trimmed = profileId.trim();
+    final isPrimary = trimmed.isEmpty || trimmed == _readPrimaryProfileId();
+    _customStreamListeners[streamId] = (
+      profileId: isPrimary ? null : trimmed,
+      onMessage: onMessage,
+      onClose: onClose,
+    );
     try {
-      if (trimmed.isEmpty || trimmed == _readPrimaryProfileId()) {
+      if (isPrimary) {
         _backend.startStream(streamId, service, method, body);
       } else {
         _backend.poolStartStream(streamId, trimmed, service, method, body);
@@ -157,6 +163,26 @@ class StreamSubscriptions {
       _customStreamListeners.remove(streamId);
       _reportCaught('POOL_STREAM', e);
       onClose?.call(e.toString());
+    }
+  }
+
+  void closeCustomStreamsForProfile(String? profileId, String reason) {
+    final target = profileId?.trim();
+    final isPrimaryTarget =
+        target == null || target.isEmpty || target == _readPrimaryProfileId();
+    final matching = <({String id, void Function(String? error)? onClose})>[];
+    _customStreamListeners.removeWhere((streamId, listener) {
+      final matches = isPrimaryTarget
+          ? listener.profileId == null || listener.profileId == target
+          : listener.profileId == target;
+      if (matches) {
+        _streamGenerations[streamId] = ++_nextStreamGeneration;
+        matching.add((id: streamId, onClose: listener.onClose));
+      }
+      return matches;
+    });
+    for (final entry in matching) {
+      entry.onClose?.call(reason);
     }
   }
 
@@ -216,7 +242,9 @@ class StreamSubscriptions {
   }
 
   void clearWatches() {
-    _streamGenerations.clear();
+    for (final id in _watches.keys) {
+      _streamGenerations.remove(id);
+    }
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }

@@ -1,4 +1,4 @@
-use super::events::{EventOwner, EventQueue, WakeupCallback};
+use super::events::{EventOwner, EventQueue, QueuedEvent, WakeupCallback};
 use super::rpc::RpcRegistry;
 use super::{AgyService, CoreEvent, PendingStart, ProcessLease, ServerState, StartServerOptions};
 use crate::config::{
@@ -77,12 +77,31 @@ impl ServerState {
         events: &Mutex<EventQueue>,
         rpcs: &Mutex<RpcRegistry>,
         generation: u64,
-    ) {
+    ) -> Option<WakeupCallback> {
         let owner = self.owner();
         lock_or_recover(rpcs).cancel_owner(&owner);
         self.generation = generation;
-        self.abort_streams();
-        lock_or_recover(events).discard_owner_events(&owner);
+        let aborted = self.take_aborted_streams();
+        let mut queue = lock_or_recover(events);
+        queue.discard_owner_events(&owner);
+        let new_owner = self.owner();
+        let mut wakeup = None;
+        for (stream_id, subscription) in aborted {
+            let mut item = QueuedEvent::new(
+                new_owner.clone(),
+                CoreEvent::StreamClosed {
+                    stream_id,
+                    error: Some("server stopped".to_owned()),
+                },
+            );
+            item.stream_generation = Some(subscription.generation);
+            item._slot = Some(subscription.close_slot);
+            let (_, next_wakeup) = queue.insert(item);
+            if wakeup.is_none() {
+                wakeup = next_wakeup;
+            }
+        }
+        wakeup
     }
 
     pub(super) fn has_process(&self) -> bool {
@@ -210,8 +229,11 @@ impl AgyService {
         {
             return (status, server.terminating.clone());
         }
-        server.advance_generation(&self.events, &self.rpcs, self.new_generation());
-        let wakeup = server.set_status(&self.events, status.clone());
+        let close_wakeup =
+            server.advance_generation(&self.events, &self.rpcs, self.new_generation());
+        let wakeup = server
+            .set_status(&self.events, status.clone())
+            .or(close_wakeup);
         let terminating = server.terminate_previous(self.rt.handle());
         drop(server);
         EventQueue::notify_wakeup(&self.events, wakeup);
@@ -307,8 +329,10 @@ impl AgyService {
         let generation = self.new_generation();
         let (terminating, is_primary, wakeup) = {
             let mut current = lock_or_recover(&server);
-            current.advance_generation(&self.events, &self.rpcs, generation);
-            let wakeup = current.set_status(&self.events, initial_status.clone());
+            let close_wakeup = current.advance_generation(&self.events, &self.rpcs, generation);
+            let wakeup = current
+                .set_status(&self.events, initial_status.clone())
+                .or(close_wakeup);
             let terminating = current.terminate_previous(self.rt.handle());
             if binary.is_ok() {
                 current.starting = Some(PendingStart { cancel, done });
@@ -513,13 +537,13 @@ impl AgyService {
                 last_error: Some(error.to_string()),
                 ..ServerStatus::default()
             };
-            current.advance_generation(
+            let close_wakeup = current.advance_generation(
                 &events,
                 &rpcs,
                 next_generation.fetch_add(1, Ordering::Relaxed),
             );
             current.terminate_previous(&Handle::current());
-            current.set_status(&events, status)
+            current.set_status(&events, status).or(close_wakeup)
         };
         EventQueue::notify_wakeup(&events, wakeup);
     }
