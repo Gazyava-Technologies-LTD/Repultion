@@ -18,6 +18,7 @@ class VoiceController {
     required this._reportCaught,
     required this._readSplitCascadeId,
     required this._scheduleNextPoll,
+    required this._setInAppNotice,
   });
 
   final AgyCoreBackend _backend;
@@ -27,6 +28,7 @@ class VoiceController {
   final ReportCaught _reportCaught;
   final String? Function() _readSplitCascadeId;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
+  final void Function(String) _setInAppNotice;
 
   final Map<String, VoiceTranscriptHandler> _transcriptHandlers = {};
 
@@ -329,9 +331,23 @@ class VoiceController {
   }
 
   void _appendVoiceToMainDraft(ChatDraftTarget target, String text) {
-    if (!_drafts.isCurrentDraft(target)) return;
-    final existing = _drafts.draftTexts[target.key] ?? '';
-    _drafts.writeDraftText(target.key, _joinTranscript(existing, text));
+    if (!_drafts.isSameAccount(target)) return;
+    final createdId = _drafts.createdConversationFor(target);
+    if (createdId != null) {
+      final key = _drafts.draftKey(createdId);
+      final existing = _drafts.draftTexts[key] ?? '';
+      _drafts.writeDraftText(key, _joinTranscript(existing, text));
+      return;
+    }
+    if (_drafts.isCurrentDraft(target)) {
+      final existing = _drafts.draftTexts[target.key] ?? '';
+      _drafts.writeDraftText(target.key, _joinTranscript(existing, text));
+      return;
+    }
+    final current = _drafts.captureChatDraft();
+    final existing = _drafts.draftTexts[current.key] ?? '';
+    _drafts.writeDraftText(current.key, _joinTranscript(existing, text));
+    _setInAppNotice('Voice text added to the current draft');
   }
 
   static String _joinTranscript(String existing, String transcript) {

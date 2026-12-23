@@ -48,10 +48,11 @@ void main() {
     },
   );
 
-  test('draft changes notify only their pane and shared chat observers', () {
+  test('draft changes notify only draft listeners and keep panes isolated', () {
     final controller = _Controller();
     addTearDown(controller.dispose);
     final events = <String>[];
+    controller.draftChanges.addListener(() => events.add('draft'));
     controller.mainConversationChanges.addListener(() => events.add('main'));
     controller.splitConversationChanges.addListener(() => events.add('split'));
     controller.conversationChanges.addListener(() => events.add('chat'));
@@ -60,10 +61,10 @@ void main() {
 
     controller.setDraftText('id', 'main');
     controller.setDraftText('id', 'main');
-    expect(events, unorderedEquals(['main', 'chat']));
+    expect(events, ['draft']);
     events.clear();
     controller.setDraftText('id', 'split', split: true);
-    expect(events, unorderedEquals(['split', 'chat']));
+    expect(events, ['draft']);
     expect(controller.getDraftText('id'), 'main');
     expect(controller.getDraftText('id', split: true), 'split');
   });

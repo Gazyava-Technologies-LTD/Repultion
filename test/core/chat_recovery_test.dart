@@ -295,7 +295,7 @@ void main() {
     },
   );
 
-  test('unsent drafts stay with their project and survive many open chats', () {
+  test('unsent drafts move with preserveDraft and survive many open chats', () {
     final controller = createHermeticController(backend: _AuditBackend());
     addTearDown(controller.dispose);
     const first = ProjectItem(id: 'project-a', name: 'Project A');
@@ -310,6 +310,12 @@ void main() {
       controller.setDraftAttachments('chat-$i', [attachment]);
     }
     controller.startNewDraft(project: second, preserveDraft: true);
+    expect(controller.getDraftText(null), 'unsent first chat');
+    expect(controller.getDraftAttachments(null), [attachment]);
+    controller.startNewDraft(project: first, preserveDraft: true);
+    expect(controller.getDraftText(null), 'unsent first chat');
+    expect(controller.getDraftAttachments(null), [attachment]);
+    controller.startNewDraft(project: second);
     expect(controller.getDraftText(null), isEmpty);
     expect(controller.getDraftAttachments(null), isEmpty);
     controller.startNewDraft(project: first, preserveDraft: true);

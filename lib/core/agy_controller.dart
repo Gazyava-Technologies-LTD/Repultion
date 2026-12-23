@@ -1085,6 +1085,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     readSplitCascadeId: () => splitCascadeId,
     scheduleNextPoll: _scheduleNextPoll,
+    setInAppNotice: _setInAppNotice,
   );
 
   // These callbacks defer access to features that depend on each other.

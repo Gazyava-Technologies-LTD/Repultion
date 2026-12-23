@@ -480,7 +480,7 @@ void main() {
     }
 
     ctrl.setDraftText(null, 'draft');
-    expectEvents(['draft', 'conversation']);
+    expectEvents(['draft']);
     ctrl.setDraftText(null, 'draft');
     expectEvents([]);
     ctrl.clearDraft(null);

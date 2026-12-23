@@ -103,6 +103,7 @@ class ChatController {
   final Duration _interactionAnswerTimeout;
 
   void setDraftProject(ProjectItem? proj) {
+    final oldKey = _drafts.draftKey(null);
     if (_state.draftProject?.id != proj?.id) {
       _drafts.newDraftRevision++;
       if (_state.activeCascadeId == null) {
@@ -110,6 +111,10 @@ class ChatController {
       }
     }
     _state.draftProject = proj;
+    final newKey = _drafts.draftKey(null);
+    if (oldKey != newKey) {
+      _drafts.moveDraft(oldKey, newKey);
+    }
     if (proj != null && proj.workspaceUris.isNotEmpty) {
       unawaited(_openWorkspace(proj.workspaceUris.first));
     }
@@ -485,6 +490,10 @@ class ChatController {
     _state.draftProject =
         project ??
         (preserveDraft && hasUnsentDraft ? _state.draftProject : null);
+    final nextKey = _drafts.draftKey(null);
+    if (preserveDraft && currentKey != nextKey) {
+      _drafts.moveDraft(currentKey, nextKey);
+    }
     _state.localPermissionPreset = null;
     _state.activeStepsByIndex.clear();
     _state.invalidateSteps(split: false);
@@ -508,6 +517,9 @@ class ChatController {
     final context = _session.serverContext;
     final selection = _state.activeSelectionRevision;
     final account = _state.conversationAccountRevision;
+    final sourceDraft = _state.activeCascadeId == null
+        ? _drafts.captureChatDraft()
+        : null;
     try {
       final isCloud = _session.settings.executionMode == 'cloud';
       final CloudEnvironmentInfo? selectedCapsule =
@@ -576,6 +588,13 @@ class ChatController {
             context != _session.serverContext ||
             account != _state.conversationAccountRevision) {
           return null;
+        }
+        if (sourceDraft != null &&
+            _drafts.newDraftRevision == sourceDraft.newDraftRevision &&
+            (_drafts.draftRevisions[sourceDraft.key] ?? 0) ==
+                sourceDraft.revision) {
+          _drafts.recordCreatedConversation(sourceDraft, id);
+          _drafts.moveDraft(sourceDraft.key, _drafts.draftKey(id));
         }
         if (_state.activeSelectionRevision == selection) {
           unawaited(_callSelectConversation(id));
@@ -730,6 +749,9 @@ class ChatController {
       _state.conversationRunStates.remove(cascadeId);
       _clearDraft(cascadeId);
       _clearDraft(cascadeId, split: true);
+      _drafts.createdConversations.removeWhere(
+        (_, target) => target.cascadeId == cascadeId,
+      );
       _state.sideQuestionEntries.removeWhere((q) => q.cascadeId == cascadeId);
       _state.conversations = _state.conversations
           .where((c) => c.cascadeId != cascadeId)
@@ -1029,6 +1051,7 @@ class ChatController {
     _state.splitModelOverride = null;
     _queue.knownSteps.clear();
     _queue.agentStateEpochs.clear();
+    _drafts.createdConversations.clear();
     _drafts.newDraftRevision++;
     _state.activeCascadeId = null;
     _state.conversationRunStates.clear();

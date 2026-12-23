@@ -29,6 +29,7 @@ enum ChangeSlice {
   extensions,
   sidebar,
   voice,
+  draft,
 }
 
 bool jsonEquals(Object? a, Object? b) {

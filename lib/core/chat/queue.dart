@@ -587,6 +587,12 @@ class MessageQueue {
         }
         return;
       }
+      if (_drafts.newDraftRevision == sourceDraft.newDraftRevision &&
+          (_drafts.draftRevisions[sourceDraft.key] ?? 0) ==
+              sourceDraft.revision) {
+        _drafts.recordCreatedConversation(sourceDraft, cascadeId);
+        _drafts.moveDraft(sourceDraft.key, _drafts.draftKey(cascadeId));
+      }
     }
     if (_retryUnconfirmedSend(cascadeId, trimmed, staged)) return;
 
