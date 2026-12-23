@@ -102,6 +102,7 @@ class ChatController {
   final Future<String?> Function(String) _callExportConversationMarkdown;
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
+  String? _pendingDraftPromotionCascadeId;
 
   void setDraftProject(ProjectItem? proj) {
     final oldKey = _drafts.draftKey(null);
@@ -389,9 +390,13 @@ class ChatController {
     _recordBreadcrumb('select_conversation:$cascadeId');
     _trajectory.cancelCloudSync();
     final revision = ++_state.activeSelectionRevision;
-    final switching = _state.activeCascadeId != cascadeId;
+    final prevId = _state.activeCascadeId;
+    final switching = prevId != cascadeId;
+    final promotingDraft =
+        prevId == null && _pendingDraftPromotionCascadeId == cascadeId;
+    _pendingDraftPromotionCascadeId = null;
     _state.activeCascadeId = cascadeId;
-    if (switching) {
+    if (switching && !promotingDraft) {
       _state.localPermissionPreset = null;
     }
     _state.loadingConversation = true;
@@ -510,6 +515,7 @@ class ChatController {
     if (preserveDraft && currentKey != nextKey) {
       _drafts.moveDraft(currentKey, nextKey);
     }
+    _pendingDraftPromotionCascadeId = null;
     _state.localPermissionPreset = null;
     _state.activeStepsByIndex.clear();
     _state.invalidateSteps(split: false);
@@ -630,7 +636,12 @@ class ChatController {
           _drafts.moveDraft(sourceDraft.key, _drafts.draftKey(id));
         }
         if (_state.activeSelectionRevision == selection) {
-          unawaited(_callSelectConversation(id));
+          _pendingDraftPromotionCascadeId = sourceDraft != null ? id : null;
+          try {
+            unawaited(_callSelectConversation(id));
+          } finally {
+            _pendingDraftPromotionCascadeId = null;
+          }
         }
         unawaited(_refreshConversations());
       }
@@ -721,33 +732,29 @@ class ChatController {
       return false;
     }
     final staged = List<PendingAttachment>.unmodifiable(attachments);
+    final sourceKey = _drafts.draftKey(cascadeId);
+    final sourceAccountId = sourceKey.$1;
+    final sourceAccountRevision = _state.conversationAccountRevision;
+    final sourceServerContext = _session.serverContext;
+
+    bool sourceAccountExists() =>
+        sourceAccountId == 'default' ||
+        _session.settings.accounts.any((a) => a.id == sourceAccountId);
+
     void saveRecoveryDraft() {
-      if (_session.disposed) return;
-      final key = _drafts.draftKey(cascadeId);
-      final existing = _drafts.draftTexts[key] ?? '';
+      if (_session.disposed || !sourceAccountExists()) return;
+      final existing = _drafts.draftTexts[sourceKey] ?? '';
       if (trimmed.isNotEmpty && existing != trimmed) {
         _drafts.writeDraftText(
-          key,
+          sourceKey,
           existing.isEmpty ? trimmed : '$trimmed\n$existing',
         );
       }
       if (staged.isNotEmpty) {
-        final existingAtts = _drafts.draftAttachments[key] ?? const [];
-        final merged = List<PendingAttachment>.from(existingAtts);
-        final seenData = <String>{
-          for (final att in existingAtts)
-            if (att.base64Data.isNotEmpty) att.base64Data,
-        };
-        var changed = false;
-        for (final att in staged) {
-          if (att.base64Data.isNotEmpty && !seenData.add(att.base64Data)) {
-            continue;
-          }
-          merged.add(att);
-          changed = true;
-        }
-        if (changed) {
-          _drafts.writeDraftAttachments(key, merged);
+        final existingAtts = _drafts.draftAttachments[sourceKey] ?? const [];
+        final merged = mergeUniqueAttachments(existingAtts, staged);
+        if (merged.length != existingAtts.length) {
+          _drafts.writeDraftAttachments(sourceKey, merged);
         }
       }
     }
@@ -761,6 +768,8 @@ class ChatController {
         _session.disposed ||
         !_session.serverStatus.isRunning ||
         _session.switchingProfile ||
+        _state.conversationAccountRevision != sourceAccountRevision ||
+        _session.serverContext != sourceServerContext ||
         _state.activeCascadeId != cascadeId) {
       saveRecoveryDraft();
       return false;
@@ -772,16 +781,49 @@ class ChatController {
       saveRecoveryDraft();
       return false;
     }
-    if (_session.disposed) return false;
-    if (trimmed.isNotEmpty && _drafts.getDraftText(cascadeId) == trimmed) {
+    if (_session.disposed ||
+        _state.conversationAccountRevision != sourceAccountRevision ||
+        _session.serverContext != sourceServerContext) {
+      return false;
+    }
+    final restoredText =
+        trimmed.isNotEmpty && _drafts.draftTexts[sourceKey] == trimmed;
+    final restoredAttachments =
+        trimmed.isEmpty &&
+        staged.isNotEmpty &&
+        (_drafts.draftAttachments[sourceKey]?.isNotEmpty == true);
+    if (restoredText || restoredAttachments) {
       return false;
     }
     final failedInQueue =
         _queue.messageQueues[cascadeId]?.messages.any(
-          (m) => m.text == trimmed && m.error != null,
+          (m) =>
+              m.error != null &&
+              m.text == trimmed &&
+              _attachmentsMatch(m.attachments, staged),
         ) ==
         true;
     return !failedInQueue;
+  }
+
+  static bool _attachmentsMatch(
+    List<PendingAttachment> a,
+    List<PendingAttachment> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].base64Data != b[i].base64Data) return false;
+      final pa = a[i].filePath;
+      final pb = b[i].filePath;
+      final normA = (pa != null && pa.isNotEmpty)
+          ? normalizeAttachmentPath(pa)
+          : null;
+      final normB = (pb != null && pb.isNotEmpty)
+          ? normalizeAttachmentPath(pb)
+          : null;
+      if (normA != normB) return false;
+    }
+    return true;
   }
 
   Future<void> sendFeedback(String messageId, {required bool positive}) async {

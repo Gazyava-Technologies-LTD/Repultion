@@ -65,9 +65,10 @@ class ChatComposerState extends State<ChatComposer> {
   bool _mentionDismissed = false;
   Timer? _mentionSearchTimer;
   int _mentionSearchRequestId = 0;
+  int? _mentionSearchServerContext;
   String? _mentionSearchWorkspaceUri;
   List<String> _mentionWorkspaceFiles = const [];
-  final Map<String, List<String>> _mentionSearchCache = {};
+  final Map<(int, String, String), List<String>> _mentionSearchCache = {};
   bool _hasInput = false;
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
@@ -589,16 +590,14 @@ class ChatComposerState extends State<ChatComposer> {
     final nextQuery = keepOpen
         ? item.insertText.replaceFirst('@', '').toLowerCase()
         : null;
-    if (!keepOpen) {
-      _mentionSearchTimer?.cancel();
-      _mentionSearchRequestId++;
-    }
+    _mentionSearchTimer?.cancel();
+    _mentionSearchRequestId++;
     setState(() {
       _mentionQuery = nextQuery;
       _mentionStartOffset = keepOpen ? start : -1;
       _mentionSelectedIndex = 0;
       _mentionDismissed = false;
-      if (!keepOpen) _mentionWorkspaceFiles = const [];
+      _mentionWorkspaceFiles = const [];
     });
     _inputCtrl.value = TextEditingValue(
       text: next,
@@ -610,9 +609,12 @@ class ChatComposerState extends State<ChatComposer> {
   void _scheduleWorkspaceMentionSearch(String? query) {
     _mentionSearchTimer?.cancel();
     final ctrl = widget.controller;
+    final serverContext = ctrl.serverContext;
     final wsUri = ctrl.settings.activeWorkspaceUri;
-    if (wsUri != _mentionSearchWorkspaceUri) {
+    if (wsUri != _mentionSearchWorkspaceUri ||
+        serverContext != _mentionSearchServerContext) {
       _mentionSearchCache.clear();
+      _mentionSearchServerContext = serverContext;
       _mentionSearchWorkspaceUri = wsUri;
       _mentionWorkspaceFiles = const [];
     }
@@ -627,7 +629,8 @@ class ChatComposerState extends State<ChatComposer> {
       }
       return;
     }
-    final cached = _mentionSearchCache[query];
+    final cacheKey = (serverContext, wsUri, query);
+    final cached = _mentionSearchCache[cacheKey];
     if (cached != null) {
       if (!listEquals(_mentionWorkspaceFiles, cached)) {
         setState(() => _mentionWorkspaceFiles = cached);
@@ -639,6 +642,7 @@ class ChatComposerState extends State<ChatComposer> {
           !identical(widget.controller, ctrl) ||
           requestId != _mentionSearchRequestId ||
           _mentionDismissed ||
+          ctrl.serverContext != serverContext ||
           ctrl.settings.activeWorkspaceUri != wsUri ||
           !ctrl.serverStatus.isRunning) {
         return;
@@ -648,13 +652,14 @@ class ChatComposerState extends State<ChatComposer> {
           if (!mounted ||
               !identical(widget.controller, ctrl) ||
               requestId != _mentionSearchRequestId ||
+              ctrl.serverContext != serverContext ||
               ctrl.settings.activeWorkspaceUri != wsUri) {
             return;
           }
           if (_mentionSearchCache.length >= 32) {
             _mentionSearchCache.remove(_mentionSearchCache.keys.first);
           }
-          _mentionSearchCache[query] = results;
+          _mentionSearchCache[cacheKey] = results;
           if (!listEquals(_mentionWorkspaceFiles, results)) {
             setState(() => _mentionWorkspaceFiles = results);
           }

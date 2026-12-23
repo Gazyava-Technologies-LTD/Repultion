@@ -152,6 +152,9 @@ class _ComposerAuditBackend extends FakeNativeBackend {
         }
         respond(ok: true, data: const {});
         return;
+      case 'StartCascade':
+        respond(ok: true, data: {'cascadeId': 'new-1'});
+        return;
       case 'GetCascadeTrajectorySteps':
         respond(ok: true, data: {'steps': const []});
         return;
@@ -162,6 +165,20 @@ class _ComposerAuditBackend extends FakeNativeBackend {
         respond(ok: true, data: const {});
         return;
     }
+  }
+}
+
+class _DraftInspectController extends HermeticTestController {
+  _DraftInspectController({required super.backend});
+
+  Map<(String, String), String> get rawDraftTexts => chatDrafts.draftTexts;
+
+  Map<(String, String), List<PendingAttachment>> get rawDraftAttachments =>
+      chatDrafts.draftAttachments;
+
+  void switchActiveAccountForTest(String accountId) {
+    updateClientSettings(settings.copyWith(activeAccountId: accountId));
+    conversationState.conversationAccountRevision++;
   }
 }
 
@@ -572,6 +589,7 @@ void main() {
       await tester.pump();
 
       expect(find.byKey(const ValueKey('btn_queue')), findsOneWidget);
+      expect(find.byIcon(Icons.schedule_send_rounded), findsOneWidget);
       expect(
         find.byTooltip(RegExp(r'blocked by failed message', caseSensitive: false)),
         findsOneWidget,
@@ -585,6 +603,7 @@ void main() {
   testWidgets(
     'attachments encode off the ui isolate, unknown extension is octet-stream, duplicates are skipped',
     (tester) async {
+      debugLastEncodeControlPort = null;
       final tempDir = Directory.systemTemp.createTempSync('agy_uc12_');
       addTearDown(() {
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
@@ -796,6 +815,193 @@ void main() {
       await tester.tap(find.text('Remote'));
       await tester.pumpAndSettle();
       expect(picked, 'cloud');
+    },
+  );
+
+  testWidgets(
+    'profile switch during held revert keeps recovery draft on source account only',
+    (tester) async {
+      final backend = _ComposerAuditBackend();
+      final ctrl = _DraftInspectController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.updateClientSettings(
+        ctrl.settings.copyWith(
+          accounts: const [
+            AccountProfile(
+              id: 'default',
+              appDataDir: 'antigravity',
+              label: 'Default',
+              isolated: false,
+            ),
+            AccountProfile(
+              id: 'acct-b',
+              appDataDir: 'antigravity-b',
+              label: 'Account B',
+              isolated: true,
+            ),
+          ],
+        ),
+      );
+      await _pumpFuture(tester, ctrl.selectConversation('conv-a'));
+
+      const att1 = PendingAttachment(
+        name: 'shot.png',
+        mimeType: 'image/png',
+        base64Data: 'AAAA',
+        filePath: '/tmp/dir/../shot.png',
+      );
+      const att1Dup = PendingAttachment(
+        name: 'shot.png',
+        mimeType: 'image/png',
+        base64Data: 'BBBB',
+        filePath: '/tmp/shot.png',
+      );
+      // Pre-seed normalized duplicate on source account draft.
+      final sourceKey = ('default', 'chat/conv-a');
+      ctrl.rawDraftAttachments[sourceKey] = [att1Dup];
+
+      backend.holdMethod('RevertToCascadeStep');
+      final editFuture = ctrl.editAndResendMessage(
+        cascadeId: 'conv-a',
+        stepIndex: 1,
+        text: 'Account A edit',
+        attachments: [att1],
+      );
+      await _waitFor(
+        tester,
+        () => backend.methodRequested['RevertToCascadeStep']?.isCompleted == true,
+      );
+
+      // Switch to account B while revert is in flight.
+      ctrl.switchActiveAccountForTest('acct-b');
+      backend.releaseMethod('RevertToCascadeStep', ok: true);
+      final ok = await _pumpFuture(tester, editFuture);
+
+      expect(ok, isFalse);
+      // Must stay on account A's draft key, never leak to account B.
+      expect(ctrl.rawDraftTexts[('acct-b', 'chat/conv-a')], isNull);
+      expect(ctrl.rawDraftAttachments[('acct-b', 'chat/conv-a')], isNull);
+      expect(ctrl.rawDraftTexts[sourceKey], 'Account A edit');
+      // Normalized filePath deduplicates /tmp/dir/../shot.png against /tmp/shot.png.
+      expect(ctrl.rawDraftAttachments[sourceKey], hasLength(1));
+
+      // Also verify draft attachment dedup normalizes filePath.
+      final draftTarget = ctrl.captureChatDraft();
+      ctrl.addChatDraftAttachments(draftTarget, [att1Dup]);
+      ctrl.addChatDraftAttachments(draftTarget, [att1]);
+      expect(ctrl.getDraftAttachments(draftTarget.cascadeId), hasLength(1));
+
+      // Also verify edit dialog switching chats while open saves to original conversation.
+      ctrl.switchActiveAccountForTest('default');
+      await _pumpFuture(tester, ctrl.selectConversation('conv-a'));
+      await tester.pumpWidget(
+        _wrapApp(
+          Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () => unawaited(
+                editPastUserMessage(
+                  ctx,
+                  ctrl,
+                  const ChatStep(
+                    index: 2,
+                    kind: ChatStepKind.userInput,
+                    rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+                    status: 'DONE',
+                    text: 'Dialog msg',
+                  ),
+                  () => true,
+                ),
+              ),
+              child: const Text('Open dialog'),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Open dialog'));
+      await tester.pumpAndSettle();
+      await _pumpFuture(tester, ctrl.selectConversation('conv-b'));
+      await tester.enterText(find.byType(TextFormField), 'Saved after dialog switch');
+      await tester.tap(find.text('Resend'));
+      await _waitFor(
+        tester,
+        () => ctrl.rawDraftTexts[('default', 'chat/conv-a')] == 'Saved after dialog switch\nAccount A edit',
+      );
+      expect(
+        ctrl.rawDraftTexts[('default', 'chat/conv-a')],
+        'Saved after dialog switch\nAccount A edit',
+      );
+    },
+  );
+
+  testWidgets(
+    'draft promotion preserves local permission preset while conversation switch and startNewDraft clear it',
+    (tester) async {
+      final backend = _ComposerAuditBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await _pumpFuture(tester, ctrl.initialize());
+
+      // 1. Set TURBO on new draft (activeCascadeId == null) and send message 1 -> promotes null -> new-1.
+      await _pumpFuture(
+        tester,
+        ctrl.setPermissionPreset('AGENT_PERMISSION_PRESET_TURBO'),
+      );
+      expect(ctrl.activeCascadeId, isNull);
+      expect(ctrl.effectivePermissionPreset, 'AGENT_PERMISSION_PRESET_TURBO');
+
+      await _pumpFuture(tester, ctrl.sendMessage('first from draft'));
+      expect(ctrl.activeCascadeId, 'new-1');
+      expect(ctrl.effectivePermissionPreset, 'AGENT_PERMISSION_PRESET_TURBO');
+
+      // Message 2 in the promoted conversation keeps TURBO.
+      await _pumpFuture(
+        tester,
+        ctrl.sendMessage('second in new-1', forceImmediate: true),
+      );
+      final sendCalls = backend.callsFor('SendUserCascadeMessage');
+      expect(sendCalls, hasLength(2));
+      for (final call in sendCalls) {
+        final perm =
+            (((call['cascadeConfig'] as Map)['plannerConfig'] as Map)['toolConfig']
+                    as Map)['permissionConfig']
+                as Map;
+        expect(perm['effectivePermissionPreset'], 'AGENT_PERMISSION_PRESET_TURBO');
+      }
+
+      // 2. Real conversation switch clears local preset.
+      await _pumpFuture(tester, ctrl.selectConversation('conv-b'));
+      expect(ctrl.effectivePermissionPreset, 'AGENT_PERMISSION_PRESET_AUTO');
+
+      // 3. startNewDraft clears local preset.
+      await _pumpFuture(
+        tester,
+        ctrl.setPermissionPreset('AGENT_PERMISSION_PRESET_TURBO'),
+      );
+      ctrl.startNewDraft();
+      expect(ctrl.effectivePermissionPreset, 'AGENT_PERMISSION_PRESET_AUTO');
+
+      // 4. EnvironmentPickerButton disables Remote when cloudUnavailableReason is non-empty even if cloudAvailable is true.
+      String? picked;
+      await tester.pumpWidget(
+        _wrapApp(
+          Center(
+            child: EnvironmentPickerButton(
+              isCloud: false,
+              cloudAvailable: true,
+              cloudUnavailableReason: 'No capsules configured',
+              onSelected: (mode) => picked = mode,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('This Computer'));
+      await tester.pumpAndSettle();
+      expect(find.text('No capsules configured'), findsOneWidget);
+      await tester.tap(find.text('Remote'));
+      await tester.pumpAndSettle();
+      expect(picked, isNull);
     },
   );
 }

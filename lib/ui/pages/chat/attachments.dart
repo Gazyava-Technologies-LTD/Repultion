@@ -30,13 +30,21 @@ int estimateBase64DecodedBytes(String b64) {
 }
 
 Future<String> encodeAttachmentBase64(Uint8List bytes) async {
+  var captureControlPort = false;
+  assert(() {
+    captureControlPort = true;
+    return true;
+  }());
   final res = await Isolate.run(
     () => (
       encoded: base64Encode(bytes),
-      controlPort: Isolate.current.controlPort,
+      controlPort: captureControlPort ? Isolate.current.controlPort : null,
     ),
   );
-  debugLastEncodeControlPort = res.controlPort;
+  assert(() {
+    debugLastEncodeControlPort = res.controlPort;
+    return true;
+  }());
   return res.encoded;
 }
 

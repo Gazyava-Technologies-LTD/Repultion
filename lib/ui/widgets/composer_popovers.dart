@@ -445,24 +445,31 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                           widget.onSelected('local');
                         },
                       ),
-                      _envOption(
-                        context,
-                        icon: Icons.cloud_outlined,
-                        title: 'Remote',
-                        subtitle: widget.cloudAvailable
-                            ? 'Run in a remote sandbox environment.'
-                            : (widget.cloudUnavailableReason?.trim().isNotEmpty ==
-                                      true
-                                  ? widget.cloudUnavailableReason!.trim()
-                                  : 'Remote sandbox environment is unavailable.'),
-                        selected: !isSsh && widget.isCloud,
-                        enabled: widget.cloudAvailable,
-                        onTap: () {
-                          _close();
-                          if (isSsh) {
-                            widget.onSelectSshRemote?.call(null);
-                          }
-                          widget.onSelected('cloud');
+                      Builder(
+                        builder: (context) {
+                          final reason = widget.cloudUnavailableReason?.trim();
+                          final cloudEnabled =
+                              widget.cloudAvailable &&
+                              (reason == null || reason.isEmpty);
+                          return _envOption(
+                            context,
+                            icon: Icons.cloud_outlined,
+                            title: 'Remote',
+                            subtitle: cloudEnabled
+                                ? 'Run in a remote sandbox environment.'
+                                : (reason != null && reason.isNotEmpty
+                                      ? reason
+                                      : 'Remote sandbox environment is unavailable.'),
+                            selected: !isSsh && widget.isCloud,
+                            enabled: cloudEnabled,
+                            onTap: () {
+                              _close();
+                              if (isSsh) {
+                                widget.onSelectSshRemote?.call(null);
+                              }
+                              widget.onSelected('cloud');
+                            },
+                          );
                         },
                       ),
                       if (showSshSection) ...[

@@ -1,8 +1,46 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import '../session.dart';
 import 'state.dart';
+
+String normalizeAttachmentPath(String path) {
+  final normalized = p.normalize(p.absolute(path));
+  return Platform.isWindows ? normalized.toLowerCase() : normalized;
+}
+
+List<PendingAttachment> mergeUniqueAttachments(
+  List<PendingAttachment> existing,
+  List<PendingAttachment> incoming,
+) {
+  final combined = List<PendingAttachment>.from(existing);
+  final seenPaths = <String>{
+    for (final item in existing)
+      if (item.filePath != null && item.filePath!.isNotEmpty)
+        normalizeAttachmentPath(item.filePath!),
+  };
+  final seenData = <String>{
+    for (final item in existing)
+      if (item.base64Data.isNotEmpty) item.base64Data,
+  };
+  for (final item in incoming) {
+    final rawPath = item.filePath;
+    final pathKey = (rawPath != null && rawPath.isNotEmpty)
+        ? normalizeAttachmentPath(rawPath)
+        : null;
+    final dupPath = pathKey != null && seenPaths.contains(pathKey);
+    final dupData =
+        item.base64Data.isNotEmpty && seenData.contains(item.base64Data);
+    if (dupPath || dupData) continue;
+    if (pathKey != null) seenPaths.add(pathKey);
+    if (item.base64Data.isNotEmpty) seenData.add(item.base64Data);
+    combined.add(item);
+  }
+  return combined;
+}
 
 class ChatDraftTarget {
   const ChatDraftTarget._(
@@ -208,29 +246,8 @@ class ChatDrafts extends ChangeNotifier {
   ) {
     if (items.isEmpty || !isCurrentDraft(target)) return;
     final existing = draftAttachments[target.key] ?? const <PendingAttachment>[];
-    final combined = <PendingAttachment>[...existing];
-    final seenPaths = <String>{
-      for (final item in existing)
-        if (item.filePath != null && item.filePath!.isNotEmpty) item.filePath!,
-    };
-    final seenData = <String>{
-      for (final item in existing)
-        if (item.base64Data.isNotEmpty) item.base64Data,
-    };
-    var addedAny = false;
-    for (final item in items) {
-      final path = item.filePath;
-      final dupPath =
-          path != null && path.isNotEmpty && seenPaths.contains(path);
-      final dupData =
-          item.base64Data.isNotEmpty && seenData.contains(item.base64Data);
-      if (dupPath || dupData) continue;
-      if (path != null && path.isNotEmpty) seenPaths.add(path);
-      if (item.base64Data.isNotEmpty) seenData.add(item.base64Data);
-      combined.add(item);
-      addedAny = true;
-    }
-    if (!addedAny) return;
+    final combined = mergeUniqueAttachments(existing, items);
+    if (combined.length == existing.length) return;
     if (target.key == draftKey(target._cascadeId)) {
       _callSetDraftAttachments(target._cascadeId, combined);
     } else {

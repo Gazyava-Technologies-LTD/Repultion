@@ -69,7 +69,6 @@ Future<void> editPastUserMessage(
     },
   );
   if (conversation == null ||
-      ctrl.activeCascadeId != conversation ||
       updated == null ||
       (updated.isEmpty && step.mediaBase64.isEmpty)) {
     return;
