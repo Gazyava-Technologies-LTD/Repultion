@@ -17,6 +17,17 @@ import 'run_worktrees.dart';
 import 'turns.dart';
 import 'worktrees.dart';
 
+/// Returns true when a waiting step represents a code edit or command whose
+/// Allow button must be disabled/hidden in Read-Only mode.
+bool isReadOnlyBlockedInteraction(ChatStep step) {
+  if (step.kind == ChatStepKind.codeAction ||
+      step.kind == ChatStepKind.runCommand) {
+    return true;
+  }
+  final key = step.requestedInteraction?.keys.firstOrNull;
+  return key == 'codeAction' || key == 'runCommand';
+}
+
 /// Orchestrates multiple signed-in Repultion account profiles as one unified
 /// parallel compute block (one isolated `language_server` worker per profile).
 class AccountHarnessOrchestrator extends ChangeNotifier {
@@ -45,12 +56,16 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   HarnessWorkspaceMode _workspaceMode = HarnessWorkspaceMode.readOnly;
   bool _reviewPlanBeforeRun = false;
   bool _includeWorkspaceContext = true;
+  bool _attachWorkspaceToWorkers = true;
   bool _autoFailover = true;
 
   HarnessPhase _phase = HarnessPhase.idle;
   HarnessRunOutcome? _outcome;
   HarnessWorkspaceMode _runWorkspaceMode = HarnessWorkspaceMode.readOnly;
   String? _runWorkspaceUri;
+  bool _runIncludeWorkspaceContext = true;
+  bool _runAttachWorkspaceToWorkers = true;
+  bool _runAutoFailover = true;
   String _currentPrompt = '';
   List<HarnessSlice> _slices = const [];
   List<String> _preflightNotes = const [];
@@ -94,8 +109,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   HarnessMode get mode => _mode;
   HarnessWorkspaceMode get workspaceMode => _workspaceMode;
+  HarnessWorkspaceMode get runWorkspaceMode => _runWorkspaceMode;
   bool get reviewPlanBeforeRun => _reviewPlanBeforeRun;
   bool get includeWorkspaceContext => _includeWorkspaceContext;
+  bool get attachWorkspaceToWorkers => _attachWorkspaceToWorkers;
   bool get autoFailover => _autoFailover;
   int get autoSleepMinutes => _nodes.autoSleepMinutes;
   HarnessPhase get phase => _phase;
@@ -185,6 +202,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setAttachWorkspaceToWorkers(bool value) {
+    if (_attachWorkspaceToWorkers == value) return;
+    _attachWorkspaceToWorkers = value;
+    notifyListeners();
+  }
+
   void setAutoFailover(bool value) {
     if (_autoFailover == value) return;
     _autoFailover = value;
@@ -239,8 +262,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   /// Builds a concise repository/workspace summary injected into the
   /// Auto-Split decomposition prompt so the lead assigns real, disjoint modules.
-  String buildWorkspaceContextSummary() {
-    if (!_includeWorkspaceContext) return '';
+  String buildWorkspaceContextSummary({bool? includeContext}) {
+    if (!(includeContext ?? _includeWorkspaceContext)) return '';
     final wsUri = _controller.settings.activeWorkspaceUri;
     if (wsUri == null || wsUri.isEmpty) return '';
     final fsPath = fileUriToPath(wsUri);
@@ -356,6 +379,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _worktrees.currentRunId = runId;
     _runWorkspaceMode = _workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
+    _runIncludeWorkspaceContext = _includeWorkspaceContext;
+    _runAttachWorkspaceToWorkers = _attachWorkspaceToWorkers;
+    _runAutoFailover = _autoFailover;
     _cancelRequested = false;
     _currentPrompt = trimmedPrompt;
     _synthesizedOutput = '';
@@ -467,7 +493,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       return;
     }
 
-    final wsContext = buildWorkspaceContextSummary();
+    final wsContext = buildWorkspaceContextSummary(
+      includeContext: _runIncludeWorkspaceContext,
+    );
     if (_mode == HarnessMode.autoSplit && readyAccounts.length > 1) {
       _phase = HarnessPhase.decomposing;
       notifyListeners();
@@ -489,6 +517,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           modelId: _nodeModelOverrides[lead.id] ?? defaultModel,
           workspaceUriOverride: null,
           includeWorkspace: false,
+          isCoordinator: true,
           onCascadeStarted: (cid) =>
               _coordinator = (profileId: lead.id, cascadeId: cid),
           onProgress: (_, _, _, _, _) {},
@@ -508,11 +537,27 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (stale()) return;
       _coordinator = null;
 
-      final parts = parseDecomposedSlices(
+      final decomposed = parseDecomposedSlicesDetailed(
         decomposedRaw,
         readyAccounts.length,
         trimmedPrompt,
       );
+      if (decomposed.warnings.isNotEmpty) {
+        _preflightNotes = [..._preflightNotes, ...decomposed.warnings];
+      }
+      final needsSafetyReview =
+          (_decompositionError != null || decomposed.wasPadded) &&
+          (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree ||
+              _runWorkspaceMode == HarnessWorkspaceMode.sharedWorkspace);
+      if (needsSafetyReview) {
+        final reason =
+            _decompositionError ??
+            'Decomposition returned ${decomposed.parsedCount} of ${readyAccounts.length} unique slices; review the plan before editing files.';
+        if (!_preflightNotes.contains(reason)) {
+          _preflightNotes = [..._preflightNotes, reason];
+        }
+      }
+      final parts = decomposed.slices;
       for (var i = 0; i < readyAccounts.length; i++) {
         if (stale()) return;
         final acc = readyAccounts[i];
@@ -526,7 +571,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           ),
         );
       }
-      if (_reviewPlanBeforeRun) {
+      if (_reviewPlanBeforeRun || needsSafetyReview) {
         _phase = HarnessPhase.awaitingPlanApproval;
         notifyListeners();
         return;
@@ -585,6 +630,20 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             _preflightNotes = [..._preflightNotes, message],
       );
       if (stale()) return;
+    } else if (_runWorkspaceMode == HarnessWorkspaceMode.readOnly &&
+        _runAttachWorkspaceToWorkers &&
+        _runWorkspaceUri != null &&
+        _runWorkspaceUri!.isNotEmpty) {
+      await _worktrees.prepare(
+        runId,
+        runnable,
+        stale,
+        workspaceUri: _runWorkspaceUri,
+        detached: true,
+        reportFailure: (message) =>
+            reportCaughtError('HARNESS_READONLY_WORKTREE', message),
+      );
+      if (stale()) return;
     }
 
     await Future.wait([
@@ -597,7 +656,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
     // Automatic failover: reassign transient 429/quota/timeout execution failures
     // (never pre-flight excluded nodes where executedByProfileId is null).
-    if (_autoFailover) {
+    if (_runAutoFailover) {
       final failedRetryable = _slices
           .where(
             (s) =>
@@ -690,6 +749,15 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         : slice.prompt;
 
     final wtUri = wtPath == null ? null : pathToFileUri(wtPath);
+    final includeWorkerWorkspace = switch (_runWorkspaceMode) {
+      HarnessWorkspaceMode.sharedWorkspace => true,
+      HarnessWorkspaceMode.gitWorktree => wtUri != null,
+      HarnessWorkspaceMode.readOnly => false,
+    };
+    final effectiveWorkspaceUriOverride =
+        _runWorkspaceMode == HarnessWorkspaceMode.readOnly
+        ? (_runAttachWorkspaceToWorkers ? wtUri : null)
+        : wtUri;
 
     try {
       final finalOutput = await _turns.run(
@@ -705,8 +773,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             slice.modelOverride ??
             _controller.selectedModelOption?.id ??
             _controller.settings.selectedModel,
-        workspaceUriOverride: wtUri,
-        includeWorkspace: _includeWorkspaceContext,
+        workspaceUriOverride: effectiveWorkspaceUriOverride,
+        includeWorkspace: includeWorkerWorkspace,
         onCascadeStarted: (cid) => _updateSliceByProfile(
           sliceProfileId,
           (s) => s.copyWith(cascadeId: cid),
@@ -747,7 +815,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (stale()) return;
 
       String? diffStat;
-      if (slice.worktreePath != null && slice.worktreePath!.isNotEmpty) {
+      if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
+          slice.worktreePath != null &&
+          slice.worktreePath!.isNotEmpty) {
         diffStat = await _worktrees.collectDiffStat(
           slice.worktreePath!,
           runId: runId,
@@ -837,6 +907,17 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         cascadeId == null ||
         cascadeId.isEmpty ||
         step == null) {
+      return;
+    }
+    if (allow &&
+        _runWorkspaceMode == HarnessWorkspaceMode.readOnly &&
+        isReadOnlyBlockedInteraction(step)) {
+      _controller.logDiag(
+        'WARN',
+        'HARNESS_INTERACTION',
+        'Refusing Allow for ${step.kind.name} on step ${step.index} in Read-Only mode '
+            '(profile=$sliceProfileId)',
+      );
       return;
     }
     final interactionPayload = interactionDecision(
@@ -1148,6 +1229,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             _controller.settings.selectedModel,
         workspaceUriOverride: null,
         includeWorkspace: false,
+        isCoordinator: true,
         onCascadeStarted: (cid) =>
             _coordinator = (profileId: leadProfileId, cascadeId: cid),
         onProgress: (text, _, _, _, _) {
@@ -1271,6 +1353,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _workspaceMode = record.workspaceMode;
     _runWorkspaceMode = record.workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
+    _runIncludeWorkspaceContext = _includeWorkspaceContext;
+    _runAttachWorkspaceToWorkers = _attachWorkspaceToWorkers;
+    _runAutoFailover = _autoFailover;
     _phase = record.phase;
     _outcome = record.outcome;
     _slices = List<HarnessSlice>.of(record.slices);

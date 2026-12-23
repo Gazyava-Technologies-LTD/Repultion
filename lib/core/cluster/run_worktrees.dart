@@ -66,6 +66,7 @@ class RunWorktrees {
     bool Function() stale, {
     required String? workspaceUri,
     required void Function(String) reportFailure,
+    bool detached = false,
   }) async {
     final preparation = _prepareWorktrees(
       runId,
@@ -73,6 +74,7 @@ class RunWorktrees {
       stale,
       workspaceUri,
       reportFailure,
+      detached: detached,
     );
     _worktreePreparations[runId] = preparation;
     try {
@@ -87,10 +89,12 @@ class RunWorktrees {
     List<HarnessSlice> runnable,
     bool Function() stale,
     String? workspaceUri,
-    void Function(String) reportFailure,
-  ) async {
+    void Function(String) reportFailure, {
+    bool detached = false,
+  }) async {
     void fail(HarnessSlice slice, String error) {
       reportFailure('${slice.accountLabel}: $error');
+      if (detached) return;
       updateSlice(
         slice.profileId,
         (s) => s.copyWith(
@@ -108,6 +112,7 @@ class RunWorktrees {
       for (final slice in runnable) {
         if (stale()) return;
         fail(slice, 'Worktree setup failed: $e');
+        if (detached) return;
       }
       return;
     }
@@ -119,16 +124,18 @@ class RunWorktrees {
         runId,
         i + 1,
         slice.profileId,
+        detached: detached,
       );
       final path = wt.path;
       final branch = wt.branch;
-      if (path != null && branch != null) {
+      if (path != null && (detached || branch != null)) {
         (_worktrees[runId] ??= {})[slice.profileId] = HarnessWorktree(
           repo: repo,
           path: path,
-          branch: branch,
+          branch: branch ?? '',
           baseCommit: wt.baseCommit ?? '',
           baseBranch: wt.baseBranch,
+          detached: detached,
         );
         if (stale()) {
           if (!isDisposed()) notify();
@@ -136,7 +143,9 @@ class RunWorktrees {
         }
         updateSlice(
           slice.profileId,
-          (s) => s.copyWith(worktreePath: path, worktreeBranch: branch),
+          (s) => detached
+              ? s.copyWith(worktreePath: path)
+              : s.copyWith(worktreePath: path, worktreeBranch: branch),
         );
       } else if (!stale()) {
         fail(slice, 'git worktree add failed: ${wt.error}');
@@ -181,6 +190,7 @@ class RunWorktrees {
         wtPath == null ||
         branch == null ||
         worktree == null ||
+        worktree.detached ||
         worktree.removed ||
         isRunning ||
         _cleaningWorktreeRuns.contains(runId) ||
@@ -403,27 +413,29 @@ class RunWorktrees {
                 );
               }
             }
-            final branchRef = 'refs/heads/${wt.branch}';
-            // A worktree may have checked out another branch or a detached HEAD.
-            for (final (dir, source, target) in [
-              (wt.repo, branchRef, 'HEAD'),
-              if (!wt.removed) (wt.path, 'HEAD', branchRef),
-            ]) {
-              final merged = await _gitRunner([
-                '-C',
-                dir,
-                'merge-base',
-                '--is-ancestor',
-                source,
-                target,
-              ]);
-              if (merged.exitCode != 0) {
-                final reason = merged.exitCode == 1
-                    ? '$source is not merged into $target in $dir'
-                    : 'git merge-base failed in $dir: ${merged.stderr.trim()}';
-                throw StateError(
-                  'Skipping cleanup of ${wt.branch} at ${wt.path}: $reason',
-                );
+            if (!wt.detached) {
+              final branchRef = 'refs/heads/${wt.branch}';
+              // A worktree may have checked out another branch or a detached HEAD.
+              for (final (dir, source, target) in [
+                (wt.repo, branchRef, 'HEAD'),
+                if (!wt.removed) (wt.path, 'HEAD', branchRef),
+              ]) {
+                final merged = await _gitRunner([
+                  '-C',
+                  dir,
+                  'merge-base',
+                  '--is-ancestor',
+                  source,
+                  target,
+                ]);
+                if (merged.exitCode != 0) {
+                  final reason = merged.exitCode == 1
+                      ? '$source is not merged into $target in $dir'
+                      : 'git merge-base failed in $dir: ${merged.stderr.trim()}';
+                  throw StateError(
+                    'Skipping cleanup of ${wt.branch} at ${wt.path}: $reason',
+                  );
+                }
               }
             }
           }
@@ -450,21 +462,23 @@ class RunWorktrees {
             }
           }
           try {
-            final deleteFlag = force ? '-D' : '-d';
-            final result = await _gitRunner([
-              '-C',
-              wt.repo,
-              'branch',
-              deleteFlag,
-              wt.branch,
-            ]);
-            if (result.exitCode != 0) {
-              throw StateError(
-                'git branch $deleteFlag failed for ${wt.branch}: ${result.stderr.trim()}',
-              );
+            if (!wt.detached) {
+              final deleteFlag = force ? '-D' : '-d';
+              final result = await _gitRunner([
+                '-C',
+                wt.repo,
+                'branch',
+                deleteFlag,
+                wt.branch,
+              ]);
+              if (result.exitCode != 0) {
+                throw StateError(
+                  'git branch $deleteFlag failed for ${wt.branch}: ${result.stderr.trim()}',
+                );
+              }
             }
             entries.remove(profileId);
-            if (runId == currentRunId) {
+            if (runId == currentRunId && !wt.detached) {
               updateSlice(
                 profileId,
                 (s) => s.copyWith(clearWorktreeBranch: true),

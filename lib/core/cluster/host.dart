@@ -21,6 +21,7 @@ abstract interface class ClusterHost {
     String service = kLanguageServerService,
     Duration timeout = const Duration(seconds: 60),
   ]);
+  void Function() pinPoolRoute(String profileId);
   ServerStatus poolWorkerStatusFor(String profileId);
   Map<String, ServerStatus> get poolWorkerStatuses;
 

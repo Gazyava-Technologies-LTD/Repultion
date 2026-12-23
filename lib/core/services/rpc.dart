@@ -47,10 +47,46 @@ class RpcDispatcher {
     return _submitRpc(method, body, service, timeout);
   }
 
+  final Map<String, ({bool isPrimary, int refs})> _pinnedPoolRoutes = {};
+
   String get primaryProfileId =>
       _session.serverProfileId ??
       _session.startingProfileId ??
       _readActiveAccount().id;
+
+  bool isPoolRoutePrimary(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty) return true;
+    final pinned = _pinnedPoolRoutes[trimmed];
+    if (pinned != null) return pinned.isPrimary;
+    return trimmed == primaryProfileId;
+  }
+
+  void Function() pinPoolRoute(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty) return () {};
+    final existing = _pinnedPoolRoutes[trimmed];
+    final isPrimary = existing?.isPrimary ?? (trimmed == primaryProfileId);
+    _pinnedPoolRoutes[trimmed] = (
+      isPrimary: isPrimary,
+      refs: (existing?.refs ?? 0) + 1,
+    );
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      final current = _pinnedPoolRoutes[trimmed];
+      if (current == null) return;
+      if (current.refs <= 1) {
+        _pinnedPoolRoutes.remove(trimmed);
+      } else {
+        _pinnedPoolRoutes[trimmed] = (
+          isPrimary: current.isPrimary,
+          refs: current.refs - 1,
+        );
+      }
+    };
+  }
 
   Future<Map<String, dynamic>> _submitRpc(
     String method,
@@ -58,13 +94,17 @@ class RpcDispatcher {
     String service,
     Duration timeout, {
     String? workerId,
+    String? requestedProfileId,
   }) {
     if (_session.disposed) {
       return Future.error(StateError('Controller disposed'));
     }
     if (workerId == null &&
         (_session.switchingProfile ||
-            primaryProfileId != _readActiveAccount().id)) {
+            primaryProfileId != _readActiveAccount().id ||
+            (requestedProfileId != null &&
+                requestedProfileId.isNotEmpty &&
+                requestedProfileId != primaryProfileId))) {
       return Future.error(StateError('Switching account'));
     }
     final rid = '${workerId == null ? 'req' : 'pool_req'}_${++_rpcSeq}';
@@ -126,12 +166,14 @@ class RpcDispatcher {
     Duration timeout = const Duration(seconds: 60),
   ]) {
     final trimmed = profileId.trim();
+    final isPrimary = isPoolRoutePrimary(trimmed);
     return _submitRpc(
       method,
       body,
       service,
       timeout,
-      workerId: trimmed.isEmpty || trimmed == primaryProfileId ? null : trimmed,
+      workerId: isPrimary ? null : trimmed,
+      requestedProfileId: isPrimary && trimmed.isNotEmpty ? trimmed : null,
     );
   }
 

@@ -15,6 +15,7 @@ class StreamSubscriptions {
     required this._appendLog,
     required this._state,
     required this._trajectory,
+    this._isPoolRoutePrimary,
   });
 
   final ServerSession _session;
@@ -24,6 +25,7 @@ class StreamSubscriptions {
   final void Function(String) _appendLog;
   final ConversationState _state;
   final TrajectoryController _trajectory;
+  final bool Function(String profileId)? _isPoolRoutePrimary;
   final _watches = <String, void Function()>{};
   final _streamGenerations = <String, int>{};
   int _nextStreamGeneration = 0;
@@ -147,7 +149,13 @@ class StreamSubscriptions {
     if (_session.disposed) return;
     _streamGenerations[streamId] = ++_nextStreamGeneration;
     final trimmed = profileId.trim();
-    final isPrimary = trimmed.isEmpty || trimmed == _readPrimaryProfileId();
+    final isPrimary = _isPoolRoutePrimary != null
+        ? _isPoolRoutePrimary(trimmed)
+        : (trimmed.isEmpty || trimmed == _readPrimaryProfileId());
+    if (isPrimary && trimmed.isNotEmpty && trimmed != _readPrimaryProfileId()) {
+      onClose?.call('Switching account');
+      return;
+    }
     _customStreamListeners[streamId] = (
       profileId: isPrimary ? null : trimmed,
       onMessage: onMessage,

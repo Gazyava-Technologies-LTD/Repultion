@@ -62,6 +62,8 @@ class ClusterTurns {
     required String? modelId,
     required String? workspaceUriOverride,
     required bool includeWorkspace,
+    bool isCoordinator = false,
+    Duration? waitingTimeout,
     required void Function(String cascadeId) onCascadeStarted,
     void Function(String trajectoryId)? onTrajectoryId,
     required void Function(
@@ -76,425 +78,489 @@ class ClusterTurns {
     required bool Function() isCancelled,
   }) async {
     if (isCancelled()) return '';
-    final wsUri =
-        workspaceUriOverride ?? (includeWorkspace ? workspaceUri : null);
-    final startBody = <String, dynamic>{
-      if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
-      if (modelId != null && modelId.isNotEmpty)
-        'requestedModel': {'model': modelId},
-    };
-    final startResp = await _controller.poolRpc(
-      profileId,
-      'StartCascade',
-      startBody,
-    );
-    if (isCancelled()) return '';
-    final cascadeId = (startResp['cascadeId'] ?? startResp['id'] ?? '')
-        .toString();
-    if (cascadeId.isEmpty) {
-      throw StateError('StartCascade did not return a cascadeId');
-    }
-    onCascadeStarted(cascadeId);
-    String? lastTrajectoryId = extractTrajectoryId(startResp);
-    if (lastTrajectoryId != null) {
-      onTrajectoryId?.call(lastTrajectoryId);
-    }
-    void recordTrajectory(Object? payload) {
-      final found = extractTrajectoryId(payload);
-      if (found != null && found != lastTrajectoryId) {
-        lastTrajectoryId = found;
-        onTrajectoryId?.call(found);
+    final releaseRoute = _controller.pinPoolRoute(profileId);
+    try {
+      final wsUri =
+          workspaceUriOverride ??
+          (includeWorkspace && workspaceMode != HarnessWorkspaceMode.readOnly
+              ? workspaceUri
+              : null);
+      final startBody = <String, dynamic>{
+        if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
+        if (modelId != null && modelId.isNotEmpty)
+          'requestedModel': {'model': modelId},
+      };
+      final startResp = await _controller.poolRpc(
+        profileId,
+        'StartCascade',
+        startBody,
+      );
+      if (isCancelled()) return '';
+      final cascadeId = (startResp['cascadeId'] ?? startResp['id'] ?? '')
+          .toString();
+      if (cascadeId.isEmpty) {
+        throw StateError('StartCascade did not return a cascadeId');
       }
-    }
-    if (isCancelled()) return '';
-
-    final streamId = 'harness_${runId}_$streamTag';
-    final steps = <int, ChatStep>{};
-    final completer = Completer<String>();
-    completer.future.ignore();
-    _activeStreams.add(streamId);
-    _activeTurnCompleters[streamId] = completer;
-
-    String latestOutput() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      final responses = <String>[];
-      for (final entry in sorted) {
-        final step = entry.value;
-        if (step.kind == ChatStepKind.plannerResponse &&
-            step.text.trim().isNotEmpty) {
-          responses.add(step.text.trim());
+      onCascadeStarted(cascadeId);
+      String? lastTrajectoryId = extractTrajectoryId(startResp);
+      if (lastTrajectoryId != null) {
+        onTrajectoryId?.call(lastTrajectoryId);
+      }
+      void recordTrajectory(Object? payload) {
+        final found = extractTrajectoryId(payload);
+        if (found != null && found != lastTrajectoryId) {
+          lastTrajectoryId = found;
+          onTrajectoryId?.call(found);
         }
       }
-      return responses.isNotEmpty ? responses.last : '';
-    }
+      if (isCancelled()) return '';
 
-    String latestThinking() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      for (var i = sorted.length - 1; i >= 0; i--) {
-        if (sorted[i].value.thinking.trim().isNotEmpty) {
-          return sorted[i].value.thinking.trim();
+      final streamId = 'harness_${runId}_$streamTag';
+      final steps = <int, ChatStep>{};
+      final completer = Completer<String>();
+      completer.future.ignore();
+      _activeStreams.add(streamId);
+      _activeTurnCompleters[streamId] = completer;
+
+      String latestOutput() {
+        final sorted = steps.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+        final responses = <String>[];
+        for (final entry in sorted) {
+          final step = entry.value;
+          if (step.kind == ChatStepKind.plannerResponse &&
+              step.text.trim().isNotEmpty) {
+            responses.add(step.text.trim());
+          }
         }
+        return responses.isNotEmpty ? responses.last : '';
       }
-      return '';
-    }
 
-    List<HarnessToolActivity> collectRecentTools() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      final tools = <HarnessToolActivity>[];
-      for (final entry in sorted) {
-        final step = entry.value;
-        if (step.kind == ChatStepKind.userInput ||
-            step.kind == ChatStepKind.plannerResponse) {
-          continue;
+      String latestThinking() {
+        final sorted = steps.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+        for (var i = sorted.length - 1; i >= 0; i--) {
+          if (sorted[i].value.thinking.trim().isNotEmpty) {
+            return sorted[i].value.thinking.trim();
+          }
         }
-        final title = step.title.isNotEmpty ? step.title : step.kind.name;
-        final subtitle = step.subtitle.isNotEmpty
-            ? step.subtitle
-            : (step.text.isNotEmpty ? step.text.split('\n').first : '');
-        tools.add(
-          HarnessToolActivity(
-            stepIndex: step.index,
-            kind: step.kind,
-            title: title,
-            subtitle: subtitle,
-            isRunning: step.isRunning,
-            waitingForInteraction: step.waitingForInteraction,
-          ),
+        return '';
+      }
+
+      List<HarnessToolActivity> collectRecentTools() {
+        final sorted = steps.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+        final tools = <HarnessToolActivity>[];
+        for (final entry in sorted) {
+          final step = entry.value;
+          if (step.kind == ChatStepKind.userInput ||
+              step.kind == ChatStepKind.plannerResponse) {
+            continue;
+          }
+          final title = step.title.isNotEmpty ? step.title : step.kind.name;
+          final subtitle = step.subtitle.isNotEmpty
+              ? step.subtitle
+              : (step.text.isNotEmpty ? step.text.split('\n').first : '');
+          tools.add(
+            HarnessToolActivity(
+              stepIndex: step.index,
+              kind: step.kind,
+              title: title,
+              subtitle: subtitle,
+              isRunning: step.isRunning,
+              waitingForInteraction: step.waitingForInteraction,
+            ),
+          );
+        }
+        return tools.length <= 8 ? tools : tools.sublist(tools.length - 8);
+      }
+
+      ChatStep? findWaitingStep() {
+        final sorted = steps.entries.toList()
+          ..sort((a, b) => b.key.compareTo(a.key));
+        for (final entry in sorted) {
+          if (entry.value.waitingForInteraction) return entry.value;
+        }
+        return null;
+      }
+
+      ChatStep? latestTerminalError() {
+        final sorted = steps.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+        var lastResponseKey = -1;
+        for (final entry in sorted) {
+          if (entry.value.kind == ChatStepKind.plannerResponse &&
+              entry.value.text.trim().isNotEmpty) {
+            lastResponseKey = entry.key;
+          }
+        }
+        ChatStep? lastError;
+        for (final entry in sorted) {
+          if (entry.key > lastResponseKey &&
+              entry.value.kind == ChatStepKind.error) {
+            lastError = entry.value;
+          }
+        }
+        return lastError;
+      }
+
+      bool observedRunningOrResponse = false;
+      Timer? inactivityTimer;
+      Timer? waitingTimer;
+      bool isWaiting = false;
+      bool turnStarted = false;
+      final effectiveWaitingTimeout =
+          waitingTimeout ??
+          (isCoordinator ? const Duration(seconds: 30) : null);
+
+      void cancelInactivityTimer() {
+        inactivityTimer?.cancel();
+        inactivityTimer = null;
+      }
+
+      void cancelWaitingTimer() {
+        waitingTimer?.cancel();
+        waitingTimer = null;
+      }
+
+      void startWaitingTimer() {
+        if (effectiveWaitingTimeout == null ||
+            waitingTimer != null ||
+            completer.isCompleted ||
+            isCancelled()) {
+          return;
+        }
+        waitingTimer = Timer(effectiveWaitingTimeout, () {
+          if (isWaiting && !completer.isCompleted && !isCancelled()) {
+            completer.completeError(
+              TimeoutException(
+                'Cascade $cascadeId timed out waiting for interaction',
+              ),
+            );
+          }
+        });
+      }
+
+      void resetInactivityTimer() {
+        cancelInactivityTimer();
+        if (!turnStarted ||
+            isWaiting ||
+            completer.isCompleted ||
+            isCancelled()) {
+          return;
+        }
+        inactivityTimer = Timer(inactivityTimeout, () {
+          if (!isWaiting && !completer.isCompleted && !isCancelled()) {
+            completer.completeError(
+              TimeoutException('Cascade $cascadeId timed out'),
+            );
+          }
+        });
+      }
+
+      bool stepChanged(ChatStep? prev, ChatStep next) =>
+          prev == null ||
+          prev.kind != next.kind ||
+          prev.status != next.status ||
+          prev.text != next.text ||
+          prev.thinking != next.thinking ||
+          prev.codeOrOutput != next.codeOrOutput ||
+          prev.waitingForInteraction != next.waitingForInteraction;
+
+      bool handleStepsUpdate(Map<String, dynamic> stepsUpdate) {
+        final indices = stepsUpdate['indices'] as List<dynamic>? ?? const [];
+        final rawSteps = stepsUpdate['steps'] as List<dynamic>? ?? const [];
+        final count = indices.length < rawSteps.length
+            ? indices.length
+            : rawSteps.length;
+        var updated = false;
+        for (var i = 0; i < count; i++) {
+          final idx = (indices[i] as num?)?.toInt();
+          final raw = rawSteps[i];
+          if (idx != null && raw is Map<String, dynamic>) {
+            final parsed = ChatStep.fromJson(idx, raw);
+            if (stepChanged(steps[idx], parsed)) {
+              updated = true;
+            }
+            steps[idx] = parsed;
+            if (parsed.kind == ChatStepKind.plannerResponse) {
+              observedRunningOrResponse = true;
+            }
+          }
+        }
+        onProgress(
+          latestOutput(),
+          latestThinking(),
+          steps.length,
+          collectRecentTools(),
+          findWaitingStep(),
         );
+        return updated;
       }
-      return tools.length <= 8 ? tools : tools.sublist(tools.length - 8);
-    }
 
-    ChatStep? findWaitingStep() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => b.key.compareTo(a.key));
-      for (final entry in sorted) {
-        if (entry.value.waitingForInteraction) return entry.value;
-      }
-      return null;
-    }
-
-    ChatStep? latestTerminalError() {
-      final sorted = steps.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      var lastResponseKey = -1;
-      for (final entry in sorted) {
-        if (entry.value.kind == ChatStepKind.plannerResponse &&
-            entry.value.text.trim().isNotEmpty) {
-          lastResponseKey = entry.key;
-        }
-      }
-      ChatStep? lastError;
-      for (final entry in sorted) {
-        if (entry.key > lastResponseKey &&
-            entry.value.kind == ChatStepKind.error) {
-          lastError = entry.value;
-        }
-      }
-      return lastError;
-    }
-
-    bool observedRunningOrResponse = false;
-    Timer? inactivityTimer;
-    bool isWaiting = false;
-    bool turnStarted = false;
-
-    void cancelInactivityTimer() {
-      inactivityTimer?.cancel();
-      inactivityTimer = null;
-    }
-
-    void resetInactivityTimer() {
-      cancelInactivityTimer();
-      if (!turnStarted || isWaiting || completer.isCompleted || isCancelled()) {
-        return;
-      }
-      inactivityTimer = Timer(inactivityTimeout, () {
-        if (!isWaiting && !completer.isCompleted && !isCancelled()) {
+      void finishFromStatus(String status) {
+        if (completer.isCompleted || isCancelled()) return;
+        final upper = status.toUpperCase();
+        if (upper.contains('CANCEL')) {
+          completer.completeError(const HarnessTurnCancelled());
+        } else if (upper.contains('TIMEOUT') || upper.contains('TIMED_OUT')) {
           completer.completeError(
             TimeoutException('Cascade $cascadeId timed out'),
           );
-        }
-      });
-    }
-
-    bool stepChanged(ChatStep? prev, ChatStep next) =>
-        prev == null ||
-        prev.kind != next.kind ||
-        prev.status != next.status ||
-        prev.text != next.text ||
-        prev.thinking != next.thinking ||
-        prev.codeOrOutput != next.codeOrOutput ||
-        prev.waitingForInteraction != next.waitingForInteraction;
-
-    bool handleStepsUpdate(Map<String, dynamic> stepsUpdate) {
-      final indices = stepsUpdate['indices'] as List<dynamic>? ?? const [];
-      final rawSteps = stepsUpdate['steps'] as List<dynamic>? ?? const [];
-      final count = indices.length < rawSteps.length
-          ? indices.length
-          : rawSteps.length;
-      var updated = false;
-      for (var i = 0; i < count; i++) {
-        final idx = (indices[i] as num?)?.toInt();
-        final raw = rawSteps[i];
-        if (idx != null && raw is Map<String, dynamic>) {
-          final parsed = ChatStep.fromJson(idx, raw);
-          if (stepChanged(steps[idx], parsed)) {
-            updated = true;
+        } else if (upper.contains('ERROR') || upper.contains('FAIL')) {
+          final errorStep = latestTerminalError();
+          final msg = errorStep != null
+              ? (errorStep.text.trim().isNotEmpty ? errorStep.text : 'Error')
+              : 'Cascade $cascadeId ended with $status';
+          completer.completeError(StateError(msg));
+        } else if ((upper.contains('IDLE') ||
+                upper.contains('DONE') ||
+                upper.contains('COMPLETED')) &&
+            findWaitingStep() == null) {
+          final errorStep = latestTerminalError();
+          if (errorStep != null) {
+            final msg = errorStep.text.trim().isNotEmpty
+                ? errorStep.text
+                : 'Error';
+            completer.completeError(StateError(msg));
+          } else if (observedRunningOrResponse || latestOutput().isNotEmpty) {
+            final output = latestOutput();
+            if (output.isEmpty) {
+              completer.completeError(
+                StateError('Worker finished without output'),
+              );
+            } else {
+              completer.complete(output);
+            }
           }
-          steps[idx] = parsed;
-          if (parsed.kind == ChatStepKind.plannerResponse) {
+        }
+      }
+
+      _controller.startPoolStream(
+        streamId,
+        profileId,
+        kLanguageServerService,
+        'StreamAgentStateUpdates',
+        {'conversationId': cascadeId, 'subscriberId': 'repultion-$streamId'},
+        (payload) {
+          if (completer.isCompleted || isCancelled()) return;
+          final update = payload['update'] as Map<String, dynamic>? ?? payload;
+          final mainTraj =
+              update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+          recordTrajectory(mainTraj ?? update);
+          final status = (mainTraj?['status'] ?? update['status'] ?? '')
+              .toString();
+          final upperStatus = status.toUpperCase();
+          if (upperStatus.contains('RUNNING')) {
             observedRunningOrResponse = true;
           }
-        }
-      }
-      onProgress(
-        latestOutput(),
-        latestThinking(),
-        steps.length,
-        collectRecentTools(),
-        findWaitingStep(),
-      );
-      return updated;
-    }
-
-    void finishFromStatus(String status) {
-      if (completer.isCompleted || isCancelled()) return;
-      final upper = status.toUpperCase();
-      if (upper.contains('CANCEL')) {
-        completer.completeError(const HarnessTurnCancelled());
-      } else if (upper.contains('TIMEOUT') || upper.contains('TIMED_OUT')) {
-        completer.completeError(
-          TimeoutException('Cascade $cascadeId timed out'),
-        );
-      } else if (upper.contains('ERROR') || upper.contains('FAIL')) {
-        final errorStep = latestTerminalError();
-        final msg = errorStep != null
-            ? (errorStep.text.trim().isNotEmpty ? errorStep.text : 'Error')
-            : 'Cascade $cascadeId ended with $status';
-        completer.completeError(StateError(msg));
-      } else if ((upper.contains('IDLE') ||
-              upper.contains('DONE') ||
-              upper.contains('COMPLETED')) &&
-          findWaitingStep() == null) {
-        final errorStep = latestTerminalError();
-        if (errorStep != null) {
-          final msg = errorStep.text.trim().isNotEmpty
-              ? errorStep.text
-              : 'Error';
-          completer.completeError(StateError(msg));
-        } else if (observedRunningOrResponse || latestOutput().isNotEmpty) {
-          final output = latestOutput();
-          if (output.isEmpty) {
-            completer.completeError(
-              StateError('Worker finished without output'),
-            );
-          } else {
-            completer.complete(output);
-          }
-        }
-      }
-    }
-
-    _controller.startPoolStream(
-      streamId,
-      profileId,
-      kLanguageServerService,
-      'StreamAgentStateUpdates',
-      {'conversationId': cascadeId, 'subscriberId': 'repultion-$streamId'},
-      (payload) {
-        if (completer.isCompleted || isCancelled()) return;
-        final update = payload['update'] as Map<String, dynamic>? ?? payload;
-        final mainTraj =
-            update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
-        recordTrajectory(mainTraj ?? update);
-        final status = (mainTraj?['status'] ?? update['status'] ?? '')
-            .toString();
-        final upperStatus = status.toUpperCase();
-        if (upperStatus.contains('RUNNING')) {
-          observedRunningOrResponse = true;
-        }
-        final prevWaitingStep = findWaitingStep();
-        var hadStepUpdate = false;
-        final stepsUpdate = mainTraj?['stepsUpdate'] as Map<String, dynamic>?;
-        if (stepsUpdate != null) {
-          hadStepUpdate = handleStepsUpdate(stepsUpdate);
-        }
-        final waitingStep = findWaitingStep();
-        if (upperStatus.contains('WAITING') || waitingStep != null) {
-          isWaiting = true;
-          cancelInactivityTimer();
-          onWaitingChanged(true, waitingStep);
-        } else if (upperStatus.contains('RUNNING')) {
-          final wasWaiting = isWaiting;
-          isWaiting = false;
-          onWaitingChanged(false, null);
-          if (wasWaiting || hadStepUpdate) resetInactivityTimer();
-        } else if (upperStatus.contains('IDLE') && isWaiting) {
-          isWaiting = false;
-          onWaitingChanged(false, null);
-          finishFromStatus(status);
-          if (!completer.isCompleted) resetInactivityTimer();
-          return;
-        } else if (prevWaitingStep != null && isWaiting) {
-          isWaiting = false;
-          onWaitingChanged(false, null);
-          resetInactivityTimer();
-        } else if (hadStepUpdate && !isWaiting) {
-          resetInactivityTimer();
-        }
-        finishFromStatus(status);
-      },
-      onClose: (err) {
-        if (completer.isCompleted || isCancelled()) return;
-        final trimmed = err?.trim() ?? '';
-        if (trimmed.isEmpty) return;
-        final lower = trimmed.toLowerCase();
-        final message =
-            lower == 'server stopped' || lower == 'server restarted'
-                ? 'Worker unavailable: $trimmed'
-                : trimmed;
-        completer.completeError(StateError(message));
-      },
-    );
-
-    final plannerModeEnum = _controller.plannerMode == 'fast'
-        ? 'CONVERSATIONAL_PLANNER_MODE_NO_PLANNING'
-        : 'CONVERSATIONAL_PLANNER_MODE_DEFAULT';
-    final effectivePreset = workspaceMode == HarnessWorkspaceMode.readOnly
-        ? 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW'
-        : _controller.effectivePermissionPreset;
-
-    final sendBody = <String, dynamic>{
-      'cascadeId': cascadeId,
-      'items': [
-        {'text': prompt},
-      ],
-      'cascadeConfig': {
-        'plannerConfig': {
-          if (modelId != null && modelId.isNotEmpty)
-            'requestedModel': {'model': modelId},
-          'conversational': {
-            'plannerMode': plannerModeEnum,
-            'agenticMode': true,
-          },
-          'toolConfig': {
-            'permissionConfig': {'effectivePermissionPreset': effectivePreset},
-          },
-        },
-      },
-    };
-
-    try {
-      await _controller.poolRpc(profileId, 'SendUserCascadeMessage', sendBody);
-      if (isCancelled()) return '';
-      turnStarted = true;
-      resetInactivityTimer();
-
-      var polling = false;
-      final pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
-        if (polling || completer.isCompleted || isCancelled()) return;
-        polling = true;
-        try {
-          final resp = await _controller.poolRpc(
-            profileId,
-            'GetCascadeTrajectorySteps',
-            {'cascadeId': cascadeId},
-            kLanguageServerService,
-            const Duration(seconds: 12),
-          );
-          if (completer.isCompleted || isCancelled()) return;
-          recordTrajectory(resp);
           final prevWaitingStep = findWaitingStep();
-          final raw = resp['steps'] as List<dynamic>? ?? const [];
-          var stepsChanged = false;
-          for (var i = 0; i < raw.length; i++) {
-            final item = raw[i];
-            if (item is Map<String, dynamic>) {
-              final parsed = ChatStep.fromJson(i, item);
-              if (stepChanged(steps[i], parsed)) {
-                stepsChanged = true;
-              }
-              steps[i] = parsed;
-              if (parsed.kind == ChatStepKind.plannerResponse) {
-                observedRunningOrResponse = true;
-              }
-            }
+          var hadStepUpdate = false;
+          final stepsUpdate =
+              mainTraj?['stepsUpdate'] as Map<String, dynamic>?;
+          if (stepsUpdate != null) {
+            hadStepUpdate = handleStepsUpdate(stepsUpdate);
           }
-          final out = latestOutput();
           final waitingStep = findWaitingStep();
-          onProgress(
-            out,
-            latestThinking(),
-            steps.length,
-            collectRecentTools(),
-            waitingStep,
-          );
-          final trajectory = resp['trajectory'];
-          var status =
-              resp['status'] ??
-              (trajectory is Map ? trajectory['status'] : null);
-          if (status == null) {
-            final summaries = await _controller.poolRpc(
-              profileId,
-              'GetAllCascadeTrajectories',
-              {'excludeSubtrajectories': true},
-              kLanguageServerService,
-              const Duration(seconds: 12),
-            );
-            if (completer.isCompleted || isCancelled()) return;
-            final byId = summaries['trajectorySummaries'];
-            final summary = byId is Map ? byId[cascadeId] : null;
-            if (summary is Map) {
-              recordTrajectory(summary);
-              status = summary['status'];
-            }
-          }
-          final currentWaitingStep = findWaitingStep();
-          final upperPollStatus = (status?.toString() ?? '').toUpperCase();
-          if (upperPollStatus.contains('WAITING') ||
-              currentWaitingStep != null) {
+          if (upperStatus.contains('WAITING') || waitingStep != null) {
             isWaiting = true;
             cancelInactivityTimer();
-          } else if (upperPollStatus.contains('RUNNING') && isWaiting) {
+            startWaitingTimer();
+            onWaitingChanged(true, waitingStep);
+          } else if (upperStatus.contains('RUNNING')) {
+            final wasWaiting = isWaiting;
             isWaiting = false;
-            resetInactivityTimer();
-          } else if (upperPollStatus.contains('IDLE') && isWaiting) {
+            cancelWaitingTimer();
+            onWaitingChanged(false, null);
+            if (wasWaiting || hadStepUpdate) resetInactivityTimer();
+          } else if (upperStatus.contains('IDLE') && isWaiting) {
             isWaiting = false;
-            finishFromStatus(status?.toString() ?? '');
+            cancelWaitingTimer();
+            onWaitingChanged(false, null);
+            finishFromStatus(status);
             if (!completer.isCompleted) resetInactivityTimer();
             return;
           } else if (prevWaitingStep != null && isWaiting) {
             isWaiting = false;
+            cancelWaitingTimer();
+            onWaitingChanged(false, null);
             resetInactivityTimer();
-          } else if (stepsChanged && !isWaiting) {
+          } else if (hadStepUpdate && !isWaiting) {
             resetInactivityTimer();
           }
-          finishFromStatus(status?.toString() ?? '');
-        } catch (e) {
-          reportCaughtError('HARNESS_POLL', e, null, 'DEBUG');
-        } finally {
-          polling = false;
-        }
-      });
+          finishFromStatus(status);
+        },
+        onClose: (err) {
+          if (completer.isCompleted || isCancelled()) return;
+          final trimmed = err?.trim() ?? '';
+          if (trimmed.isEmpty) return;
+          final lower = trimmed.toLowerCase();
+          final message =
+              lower == 'server stopped' || lower == 'server restarted'
+              ? 'Worker unavailable: $trimmed'
+              : trimmed;
+          completer.completeError(StateError(message));
+        },
+      );
+
+      final plannerModeEnum = isCoordinator || _controller.plannerMode == 'fast'
+          ? 'CONVERSATIONAL_PLANNER_MODE_NO_PLANNING'
+          : 'CONVERSATIONAL_PLANNER_MODE_DEFAULT';
+      final effectivePreset = isCoordinator
+          ? 'AGENT_PERMISSION_PRESET_AUTO'
+          : workspaceMode == HarnessWorkspaceMode.readOnly
+          ? 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW'
+          : _controller.effectivePermissionPreset;
+
+      final sendBody = <String, dynamic>{
+        'cascadeId': cascadeId,
+        'items': [
+          {'text': prompt},
+        ],
+        'cascadeConfig': {
+          'plannerConfig': {
+            if (modelId != null && modelId.isNotEmpty)
+              'requestedModel': {'model': modelId},
+            'conversational': {
+              'plannerMode': plannerModeEnum,
+              'agenticMode': !isCoordinator,
+            },
+            'toolConfig': {
+              'permissionConfig': {
+                'effectivePermissionPreset': effectivePreset,
+              },
+            },
+          },
+        },
+      };
 
       try {
-        return await completer.future;
+        await _controller.poolRpc(profileId, 'SendUserCascadeMessage', sendBody);
+        if (isCancelled()) {
+          await cancelCascade(profileId, cascadeId);
+          return '';
+        }
+        turnStarted = true;
+        if (isWaiting) {
+          startWaitingTimer();
+        } else {
+          resetInactivityTimer();
+        }
+
+        var polling = false;
+        final pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+          if (polling || completer.isCompleted || isCancelled()) return;
+          polling = true;
+          try {
+            final resp = await _controller.poolRpc(
+              profileId,
+              'GetCascadeTrajectorySteps',
+              {'cascadeId': cascadeId},
+              kLanguageServerService,
+              const Duration(seconds: 12),
+            );
+            if (completer.isCompleted || isCancelled()) return;
+            recordTrajectory(resp);
+            final prevWaitingStep = findWaitingStep();
+            final raw = resp['steps'] as List<dynamic>? ?? const [];
+            var stepsChanged = false;
+            for (var i = 0; i < raw.length; i++) {
+              final item = raw[i];
+              if (item is Map<String, dynamic>) {
+                final parsed = ChatStep.fromJson(i, item);
+                if (stepChanged(steps[i], parsed)) {
+                  stepsChanged = true;
+                }
+                steps[i] = parsed;
+                if (parsed.kind == ChatStepKind.plannerResponse) {
+                  observedRunningOrResponse = true;
+                }
+              }
+            }
+            final out = latestOutput();
+            final waitingStep = findWaitingStep();
+            onProgress(
+              out,
+              latestThinking(),
+              steps.length,
+              collectRecentTools(),
+              waitingStep,
+            );
+            final trajectory = resp['trajectory'];
+            var status =
+                resp['status'] ??
+                (trajectory is Map ? trajectory['status'] : null);
+            if (status == null) {
+              final summaries = await _controller.poolRpc(
+                profileId,
+                'GetAllCascadeTrajectories',
+                {'excludeSubtrajectories': true},
+                kLanguageServerService,
+                const Duration(seconds: 12),
+              );
+              if (completer.isCompleted || isCancelled()) return;
+              final byId = summaries['trajectorySummaries'];
+              final summary = byId is Map ? byId[cascadeId] : null;
+              if (summary is Map) {
+                recordTrajectory(summary);
+                status = summary['status'];
+              }
+            }
+            final currentWaitingStep = findWaitingStep();
+            final upperPollStatus = (status?.toString() ?? '').toUpperCase();
+            if (upperPollStatus.contains('WAITING') ||
+                currentWaitingStep != null) {
+              isWaiting = true;
+              cancelInactivityTimer();
+              startWaitingTimer();
+            } else if (upperPollStatus.contains('RUNNING') && isWaiting) {
+              isWaiting = false;
+              cancelWaitingTimer();
+              resetInactivityTimer();
+            } else if (upperPollStatus.contains('IDLE') && isWaiting) {
+              isWaiting = false;
+              cancelWaitingTimer();
+              finishFromStatus(status?.toString() ?? '');
+              if (!completer.isCompleted) resetInactivityTimer();
+              return;
+            } else if (prevWaitingStep != null && isWaiting) {
+              isWaiting = false;
+              cancelWaitingTimer();
+              resetInactivityTimer();
+            } else if (stepsChanged && !isWaiting) {
+              resetInactivityTimer();
+            }
+            finishFromStatus(status?.toString() ?? '');
+          } catch (e) {
+            reportCaughtError('HARNESS_POLL', e, null, 'DEBUG');
+          } finally {
+            polling = false;
+          }
+        });
+
+        try {
+          final output = await completer.future;
+          if (output.isEmpty && !isCancelled()) {
+            await cancelCascade(profileId, cascadeId);
+          }
+          return output;
+        } finally {
+          cancelInactivityTimer();
+          cancelWaitingTimer();
+          pollTimer.cancel();
+        }
+      } on TimeoutException {
+        if (!isCancelled()) await cancelCascade(profileId, cascadeId);
+        rethrow;
       } finally {
         cancelInactivityTimer();
-        pollTimer.cancel();
+        cancelWaitingTimer();
+        final stillActive = _activeStreams.remove(streamId);
+        _activeTurnCompleters.remove(streamId);
+        if (stillActive) _controller.stopPoolStream(streamId);
       }
-    } on TimeoutException {
-      if (!isCancelled()) await cancelCascade(profileId, cascadeId);
-      rethrow;
     } finally {
-      cancelInactivityTimer();
-      final stillActive = _activeStreams.remove(streamId);
-      _activeTurnCompleters.remove(streamId);
-      if (stillActive) _controller.stopPoolStream(streamId);
+      releaseRoute();
     }
   }
 }

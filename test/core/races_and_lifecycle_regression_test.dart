@@ -142,11 +142,14 @@ void main() {
       final cascadeId = await backend.decomposing.future;
       await harness.cancelRun();
       await run;
-      final cancel = backend.calls.singleWhere(
-        (call) => call.method == 'CancelCascadeInvocation',
-      );
-      expect(cancel.profile, 'second');
-      expect(cancel.body['cascadeId'], cascadeId);
+      final cancels = backend.calls
+          .where((call) => call.method == 'CancelCascadeInvocation')
+          .toList();
+      expect(cancels, isNotEmpty);
+      for (final cancel in cancels) {
+        expect(cancel.profile, 'second');
+        expect(cancel.body['cascadeId'], cascadeId);
+      }
       expect(harness.outcome, HarnessRunOutcome.cancelled);
     },
   );

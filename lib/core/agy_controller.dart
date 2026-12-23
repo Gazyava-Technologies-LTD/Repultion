@@ -377,6 +377,9 @@ class AgyController extends ControllerNotifications
   ]) => _rpc.poolRpc(profileId, method, body, service, timeout);
 
   @override
+  void Function() pinPoolRoute(String profileId) => _rpc.pinPoolRoute(profileId);
+
+  @override
   void startPoolStream(
     String streamId,
     String profileId,
@@ -646,6 +649,7 @@ class AgyController extends ControllerNotifications
     appendLog: _appendLog,
     state: conversationState,
     trajectory: _trajectory,
+    isPoolRoutePrimary: _rpc.isPoolRoutePrimary,
   );
 
   late final RpcDispatcher _rpc = RpcDispatcher(
@@ -920,6 +924,8 @@ class AgyController extends ControllerNotifications
     callRefreshModels: refreshModels,
     refreshSlashCommands: refreshSlashCommands,
     launchExternalUrl: _launchExternalUrl,
+    isClusterRunActive: () =>
+        harness.isRunning || harness.phase == HarnessPhase.awaitingPlanApproval,
   );
 
   @override

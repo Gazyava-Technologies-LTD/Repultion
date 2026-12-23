@@ -397,13 +397,19 @@ void main() {
         'Unified Cluster Report: Security + Perf + UI verified.',
       );
 
-      // Verify effectivePermissionPreset was forwarded in SendUserCascadeMessage.
+      // Verify effectivePermissionPreset was forwarded to read-only workers.
       final sendCalls = backend.rpcLog
           .where((e) => e.method == 'SendUserCascadeMessage')
           .toList();
       expect(sendCalls, isNotEmpty);
+      final workerSend = sendCalls.firstWhere((e) {
+        final text = (((e.body['items'] as List).first) as Map)['text']
+            .toString();
+        return !text.contains('Split the following user request') &&
+            !text.contains('Synthesize them into one clear');
+      });
       final plannerCfg =
-          (sendCalls.first.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
+          (workerSend.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
       final permCfg = (plannerCfg['toolConfig'] as Map)['permissionConfig'] as Map;
       expect(
         permCfg['effectivePermissionPreset'],

@@ -20,6 +20,7 @@ class HarnessWorktree {
     this.baseCommit = '',
     this.baseBranch,
     this.removed = false,
+    this.detached = false,
   });
 
   final String repo;
@@ -28,6 +29,7 @@ class HarnessWorktree {
   final String baseCommit;
   final String? baseBranch;
   final bool removed;
+  final bool detached;
 
   HarnessWorktree copyWith({bool? removed}) => HarnessWorktree(
     repo: repo,
@@ -36,6 +38,7 @@ class HarnessWorktree {
     baseCommit: baseCommit,
     baseBranch: baseBranch,
     removed: removed ?? this.removed,
+    detached: detached,
   );
 }
 
@@ -141,11 +144,12 @@ class GitWorktrees {
     String repoRoot,
     int runId,
     int index,
-    String profileId,
-  ) async {
+    String profileId, {
+    bool detached = false,
+  }) async {
     final safeId = profileId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     final stamp = DateTime.now().microsecondsSinceEpoch;
-    final branch = 'repultion/cluster-$runId-$index-$stamp';
+    final branch = detached ? null : 'repultion/cluster-$runId-$index-$stamp';
     final String baseCommit;
     final String? baseBranch;
     try {
@@ -162,22 +166,26 @@ class GitWorktrees {
         );
       }
       baseCommit = head.stdout.trim();
-      final branchRes = await readCurrentBranch(repoRoot);
-      if (branchRes.exitCode != 0 && branchRes.exitCode != 1) {
-        return (
-          path: null,
-          branch: null,
-          baseCommit: null,
-          baseBranch: null,
-          error: branchRes.stderr.trim().isNotEmpty
-              ? branchRes.stderr.trim()
-              : 'git symbolic-ref HEAD failed',
-        );
+      if (detached) {
+        baseBranch = null;
+      } else {
+        final branchRes = await readCurrentBranch(repoRoot);
+        if (branchRes.exitCode != 0 && branchRes.exitCode != 1) {
+          return (
+            path: null,
+            branch: null,
+            baseCommit: null,
+            baseBranch: null,
+            error: branchRes.stderr.trim().isNotEmpty
+                ? branchRes.stderr.trim()
+                : 'git symbolic-ref HEAD failed',
+          );
+        }
+        final trimmedBranch = branchRes.stdout.trim();
+        baseBranch = branchRes.exitCode == 0 && trimmedBranch.isNotEmpty
+            ? trimmedBranch
+            : null;
       }
-      final trimmedBranch = branchRes.stdout.trim();
-      baseBranch = branchRes.exitCode == 0 && trimmedBranch.isNotEmpty
-          ? trimmedBranch
-          : null;
     } catch (e) {
       reportCaughtError('HARNESS_WORKTREE_BASE', e);
       return (
@@ -207,16 +215,10 @@ class GitWorktrees {
       'r${runId}_n${index}_${pid}_${stamp}_$safeId',
     );
     try {
-      final res = await _gitRunner([
-        '-C',
-        repoRoot,
-        'worktree',
-        'add',
-        '-b',
-        branch,
-        wtPath,
-        baseCommit,
-      ]);
+      final addArgs = detached
+          ? ['-C', repoRoot, 'worktree', 'add', '--detach', wtPath, baseCommit]
+          : ['-C', repoRoot, 'worktree', 'add', '-b', branch!, wtPath, baseCommit];
+      final res = await _gitRunner(addArgs);
       if (res.exitCode == 0) {
         return (
           path: wtPath,

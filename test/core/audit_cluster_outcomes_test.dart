@@ -161,6 +161,9 @@ class _FakeClusterHost implements ClusterHost {
   }
 
   @override
+  void Function() pinPoolRoute(String profileId) => () {};
+
+  @override
   ServerStatus poolWorkerStatusFor(String profileId) =>
       const ServerStatus(state: 'running', port: 9100, pid: 1234);
 

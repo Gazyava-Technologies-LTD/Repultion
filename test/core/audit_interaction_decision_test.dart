@@ -231,6 +231,12 @@ class _RecordingBackend extends FakeNativeBackend {
       if (streamId != null) {
         if (waitStep != null) {
           _emitWaiting(streamId, cid, waitStep);
+        } else if (text.contains('Split the following')) {
+          _emitDone(
+            streamId,
+            cid,
+            '[{"title":"Part 1","prompt":"Handle part 1"},{"title":"Part 2","prompt":"Handle part 2"}]',
+          );
         } else {
           _emitDone(streamId, cid, 'Done on $profileId');
         }

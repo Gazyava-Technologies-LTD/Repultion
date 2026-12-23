@@ -385,13 +385,35 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       visualDensity: VisualDensity.compact,
                     ),
                   FilterChip(
-                    label: const Text('Workspace'),
+                    label: const Text('Workspace context'),
                     selected: _harness.includeWorkspaceContext,
                     onSelected: _harness.isRunning
                         ? null
                         : _harness.setIncludeWorkspaceContext,
                     visualDensity: VisualDensity.compact,
                   ),
+                  if (_harness.workspaceMode != HarnessWorkspaceMode.gitWorktree)
+                    Tooltip(
+                      message:
+                          _harness.workspaceMode ==
+                              HarnessWorkspaceMode.sharedWorkspace
+                          ? 'Shared mode always attaches the workspace'
+                          : 'Attach a detached read-only worktree copy to workers',
+                      child: FilterChip(
+                        label: const Text('Attach workspace'),
+                        selected:
+                            _harness.workspaceMode ==
+                                HarnessWorkspaceMode.sharedWorkspace ||
+                            _harness.attachWorkspaceToWorkers,
+                        onSelected:
+                            _harness.isRunning ||
+                                _harness.workspaceMode ==
+                                    HarnessWorkspaceMode.sharedWorkspace
+                            ? null
+                            : _harness.setAttachWorkspaceToWorkers,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
                   FilterChip(
                     label: const Text('Auto-failover'),
                     selected: _harness.autoFailover,
@@ -1060,10 +1082,19 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final askSpec = isWaiting && interactionStep != null
         ? resolveAskQuestionSpec(interactionStep)
         : null;
+    final readOnlyBlocked =
+        isWaiting &&
+        interactionStep != null &&
+        askSpec == null &&
+        _harness.runWorkspaceMode == HarnessWorkspaceMode.readOnly &&
+        isReadOnlyBlockedInteraction(interactionStep);
+    final canDenyBlocked =
+        readOnlyBlocked && canBinaryApproveInteraction(interactionStep);
     final canBinaryApprove =
         isWaiting &&
         interactionStep != null &&
         askSpec == null &&
+        !readOnlyBlocked &&
         canBinaryApproveInteraction(interactionStep);
 
     final content = Padding(
@@ -1176,6 +1207,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       Icon(
                         askSpec != null
                             ? Icons.help_outline_rounded
+                            : readOnlyBlocked
+                            ? Icons.lock_outline_rounded
                             : canBinaryApprove
                             ? Icons.verified_user_outlined
                             : Icons.info_outline_rounded,
@@ -1189,6 +1222,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         child: Text(
                           askSpec != null
                               ? 'Waiting for answer: ${interactionStep.title.isNotEmpty ? interactionStep.title : interactionStep.kind.name}'
+                              : readOnlyBlocked
+                              ? 'Blocked in Read-Only mode: ${interactionStep.title.isNotEmpty ? interactionStep.title : interactionStep.kind.name}'
                               : canBinaryApprove
                               ? 'Waiting for approval: ${interactionStep.title.isNotEmpty ? interactionStep.title : interactionStep.kind.name}'
                               : () {
@@ -1241,6 +1276,23 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         ),
                       ),
                     ],
+                  ] else if (readOnlyBlocked && canDenyBlocked) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed:
+                            _harness.isNodeInteractionPending(slice.profileId)
+                            ? null
+                            : () => unawaited(
+                                _harness.respondToNodeInteraction(
+                                  slice.profileId,
+                                  allow: false,
+                                ),
+                              ),
+                        child: const Text('Deny'),
+                      ),
+                    ),
                   ] else if (canBinaryApprove) ...[
                     if (interactionStep.text.trim().isNotEmpty) ...[
                       const SizedBox(height: 4),

@@ -44,6 +44,7 @@ class AccountController {
     required this._callRefreshModels,
     required this._refreshSlashCommands,
     required this._launchExternalUrl,
+    this._isClusterRunActive,
   });
 
   final ServerSession _session;
@@ -79,6 +80,7 @@ class AccountController {
   final Future<void> Function() _callRefreshModels;
   final Future<void> Function() _refreshSlashCommands;
   final Future<void> Function(String) _launchExternalUrl;
+  final bool Function()? _isClusterRunActive;
   Timer? _modelsRetryTimer;
   int _modelsRetryAttempts = 0;
   int profileSwitchRequest = 0;
@@ -363,6 +365,14 @@ class AccountController {
     }
   }
 
+  bool _blockSwitchForActiveCluster() {
+    if (_isClusterRunActive?.call() != true) return false;
+    _session.lastError =
+        'Cannot switch accounts while a cluster run is active or awaiting plan approval. Stop or cancel the run first.';
+    _notify({ChangeSlice.server});
+    return true;
+  }
+
   /// Locally switches to a saved account profile without reopening the browser
   /// (each non-default profile stores its own isolated OAuth token file via
   /// `--gemini_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
@@ -377,6 +387,7 @@ class AccountController {
                 target.id == _session.startingProfileId))) {
       return;
     }
+    if (_blockSwitchForActiveCluster()) return;
     await _switchProfile(
       _session.settings.copyWith(activeAccountId: target.id),
     );
@@ -384,6 +395,7 @@ class AccountController {
 
   Future<void> _switchProfile(ClientSettings next, {String? loginFrom}) async {
     if (_session.disposed) return;
+    if (_blockSwitchForActiveCluster()) return;
     final request = ++profileSwitchRequest;
     final previousActiveId = _readActiveAccount().id;
     _session.switchingProfile = true;
