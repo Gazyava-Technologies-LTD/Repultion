@@ -175,7 +175,10 @@ class ConversationState {
   List<ConversationSummary> conversations = const [];
   final Map<String, ConversationSummary> streamedSummaries = {};
   final Map<String, ConversationSummary> sessionCloudConversations = {};
+  final Set<String> hiddenConversationIds = {};
   final Map<String, String> trajectoryIdsByCascadeId = {};
+  final Set<String> unresolvedTrajectoryIds = {};
+  int? _unresolvedTrajectoryContext;
   final Set<(String, int)> pendingInteractions = {};
   final Map<(String, int), int> _pendingTokens = {};
   int _nextPendingToken = 0;
@@ -424,6 +427,44 @@ class ConversationState {
     final tid = trajectoryId?.trim() ?? '';
     if (cid.isEmpty || tid.isEmpty) return;
     trajectoryIdsByCascadeId[cid] = tid;
+    unresolvedTrajectoryIds.remove(cid);
+  }
+
+  bool isTrajectoryIdUnresolved(String cascadeId, int context) {
+    if (_unresolvedTrajectoryContext != context) {
+      unresolvedTrajectoryIds.clear();
+      _unresolvedTrajectoryContext = null;
+      return false;
+    }
+    return unresolvedTrajectoryIds.contains(cascadeId);
+  }
+
+  void markTrajectoryIdUnresolved(String cascadeId, int context) {
+    if (cascadeId.isEmpty) return;
+    if (_unresolvedTrajectoryContext != context) {
+      unresolvedTrajectoryIds.clear();
+      _unresolvedTrajectoryContext = context;
+    }
+    unresolvedTrajectoryIds.add(cascadeId);
+  }
+
+  void clearTrajectoryIdCache() {
+    trajectoryIdsByCascadeId.clear();
+    unresolvedTrajectoryIds.clear();
+    _unresolvedTrajectoryContext = null;
+  }
+
+  void resetSummaryStepCount(String cascadeId, int stepCount) {
+    final streamed = streamedSummaries[cascadeId];
+    if (streamed != null && streamed.stepCount != stepCount) {
+      streamedSummaries[cascadeId] = streamed.copyWith(stepCount: stepCount);
+    }
+    final index = conversations.indexWhere((c) => c.cascadeId == cascadeId);
+    if (index >= 0 && conversations[index].stepCount != stepCount) {
+      final updated = List<ConversationSummary>.of(conversations);
+      updated[index] = updated[index].copyWith(stepCount: stepCount);
+      conversations = updated;
+    }
   }
 
   String? knownTrajectoryIdFor(String cascadeId) {
@@ -433,6 +474,7 @@ class ConversationState {
     final summaryTid = summary?.trajectoryId.trim() ?? '';
     if (summaryTid.isNotEmpty && summaryTid != cascadeId) {
       trajectoryIdsByCascadeId[cascadeId] = summaryTid;
+      unresolvedTrajectoryIds.remove(cascadeId);
       return summaryTid;
     }
     return null;

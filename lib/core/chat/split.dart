@@ -60,17 +60,16 @@ class SplitChatController {
     final startEpoch = _queue.agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId, split: true);
 
+    bool isCurrent() =>
+        !_session.disposed &&
+        context == _session.serverContext &&
+        _state.splitSelectionRevision == revision;
     try {
       final rawSteps = await _history.readTrajectoryHistory(
         cascadeId,
-        isCurrent: () =>
-            !_session.disposed &&
-            context == _session.serverContext &&
-            _state.splitSelectionRevision == revision,
+        isCurrent: isCurrent,
       );
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.splitSelectionRevision != revision) {
+      if (!isCurrent()) {
         return;
       }
       final observedTurn = _history.mergeTrajectoryHistory(
@@ -105,6 +104,10 @@ class SplitChatController {
       });
     } catch (e) {
       _reportCaught('OPEN_SPLIT', e);
+      if (isCurrent()) {
+        _session.lastError = 'Failed to load conversation history: $e';
+        _notify({ChangeSlice.splitConversation}, shellVisible: true);
+      }
     }
   }
 

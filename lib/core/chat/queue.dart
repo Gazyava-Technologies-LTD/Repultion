@@ -431,9 +431,11 @@ class MessageQueue {
     }
 
     final summaryStepCount = _state.summaryFor(cascadeId)?.stepCount ?? 0;
-    final baselineSummaryStepCount = summaryStepCount > knownStepCount
-        ? summaryStepCount
-        : knownStepCount;
+    final baselineSummaryStepCount = (steps != null && steps.isNotEmpty)
+        ? knownStepCount
+        : (summaryStepCount > knownStepCount
+              ? summaryStepCount
+              : knownStepCount);
 
     return PendingTurn(
       text: trimmed,
@@ -955,14 +957,76 @@ class MessageQueue {
     }
     if (newMatches == 1) return true;
     final trajectory = response['trajectory'];
-    final status =
+    final responseStatus =
         (response['status'] ??
                 (trajectory is Map ? trajectory['status'] : null))
             ?.toString();
-    if (status != null && runStatusIsActive(status)) {
+    if (responseStatus != null && runStatusIsActive(responseStatus)) {
       throw StateError(
         'The conversation is still active. Check the previous send again when it is idle.',
       );
+    }
+    final runState = _state.conversationRunStates[cascadeId];
+    final summary = _state.summaryFor(cascadeId);
+    final summaryActive =
+        summary != null &&
+        (summary.notFullyIdle ||
+            summary.isRunning ||
+            summary.isWaitingForUser ||
+            runStatusIsActive(summary.status));
+    if (runState != null) {
+      if (!runState.idle || runStatusIsActive(runState.status)) {
+        throw StateError(
+          'The conversation is still active. Check the previous send again when it is idle.',
+        );
+      }
+    } else if (summaryActive) {
+      throw StateError(
+        'The conversation is still active. Check the previous send again when it is idle.',
+      );
+    }
+    final knownIdle =
+        (responseStatus != null && runStatusIsIdle(responseStatus)) ||
+        (runState != null &&
+            runState.idle &&
+            runStatusIsIdle(runState.status)) ||
+        (runState == null &&
+            summary != null &&
+            !summaryActive &&
+            runStatusIsIdle(summary.status));
+    if (!knownIdle) {
+      String? trajStatus;
+      try {
+        final trajResp = await _rpc(
+          'GetCascadeTrajectory',
+          params,
+          kLanguageServerService,
+          const Duration(seconds: 5),
+        );
+        if (!current()) {
+          throw StateError('Account changed while checking the previous send.');
+        }
+        _state.recordTrajectoryId(cascadeId, extractTrajectoryId(trajResp));
+        final nested = trajResp['trajectory'];
+        trajStatus =
+            (trajResp['status'] ?? (nested is Map ? nested['status'] : null))
+                ?.toString();
+      } catch (e) {
+        _reportCaught('RECONCILE_SEND', e, null, 'DEBUG');
+      }
+      if (!current()) {
+        throw StateError('Account changed while checking the previous send.');
+      }
+      if (trajStatus != null && runStatusIsActive(trajStatus)) {
+        throw StateError(
+          'The conversation is still active. Check the previous send again when it is idle.',
+        );
+      }
+      if (trajStatus == null || !runStatusIsIdle(trajStatus)) {
+        throw StateError(
+          'Could not verify whether the conversation is idle before retrying the previous send.',
+        );
+      }
     }
     return false;
   }

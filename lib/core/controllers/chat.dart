@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
 
+import '../agy_ffi.dart' show kLanguageServerService;
 import '../chat/drafts.dart';
 import '../chat/history.dart';
 import '../chat/queue.dart';
@@ -430,6 +431,12 @@ class ChatController {
       );
     } catch (e) {
       _reportCaught('SELECT_CONVERSATION', e);
+      if (isCurrent()) {
+        _state.loadingConversation = false;
+        _session.lastError = 'Failed to load conversation history: $e';
+        _notify({ChangeSlice.mainConversation}, shellVisible: true);
+      }
+      return;
     } finally {
       if (isCurrent()) _state.loadingConversation = false;
     }
@@ -570,16 +577,35 @@ class ChatController {
       if (id != null && id.isNotEmpty) {
         final trajId = extractTrajectoryId(resp);
         _state.recordTrajectoryId(id, trajId);
+        final now = DateTime.now();
+        final projectId =
+            (proj != null &&
+                proj.id.isNotEmpty &&
+                proj.id != 'outside-of-project' &&
+                proj.isCloud == isCloud)
+            ? proj.id
+            : '';
+        final tempSummary = isCloud
+            ? ConversationSummary(
+                cascadeId: id,
+                trajectoryId: trajId ?? id,
+                title: 'Cloud Conversation',
+                lastModifiedTime: now,
+                createdTime: now,
+                isCloud: true,
+                projectId: projectId,
+              )
+            : ConversationSummary(
+                cascadeId: id,
+                trajectoryId: trajId ?? id,
+                title: 'New Conversation',
+                lastModifiedTime: now,
+                createdTime: now,
+                workspaceUris: ws != null && ws.isNotEmpty ? [ws] : const [],
+                projectId: projectId,
+              );
         if (isCloud) {
-          final now = DateTime.now();
-          _state.sessionCloudConversations[id] = ConversationSummary(
-            cascadeId: id,
-            trajectoryId: trajId ?? id,
-            title: 'Cloud Conversation',
-            lastModifiedTime: now,
-            createdTime: now,
-            isCloud: true,
-          );
+          _state.sessionCloudConversations[id] = tempSummary;
           unawaited(
             _rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((Object e) {
               _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
@@ -587,11 +613,9 @@ class ChatController {
             }),
           );
         }
-        await _refreshConversations();
-        if (_session.disposed ||
-            context != _session.serverContext ||
-            account != _state.conversationAccountRevision) {
-          return null;
+        if (!_state.conversations.any((c) => c.cascadeId == id)) {
+          _state.conversations = [tempSummary, ..._state.conversations];
+          _notify({ChangeSlice.sidebar});
         }
         if (sourceDraft != null &&
             _drafts.newDraftRevision == sourceDraft.newDraftRevision &&
@@ -603,6 +627,7 @@ class ChatController {
         if (_state.activeSelectionRevision == selection) {
           unawaited(_callSelectConversation(id));
         }
+        unawaited(_refreshConversations());
       }
       return id;
     } catch (e) {
@@ -639,6 +664,8 @@ class ChatController {
         return false;
       }
       _state.clearInteractionsFor(id, fromStepIndex: stepIndex);
+      _state.resetSummaryStepCount(id, 0);
+      _queue.knownSteps.remove(id);
       final reloads = <Future<void>>[_callSelectConversation(id)];
       if (_state.splitCascadeId == id) {
         reloads.add(
@@ -649,9 +676,17 @@ class ChatController {
         );
       }
       await Future.wait(reloads);
-      return !_session.disposed &&
+      final ok =
+          !_session.disposed &&
           context == _session.serverContext &&
           _state.activeSelectionRevision == selection + 1;
+      if (ok) {
+        final reloadedCount = _state.activeStepsByIndex.isEmpty
+            ? 0
+            : _state.activeStepsByIndex.keys.last + 1;
+        _state.resetSummaryStepCount(id, reloadedCount);
+      }
+      return ok;
     } catch (e) {
       if (_session.disposed ||
           context != _session.serverContext ||
@@ -746,6 +781,8 @@ class ChatController {
       _state.streamedSummaries.remove(cascadeId);
       _state.sessionCloudConversations.remove(cascadeId);
       _state.trajectoryIdsByCascadeId.remove(cascadeId);
+      _state.unresolvedTrajectoryIds.remove(cascadeId);
+      _state.hiddenConversationIds.remove(cascadeId);
       _state.clearInteractionsFor(cascadeId);
       _queue.messageQueues.remove(cascadeId);
       _queue.knownSteps.remove(cascadeId);
@@ -838,8 +875,16 @@ class ChatController {
   Future<String> _resolveTrajectoryId(String cascadeId, int context) async {
     final cached = _state.knownTrajectoryIdFor(cascadeId);
     if (cached != null) return cached;
+    if (_state.isTrajectoryIdUnresolved(cascadeId, context)) {
+      return cascadeId;
+    }
     try {
-      final resp = await _rpc('GetCascadeTrajectory', {'cascadeId': cascadeId});
+      final resp = await _rpc(
+        'GetCascadeTrajectory',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 5),
+      );
       if (_session.disposed || context != _session.serverContext) {
         return cascadeId;
       }
@@ -857,7 +902,9 @@ class ChatController {
     try {
       final resp = await _rpc(
         'GetAllCascadeTrajectories',
-        const <String, dynamic>{},
+        const {'excludeSubtrajectories': true},
+        kLanguageServerService,
+        const Duration(seconds: 5),
       );
       if (_session.disposed || context != _session.serverContext) {
         return cascadeId;
@@ -872,6 +919,9 @@ class ChatController {
       }
     } catch (e) {
       _reportCaught('TRAJECTORY_ID', e, null, 'DEBUG');
+    }
+    if (!_session.disposed && context == _session.serverContext) {
+      _state.markTrajectoryIdUnresolved(cascadeId, context);
     }
     return cascadeId;
   }
@@ -1047,7 +1097,8 @@ class ChatController {
     _state.conversations = const [];
     _state.streamedSummaries.clear();
     _state.sessionCloudConversations.clear();
-    _state.trajectoryIdsByCascadeId.clear();
+    _state.hiddenConversationIds.clear();
+    _state.clearTrajectoryIdCache();
     _state.clearInteractions();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;

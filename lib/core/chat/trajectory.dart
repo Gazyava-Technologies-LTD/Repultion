@@ -95,34 +95,57 @@ class TrajectoryController {
           _state.activeSelectionRevision != revision) {
         return;
       }
-      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      final rawStepsField = stepsResp['steps'];
+      final rawSteps = rawStepsField is List<dynamic>
+          ? rawStepsField
+          : (rawStepsField == null ? const [] : null);
       var stepsChanged = false;
-      for (var i = 0; i < rawSteps.length; i++) {
-        final item = rawSteps[i];
-        if (item is Map<String, dynamic> &&
-            identical(_state.activeStepsByIndex[i], previous[i]) &&
-            !jsonEquals(previous[i]?.raw, item)) {
-          final resolved = _state.resolveIncomingStep(
-            cascadeId,
-            i,
-            item,
-            existingStep: previous[i],
-          );
-          if (resolved == null) continue;
-          var step = resolved;
-          if (step.kind == ChatStepKind.userInput &&
-              _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
-            step = _queue.confirmUserStep(step);
+      if (rawSteps != null) {
+        for (var i = 0; i < rawSteps.length; i++) {
+          final item = rawSteps[i];
+          if (item is Map<String, dynamic> &&
+              identical(_state.activeStepsByIndex[i], previous[i]) &&
+              !jsonEquals(previous[i]?.raw, item)) {
+            final resolved = _state.resolveIncomingStep(
+              cascadeId,
+              i,
+              item,
+              existingStep: previous[i],
+            );
+            if (resolved == null) continue;
+            var step = resolved;
+            if (step.kind == ChatStepKind.userInput &&
+                _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
+              step = _queue.confirmUserStep(step);
+            }
+            _state.activeStepsByIndex[i] = step;
+            stepsChanged = true;
           }
-          _state.activeStepsByIndex[i] = step;
+        }
+        final staleTrailing = [
+          for (final idx in _state.activeStepsByIndex.keys)
+            if (idx >= rawSteps.length &&
+                previous.containsKey(idx) &&
+                identical(_state.activeStepsByIndex[idx], previous[idx]))
+              idx,
+        ];
+        if (staleTrailing.isNotEmpty) {
+          for (final idx in staleTrailing) {
+            _state.activeStepsByIndex.remove(idx);
+          }
+          _state.stepTokenUsage.removeWhere((idx, _) => idx >= rawSteps.length);
+          _state.genCallUsage.removeWhere(
+            (_, rec) => rec.maxStep >= rawSteps.length,
+          );
           stepsChanged = true;
         }
       }
       if (stepsChanged) {
         _state.invalidateSteps(split: false);
       }
-      if (stepsChanged ||
-          (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
+      if (rawSteps != null &&
+          (stepsChanged ||
+              (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId)))) {
         _queue.recordKnownSteps(cascadeId, _state.activeStepsByIndex);
       }
       final previousRun = _state.stateFor(cascadeId);
@@ -221,34 +244,53 @@ class TrajectoryController {
           _state.splitSelectionRevision != revision) {
         return;
       }
-      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      final rawStepsField = stepsResp['steps'];
+      final rawSteps = rawStepsField is List<dynamic>
+          ? rawStepsField
+          : (rawStepsField == null ? const [] : null);
       var changed = false;
-      for (var i = 0; i < rawSteps.length; i++) {
-        final item = rawSteps[i];
-        if (item is Map<String, dynamic> &&
-            identical(_state.splitStepsByIndex[i], previous[i]) &&
-            !jsonEquals(previous[i]?.raw, item)) {
-          final resolved = _state.resolveIncomingStep(
-            cascadeId,
-            i,
-            item,
-            existingStep: previous[i],
-          );
-          if (resolved == null) continue;
-          var step = resolved;
-          if (step.kind == ChatStepKind.userInput &&
-              _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
-            step = _queue.confirmUserStep(step, split: true);
+      if (rawSteps != null) {
+        for (var i = 0; i < rawSteps.length; i++) {
+          final item = rawSteps[i];
+          if (item is Map<String, dynamic> &&
+              identical(_state.splitStepsByIndex[i], previous[i]) &&
+              !jsonEquals(previous[i]?.raw, item)) {
+            final resolved = _state.resolveIncomingStep(
+              cascadeId,
+              i,
+              item,
+              existingStep: previous[i],
+            );
+            if (resolved == null) continue;
+            var step = resolved;
+            if (step.kind == ChatStepKind.userInput &&
+                _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
+              step = _queue.confirmUserStep(step, split: true);
+            }
+            _state.splitStepsByIndex[i] = step;
+            changed = true;
           }
-          _state.splitStepsByIndex[i] = step;
+        }
+        final staleTrailing = [
+          for (final idx in _state.splitStepsByIndex.keys)
+            if (idx >= rawSteps.length &&
+                previous.containsKey(idx) &&
+                identical(_state.splitStepsByIndex[idx], previous[idx]))
+              idx,
+        ];
+        if (staleTrailing.isNotEmpty) {
+          for (final idx in staleTrailing) {
+            _state.splitStepsByIndex.remove(idx);
+          }
           changed = true;
         }
       }
       if (changed) {
         _state.invalidateSteps(split: true);
       }
-      if (changed ||
-          (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId))) {
+      if (rawSteps != null &&
+          (changed ||
+              (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId)))) {
         _queue.recordKnownSteps(cascadeId, _state.splitStepsByIndex);
       }
       final hadPendingTurns =
@@ -448,7 +490,7 @@ class TrajectoryController {
       final splitId = _state.splitCascadeId;
       if (update is! Map<String, dynamic> || splitId == null) return;
       final cid = update['conversationId']?.toString();
-      if (cid != null && cid != splitId) return;
+      if (cid == null || cid.isEmpty || cid != splitId) return;
       final previousRun = _state.stateFor(splitId);
       final rawMainUpdate = update['mainTrajectoryUpdate'];
       final mainUpd = rawMainUpdate is Map<String, dynamic>
@@ -546,7 +588,7 @@ class TrajectoryController {
       if (update is! Map<String, dynamic>) return;
       final cid = update['conversationId']?.toString();
       final activeId = _state.activeCascadeId;
-      if (activeId == null || (cid != null && cid != activeId)) {
+      if (activeId == null || cid == null || cid.isEmpty || cid != activeId) {
         return;
       }
       final previousRun = _state.stateFor(activeId);
