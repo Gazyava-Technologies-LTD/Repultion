@@ -23,6 +23,7 @@ class VoiceState {
     this.progress = 0.0,
     this.statusMessage,
     this.error,
+    this.generation = 0,
   });
 
   final VoicePhase phase;
@@ -32,6 +33,7 @@ class VoiceState {
   final double progress;
   final String? statusMessage;
   final String? error;
+  final int generation;
 
   bool get isIdle => phase == VoicePhase.idle;
   bool get isRecording => phase == VoicePhase.recording;
@@ -47,15 +49,19 @@ class VoiceState {
     return '$minutes:$seconds';
   }
 
-  factory VoiceState.fromJson(Map<String, dynamic> json) => VoiceState(
-    phase: VoicePhase.parse(json['phase']?.toString()),
-    targetKey: json['targetKey'] as String?,
-    level: ((json['level'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
-    elapsedMs: ((json['elapsedMs'] as num?)?.toInt() ?? 0).clamp(0, 86400000),
-    progress: ((json['progress'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
-    statusMessage: json['statusMessage'] as String?,
-    error: json['error'] as String?,
-  );
+  factory VoiceState.fromJson(Map<String, dynamic> json) {
+    final rawGeneration = (json['generation'] as num?)?.toInt() ?? 0;
+    return VoiceState(
+      phase: VoicePhase.parse(json['phase']?.toString()),
+      targetKey: json['targetKey'] as String?,
+      level: ((json['level'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+      elapsedMs: ((json['elapsedMs'] as num?)?.toInt() ?? 0).clamp(0, 86400000),
+      progress: ((json['progress'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+      statusMessage: json['statusMessage'] as String?,
+      error: json['error'] as String?,
+      generation: rawGeneration < 0 ? 0 : rawGeneration,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'phase': phase.name,
@@ -65,6 +71,7 @@ class VoiceState {
     'progress': progress,
     'statusMessage': statusMessage,
     'error': error,
+    'generation': generation,
   };
 
   @override
@@ -77,7 +84,8 @@ class VoiceState {
           other.elapsedMs == elapsedMs &&
           other.progress == progress &&
           other.statusMessage == statusMessage &&
-          other.error == error;
+          other.error == error &&
+          other.generation == generation;
 
   @override
   int get hashCode => Object.hash(
@@ -88,7 +96,46 @@ class VoiceState {
     progress,
     statusMessage,
     error,
+    generation,
   );
+}
+
+class VoiceTranscript {
+  const VoiceTranscript({
+    required this.targetKey,
+    required this.text,
+    this.generation = 0,
+  });
+
+  final String targetKey;
+  final String text;
+  final int generation;
+
+  factory VoiceTranscript.fromJson(Map<String, dynamic> json) {
+    final rawGeneration = (json['generation'] as num?)?.toInt() ?? 0;
+    return VoiceTranscript(
+      targetKey: json['targetKey']?.toString() ?? '',
+      text: json['text']?.toString() ?? '',
+      generation: rawGeneration < 0 ? 0 : rawGeneration,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'targetKey': targetKey,
+    'text': text,
+    'generation': generation,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoiceTranscript &&
+          other.targetKey == targetKey &&
+          other.text == text &&
+          other.generation == generation;
+
+  @override
+  int get hashCode => Object.hash(targetKey, text, generation);
 }
 
 class VoiceInputDevice {

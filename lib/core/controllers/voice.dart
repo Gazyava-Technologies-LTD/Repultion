@@ -41,8 +41,10 @@ class VoiceController {
   String? transientError;
 
   ChatDraftTarget? _capturedMainDraft;
-  String? _capturedSplitCascadeId;
+  ChatDraftTarget? _capturedSplitDraft;
   String? _activeTargetKey;
+  int _currentGeneration = 0;
+  bool _droppedAfterCancel = false;
 
   bool get isRecording => state.isRecording;
   bool get isTranscribing => state.isTranscribing;
@@ -76,16 +78,20 @@ class VoiceController {
       final fetched = _backend.getVoiceStatus();
       if (_session.disposed) return;
       status = fetched;
-      final fetchedError = fetched.state.error;
-      final currentError = state.error;
-      final keepCurrentIdleError =
-          fetched.state.isIdle &&
-          (fetchedError == null || fetchedError.isEmpty) &&
-          state.isIdle &&
-          currentError != null &&
-          currentError.isNotEmpty;
-      if (!keepCurrentIdleError) {
-        state = fetched.state;
+      final fetchedState = fetched.state;
+      if (fetchedState.generation >= _currentGeneration) {
+        _currentGeneration = fetchedState.generation;
+        final fetchedError = fetchedState.error;
+        final currentError = state.error;
+        final keepCurrentIdleError =
+            fetchedState.isIdle &&
+            (fetchedError == null || fetchedError.isEmpty) &&
+            state.isIdle &&
+            currentError != null &&
+            currentError.isNotEmpty;
+        if (!keepCurrentIdleError) {
+          state = fetchedState;
+        }
       }
       statusLoaded = true;
       if (_session.settings.voiceEngine != 'local' || fetched.localReady) {
@@ -150,16 +156,20 @@ class VoiceController {
     setupPromptTargetKey = null;
     _activeTargetKey = targetKey;
     if (isSplit) {
-      _capturedSplitCascadeId = _readSplitCascadeId();
+      _capturedSplitDraft = _drafts.captureSplitDraft(_readSplitCascadeId());
       _capturedMainDraft = null;
     } else {
       _capturedMainDraft = _drafts.captureChatDraft();
-      _capturedSplitCascadeId = null;
+      _capturedSplitDraft = null;
     }
 
     try {
       final started = _backend.startVoiceRecording(targetKey: targetKey);
       if (_session.disposed) return;
+      _droppedAfterCancel = false;
+      if (started.generation > _currentGeneration) {
+        _currentGeneration = started.generation;
+      }
       state = started;
       status = VoiceStatus(
         runtimeInstalled: status.runtimeInstalled,
@@ -187,6 +197,8 @@ class VoiceController {
     try {
       final next = _backend.stopVoiceRecording();
       if (_session.disposed) return;
+      if (next.generation < _currentGeneration) return;
+      _currentGeneration = next.generation;
       state = next;
       _scheduleNextPoll(onlyIfFaster: true);
       _emit();
@@ -199,6 +211,7 @@ class VoiceController {
 
   void cancelVoiceInput() {
     if (_session.disposed) return;
+    _droppedAfterCancel = true;
     _clearCapturedTarget();
     transientError = null;
     needsLocalSetupPrompt = false;
@@ -206,9 +219,23 @@ class VoiceController {
     try {
       final next = _backend.cancelVoiceInput();
       if (_session.disposed) return;
-      state = next;
+      if (next.generation > _currentGeneration) {
+        _currentGeneration = next.generation;
+      }
+      state = next.generation < _currentGeneration
+          ? VoiceState(
+              phase: next.phase,
+              targetKey: next.targetKey,
+              level: next.level,
+              elapsedMs: next.elapsedMs,
+              progress: next.progress,
+              statusMessage: next.statusMessage,
+              error: next.error,
+              generation: _currentGeneration,
+            )
+          : next;
     } catch (e, st) {
-      state = const VoiceState();
+      state = VoiceState(generation: _currentGeneration);
       _reportCaught('VOICE_CANCEL', e, st);
     }
     _emit();
@@ -231,7 +258,10 @@ class VoiceController {
         modelId: modelId ?? _session.settings.voiceModelId,
       );
       if (_session.disposed) return;
-      state = next;
+      if (next.generation >= _currentGeneration) {
+        _currentGeneration = next.generation;
+        state = next;
+      }
       _scheduleNextPoll(onlyIfFaster: true);
       _emit();
     } catch (e, st) {
@@ -273,6 +303,7 @@ class VoiceController {
         elapsedMs: state.elapsedMs,
         progress: state.progress,
         statusMessage: state.statusMessage,
+        generation: state.generation,
       );
     }
     _emit();
@@ -282,8 +313,12 @@ class VoiceController {
     if (_session.disposed) return;
     final rawState = raw['state'];
     if (rawState is! Map<String, dynamic>) return;
-    final previousPhase = state.phase;
     final next = VoiceState.fromJson(rawState);
+    if (next.generation < _currentGeneration) {
+      return;
+    }
+    final previousPhase = state.phase;
+    _currentGeneration = next.generation;
     state = next;
     if (next.error != null && next.error!.isNotEmpty) {
       transientError = null;
@@ -299,17 +334,21 @@ class VoiceController {
   }
 
   void handleVoiceTranscriptEvent(Map<String, dynamic> raw) {
-    if (_session.disposed) return;
-    final targetKey =
-        raw['targetKey']?.toString() ?? _activeTargetKey ?? 'main';
-    final text = raw['text']?.toString().trim() ?? '';
+    if (_session.disposed || _droppedAfterCancel) return;
+    final transcript = VoiceTranscript.fromJson(raw);
+    if (transcript.generation < _currentGeneration) return;
+    final targetKey = transcript.targetKey.isNotEmpty
+        ? transcript.targetKey
+        : (_activeTargetKey ?? 'main');
+    final text = transcript.text.trim();
     if (text.isEmpty) return;
 
     final mainTarget = _capturedMainDraft;
-    final splitTarget = _capturedSplitCascadeId;
+    final splitTarget = _capturedSplitDraft;
     _clearCapturedTarget();
 
-    // If the user switched conversations while transcribing, write into the captured draft.
+    // If the user switched conversations or accounts while transcribing, keep
+    // the transcript bound to the captured draft instead of leaking it.
     if (targetKey == 'main' && mainTarget != null) {
       final liveTarget = _drafts.captureChatDraft();
       if (liveTarget.key != mainTarget.key ||
@@ -318,13 +357,16 @@ class VoiceController {
         return;
       }
     }
-    if (targetKey == 'split' &&
-        splitTarget != null &&
-        splitTarget != _readSplitCascadeId()) {
-      final existing = _drafts.getDraftText(splitTarget, split: true);
-      final next = _joinTranscript(existing, text);
-      _drafts.setDraftText(splitTarget, next, split: true);
-      return;
+    if (targetKey == 'split' && splitTarget != null) {
+      if (!_drafts.isSameAccount(splitTarget)) {
+        return;
+      }
+      final liveId = _readSplitCascadeId();
+      if (liveId == null ||
+          _drafts.draftKey(liveId, split: true) != splitTarget.key) {
+        _appendVoiceToSplitDraft(splitTarget, text);
+        return;
+      }
     }
 
     final handler = _transcriptHandlers[targetKey];
@@ -333,10 +375,14 @@ class VoiceController {
     }
 
     if (targetKey == 'split') {
-      final id = splitTarget ?? _readSplitCascadeId();
-      if (id != null) {
-        final existing = _drafts.getDraftText(id, split: true);
-        _drafts.setDraftText(id, _joinTranscript(existing, text), split: true);
+      if (splitTarget != null) {
+        _appendVoiceToSplitDraft(splitTarget, text);
+      } else {
+        final id = _readSplitCascadeId();
+        if (id != null) {
+          final existing = _drafts.getDraftText(id, split: true);
+          _drafts.setDraftText(id, _joinTranscript(existing, text), split: true);
+        }
       }
     } else {
       _appendVoiceToMainDraft(mainTarget ?? _drafts.captureChatDraft(), text);
@@ -363,6 +409,12 @@ class VoiceController {
     _setInAppNotice('Voice text added to the current draft');
   }
 
+  void _appendVoiceToSplitDraft(ChatDraftTarget target, String text) {
+    if (!_drafts.isSameAccount(target)) return;
+    final existing = _drafts.draftTexts[target.key] ?? '';
+    _drafts.writeDraftText(target.key, _joinTranscript(existing, text));
+  }
+
   static String _joinTranscript(String existing, String transcript) {
     if (existing.isEmpty) return transcript;
     final needsSpace =
@@ -374,7 +426,7 @@ class VoiceController {
 
   void _clearCapturedTarget() {
     _capturedMainDraft = null;
-    _capturedSplitCascadeId = null;
+    _capturedSplitDraft = null;
     _activeTargetKey = null;
   }
 

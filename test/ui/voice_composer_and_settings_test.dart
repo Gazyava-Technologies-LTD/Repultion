@@ -121,8 +121,8 @@ void main() {
       selection: TextSelection(baseOffset: 8, extentOffset: 10),
     );
     insertTranscriptAtSelection(ctrl, 'this');
-    expect(ctrl.text, 'replace this now');
-    expect(ctrl.selection.baseOffset, 12);
+    expect(ctrl.text, 'replace me this now');
+    expect(ctrl.selection.baseOffset, 15);
   });
 
   testWidgets(
@@ -176,7 +176,18 @@ void main() {
       expect(backend.cancelVoiceCalls, 1);
       expect(find.text('Done'), findsNothing);
 
-      // Transcript insertion writes into composer input.
+      // Transcript after cancel is dropped until the next recording starts.
+      ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'cancelled note'});
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '',
+      );
+
+      // Start a new recording and verify transcript insertion writes into composer input.
+      await tester.tap(micFinder);
+      await tester.pump();
+      expect(backend.startVoiceCalls, 2);
       ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'voice note'});
       await tester.pump();
       expect(

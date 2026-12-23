@@ -117,7 +117,7 @@ class ChatComposerState extends State<ChatComposer> {
   bool _insertVoiceTranscript(String transcript) {
     if (!mounted) return false;
     insertTranscriptAtSelection(_inputCtrl, transcript);
-    _inputFocusNode.requestFocus();
+    focusComposerIfAppropriate(_inputFocusNode);
     return true;
   }
 

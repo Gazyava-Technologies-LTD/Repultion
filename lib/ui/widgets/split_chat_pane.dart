@@ -589,7 +589,7 @@ class _SplitComposerState extends State<_SplitComposer> {
   bool _insertVoiceTranscript(String transcript) {
     if (!mounted) return false;
     insertTranscriptAtSelection(_inputCtrl, transcript);
-    _inputFocusNode.requestFocus();
+    focusComposerIfAppropriate(_inputFocusNode);
     return true;
   }
 

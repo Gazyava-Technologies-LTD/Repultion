@@ -424,6 +424,7 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
                     progress: 0.0,
                     status_message: None,
                     error: None,
+                    generation: 1,
                 },
             },
         );
@@ -435,6 +436,7 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
         CoreEvent::VoiceTranscript {
             target_key: "main".to_string(),
             text: "первая фраза".to_string(),
+            generation: 1,
         },
     );
     queue.push_owned(
@@ -442,6 +444,7 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
         CoreEvent::VoiceTranscript {
             target_key: "main".to_string(),
             text: "вторая фраза".to_string(),
+            generation: 2,
         },
     );
     push_state(&mut queue, 0.9, 180);
@@ -455,20 +458,31 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
         CoreEvent::VoiceState { state } => {
             assert_eq!(state.elapsed_ms, 180);
             assert!((state.level - 0.9).abs() < 1e-6);
+            assert_eq!(state.generation, 1);
         }
         other => panic!("expected coalesced VoiceState, got {other:?}"),
     }
     match &batch[1] {
-        CoreEvent::VoiceTranscript { target_key, text } => {
+        CoreEvent::VoiceTranscript {
+            target_key,
+            text,
+            generation,
+        } => {
             assert_eq!(target_key, "main");
             assert_eq!(text, "первая фраза");
+            assert_eq!(*generation, 1);
         }
         other => panic!("expected first transcript, got {other:?}"),
     }
     match &batch[2] {
-        CoreEvent::VoiceTranscript { target_key, text } => {
+        CoreEvent::VoiceTranscript {
+            target_key,
+            text,
+            generation,
+        } => {
             assert_eq!(target_key, "main");
             assert_eq!(text, "вторая фраза");
+            assert_eq!(*generation, 2);
         }
         other => panic!("expected second transcript, got {other:?}"),
     }

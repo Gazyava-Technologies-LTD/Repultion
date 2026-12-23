@@ -182,6 +182,18 @@ class ChatDrafts extends ChangeNotifier {
     );
   }
 
+  ChatDraftTarget? captureSplitDraft(String? cascadeId) {
+    if (cascadeId == null) return null;
+    final key = draftKey(cascadeId, split: true);
+    return ChatDraftTarget._(
+      cascadeId,
+      key,
+      draftRevisions[key] ?? 0,
+      _state.conversationAccountRevision,
+      newDraftRevision,
+    );
+  }
+
   bool isCurrentDraft(ChatDraftTarget target) =>
       !_session.disposed &&
       _state.conversationAccountRevision == target.accountRevision &&

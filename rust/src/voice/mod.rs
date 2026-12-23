@@ -44,6 +44,8 @@ pub struct VoiceState {
     pub status_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default)]
+    pub generation: u64,
 }
 
 impl Default for VoiceState {
@@ -56,6 +58,7 @@ impl Default for VoiceState {
             progress: 0.0,
             status_message: None,
             error: None,
+            generation: 0,
         }
     }
 }
@@ -354,6 +357,7 @@ impl VoiceController {
             inner.state = VoiceState {
                 phase: "starting".to_string(),
                 target_key: Some(normalized_target.clone()),
+                generation,
                 ..VoiceState::default()
             };
             generation
@@ -400,6 +404,7 @@ impl VoiceController {
                 progress: 0.0,
                 status_message: None,
                 error: None,
+                generation,
             };
             inner.state.clone()
         };
@@ -490,7 +495,10 @@ impl VoiceController {
                 return Ok(inner.state.clone());
             }
             let Some(capture) = inner.active_capture.take() else {
-                inner.state = VoiceState::default();
+                inner.state = VoiceState {
+                    generation: inner.generation,
+                    ..VoiceState::default()
+                };
                 return Ok(inner.state.clone());
             };
             capture.request_stop();
@@ -512,6 +520,7 @@ impl VoiceController {
                 progress: 0.0,
                 status_message: Some("Transcribing speech…".to_string()),
                 error: None,
+                generation,
             };
             let state_snapshot = inner.state.clone();
             let inner_arc = Arc::clone(&self.inner);
@@ -602,6 +611,7 @@ impl VoiceController {
                 progress: 0.0,
                 status_message: Some("Transcribing speech…".to_string()),
                 error: None,
+                generation,
             };
             let state_snapshot = inner.state.clone();
             let inner_arc = Arc::clone(&self.inner);
@@ -648,10 +658,14 @@ impl VoiceController {
                 inner.state = VoiceState {
                     phase: "cancelling".to_string(),
                     status_message: Some("Cancelling…".to_string()),
+                    generation: inner.generation,
                     ..VoiceState::default()
                 };
             } else {
-                inner.state = VoiceState::default();
+                inner.state = VoiceState {
+                    generation: inner.generation,
+                    ..VoiceState::default()
+                };
             }
             (capture, cancel_tx, inner.state.clone())
         };
@@ -736,6 +750,7 @@ impl VoiceController {
                 progress: 0.0,
                 status_message: Some("Preparing download…".to_string()),
                 error: None,
+                generation,
             };
             let state_snapshot = inner.state.clone();
             let inner_arc = Arc::clone(&self.inner);
@@ -800,7 +815,10 @@ impl VoiceController {
             inner.active_task_gen = None;
             inner.active_task = None;
             inner.last_failed_recording = None;
-            inner.state = VoiceState::default();
+            inner.state = VoiceState {
+                generation: inner.generation,
+                ..VoiceState::default()
+            };
             (inner.active_capture.take(), inner.cancel_task.take())
         };
         if let Some(tx) = cancel_tx {
@@ -858,6 +876,7 @@ fn finish_task_slot(
     };
     guard.state = VoiceState {
         error: shown_error,
+        generation: guard.generation,
         ..VoiceState::default()
     };
     Some(guard.state.clone())
@@ -922,6 +941,7 @@ fn set_idle_if_gen(
     guard.active_capture = None;
     guard.state = VoiceState {
         error,
+        generation: guard.generation,
         ..VoiceState::default()
     };
     Some(guard.state.clone())
@@ -980,6 +1000,7 @@ fn launch_transcription(
         progress: 0.0,
         status_message: Some("Transcribing speech…".to_string()),
         error: None,
+        generation,
     };
     let inner_task = Arc::clone(&inner);
     let events_task = Arc::clone(&events);
@@ -1083,6 +1104,7 @@ async fn run_transcription_task(
                     CoreEvent::VoiceTranscript {
                         target_key,
                         text: trimmed,
+                        generation,
                     },
                 );
                 None
@@ -1426,5 +1448,106 @@ mod tests {
         assert!(controller.has_failed_recording());
         assert_eq!(controller.cancel(&events).phase, "idle");
         assert!(!controller.has_failed_recording());
+    }
+
+    #[tokio::test]
+    async fn transcript_carries_recording_generation() {
+        let controller = VoiceController::new();
+        let events = Arc::new(Mutex::new(EventQueue::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let voice_root = voice_root_dir(Some(dir.path()));
+        let settings = ClientSettings {
+            voice_engine: "local".to_string(),
+            voice_model_id: "whisper-tiny".to_string(),
+            ..ClientSettings::default()
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = dir.path().join(models::sherpa_exe_name());
+            std::fs::write(&bin, "#!/bin/sh\necho '{\"text\":\"hello gen\"}'\n").unwrap();
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+
+            let mdir = model_dir(&voice_root, "whisper-tiny");
+            std::fs::create_dir_all(&mdir).unwrap();
+            std::fs::write(mdir.join("tiny-encoder.int8.onnx"), b"e").unwrap();
+            std::fs::write(mdir.join("tiny-decoder.int8.onnx"), b"d").unwrap();
+            std::fs::write(mdir.join("tiny-tokens.txt"), b"t").unwrap();
+            std::fs::write(mdir.join(".ready"), b"ok\n").unwrap();
+
+            let ready_settings = ClientSettings {
+                voice_runtime_path: Some(bin.to_string_lossy().into_owned()),
+                ..settings
+            };
+            let samples: Vec<i16> = (0..16_000)
+                .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+                .collect();
+
+            let mut transcript_gens = Vec::new();
+            for expected_min_gen in [1_u64, 2_u64] {
+                let prev_gen = {
+                    let mut inner = lock_or_recover(&controller.inner);
+                    inner.generation = inner.generation.wrapping_add(1);
+                    let g = inner.generation;
+                    inner.state.phase = "recording".to_string();
+                    inner.state.elapsed_ms = 500;
+                    g
+                };
+                assert!(prev_gen >= expected_min_gen);
+
+                launch_transcription(
+                    &Handle::current(),
+                    Arc::clone(&controller.inner),
+                    Arc::clone(&events),
+                    prev_gen,
+                    "main".to_string(),
+                    samples.clone(),
+                    ready_settings.clone(),
+                    voice_root.clone(),
+                );
+
+                let transcribing_state = controller.current_state();
+                assert_eq!(transcribing_state.phase, "transcribing");
+                assert!(transcribing_state.generation > prev_gen);
+
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while controller.current_state().phase != "idle" {
+                    assert!(tokio::time::Instant::now() < deadline);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+
+                let batch = lock_or_recover(&events).drain_batch();
+                let mut found = None;
+                for event in batch {
+                    match event {
+                        CoreEvent::VoiceTranscript {
+                            target_key,
+                            text,
+                            generation,
+                        } => {
+                            assert_eq!(target_key, "main");
+                            assert_eq!(text, "hello gen");
+                            found = Some(generation);
+                        }
+                        CoreEvent::VoiceState { state } => {
+                            assert!(state.generation >= transcribing_state.generation);
+                        }
+                        _ => {}
+                    }
+                }
+                let tgen = found.expect("expected VoiceTranscript event");
+                assert_eq!(tgen, transcribing_state.generation);
+                assert_eq!(controller.current_state().generation, tgen);
+                transcript_gens.push(tgen);
+            }
+
+            assert!(transcript_gens[1] > transcript_gens[0]);
+        }
+
+        #[cfg(not(unix))]
+        let _ = (controller, events, voice_root, settings);
     }
 }

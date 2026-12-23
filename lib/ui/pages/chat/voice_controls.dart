@@ -8,9 +8,9 @@ import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../shell/navigation.dart';
 
-/// Inserts [transcript] at the active cursor/selection of [ctrl] with smart
-/// spacing around neighboring text. Places the caret at the end of the
-/// inserted transcript.
+/// Inserts [transcript] at the active cursor or at the end of a non-empty
+/// selection of [ctrl] with smart spacing around neighboring text. Places the
+/// caret at the end of the inserted transcript.
 void insertTranscriptAtSelection(
   TextEditingController ctrl,
   String transcript,
@@ -21,15 +21,12 @@ void insertTranscriptAtSelection(
   final value = ctrl.value;
   final text = value.text;
   final selection = value.selection;
-  final start = selection.isValid
-      ? selection.start.clamp(0, text.length)
-      : text.length;
-  final end = selection.isValid
-      ? selection.end.clamp(start, text.length)
+  final insertOffset = selection.isValid
+      ? selection.end.clamp(0, text.length)
       : text.length;
 
-  final before = text.substring(0, start);
-  final after = text.substring(end);
+  final before = text.substring(0, insertOffset);
+  final after = text.substring(insertOffset);
   final startsWithPunctuation = RegExp(r'^[.,!?:;)\]}]|\s').hasMatch(clean);
   final endsBeforePunctuation = RegExp(r'^[.,!?:;)\]}]|\s').hasMatch(after);
 
@@ -48,6 +45,14 @@ void insertTranscriptAtSelection(
     text: nextText,
     selection: TextSelection.collapsed(offset: nextOffset),
   );
+}
+
+/// Focuses [inputFocusNode] only when no other control currently holds focus.
+void focusComposerIfAppropriate(FocusNode inputFocusNode) {
+  final primary = FocusManager.instance.primaryFocus;
+  if (primary == null || primary is FocusScopeNode) {
+    inputFocusNode.requestFocus();
+  }
 }
 
 class ComposerVoiceButton extends StatelessWidget {

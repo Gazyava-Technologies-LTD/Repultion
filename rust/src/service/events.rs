@@ -53,6 +53,8 @@ pub enum CoreEvent {
     VoiceTranscript {
         target_key: String,
         text: String,
+        #[serde(default)]
+        generation: u64,
     },
 }
 
@@ -336,7 +338,7 @@ impl EventQueue {
         });
     }
 
-    pub(super) fn drain_batch(&mut self) -> Vec<CoreEvent> {
+    pub(crate) fn drain_batch(&mut self) -> Vec<CoreEvent> {
         let mut bytes = 2;
         let mut batch = Vec::new();
         while batch.len() < 256 {
