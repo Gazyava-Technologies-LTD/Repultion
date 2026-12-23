@@ -195,6 +195,13 @@ impl AgyService {
             .or_else(|| self.default_data_dir.clone());
         let (loaded, recovered_backup) = load_settings_recovering(dir.as_deref())?;
         let log_path = crate::diag_log::init_log_path(dir.as_deref());
+        let active_account = if loaded.active_account_id.trim().is_empty()
+            || loaded.active_account_id == "default"
+        {
+            "default"
+        } else {
+            "[REDACTED]"
+        };
         crate::diag_log::log_line(
             "INFO",
             "CORE",
@@ -202,7 +209,7 @@ impl AgyService {
                 "init pid={} log={} active_account={} planner_mode={}",
                 std::process::id(),
                 log_path.display(),
-                loaded.active_account_id,
+                active_account,
                 loaded.planner_mode
             ),
         );
@@ -304,6 +311,11 @@ impl AgyService {
 
     pub fn get_logs(&self) -> Vec<String> {
         lock_or_recover(&self.logs).iter().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn append_log_for_test(&self, line: &str) {
+        crate::server::append_log(&self.logs, line);
     }
 
     pub fn discover_binary(&self) -> Option<String> {
@@ -427,7 +439,7 @@ impl AgyService {
                     out.push_str("last_ls_logs:\n");
                     for line in tail.into_iter().rev() {
                         out.push_str("  ");
-                        out.push_str(line);
+                        out.push_str(&crate::diag_log::redact_line(line));
                         out.push('\n');
                     }
                 }

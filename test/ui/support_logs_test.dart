@@ -80,7 +80,7 @@ void main() {
     );
     expect(
       redacted[7],
-      'GET /cb?access_token=[REDACTED]&refresh_token=[REDACTED]&api_key=[REDACTED_API_KEY]&token=[REDACTED]&authorization=[REDACTED]&state=ok#done',
+      'GET /cb?access_token=[REDACTED]&refresh_token=[REDACTED]&api_key=[REDACTED_API_KEY]&token=[REDACTED]&authorization=[REDACTED]&state=[REDACTED]#done',
     );
     expect(
       redacted[8],

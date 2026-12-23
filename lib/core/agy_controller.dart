@@ -514,8 +514,16 @@ class AgyController extends ControllerNotifications
     StackTrace? stack,
     String level = 'WARN',
   ]) {
-    logDiag(level, scope, stack != null ? '$error\n$stack' : '$error');
+    reportCaughtError(scope, error, stack, level);
   }
+
+  @visibleForTesting
+  void reportCaughtForTest(
+    String scope,
+    Object error, [
+    StackTrace? stack,
+    String level = 'WARN',
+  ]) => _reportCaught(scope, error, stack, level);
 
   void _reportUserError(
     String scope,

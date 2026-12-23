@@ -1,19 +1,22 @@
+use std::borrow::Cow;
 use std::fmt::{self, Write as _};
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use once_cell::sync::Lazy;
+use regex::{Captures, Regex};
 
 use crate::config::resolve_data_dir;
 use crate::lock_or_recover;
 
 const MAX_LOG_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LOG_ENTRY_BYTES: usize = 16 * 1024;
+const LOG_CHANNEL_CAPACITY: usize = 1024;
 const TRUNCATED: &str = " [truncated]\n";
 const FREEZE_THRESHOLD_MS: u64 = 5_000;
 const FREEZE_REPEAT_MS: u64 = 15_000;
@@ -24,6 +27,9 @@ static MONO_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
 static LOG_FILE_STATE: Lazy<Mutex<LogFileState>> =
     Lazy::new(|| Mutex::new(LogFileState::default()));
 static LOG_WRITE: Mutex<()> = Mutex::new(());
+static LOG_WRITER: Lazy<Mutex<LogWriter>> = Lazy::new(|| Mutex::new(LogWriter::new(MAX_LOG_FILE_BYTES)));
+static LOG_TX: OnceLock<mpsc::SyncSender<LogCmd>> = OnceLock::new();
+static DROPPED_LOG_LINES: AtomicU64 = AtomicU64::new(0);
 
 static LAST_HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
 static WATCHDOG_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -33,6 +39,291 @@ static FREEZE_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_BREADCRUMB: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
 static ACTIVE_FFI: Lazy<Mutex<Option<(&'static str, u64)>>> = Lazy::new(|| Mutex::new(None));
 static WATCHDOG_THREAD: Mutex<Option<Watchdog>> = Mutex::new(None);
+
+static COOKIE_HEADER_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(\b(?:set-)?cookie[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*").expect("cookie regex")
+});
+static BEARER_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\bBearer(?:[ \t]+|%20)(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+")
+        .expect("bearer regex")
+});
+static GOOGLE_API_KEY_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\bAIza[0-9A-Za-z\-_]{20,}").expect("api key regex"));
+static GOOGLE_OAUTH_TOKEN_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\bya29\.(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+").expect("oauth token regex")
+});
+static GOOGLE_REFRESH_TOKEN_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\b1//0[\w-]+").expect("refresh token regex"));
+static GOOGLE_OAUTH_CODE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\b4/0A[\w-]+").expect("oauth code regex"));
+static GITHUB_TOKEN_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9_]{4,}|github_pat_[A-Za-z0-9_]{4,})")
+        .expect("github token regex")
+});
+static QUERY_PARAM_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)([?&](?:code_challenge|access_token|refresh_token|code|state)=)[^&\s#"'<>\\]+"#)
+        .expect("query param regex")
+});
+static SENSITIVE_FIELD_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?i)\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token|password|passphrase|pass|pwd)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+"#,
+    )
+    .expect("sensitive field regex")
+});
+static EMAIL_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").expect("email regex")
+});
+
+enum LogCmd {
+    Write { path: PathBuf, entry: String },
+    Flush(mpsc::SyncSender<()>),
+}
+
+struct OpenLog {
+    path: PathBuf,
+    file: File,
+    len: u64,
+}
+
+struct LogWriter {
+    open: Option<OpenLog>,
+    max_bytes: u64,
+}
+
+impl LogWriter {
+    const fn new(max_bytes: u64) -> Self {
+        Self {
+            open: None,
+            max_bytes,
+        }
+    }
+
+    fn open_fresh(path: &Path) -> Option<OpenLog> {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        Some(OpenLog {
+            path: path.to_path_buf(),
+            file,
+            len,
+        })
+    }
+
+    fn rotate(path: &Path, mut file: File) -> Option<OpenLog> {
+        let _ = file.flush();
+        drop(file);
+        let prev = path.with_file_name("agy_client.prev.log");
+        match fs::rename(path, &prev) {
+            Ok(()) => Self::open_fresh(path),
+            Err(err) => {
+                // Truncate the active log instead of growing unboundedly if rename fails
+                // (e.g. locked target on Windows or directory collision). Log directly to
+                // avoid recursing into log_line.
+                if let Some(parent) = path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let mut reopened = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(path)
+                    .ok()?;
+                let _ = reopened.set_len(0);
+                let _ = reopened.seek(SeekFrom::Start(0));
+                let note = format_entry(
+                    "WARN",
+                    "DIAG_LOG",
+                    &format!(
+                        "log rotation rename failed ({} -> {}): {err}; truncated active log",
+                        path.display(),
+                        prev.display()
+                    ),
+                );
+                let mut len = 0u64;
+                if reopened.write_all(note.as_bytes()).is_ok() {
+                    len = note.len() as u64;
+                }
+                Some(OpenLog {
+                    path: path.to_path_buf(),
+                    file: reopened,
+                    len,
+                })
+            }
+        }
+    }
+
+    fn write(&mut self, path: &Path, entry: &str) {
+        if self.open.as_ref().is_some_and(|open| open.path != path) {
+            if let Some(mut old) = self.open.take() {
+                let _ = old.file.flush();
+            }
+        }
+        if self.open.is_none() {
+            self.open = Self::open_fresh(path);
+        }
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.len.saturating_add(entry.len() as u64) > self.max_bytes)
+        {
+            if let Some(old) = self.open.take() {
+                self.open = Self::rotate(path, old.file);
+            }
+        }
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if open.file.write_all(entry.as_bytes()).is_ok() {
+            open.len = open.len.saturating_add(entry.len() as u64);
+        } else {
+            self.open = None;
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(open) = self.open.as_mut() {
+            let _ = open.file.flush();
+        }
+    }
+}
+
+fn apply_replace<'a, F>(input: Cow<'a, str>, re: &Regex, replacer: F) -> Cow<'a, str>
+where
+    F: regex::Replacer,
+{
+    match input {
+        Cow::Borrowed(s) => re.replace_all(s, replacer),
+        Cow::Owned(s) => match re.replace_all(&s, replacer) {
+            Cow::Borrowed(_) => Cow::Owned(s),
+            Cow::Owned(next) => Cow::Owned(next),
+        },
+    }
+}
+
+/// Masks sensitive tokens, credentials, cookies, OAuth parameters, and email addresses.
+/// Shares the same rule set as Dart's `redactSupportLogLine`.
+pub fn redact_line(s: &str) -> Cow<'_, str> {
+    let out = Cow::Borrowed(s);
+    let out = apply_replace(out, &COOKIE_HEADER_RE, |caps: &Captures<'_>| {
+        let full = caps.get(0).map_or("", |m| m.as_str());
+        let prefix = caps.get(1).map_or("", |m| m.as_str());
+        if full[prefix.len()..].starts_with("[REDACTED]") {
+            full.to_owned()
+        } else {
+            format!("{prefix}[REDACTED]")
+        }
+    });
+    let out = apply_replace(out, &BEARER_RE, "Bearer [REDACTED]");
+    let out = apply_replace(out, &GOOGLE_API_KEY_RE, "[REDACTED_API_KEY]");
+    let out = apply_replace(out, &GOOGLE_OAUTH_TOKEN_RE, "[REDACTED]");
+    let out = apply_replace(out, &GITHUB_TOKEN_RE, "[REDACTED]");
+    let out = apply_replace(out, &QUERY_PARAM_RE, |caps: &Captures<'_>| {
+        let full = caps.get(0).map_or("", |m| m.as_str());
+        let prefix = caps.get(1).map_or("", |m| m.as_str());
+        if full[prefix.len()..].starts_with("[REDACTED") {
+            full.to_owned()
+        } else {
+            format!("{prefix}[REDACTED]")
+        }
+    });
+    let out = apply_replace(out, &SENSITIVE_FIELD_RE, |caps: &Captures<'_>| {
+        let full = caps.get(0).map_or("", |m| m.as_str());
+        let prefix = caps.get(1).map_or("", |m| m.as_str());
+        let scheme = caps.get(2).map_or("", |m| m.as_str());
+        if full[prefix.len() + scheme.len()..].starts_with("[REDACTED") {
+            full.to_owned()
+        } else {
+            format!("{prefix}{scheme}[REDACTED]")
+        }
+    });
+    let out = apply_replace(out, &GOOGLE_REFRESH_TOKEN_RE, "[REDACTED]");
+    let out = apply_replace(out, &GOOGLE_OAUTH_CODE_RE, "[REDACTED]");
+    apply_replace(out, &EMAIL_RE, "[REDACTED_EMAIL]")
+}
+
+fn log_sender() -> &'static mpsc::SyncSender<LogCmd> {
+    LOG_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<LogCmd>(LOG_CHANNEL_CAPACITY);
+        let _ = std::thread::Builder::new()
+            .name("agy-log-writer".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        LogCmd::Write { path, entry } => {
+                            let dropped = DROPPED_LOG_LINES.swap(0, Ordering::Relaxed);
+                            if dropped > 0 {
+                                let note = format_entry(
+                                    "WARN",
+                                    "DIAG_LOG",
+                                    &format!("dropped {dropped} log lines (writer queue full)"),
+                                );
+                                write_raw_to_path(&path, &note);
+                            }
+                            write_raw_to_path(&path, &entry);
+                        }
+                        LogCmd::Flush(ack) => {
+                            let dropped = DROPPED_LOG_LINES.swap(0, Ordering::Relaxed);
+                            if dropped > 0 {
+                                if let Some(path) = current_log_path() {
+                                    let note = format_entry(
+                                        "WARN",
+                                        "DIAG_LOG",
+                                        &format!("dropped {dropped} log lines (writer queue full)"),
+                                    );
+                                    write_raw_to_path(&path, &note);
+                                }
+                            }
+                            let _write = LOG_WRITE
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            LOG_WRITER
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .flush();
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+/// Flushes queued diagnostic log entries on the background writer thread.
+pub fn flush() {
+    let Some(sender) = LOG_TX.get() else {
+        return;
+    };
+    let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let cmd = LogCmd::Flush(ack_tx);
+    let mut pending = Some(cmd);
+    loop {
+        let Some(next) = pending.take() else {
+            break;
+        };
+        match sender.try_send(next) {
+            Ok(()) => {
+                let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+                break;
+            }
+            Err(mpsc::TrySendError::Full(returned)) => {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                pending = Some(returned);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => break,
+        }
+    }
+}
 
 struct Watchdog {
     stop: Arc<(Mutex<bool>, Condvar)>,
@@ -157,19 +448,10 @@ fn write_raw_to_path(path: &Path, entry: &str) {
     let _write = LOG_WRITE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len().saturating_add(entry.len() as u64) > MAX_LOG_FILE_BYTES {
-            let prev = path.with_file_name("agy_client.prev.log");
-            let _ = fs::rename(path, &prev);
-        }
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(entry.as_bytes());
-        let _ = file.flush();
-    }
+    LOG_WRITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .write(path, entry);
 }
 
 fn utf8_prefix(value: &str, max_bytes: usize) -> &str {
@@ -200,8 +482,8 @@ fn format_entry(level: &str, tag: &str, message: &str) -> String {
     let sanitized = message.trim_end_matches(['\r', '\n']);
     let mut lines = sanitized
         .split('\n')
-        .map(|line| line.trim_end_matches('\r'));
-    let first = lines.next().unwrap_or_default();
+        .map(|line| redact_line(line.trim_end_matches('\r')));
+    let first = lines.next().unwrap_or(Cow::Borrowed(""));
     let mut out = BoundedEntry(String::new());
     if writeln!(out, "[{ts}] [{level}] [{tag}] {first}")
         .and_then(|()| lines.try_for_each(|line| writeln!(out, "  | {line}")))
@@ -224,7 +506,13 @@ pub fn log_line(level: &str, tag: &str, message: &str) {
         return;
     }
     if let Some(path) = current_log_path() {
-        write_raw_to_path(&path, &format_entry(level, tag, message));
+        let entry = format_entry(level, tag, message);
+        if matches!(
+            log_sender().try_send(LogCmd::Write { path, entry }),
+            Err(mpsc::TrySendError::Full(_))
+        ) {
+            DROPPED_LOG_LINES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -517,4 +805,108 @@ mod tests {
             "expected entry to be written despite poisoned logger mutexes, got:\n{contents}"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_writer_keeps_file_open_and_rotates_by_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("agy_client.log");
+        write_raw_to_path(&log_path, "first\n");
+        assert!(log_path.exists());
+
+        // Unlink the path while the writer should still hold the open File descriptor.
+        fs::remove_file(&log_path).unwrap();
+        write_raw_to_path(&log_path, "second\n");
+        assert!(
+            !log_path.exists(),
+            "expected writer to keep log File open instead of reopening per write"
+        );
+
+        // Rotate by tracked byte counter when exceeding MAX_LOG_FILE_BYTES.
+        let rotate_dir = tempfile::tempdir().unwrap();
+        let rotate_path = rotate_dir.path().join("agy_client.log");
+        let prev = rotate_dir.path().join("agy_client.prev.log");
+        let chunk = "a".repeat(MAX_LOG_ENTRY_BYTES - 1) + "\n";
+        let writes = (MAX_LOG_FILE_BYTES as usize / chunk.len()) + 2;
+        for _ in 0..writes {
+            write_raw_to_path(&rotate_path, &chunk);
+        }
+        assert!(prev.exists(), "expected rotation to create agy_client.prev.log");
+        assert!(
+            fs::metadata(&rotate_path).unwrap().len() <= MAX_LOG_FILE_BYTES,
+            "active log exceeded MAX_LOG_FILE_BYTES after rotation"
+        );
+    }
+
+    #[test]
+    fn failed_rename_truncates_instead_of_growing() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("agy_client.log");
+        let prev = dir.path().join("agy_client.prev.log");
+        // Non-empty directory guarantees fs::rename(file, prev) fails on Unix and Windows.
+        fs::create_dir(&prev).unwrap();
+        fs::write(prev.join("blocker"), "locked").unwrap();
+
+        let big = "x".repeat(MAX_LOG_FILE_BYTES as usize + 128);
+        fs::write(&log_path, &big).unwrap();
+
+        write_raw_to_path(&log_path, "fresh-entry\n");
+
+        let len = fs::metadata(&log_path).unwrap().len();
+        assert!(
+            len < MAX_LOG_FILE_BYTES,
+            "expected active log to be truncated when rename fails, got {len} bytes"
+        );
+        let contents = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            contents.contains("fresh-entry\n"),
+            "expected new entry after truncate, got:\n{contents}"
+        );
+        assert!(
+            contents.contains("DIAG_LOG") && contents.contains("rename"),
+            "expected rename failure warning to be logged without recursion, got:\n{contents}"
+        );
+    }
+
+    #[test]
+    fn ui_freeze_snapshot_masks_oauth_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = crate::service::AgyService::new_with_data_dir(dir.path().to_path_buf());
+        let oauth_line = "ANTIGRAVITY_OPEN_URL: https://accounts.google.com/o/oauth2/auth?client_id=cid&code=4/0AeanSecretCode123&state=oauthState999&code_challenge=chalSecretXYZ&access_token=ya29.tokSecret&refresh_token=1//0gAbCSecret99";
+        service.append_log_for_test(oauth_line);
+
+        let snapshot = service.diagnostic_snapshot();
+        for secret in [
+            "4/0AeanSecretCode123",
+            "oauthState999",
+            "chalSecretXYZ",
+            "ya29.tokSecret",
+            "1//0gAbCSecret99",
+        ] {
+            assert!(
+                !snapshot.contains(secret),
+                "expected snapshot to mask {secret}, got:\n{snapshot}"
+            );
+        }
+        assert!(
+            snapshot.contains("[REDACTED]"),
+            "expected [REDACTED] placeholder in snapshot, got:\n{snapshot}"
+        );
+        assert_eq!(redact_line("Cookie: SID=abc; HSID=def"), "Cookie: [REDACTED]");
+        assert_eq!(redact_line("Cookie: [REDACTED]"), "Cookie: [REDACTED]");
+        assert_eq!(
+            redact_line(r#"{"refresh_token":"1//0gAbC+123/456="}"#),
+            r#"{"refresh_token":"[REDACTED]"}"#
+        );
+        assert_eq!(redact_line("password=hunter2"), "password=[REDACTED]");
+        assert_eq!(
+            redact_line("user=jane.doe@example.com"),
+            "user=[REDACTED_EMAIL]"
+        );
+        assert!(matches!(
+            redact_line("server: state=running port=1234"),
+            Cow::Borrowed("server: state=running port=1234")
+        ));
+    }
 }
+

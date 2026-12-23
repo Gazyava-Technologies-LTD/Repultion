@@ -67,6 +67,10 @@ Widget logsCard(BuildContext context, AgyController ctrl, SettingsPageId page) {
   );
 }
 
+final RegExp _supportLogCookieHeaderPattern = RegExp(
+  r'\b((?:set-)?cookie[ \t]*:[ \t]*)(?!\[REDACTED\])[^ \t\r\n][^\r\n]*',
+  caseSensitive: false,
+);
 final RegExp _supportLogBearerPattern = RegExp(
   r'\bBearer(?:[ \t]+|%20)(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
   caseSensitive: false,
@@ -77,25 +81,49 @@ final RegExp _supportLogGoogleApiKeyPattern = RegExp(
 final RegExp _supportLogGoogleOAuthTokenPattern = RegExp(
   r'\bya29\.(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
 );
+final RegExp _supportLogGoogleRefreshTokenPattern = RegExp(
+  r'\b1//0[\w-]+',
+);
+final RegExp _supportLogGoogleOAuthCodePattern = RegExp(
+  r'\b4/0A[\w-]+',
+);
 final RegExp _supportLogGitHubTokenPattern = RegExp(
   r'\b(?:gh[pousr]_[A-Za-z0-9_]{4,}|github_pat_[A-Za-z0-9_]{4,})',
 );
-final RegExp _supportLogSensitiveFieldPattern = RegExp(
-  r'''\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)(?!(?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?\[REDACTED)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+''',
+final RegExp _supportLogQueryParamPattern = RegExp(
+  r'''([?&](?:code_challenge|access_token|refresh_token|code|state)=)(?!\[REDACTED)[^&\s#"'<>\\]+''',
   caseSensitive: false,
+);
+final RegExp _supportLogSensitiveFieldPattern = RegExp(
+  r'''\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token|password|passphrase|pass|pwd)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)(?!(?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?\[REDACTED)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+''',
+  caseSensitive: false,
+);
+final RegExp _supportLogEmailPattern = RegExp(
+  r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b',
 );
 
 @visibleForTesting
 String redactSupportLogLine(String input) {
   return input
+      .replaceAllMapped(
+        _supportLogCookieHeaderPattern,
+        (match) => '${match.group(1) ?? ''}[REDACTED]',
+      )
       .replaceAll(_supportLogBearerPattern, 'Bearer [REDACTED]')
       .replaceAll(_supportLogGoogleApiKeyPattern, '[REDACTED_API_KEY]')
       .replaceAll(_supportLogGoogleOAuthTokenPattern, '[REDACTED]')
       .replaceAll(_supportLogGitHubTokenPattern, '[REDACTED]')
       .replaceAllMapped(
+        _supportLogQueryParamPattern,
+        (match) => '${match.group(1) ?? ''}[REDACTED]',
+      )
+      .replaceAllMapped(
         _supportLogSensitiveFieldPattern,
         (match) => '${match.group(1) ?? ''}${match.group(2) ?? ''}[REDACTED]',
-      );
+      )
+      .replaceAll(_supportLogGoogleRefreshTokenPattern, '[REDACTED]')
+      .replaceAll(_supportLogGoogleOAuthCodePattern, '[REDACTED]')
+      .replaceAll(_supportLogEmailPattern, '[REDACTED_EMAIL]');
 }
 
 @visibleForTesting

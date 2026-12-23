@@ -78,7 +78,7 @@ pub(super) struct StartupCompletion {
 
 impl StartupCompletion {
     fn fail(&self, message: impl Into<String>) {
-        let wakeup = {
+        let update = {
             let mut current = lock_or_recover(&self.server);
             if current.generation != self.generation || current.status.state != "starting" {
                 return;
@@ -92,7 +92,7 @@ impl StartupCompletion {
             };
             current.set_status(&self.events, status)
         };
-        EventQueue::notify_wakeup(&self.events, wakeup);
+        update.finish(&self.events);
     }
 }
 
@@ -161,30 +161,50 @@ impl ServerState {
     fn prune_terminating(&mut self) {
         self.terminating.retain(is_terminating_active);
     }
+}
 
+struct StatusUpdate {
+    wakeup: Option<WakeupCallback>,
+    level: &'static str,
+    tag: &'static str,
+    message: String,
+}
+
+impl StatusUpdate {
+    fn finish(self, events: &Mutex<EventQueue>) {
+        crate::diag_log::log_line(self.level, self.tag, &self.message);
+        EventQueue::notify_wakeup(events, self.wakeup);
+    }
+}
+
+impl ServerState {
     fn set_status(
         &mut self,
         events: &Mutex<EventQueue>,
         next: ServerStatus,
-    ) -> Option<WakeupCallback> {
-        crate::diag_log::log_line(
-            if next.state == "error" {
-                "ERROR"
-            } else {
-                "INFO"
-            },
-            if self.pool_profile.is_some() {
-                "POOL"
-            } else {
-                "SERVER"
-            },
-            &format!(
-                "profile={:?} state={} port={} pid={:?} err={:?}",
-                self.pool_profile, next.state, next.port, next.pid, next.last_error
-            ),
+    ) -> StatusUpdate {
+        let level = if next.state == "error" {
+            "ERROR"
+        } else {
+            "INFO"
+        };
+        let tag = if self.pool_profile.is_some() {
+            "POOL"
+        } else {
+            "SERVER"
+        };
+        let message = format!(
+            "profile={:?} state={} port={} pid={:?} err={:?}",
+            self.pool_profile, next.state, next.port, next.pid, next.last_error
         );
         self.status = next.clone();
-        lock_or_recover(events).push_owned(self.owner(), self.status_event(next))
+        let wakeup = lock_or_recover(events).push_owned(self.owner(), self.status_event(next));
+        StatusUpdate {
+            wakeup,
+            level,
+            tag,
+            message,
+        }
     }
 
     pub(super) fn status_event(&self, status: ServerStatus) -> CoreEvent {
@@ -292,12 +312,11 @@ impl AgyService {
         }
         let close_wakeup =
             server.advance_generation(&self.events, &self.rpcs, self.new_generation());
-        let wakeup = server
-            .set_status(&self.events, status.clone())
-            .or(close_wakeup);
+        let update = server.set_status(&self.events, status.clone());
         let terminating = server.terminate_previous(self.rt.handle());
         drop(server);
-        EventQueue::notify_wakeup(&self.events, wakeup);
+        crate::diag_log::log_line(update.level, update.tag, &update.message);
+        EventQueue::notify_wakeup(&self.events, update.wakeup.or(close_wakeup));
         (status, terminating)
     }
 
@@ -388,19 +407,18 @@ impl AgyService {
         let (cancel, mut cancelled) = watch::channel(false);
         let (start_done, done) = watch::channel(false);
         let generation = self.new_generation();
-        let (terminating, is_primary, wakeup) = {
+        let (terminating, is_primary, close_wakeup, update) = {
             let mut current = lock_or_recover(&server);
             let close_wakeup = current.advance_generation(&self.events, &self.rpcs, generation);
-            let wakeup = current
-                .set_status(&self.events, initial_status.clone())
-                .or(close_wakeup);
+            let update = current.set_status(&self.events, initial_status.clone());
             let terminating = current.terminate_previous(self.rt.handle());
             if binary.is_ok() {
                 current.starting = Some(PendingStart { cancel, done });
             }
-            (terminating, current.pool_profile.is_none(), wakeup)
+            (terminating, current.pool_profile.is_none(), close_wakeup, update)
         };
-        EventQueue::notify_wakeup(&self.events, wakeup);
+        crate::diag_log::log_line(update.level, update.tag, &update.message);
+        EventQueue::notify_wakeup(&self.events, update.wakeup.or(close_wakeup));
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
         let rpcs = Arc::clone(&self.rpcs);
@@ -580,9 +598,9 @@ impl AgyService {
                     current.starting = None;
                     current.running = Some(running);
                     current.process_lease = Some(lease);
-                    let wakeup = current.set_status(&events, status.clone());
+                    let update = current.set_status(&events, status.clone());
                     drop(current);
-                    EventQueue::notify_wakeup(&events, wakeup);
+                    update.finish(&events);
                     tokio::spawn(Self::monitor_server(
                         Arc::clone(&server),
                         Arc::clone(&events),
@@ -688,7 +706,7 @@ impl AgyService {
         if let Some((profile_id, message)) = pool_log {
             crate::diag_log::log_line("ERROR", &format!("POOL[{profile_id}]"), &message);
         }
-        let wakeup = {
+        let (close_wakeup, update) = {
             let mut current = lock_or_recover(&server);
             if current.generation != generation {
                 return;
@@ -705,9 +723,11 @@ impl AgyService {
                 next_generation.fetch_add(1, Ordering::Relaxed),
             );
             current.terminate_previous(&Handle::current());
-            current.set_status(&events, status).or(close_wakeup)
+            let update = current.set_status(&events, status);
+            (close_wakeup, update)
         };
-        EventQueue::notify_wakeup(&events, wakeup);
+        crate::diag_log::log_line(update.level, update.tag, &update.message);
+        EventQueue::notify_wakeup(&events, update.wakeup.or(close_wakeup));
     }
 
     pub fn shutdown(&self) {
@@ -744,5 +764,6 @@ impl AgyService {
                 ),
             );
         }
+        crate::diag_log::flush();
     }
 }
