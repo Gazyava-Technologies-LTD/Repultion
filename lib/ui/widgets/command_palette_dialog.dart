@@ -402,18 +402,38 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         _lastSearchedFileQuery == q &&
         activeWsUri != null &&
         _workspaceSearchUri == activeWsUri) {
-      final workspacePath = fileUriToPath(activeWsUri);
+      final nativeWorkspacePath = fileUriToPath(activeWsUri);
+      final posixWorkspacePath = nativeWorkspacePath.isEmpty
+          ? fileUriToPath(activeWsUri, windows: false)
+          : '';
+      final usePosix =
+          nativeWorkspacePath.isEmpty && posixWorkspacePath.isNotEmpty;
       for (final raw in _workspaceSearchFiles) {
-        final resultPath = fileUriToPath(raw);
-        if (resultPath.isEmpty) continue;
-        final path = p.isAbsolute(resultPath)
-            ? resultPath
-            : (workspacePath.isNotEmpty
-                  ? p.join(workspacePath, resultPath)
-                  : resultPath);
-        final uri = pathToFileUri(path);
+        final String path;
+        final String uri;
+        final String name;
+        if (usePosix) {
+          final resultPath = fileUriToPath(raw, windows: false);
+          if (resultPath.isEmpty) continue;
+          path = p.posix.isAbsolute(resultPath)
+              ? resultPath
+              : p.posix.join(posixWorkspacePath, resultPath);
+          uri = raw.startsWith('file://')
+              ? raw
+              : Uri.file(path, windows: false).toString();
+          name = p.posix.basename(path);
+        } else {
+          final resultPath = fileUriToPath(raw);
+          if (resultPath.isEmpty) continue;
+          path = p.isAbsolute(resultPath)
+              ? resultPath
+              : (nativeWorkspacePath.isNotEmpty
+                    ? p.join(nativeWorkspacePath, resultPath)
+                    : resultPath);
+          uri = pathToFileUri(path);
+          name = p.basename(path);
+        }
         if (!seenFileKeys.add(path.toLowerCase())) continue;
-        final name = p.basename(path);
         final action = _PaletteAction(
           category: 'File',
           title: name.isNotEmpty ? name : path,

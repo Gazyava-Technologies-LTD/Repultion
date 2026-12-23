@@ -172,6 +172,7 @@ void main() {
           addTearDown(() => root.deleteSync(recursive: true));
           final target = File(p.join(root.path, 'file.txt'))
             ..writeAsStringSync('agent');
+          final resolvedTargetPath = target.resolveSymbolicLinksSync();
           final pin = File(p.join(root.path, '.pin'));
           final external = File(p.join(root.path, '.save'))
             ..writeAsStringSync('external');
@@ -200,7 +201,9 @@ void main() {
                 utf8.encode('agent'),
                 (pin: pin, staged: staged),
               ),
-              createFile: (path) => p.equals(path, target.path)
+              createFile: (path) =>
+                  (p.equals(path, target.path) ||
+                      p.equals(path, resolvedTargetPath))
                   ? racing
                   : outside.run(() => File(path)),
             ),

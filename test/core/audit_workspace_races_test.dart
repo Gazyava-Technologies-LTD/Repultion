@@ -554,11 +554,19 @@ void main() {
     addTearDown(ctrl.dispose);
     await ctrl.initialize();
     await ctrl.openWorkspace(realRepo.path);
+    await _waitUntil(
+      () => ctrl.testWorkspace.resolvedWorkspaceKeys.containsKey(
+        WorkspaceController.fileKey(realRepo.path),
+      ),
+      reason: 'resolvedWorkspaceKeys did not cache realRepo path',
+    );
 
     // Symmetric check: active op started in /repo/sub with repoKey == null
     // while active workspace knows repoKey == /repo.
-    final realKey = realRepo.resolveSymbolicLinksSync();
-    final subKey = sub.resolveSymbolicLinksSync();
+    final realKey = WorkspaceController.fileKey(
+      realRepo.resolveSymbolicLinksSync(),
+    );
+    final subKey = WorkspaceController.fileKey(sub.resolveSymbolicLinksSync());
     ctrl.testWorkspace.gitRoots[realKey] = realKey;
     ctrl.testWorkspace.activeWorkingTreeOps[1] = (
       workspaceKey: subKey,

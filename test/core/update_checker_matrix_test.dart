@@ -21,6 +21,9 @@ class _OfflineClient implements HttpClient {
   set connectionTimeout(Duration? value) {}
 
   @override
+  set findProxy(String Function(Uri url)? f) {}
+
+  @override
   Future<HttpClientRequest> getUrl(Uri url) async => throw failure;
 
   @override
