@@ -68,7 +68,7 @@ Widget logsCard(BuildContext context, AgyController ctrl, SettingsPageId page) {
 }
 
 final RegExp _supportLogCookieHeaderPattern = RegExp(
-  r'\b((?:set-)?cookie[ \t]*:[ \t]*)(?!\[REDACTED\])[^ \t\r\n][^\r\n]*',
+  r'\b((?:set-)?cookie[ \t]*:[ \t]*)(?!\[REDACTED\][ \t]*(?:\r|\n|$))[^ \t\r\n][^\r\n]*',
   caseSensitive: false,
 );
 final RegExp _supportLogBearerPattern = RegExp(
@@ -94,17 +94,49 @@ final RegExp _supportLogQueryParamPattern = RegExp(
   r'''([?&](?:code_challenge|access_token|refresh_token|code|state)=)(?!\[REDACTED)[^&\s#"'<>\\]+''',
   caseSensitive: false,
 );
+final RegExp _supportLogQuotedPasswordEscapedDqPattern = RegExp(
+  r'''(\b(?:password|passphrase|pass|pwd)\\?"[ \t]*[:=][ \t]*\\")((?:\\\\|\\[^"]|[^"\\\r\n])*)(\\"|[\r\n]|$)''',
+  caseSensitive: false,
+);
+final RegExp _supportLogQuotedPasswordDqPattern = RegExp(
+  r'''(\b(?:password|passphrase|pass|pwd)"?[ \t]*[:=][ \t]*")((?:\\.|[^"\\\r\n])*)("|[\r\n]|$)''',
+  caseSensitive: false,
+);
+final RegExp _supportLogQuotedPasswordSqPattern = RegExp(
+  r'''(\b(?:password|passphrase|pass|pwd)'?[ \t]*[:=][ \t]*')((?:\\.|[^'\\\r\n])*)('|[\r\n]|$)''',
+  caseSensitive: false,
+);
 final RegExp _supportLogSensitiveFieldPattern = RegExp(
   r'''\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token|password|passphrase|pass|pwd)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)(?!(?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?\[REDACTED)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+''',
   caseSensitive: false,
 );
 final RegExp _supportLogEmailPattern = RegExp(
-  r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b',
+  r'\b[A-Za-z0-9_%+-](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9_%+-])?@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,16}[A-Za-z]{2,24}\b',
 );
+
+String _redactQuotedPasswordMatch(Match match) {
+  final value = match.group(2) ?? '';
+  if (value.isEmpty || value == '[REDACTED]') {
+    return match.group(0) ?? '';
+  }
+  return '${match.group(1) ?? ''}[REDACTED]${match.group(3) ?? ''}';
+}
+
+String _redactSupportLogEmails(String input) {
+  if (!input.contains('@')) return input;
+  return input.replaceAllMapped(_supportLogEmailPattern, (match) {
+    final email = match.group(0) ?? '';
+    final after = match.end < input.length ? input[match.end] : '';
+    if (after == ':' && email.toLowerCase().startsWith('git@')) {
+      return email;
+    }
+    return '[REDACTED_EMAIL]';
+  });
+}
 
 @visibleForTesting
 String redactSupportLogLine(String input) {
-  return input
+  final redacted = input
       .replaceAllMapped(
         _supportLogCookieHeaderPattern,
         (match) => '${match.group(1) ?? ''}[REDACTED]',
@@ -118,12 +150,24 @@ String redactSupportLogLine(String input) {
         (match) => '${match.group(1) ?? ''}[REDACTED]',
       )
       .replaceAllMapped(
+        _supportLogQuotedPasswordEscapedDqPattern,
+        _redactQuotedPasswordMatch,
+      )
+      .replaceAllMapped(
+        _supportLogQuotedPasswordDqPattern,
+        _redactQuotedPasswordMatch,
+      )
+      .replaceAllMapped(
+        _supportLogQuotedPasswordSqPattern,
+        _redactQuotedPasswordMatch,
+      )
+      .replaceAllMapped(
         _supportLogSensitiveFieldPattern,
         (match) => '${match.group(1) ?? ''}${match.group(2) ?? ''}[REDACTED]',
       )
       .replaceAll(_supportLogGoogleRefreshTokenPattern, '[REDACTED]')
-      .replaceAll(_supportLogGoogleOAuthCodePattern, '[REDACTED]')
-      .replaceAll(_supportLogEmailPattern, '[REDACTED_EMAIL]');
+      .replaceAll(_supportLogGoogleOAuthCodePattern, '[REDACTED]');
+  return _redactSupportLogEmails(redacted);
 }
 
 @visibleForTesting

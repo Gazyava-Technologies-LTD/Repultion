@@ -96,8 +96,62 @@ void main() {
         redactSupportLogLine('server: state=running port=1234'),
         'server: state=running port=1234',
       );
+      // Cookie prefix [REDACTED] must still mask the remaining header value.
+      expect(
+        redactSupportLogLine('Cookie: [REDACTED]; SID=secret123'),
+        'Cookie: [REDACTED]',
+      );
+      expect(
+        redactSupportLogLine('Cookie: [REDACTED]'),
+        'Cookie: [REDACTED]',
+      );
+      // Multi-word quoted passwords/passphrases must be masked completely.
+      expect(
+        redactSupportLogLine('{"password":"my secret passphrase"}'),
+        '{"password":"[REDACTED]"}',
+      );
+      expect(
+        redactSupportLogLine(r'payload="{\"passphrase\":\"one two three\"}"'),
+        r'payload="{\"passphrase\":\"[REDACTED]\"}"',
+      );
+      expect(
+        redactSupportLogLine("{'pwd': 'alpha beta'}"),
+        "{'pwd': '[REDACTED]'}",
+      );
+      expect(
+        redactSupportLogLine('password="unclosed secret words'),
+        'password="[REDACTED]',
+      );
+      // SSH git remotes must not be treated as email addresses.
+      expect(
+        redactSupportLogLine('git@github.com:org/repo.git'),
+        'git@github.com:org/repo.git',
+      );
+      expect(
+        redactSupportLogLine(
+          'git@github.com:org/repo.git author=jane.doe@example.com',
+        ),
+        'git@github.com:org/repo.git author=[REDACTED_EMAIL]',
+      );
     },
   );
+
+  test('redactSupportLogLine email pattern resists ReDoS', () {
+    for (final input in [
+      'a@${'b.' * 8000}!',
+      '${'a.' * 8000}@x',
+      '${'a.' * 8000}!',
+    ]) {
+      final sw = Stopwatch()..start();
+      redactSupportLogLine(input);
+      sw.stop();
+      expect(
+        sw.elapsedMilliseconds,
+        lessThan(500),
+        reason: 'Email redaction took ${sw.elapsedMilliseconds}ms on len=${input.length}',
+      );
+    }
+  });
 
   test('_reportCaught goes through deduplication', () async {
     final backend = _AuditLogBackend(const []);

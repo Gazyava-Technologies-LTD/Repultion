@@ -30,6 +30,7 @@ static LOG_WRITE: Mutex<()> = Mutex::new(());
 static LOG_WRITER: Lazy<Mutex<LogWriter>> = Lazy::new(|| Mutex::new(LogWriter::new(MAX_LOG_FILE_BYTES)));
 static LOG_TX: OnceLock<mpsc::SyncSender<LogCmd>> = OnceLock::new();
 static DROPPED_LOG_LINES: AtomicU64 = AtomicU64::new(0);
+static WRITER_FAILED: AtomicBool = AtomicBool::new(false);
 
 static LAST_HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
 static WATCHDOG_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -64,6 +65,18 @@ static QUERY_PARAM_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?i)([?&](?:code_challenge|access_token|refresh_token|code|state)=)[^&\s#"'<>\\]+"#)
         .expect("query param regex")
 });
+static QUOTED_PASSWORD_ESCAPED_DQ_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)\\?"[ \t]*[:=][ \t]*\\")((?:\\\\|\\[^"]|[^"\\\r\n])*)(\\"|[\r\n]|$)"#)
+        .expect("escaped quoted password regex")
+});
+static QUOTED_PASSWORD_DQ_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)"?[ \t]*[:=][ \t]*")((?:\\.|[^"\\\r\n])*)("|[\r\n]|$)"#)
+        .expect("double-quoted password regex")
+});
+static QUOTED_PASSWORD_SQ_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)'?[ \t]*[:=][ \t]*')((?:\\.|[^'\\\r\n])*)('|[\r\n]|$)"#)
+        .expect("single-quoted password regex")
+});
 static SENSITIVE_FIELD_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
         r#"(?i)\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token|password|passphrase|pass|pwd)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+"#,
@@ -71,7 +84,10 @@ static SENSITIVE_FIELD_RE: Lazy<Regex> = Lazy::new(|| {
     .expect("sensitive field regex")
 });
 static EMAIL_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").expect("email regex")
+    Regex::new(
+        r"\b[A-Za-z0-9_%+-](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9_%+-])?@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,16}[A-Za-z]{2,24}\b",
+    )
+    .expect("email regex")
 });
 
 enum LogCmd {
@@ -128,13 +144,22 @@ impl LogWriter {
                 if let Some(parent) = path.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
+                // Rust's OpenOptions rejects `.append(true).truncate(true)` with EINVAL, so
+                // truncate first with write+truncate, then reopen in append mode.
+                {
+                    let truncated = OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(path)
+                        .ok()?;
+                    let _ = truncated.set_len(0);
+                }
                 let mut reopened = OpenOptions::new()
                     .create(true)
-                    .write(true)
-                    .truncate(true)
+                    .append(true)
                     .open(path)
                     .ok()?;
-                let _ = reopened.set_len(0);
                 let _ = reopened.seek(SeekFrom::Start(0));
                 let note = format_entry(
                     "WARN",
@@ -145,14 +170,13 @@ impl LogWriter {
                         prev.display()
                     ),
                 );
-                let mut len = 0u64;
-                if reopened.write_all(note.as_bytes()).is_ok() {
-                    len = note.len() as u64;
+                if reopened.write_all(note.as_bytes()).is_err() {
+                    return None;
                 }
                 Some(OpenLog {
                     path: path.to_path_buf(),
                     file: reopened,
-                    len,
+                    len: note.len() as u64,
                 })
             }
         }
@@ -206,6 +230,45 @@ where
     }
 }
 
+fn redact_quoted_password(caps: &Captures<'_>) -> String {
+    let full = caps.get(0).map_or("", |m| m.as_str());
+    let prefix = caps.get(1).map_or("", |m| m.as_str());
+    let value = caps.get(2).map_or("", |m| m.as_str());
+    let close = caps.get(3).map_or("", |m| m.as_str());
+    if value.is_empty() || value == "[REDACTED]" {
+        full.to_owned()
+    } else {
+        format!("{prefix}[REDACTED]{close}")
+    }
+}
+
+fn redact_emails(input: Cow<'_, str>) -> Cow<'_, str> {
+    if !input.contains('@') {
+        return input;
+    }
+    let src = input.as_ref();
+    let mut result: Option<String> = None;
+    let mut last_end = 0;
+    for m in EMAIL_RE.find_iter(src) {
+        let email = m.as_str();
+        let after = src.as_bytes().get(m.end());
+        if after == Some(&b':') && email.len() >= 4 && email[..4].eq_ignore_ascii_case("git@") {
+            continue;
+        }
+        let buf = result.get_or_insert_with(|| String::with_capacity(src.len()));
+        buf.push_str(&src[last_end..m.start()]);
+        buf.push_str("[REDACTED_EMAIL]");
+        last_end = m.end();
+    }
+    match result {
+        None => input,
+        Some(mut buf) => {
+            buf.push_str(&src[last_end..]);
+            Cow::Owned(buf)
+        }
+    }
+}
+
 /// Masks sensitive tokens, credentials, cookies, OAuth parameters, and email addresses.
 /// Shares the same rule set as Dart's `redactSupportLogLine`.
 pub fn redact_line(s: &str) -> Cow<'_, str> {
@@ -213,7 +276,7 @@ pub fn redact_line(s: &str) -> Cow<'_, str> {
     let out = apply_replace(out, &COOKIE_HEADER_RE, |caps: &Captures<'_>| {
         let full = caps.get(0).map_or("", |m| m.as_str());
         let prefix = caps.get(1).map_or("", |m| m.as_str());
-        if full[prefix.len()..].starts_with("[REDACTED]") {
+        if full[prefix.len()..].trim_end_matches([' ', '\t']) == "[REDACTED]" {
             full.to_owned()
         } else {
             format!("{prefix}[REDACTED]")
@@ -232,6 +295,9 @@ pub fn redact_line(s: &str) -> Cow<'_, str> {
             format!("{prefix}[REDACTED]")
         }
     });
+    let out = apply_replace(out, &QUOTED_PASSWORD_ESCAPED_DQ_RE, redact_quoted_password);
+    let out = apply_replace(out, &QUOTED_PASSWORD_DQ_RE, redact_quoted_password);
+    let out = apply_replace(out, &QUOTED_PASSWORD_SQ_RE, redact_quoted_password);
     let out = apply_replace(out, &SENSITIVE_FIELD_RE, |caps: &Captures<'_>| {
         let full = caps.get(0).map_or("", |m| m.as_str());
         let prefix = caps.get(1).map_or("", |m| m.as_str());
@@ -244,13 +310,13 @@ pub fn redact_line(s: &str) -> Cow<'_, str> {
     });
     let out = apply_replace(out, &GOOGLE_REFRESH_TOKEN_RE, "[REDACTED]");
     let out = apply_replace(out, &GOOGLE_OAUTH_CODE_RE, "[REDACTED]");
-    apply_replace(out, &EMAIL_RE, "[REDACTED_EMAIL]")
+    redact_emails(out)
 }
 
 fn log_sender() -> &'static mpsc::SyncSender<LogCmd> {
     LOG_TX.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel::<LogCmd>(LOG_CHANNEL_CAPACITY);
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("agy-log-writer".to_string())
             .spawn(move || {
                 while let Ok(cmd) = rx.recv() {
@@ -290,7 +356,12 @@ fn log_sender() -> &'static mpsc::SyncSender<LogCmd> {
                         }
                     }
                 }
-            });
+            })
+        {
+            if !WRITER_FAILED.swap(true, Ordering::Relaxed) {
+                eprintln!("[WARN] [DIAG_LOG] failed to spawn log writer thread: {err}");
+            }
+        }
         tx
     })
 }
@@ -507,11 +578,19 @@ pub fn log_line(level: &str, tag: &str, message: &str) {
     }
     if let Some(path) = current_log_path() {
         let entry = format_entry(level, tag, message);
-        if matches!(
-            log_sender().try_send(LogCmd::Write { path, entry }),
-            Err(mpsc::TrySendError::Full(_))
-        ) {
-            DROPPED_LOG_LINES.fetch_add(1, Ordering::Relaxed);
+        match log_sender().try_send(LogCmd::Write { path, entry }) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                DROPPED_LOG_LINES.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                DROPPED_LOG_LINES.fetch_add(1, Ordering::Relaxed);
+                if !WRITER_FAILED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "[WARN] [DIAG_LOG] log writer thread disconnected; dropping log lines"
+                    );
+                }
+            }
         }
     }
 }
@@ -895,14 +974,44 @@ mod tests {
         assert_eq!(redact_line("Cookie: SID=abc; HSID=def"), "Cookie: [REDACTED]");
         assert_eq!(redact_line("Cookie: [REDACTED]"), "Cookie: [REDACTED]");
         assert_eq!(
+            redact_line("Cookie: [REDACTED]; SID=secret123"),
+            "Cookie: [REDACTED]"
+        );
+        assert_eq!(
             redact_line(r#"{"refresh_token":"1//0gAbC+123/456="}"#),
             r#"{"refresh_token":"[REDACTED]"}"#
         );
         assert_eq!(redact_line("password=hunter2"), "password=[REDACTED]");
         assert_eq!(
+            redact_line(r#"{"password":"my secret passphrase"}"#),
+            r#"{"password":"[REDACTED]"}"#
+        );
+        assert_eq!(
+            redact_line(r#"payload="{\"passphrase\":\"one two three\"}""#),
+            r#"payload="{\"passphrase\":\"[REDACTED]\"}""#
+        );
+        assert_eq!(
+            redact_line("{'pwd': 'alpha beta'}"),
+            "{'pwd': '[REDACTED]'}"
+        );
+        assert_eq!(
+            redact_line(r#"password="unclosed secret words"#),
+            r#"password="[REDACTED]"#
+        );
+        assert_eq!(
             redact_line("user=jane.doe@example.com"),
             "user=[REDACTED_EMAIL]"
         );
+        assert_eq!(
+            redact_line("git@github.com:org/repo.git"),
+            "git@github.com:org/repo.git"
+        );
+        assert_eq!(
+            redact_line("git@github.com:org/repo.git author=jane.doe@example.com"),
+            "git@github.com:org/repo.git author=[REDACTED_EMAIL]"
+        );
+        let long_email_like = format!("a@{}!", "b.".repeat(8_000));
+        assert_eq!(redact_line(&long_email_like), long_email_like);
         assert!(matches!(
             redact_line("server: state=running port=1234"),
             Cow::Borrowed("server: state=running port=1234")
