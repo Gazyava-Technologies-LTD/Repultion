@@ -50,7 +50,7 @@
 | 2.14 | CL-3, CL-7, CL-9, CL-10, CL-11, CL-12, CL-13 | queued | high | `fix/2.14` | | 0 | |
 | 2.15 | CL-6, CL-29, CL-15, CL-17 | queued | high | `fix/2.15` | | 0 | |
 | 2.16 | CH-2, CH-8, CH-9, CH-14, CH-16, CH-17, CH-18, CH-19, X-4, CH-24 | queued | medium | `fix/2.16` | | 0 | |
-| 2.17 | WS-8, WS-9, WS-12, WS-27 | queued | high | `fix/2.17` | | 0 | |
+| 2.17 | WS-8, WS-9, WS-12, WS-27 | merged | high | `fix/2.17` | `133fbed` | 2 | Проверка симлинков корня и вложенных путей, сохранение `activeWorkingTreeOps` при повторном открытии и смене контекста, сравнение всех полей `VcsState`/`VcsChangeItem`/`FileDiffItem`, фолбэк копирования без hard link с проверкой байтов. Во 2-м цикле `tryPreserveFileModeSync` (best-effort `chmod --` в `git_discard.dart` и `review.dart`, `preserveMode: false` на pin), фильтр PID/возраста (30 мин)/служебных папок в `sweepLeftoverReviewFiles`, симметричная `p.isWithin` и фоновый кеш `resolvedWorkspaceKeys`. Ревью: RED на базе цикла 2, 102/102 GREEN, analyze чист; интеграция 102/102 и analyze чист. (Остаточный лимит `dart:io`: TOCTOU без FFI `O_NOFOLLOW`.) |
 | 2.18 | WS-5, WS-6, WS-7, WS-18, WS-19, WS-20 | queued | high | `fix/2.18` | | 0 | |
 | 2.19 | DB-7, RP-6, RP-7, RP-19, UC-12, UC-7, RP-16 | queued | high | `fix/2.19` | | 0 | |
 | 2.20 | RP-8, RP-9, RP-10, RP-5, RP-17, DT-6 | queued | medium | `fix/2.20` | | 0 | |
@@ -233,6 +233,8 @@
 - N-20, low, PL-9 (из 2.12). `lib/ui/widgets/sidecar_panel.dart:472` вызывает `fetchSidecarLogs`, но не проверяет `sidecarLogsErrorFor(sidecar.sidecarId)`. Проверить в раунде 1, срез 3.
 
 - N-21, low, UR-6 (из 1.9). `lib/core/models/chat.dart:875-892`: ветка парсинга `writeToFile` создаёт `ChatStepKind.codeAction` без `codeOrOutput` — если такой шаг будет ждать одобрения, в раскрытой карточке не будет текста/диффа. Проверить в раунде 1, срез 2.
+
+- N-22, low, WS-9 (ревью 2.17 ц.2). `lib/core/controllers/workspace.dart:111,181,334`: `resolvedWorkspaceKeys` не очищается в `resetWorkspaceWatch()`, а `p.isWithin(repoKey, opKey)` в `matchesRepo` срабатывает и при `op.repoKey != null` (вложенный репо внутри родительского пометит родителя busy). Проверить в раунде 1, срез 2.
 
 ## Раунд 1
 
