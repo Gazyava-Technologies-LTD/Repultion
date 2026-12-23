@@ -1,12 +1,15 @@
 import 'package:agy_client/core/agy_controller.dart';
+import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/pages/settings/general.dart';
 import 'package:agy_client/ui/shell/navigation.dart';
+import 'package:agy_client/ui/shell/sidebar/lists.dart';
 import 'package:agy_client/ui/shell/sidebar/projects.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/command_palette_dialog.dart';
 import 'package:agy_client/ui/widgets/create_project_dialog.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -36,7 +39,6 @@ class _ShellSettingsController extends HermeticTestController {
   final List<String> Function(String query)? searchHandler;
 
   ClientSettings _settingsState;
-  List<String> _testSearchResults = const [];
   int createCalls = 0;
   int refreshCalls = 0;
   final List<String> fileSearchQueries = [];
@@ -85,13 +87,18 @@ class _ShellSettingsController extends HermeticTestController {
   List<WorkspaceEntry> get dirEntries => testDirEntries;
 
   @override
-  List<String> get searchResults => _testSearchResults;
-
-  @override
-  Future<void> searchFilesInWorkspace(String query) async {
-    fileSearchQueries.add(query);
-    _testSearchResults = searchHandler?.call(query) ?? const [];
-    notifyListeners();
+  Future<Map<String, dynamic>> rpc(
+    String method, [
+    Map<String, dynamic> body = const {},
+    String service = kLanguageServerService,
+    Duration timeout = const Duration(seconds: 60),
+  ]) async {
+    if (method == 'SearchFiles') {
+      final q = body['query']?.toString() ?? '';
+      fileSearchQueries.add(q);
+      return {'files': searchHandler?.call(q) ?? const <String>[]};
+    }
+    return const {};
   }
 }
 
@@ -563,6 +570,7 @@ void main() {
       searchHandler: (_) => const ['file:///ws/nested/item_nested.dart'],
     );
     addTearDown(ctrl.dispose);
+    await ctrl.initialize();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -724,4 +732,393 @@ void main() {
     expect(fallbackDark.colorScheme.surface, baseDark.colorScheme.surface);
     expect(fallbackDark.colorScheme.onSurface, baseDark.colorScheme.onSurface);
   });
+
+  testWidgets(
+    'palette enforces 6/5/3/4 empty and 4/10/4/6 query category quotas with backfill',
+    (tester) async {
+      final convs = [
+        for (var i = 0; i < 20; i++)
+          ConversationSummary(
+            cascadeId: 'qc-$i',
+            trajectoryId: 'qt-$i',
+            title: 'Chat o $i',
+          ),
+      ];
+      final projects = [
+        for (var i = 0; i < 10; i++)
+          ProjectItem(id: 'qp-$i', name: 'Project $i'),
+      ];
+      final files = [
+        for (var i = 0; i < 10; i++)
+          WorkspaceEntry(
+            uri: 'file:///ws/file_o_$i.dart',
+            name: 'file_o_$i.dart',
+            isDirectory: false,
+          ),
+      ];
+
+      final ctrl = _ShellSettingsController(
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          activeWorkspaceUri: 'file:///ws',
+        ),
+        testConversations: convs,
+        testProjects: projects,
+        testDirEntries: files,
+      );
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showAgyCommandPalette(
+                  context: context,
+                  controller: ctrl,
+                  onNewConversation: () {},
+                  onOpenSettings: () {},
+                  onOpenPlugins: () {},
+                  onOpenOverview: () {},
+                  onToggleSidebar: () {},
+                  onSelectConversation: (_) {},
+                  onOpenFile: (_) {},
+                  onSelectProject: (_) {},
+                ),
+                child: const Text('Open palette'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open palette'));
+      await tester.pumpAndSettle();
+
+      // Empty query quotas: 6 commands, 5 chats, 3 projects, 4 files (18 total).
+      expect(find.text('New Conversation'), findsOneWidget);
+      expect(find.text('Check Backend Updates'), findsOneWidget);
+      expect(find.text('Chat o 4'), findsOneWidget);
+      expect(find.text('Chat o 5'), findsNothing);
+      expect(find.text('Project 2'), findsOneWidget);
+      expect(find.text('Project 3'), findsNothing);
+      expect(find.text('file_o_3.dart'), findsOneWidget);
+      expect(find.text('file_o_4.dart'), findsNothing);
+
+      // Query 'o' matches all 4 categories -> exact 4/10/4/6 = 24.
+      await tester.enterText(find.byType(TextField), 'o');
+      await tester.pumpAndSettle();
+      expect(find.text('New Conversation'), findsOneWidget);
+      expect(find.text('Plugins & Tools'), findsOneWidget);
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Chat o 9'), findsOneWidget);
+      expect(find.text('Chat o 10'), findsNothing);
+      expect(find.text('Project 3'), findsOneWidget);
+      expect(find.text('Project 4'), findsNothing);
+      expect(find.text('file_o_5.dart'), findsOneWidget);
+      expect(find.text('file_o_6.dart'), findsNothing);
+
+      // Backfill: 'Chat' matches 1 command ('New Conversation') + 20 chats -> all 20 fit.
+      await tester.enterText(find.byType(TextField), 'Chat');
+      await tester.pumpAndSettle();
+      expect(find.text('New Conversation'), findsOneWidget);
+      expect(find.text('Chat o 19'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'palette preserves ctrl.searchResults and cancels debounce timer on dispose',
+    (tester) async {
+      final ctrl = _ShellSettingsController(
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          activeWorkspaceUri: 'file:///ws',
+        ),
+        searchHandler: (q) => q == 'seed'
+            ? const ['file:///ws/existing_panel_result.dart']
+            : const ['file:///ws/palette_only.dart'],
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await ctrl.searchFilesInWorkspace('seed');
+      expect(ctrl.searchResults, ['file:///ws/existing_panel_result.dart']);
+      ctrl.fileSearchQueries.clear();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showAgyCommandPalette(
+                  context: context,
+                  controller: ctrl,
+                  onNewConversation: () {},
+                  onOpenSettings: () {},
+                  onOpenPlugins: () {},
+                  onOpenOverview: () {},
+                  onToggleSidebar: () {},
+                  onSelectConversation: (_) {},
+                  onOpenFile: (_) {},
+                  onSelectProject: (_) {},
+                ),
+                child: const Text('Open palette'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open palette'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'palette');
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+
+      expect(find.text('palette_only.dart'), findsOneWidget);
+      expect(ctrl.searchResults, ['file:///ws/existing_panel_result.dart']);
+
+      // Typing and closing before debounce elapses cancels the timer cleanly.
+      ctrl.fileSearchQueries.clear();
+      await tester.enterText(find.byType(TextField), 'cancelled');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(ctrl.fileSearchQueries, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'palette resolves relative SearchFiles paths against activeWorkspaceUri',
+    (tester) async {
+      String? openedUri;
+      final ctrl = _ShellSettingsController(
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          activeWorkspaceUri: 'file:///ws',
+        ),
+        searchHandler: (_) => const ['nested/rel_item.dart'],
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showAgyCommandPalette(
+                  context: context,
+                  controller: ctrl,
+                  onNewConversation: () {},
+                  onOpenSettings: () {},
+                  onOpenPlugins: () {},
+                  onOpenOverview: () {},
+                  onToggleSidebar: () {},
+                  onSelectConversation: (_) {},
+                  onOpenFile: (uri) => openedUri = uri,
+                  onSelectProject: (_) {},
+                ),
+                child: const Text('Open palette'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open palette'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'rel');
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+
+      expect(find.text('rel_item.dart'), findsOneWidget);
+      expect(find.text('/ws/nested/rel_item.dart'), findsOneWidget);
+      await tester.tap(find.text('rel_item.dart'));
+      await tester.pumpAndSettle();
+      expect(openedUri, 'file:///ws/nested/rel_item.dart');
+    },
+  );
+
+  testWidgets(
+    'project subtitle and hideEmptyProjects ignore archived, hidden, internal, and missing ids',
+    (tester) async {
+      const convs = [
+        ConversationSummary(
+          cascadeId: 'c-vis',
+          trajectoryId: 't-vis',
+          title: 'Visible chat',
+        ),
+        ConversationSummary(
+          cascadeId: 'c-arch',
+          trajectoryId: 't-arch',
+          title: 'Archived chat',
+          archived: true,
+        ),
+        ConversationSummary(
+          cascadeId: 'c-sub',
+          trajectoryId: 't-sub',
+          title: 'Subagent chat',
+          isSubagent: true,
+        ),
+        ConversationSummary(
+          cascadeId: 'c-int',
+          trajectoryId: 't-int',
+          title: 'Internal chat',
+        ),
+      ];
+      const projects = [
+        ProjectItem(
+          id: 'p-mixed',
+          name: 'Mixed Project',
+          conversationIds: ['c-vis', 'c-arch', 'c-sub', 'c-int', 'c-missing'],
+        ),
+        ProjectItem(
+          id: 'p-only-hidden',
+          name: 'Ghost Project',
+          conversationIds: ['c-arch', 'c-sub', 'c-int', 'c-missing'],
+        ),
+        ProjectItem(
+          id: 'android-cli-plugin/device-hub',
+          name: 'Device Hub',
+          conversationIds: ['c-int'],
+        ),
+      ];
+
+      final ctrl = _ShellSettingsController(
+        testConversations: convs,
+        testProjects: projects,
+      );
+      addTearDown(ctrl.dispose);
+
+      final shell = _FakeShellNavigation()..hideEmptyProjects = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: Column(
+              children: [
+                Expanded(child: SidebarLists(shell, ctrl)),
+                Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => showAgyCommandPalette(
+                      context: context,
+                      controller: ctrl,
+                      onNewConversation: () {},
+                      onOpenSettings: () {},
+                      onOpenPlugins: () {},
+                      onOpenOverview: () {},
+                      onToggleSidebar: () {},
+                      onSelectConversation: (_) {},
+                      onOpenFile: (_) {},
+                      onSelectProject: (_) {},
+                    ),
+                    child: const Text('Open palette'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Mixed Project'), findsOneWidget);
+      expect(find.text('Ghost Project'), findsNothing);
+
+      await tester.tap(find.text('Open palette'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Mixed Project'), findsWidgets);
+      expect(find.text('1 conversations'), findsOneWidget);
+      expect(find.text('0 conversations'), findsOneWidget);
+    },
+  );
+
+  test(
+    'plugin theme preserves contrast for low-contrast sidebar/card and background-only themes',
+    () {
+      const badSurfacesDark = PluginThemeInfo(
+        id: 'bad-surfaces',
+        label: 'Bad Surfaces',
+        mode: 'dark',
+        backgroundHex: '#101218',
+        foregroundHex: '#E6E8F0',
+        sidebarHex: '#DCE0EC',
+        cardHex: '#E0E4EE',
+      );
+      final fixedDark = buildAgyTheme(
+        brightness: Brightness.dark,
+        seedColor: const Color(kAgyDefaultSeedArgb),
+        pluginTheme: badSurfacesDark,
+      );
+      expect(
+        _contrastRatio(
+          fixedDark.colorScheme.onSurface,
+          fixedDark.colorScheme.surfaceContainerLow,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrastRatio(
+          fixedDark.colorScheme.onSurface,
+          fixedDark.colorScheme.surfaceContainer,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrastRatio(
+          fixedDark.colorScheme.onSurface,
+          fixedDark.colorScheme.surfaceContainerHigh,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrastRatio(
+          fixedDark.colorScheme.onSurface,
+          fixedDark.colorScheme.surfaceContainerHighest,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+
+      const bgOnlyDark = PluginThemeInfo(
+        id: 'bg-only',
+        label: 'BG Only',
+        mode: 'dark',
+        backgroundHex: '#202632',
+      );
+      final bgOnlyTheme = buildAgyTheme(
+        brightness: Brightness.dark,
+        seedColor: const Color(kAgyDefaultSeedArgb),
+        pluginTheme: bgOnlyDark,
+      );
+      expect(
+        _contrastRatio(
+          bgOnlyTheme.colorScheme.onSurfaceVariant,
+          bgOnlyTheme.colorScheme.surface,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrastRatio(
+          bgOnlyTheme.colorScheme.onSurfaceVariant,
+          bgOnlyTheme.colorScheme.surfaceContainerHighest,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+    },
+  );
 }

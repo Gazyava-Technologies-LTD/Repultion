@@ -102,6 +102,9 @@ mixin WorkspaceApi {
     ({List<int>? disk, String target, bool remote}) comparison,
   ) => workspaceController.keepOpenedFileEditsAfterComparison(uri, comparison);
 
+  Future<List<String>> queryWorkspaceFiles(String query) =>
+      workspaceController.queryWorkspaceFiles(query);
+
   Future<void> searchFilesInWorkspace(String query) =>
       workspaceController.searchFilesInWorkspace(query);
 

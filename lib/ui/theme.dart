@@ -418,31 +418,54 @@ ColorScheme _applyPluginTheme(
     return base;
   }
 
+  Color pickSurface(Color candidate, Color fallbackSurface) =>
+      _contrastRatio(candidate, onSurface) >= 4.5 ? candidate : fallbackSurface;
+
   final surfaceLowest = bgArgb != null
       ? (brightness == Brightness.dark
             ? Color.lerp(surface, Colors.black, 0.18)!
             : surface)
       : base.surfaceContainerLowest;
+  final derivedLow = bgArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.04), surface)
+      : base.surfaceContainerLow;
+  final fallbackLow = pickSurface(derivedLow, surface);
   final surfaceLow = sidebarArgb != null
-      ? _opaque(sidebarArgb)
-      : (bgArgb != null
-            ? Color.alphaBlend(onSurface.withValues(alpha: 0.04), surface)
-            : base.surfaceContainerLow);
-  final surfaceContainer = cardArgb != null
+      ? pickSurface(_opaque(sidebarArgb), fallbackLow)
+      : fallbackLow;
+
+  final derivedContainer = bgArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.07), surface)
+      : base.surfaceContainer;
+  final fallbackContainer = pickSurface(derivedContainer, surface);
+  final hasValidCard =
+      cardArgb != null && _contrastRatio(_opaque(cardArgb), onSurface) >= 4.5;
+  final surfaceContainer = hasValidCard
       ? _opaque(cardArgb)
-      : (bgArgb != null
-            ? Color.alphaBlend(onSurface.withValues(alpha: 0.07), surface)
-            : base.surfaceContainer);
-  final surfaceHigh = cardArgb != null
-      ? Color.alphaBlend(onSurface.withValues(alpha: 0.05), surfaceContainer)
-      : (bgArgb != null
-            ? Color.alphaBlend(onSurface.withValues(alpha: 0.11), surface)
-            : base.surfaceContainerHigh);
-  final surfaceHighest = cardArgb != null
-      ? Color.alphaBlend(onSurface.withValues(alpha: 0.09), surfaceContainer)
-      : (bgArgb != null
-            ? Color.alphaBlend(onSurface.withValues(alpha: 0.15), surface)
-            : base.surfaceContainerHighest);
+      : fallbackContainer;
+
+  final derivedHigh = bgArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.11), surface)
+      : base.surfaceContainerHigh;
+  final fallbackHigh = pickSurface(derivedHigh, surface);
+  final surfaceHigh = hasValidCard
+      ? pickSurface(
+          Color.alphaBlend(onSurface.withValues(alpha: 0.05), surfaceContainer),
+          fallbackHigh,
+        )
+      : fallbackHigh;
+
+  final derivedHighest = bgArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.15), surface)
+      : base.surfaceContainerHighest;
+  final fallbackHighest = pickSurface(derivedHighest, surface);
+  final surfaceHighest = hasValidCard
+      ? pickSurface(
+          Color.alphaBlend(onSurface.withValues(alpha: 0.09), surfaceContainer),
+          fallbackHighest,
+        )
+      : fallbackHighest;
+
   final surfaceDim = bgArgb != null
       ? (brightness == Brightness.dark
             ? surfaceLowest
@@ -459,6 +482,19 @@ ColorScheme _applyPluginTheme(
   final outlineVariant = bgArgb != null || fgArgb != null
       ? Color.alphaBlend(onSurface.withValues(alpha: 0.16), surface)
       : base.outlineVariant;
+
+  final onSurfaceVariant = (fgArgb != null || bgArgb != null)
+      ? (() {
+          final blended = Color.alphaBlend(
+            onSurface.withValues(alpha: 0.72),
+            surface,
+          );
+          return _contrastRatio(blended, surface) >= 4.5 &&
+                  _contrastRatio(blended, surfaceHighest) >= 4.5
+              ? blended
+              : onSurface;
+        })()
+      : base.onSurfaceVariant;
 
   final primary = primaryArgb != null ? _opaque(primaryArgb) : base.primary;
   final onPrimary = primaryArgb != null
@@ -483,9 +519,7 @@ ColorScheme _applyPluginTheme(
     surfaceContainerHigh: surfaceHigh,
     surfaceContainerHighest: surfaceHighest,
     onSurface: onSurface,
-    onSurfaceVariant: fgArgb != null
-        ? Color.alphaBlend(onSurface.withValues(alpha: 0.72), surface)
-        : base.onSurfaceVariant,
+    onSurfaceVariant: onSurfaceVariant,
     outline: outline,
     outlineVariant: outlineVariant,
     error: errArgb != null ? _opaque(errArgb) : base.error,

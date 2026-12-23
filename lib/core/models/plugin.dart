@@ -274,8 +274,9 @@ int? parseHexColorArgb(String raw) {
   if (hex.length == 3) {
     hex = hex.split('').map((digit) => '$digit$digit').join();
   }
-  if (hex.length == 6) hex = 'FF$hex';
-  if (hex.length == 8 && raw.trim().replaceFirst('#', '').length == 8) {
+  if (hex.length == 6) {
+    hex = 'FF$hex';
+  } else if (hex.length == 8) {
     hex = '${hex.substring(6, 8)}${hex.substring(0, 6)}';
   }
   return hex.length == 8 ? int.tryParse(hex, radix: 16) : null;

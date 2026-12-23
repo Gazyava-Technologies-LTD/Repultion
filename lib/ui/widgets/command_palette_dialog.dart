@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
@@ -114,44 +115,29 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   int _filterCount = 0;
   bool _executing = false;
   Timer? _fileSearchTimer;
+  int _fileSearchRequestId = 0;
   String _lastSearchedFileQuery = '';
+  String? _workspaceSearchUri;
+  List<String> _workspaceSearchFiles = const [];
   late (
     List<ConversationSummary>,
     List<ProjectItem>,
     List<WorkspaceEntry>,
-    List<String>,
   )
   _dataRevision;
   String? _filteredQuery;
   List<_PaletteAction>? _filteredItems;
 
-  (
-    List<ConversationSummary>,
-    List<ProjectItem>,
-    List<WorkspaceEntry>,
-    List<String>,
-  )
+  (List<ConversationSummary>, List<ProjectItem>, List<WorkspaceEntry>)
   get _catalogData {
     final ctrl = widget.controller;
-    return (
-      ctrl.conversations,
-      ctrl.projects,
-      ctrl.dirEntries,
-      ctrl.searchResults,
-    );
+    return (ctrl.conversations, ctrl.projects, ctrl.dirEntries);
   }
 
   void _catalogChanged() {
     final revision = _catalogData;
-    final coreChanged =
-        _dataRevision.$1 != revision.$1 ||
-        _dataRevision.$2 != revision.$2 ||
-        _dataRevision.$3 != revision.$3;
-    final searchChanged = !listEquals(_dataRevision.$4, revision.$4);
-    if (!coreChanged && !searchChanged) return;
-    if (coreChanged) {
-      _select(0, forward: false);
-    }
+    if (_dataRevision == revision) return;
+    _select(0, forward: false);
     setState(() {
       _dataRevision = revision;
       _filteredItems = null;
@@ -160,18 +146,55 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
 
   void _scheduleWorkspaceFileSearch(String rawQuery) {
     _fileSearchTimer?.cancel();
+    final requestId = ++_fileSearchRequestId;
     final q = rawQuery.trim();
     final ctrl = widget.controller;
-    if (q.isEmpty ||
-        !ctrl.serverStatus.isRunning ||
-        ctrl.settings.activeWorkspaceUri == null) {
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    if (q.isEmpty || !ctrl.serverStatus.isRunning || wsUri == null) {
       _lastSearchedFileQuery = '';
+      _workspaceSearchUri = null;
+      _workspaceSearchFiles = const [];
+      _filteredItems = null;
       return;
     }
     _fileSearchTimer = Timer(const Duration(milliseconds: 180), () {
-      if (!mounted) return;
-      _lastSearchedFileQuery = q.toLowerCase();
-      unawaited(ctrl.searchFilesInWorkspace(q));
+      if (!mounted ||
+          requestId != _fileSearchRequestId ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      final currentWsUri = ctrl.settings.activeWorkspaceUri;
+      if (currentWsUri != wsUri || !ctrl.serverStatus.isRunning) return;
+      final lowerQ = q.toLowerCase();
+      unawaited(
+        ctrl.queryWorkspaceFiles(q).then((results) {
+          if (!mounted ||
+              requestId != _fileSearchRequestId ||
+              currentWsUri != ctrl.settings.activeWorkspaceUri) {
+            return;
+          }
+          if (_lastSearchedFileQuery == lowerQ &&
+              _workspaceSearchUri == currentWsUri &&
+              listEquals(_workspaceSearchFiles, results)) {
+            return;
+          }
+          _lastSearchedFileQuery = lowerQ;
+          _workspaceSearchUri = currentWsUri;
+          _workspaceSearchFiles = results;
+          final nextItems = _buildItems(lowerQ);
+          _filterCount++;
+          final clamped = nextItems.isEmpty
+              ? 0
+              : _selected.clamp(0, nextItems.length - 1);
+          if (clamped != _selected) {
+            _select(clamped, forward: false);
+          }
+          setState(() {
+            _filteredQuery = lowerQ;
+            _filteredItems = nextItems;
+          });
+        }),
+      );
     });
   }
 
@@ -189,6 +212,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   @override
   void dispose() {
     _fileSearchTimer?.cancel();
+    _fileSearchRequestId++;
     widget.controller.sidebarChanges.removeListener(_catalogChanged);
     widget.controller.workspaceChanges.removeListener(_catalogChanged);
     for (final selected in _rowSelection) {
@@ -334,13 +358,22 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       if (matches(action)) chats.add(action);
     }
 
+    final convById = {for (final c in _dataRevision.$1) c.cascadeId: c};
+
     final projects = <_PaletteAction>[];
-    for (final proj in ctrl.visibleProjects) {
+    for (final proj in _dataRevision.$2) {
       if (proj.archived || proj.isInternalProject) continue;
+      final visibleCount = <String>{...proj.conversationIds}.where((id) {
+        final c = convById[id];
+        return c != null &&
+            !c.archived &&
+            !c.isHiddenFromSidebar &&
+            !internalProjectConvIds.contains(id);
+      }).length;
       final action = _PaletteAction(
         category: 'Project',
         title: proj.name,
-        subtitle: '${proj.conversationIds.length} conversations',
+        subtitle: '$visibleCount conversations',
         icon: proj.isCloud
             ? Icons.cloud_queue_rounded
             : Icons.folder_outlined,
@@ -364,18 +397,23 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       );
       if (matches(action)) files.add(action);
     }
-    if (q.isNotEmpty && _lastSearchedFileQuery == q) {
-      for (final raw in _dataRevision.$4) {
-        final uri = raw.startsWith('file://') ? raw : pathToFileUri(raw);
-        final path = fileUriToPath(uri);
+    final activeWsUri = widget.controller.settings.activeWorkspaceUri;
+    if (q.isNotEmpty &&
+        _lastSearchedFileQuery == q &&
+        activeWsUri != null &&
+        _workspaceSearchUri == activeWsUri) {
+      final workspacePath = fileUriToPath(activeWsUri);
+      for (final raw in _workspaceSearchFiles) {
+        final resultPath = fileUriToPath(raw);
+        if (resultPath.isEmpty) continue;
+        final path = p.isAbsolute(resultPath)
+            ? resultPath
+            : (workspacePath.isNotEmpty
+                  ? p.join(workspacePath, resultPath)
+                  : resultPath);
+        final uri = pathToFileUri(path);
         if (!seenFileKeys.add(path.toLowerCase())) continue;
-        final name =
-            path
-                .replaceAll('\\', '/')
-                .split('/')
-                .where((s) => s.isNotEmpty)
-                .lastOrNull ??
-            path;
+        final name = p.basename(path);
         final action = _PaletteAction(
           category: 'File',
           title: name.isNotEmpty ? name : path,

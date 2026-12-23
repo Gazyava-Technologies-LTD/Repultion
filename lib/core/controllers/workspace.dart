@@ -946,6 +946,39 @@ class WorkspaceController {
     _notify({ChangeSlice.workspace});
   }
 
+  /// Read-only workspace file search that does not mutate [searchResults] or
+  /// notify [ChangeSlice.workspace].
+  Future<List<String>> queryWorkspaceFiles(String query) async {
+    final ws = _session.settings.activeWorkspaceUri;
+    final trimmedQuery = query.trim();
+    if (ws == null ||
+        trimmedQuery.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    try {
+      final resp = await _rpc('SearchFiles', {
+        'workspaceUri': ws,
+        'query': trimmedQuery,
+      });
+      final raw =
+          (resp['files'] ?? resp['uris'] ?? resp['results'])
+              as List<dynamic>? ??
+          const [];
+      return raw
+          .map(
+            (e) => e is Map
+                ? (e['uri'] ?? e['path'] ?? '').toString()
+                : e.toString(),
+          )
+          .where((s) => s.isNotEmpty)
+          .toList();
+    } catch (e) {
+      _reportCaught('FILE_SEARCH', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
   Future<void> searchFilesInWorkspace(String query) async {
     final context = _session.serverContext;
     final requestId = ++_fileSearchRequestId;
@@ -958,27 +991,7 @@ class WorkspaceController {
       _notify({ChangeSlice.workspace});
       return;
     }
-    List<String> results = const [];
-    try {
-      final resp = await _rpc('SearchFiles', {
-        'workspaceUri': ws,
-        'query': trimmedQuery,
-      });
-      final raw =
-          (resp['files'] ?? resp['uris'] ?? resp['results'])
-              as List<dynamic>? ??
-          const [];
-      results = raw
-          .map(
-            (e) => e is Map
-                ? (e['uri'] ?? e['path'] ?? '').toString()
-                : e.toString(),
-          )
-          .where((s) => s.isNotEmpty)
-          .toList();
-    } catch (e) {
-      _reportCaught('FILE_SEARCH', e, null, 'DEBUG');
-    }
+    final results = await queryWorkspaceFiles(trimmedQuery);
     if (_session.disposed ||
         context != _session.serverContext ||
         requestId != _fileSearchRequestId ||
