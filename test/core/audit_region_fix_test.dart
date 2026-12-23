@@ -92,6 +92,9 @@ class _PackageClient implements HttpClient {
   set connectionTimeout(Duration? value) {}
 
   @override
+  set findProxy(String Function(Uri url)? f) {}
+
+  @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     expect(url.host, 'storage.googleapis.com');
     return _PackageRequest(await readPackage());

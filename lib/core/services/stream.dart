@@ -182,6 +182,11 @@ class StreamSubscriptions {
       return matches;
     });
     for (final entry in matching) {
+      try {
+        _backend.stopStream(entry.id);
+      } catch (e) {
+        _reportCaught('STOP_POOL_STREAM', e);
+      }
       entry.onClose?.call(reason);
     }
   }

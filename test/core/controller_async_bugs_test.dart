@@ -255,6 +255,10 @@ void main() {
       };
       await controller.initialize();
       await controller.openWorkspace(workspace);
+      final otherWorkspace = Directory.systemTemp.createTempSync(
+        'agy-git-root-other-',
+      );
+      addTearDown(() => otherWorkspace.deleteSync(recursive: true));
       final resolved = ProcessResult(0, 0, '$workspace\n', '');
       final first = controller.gitPull();
       expect(roots, hasLength(1));
@@ -264,18 +268,27 @@ void main() {
       expect((await controller.gitPull()).ok, isTrue);
       expect(roots, hasLength(1));
 
+      // Reopening the same workspace preserves the cached root (WS-9).
+      await controller.openWorkspace(workspace);
+      expect((await controller.gitPull()).ok, isTrue);
+      expect(roots, hasLength(1));
+      expect(gitCalls, 3);
+
+      // Switching to a different workspace and back resets gitRoots.
+      await controller.openWorkspace(otherWorkspace.path);
       await controller.openWorkspace(workspace);
       final stale = controller.gitPull();
       expect(roots, hasLength(2));
-      await controller.openWorkspace(workspace);
+      await controller.openWorkspace(otherWorkspace.path);
       roots.last.complete(resolved);
       expect((await stale).ok, isFalse);
-      expect(gitCalls, 2);
+      expect(gitCalls, 3);
+      await controller.openWorkspace(workspace);
       final current = controller.gitPull();
       expect(roots, hasLength(3));
       roots.last.complete(resolved);
       expect((await current).ok, isTrue);
-      expect(gitCalls, 3);
+      expect(gitCalls, 4);
     },
   );
 

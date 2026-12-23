@@ -25,6 +25,9 @@ class _OfflineHttpClient implements HttpClient {
   String? userAgent;
 
   @override
+  set findProxy(String Function(Uri url)? f) {}
+
+  @override
   void close({bool force = false}) {}
 
   @override

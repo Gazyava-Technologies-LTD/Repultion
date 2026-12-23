@@ -16,6 +16,9 @@ class _RecordingClient implements HttpClient {
   Duration? connectionTimeout;
 
   @override
+  set findProxy(String Function(Uri url)? f) {}
+
+  @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     calls.add(url);
     throw const SocketException('network disabled in tests');
