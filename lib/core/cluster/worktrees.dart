@@ -12,6 +12,8 @@ typedef GitCommandRunner =
       List<String> args,
     );
 
+const kClusterWorktreeBranchPrefix = 'repultion/cluster-';
+
 class HarnessWorktree {
   const HarnessWorktree({
     required this.repo,
@@ -21,6 +23,7 @@ class HarnessWorktree {
     this.baseBranch,
     this.removed = false,
     this.detached = false,
+    this.merged = false,
   });
 
   final String repo;
@@ -30,16 +33,155 @@ class HarnessWorktree {
   final String? baseBranch;
   final bool removed;
   final bool detached;
+  final bool merged;
 
-  HarnessWorktree copyWith({bool? removed}) => HarnessWorktree(
+  HarnessWorktree copyWith({
+    bool? removed,
+    bool? detached,
+    bool? merged,
+  }) => HarnessWorktree(
     repo: repo,
     path: path,
     branch: branch,
     baseCommit: baseCommit,
     baseBranch: baseBranch,
     removed: removed ?? this.removed,
-    detached: detached,
+    detached: detached ?? this.detached,
+    merged: merged ?? this.merged,
   );
+
+  Map<String, dynamic> toRegistryJson({
+    required int runId,
+    required String profileId,
+  }) => {
+    'runId': runId,
+    'profileId': profileId,
+    'repoRoot': repo,
+    'path': path,
+    'branch': branch,
+    'baseCommit': baseCommit,
+    if (baseBranch != null) 'baseBranch': baseBranch,
+    if (detached) 'detached': true,
+    if (removed) 'removed': true,
+    if (merged) 'merged': true,
+  };
+
+  static ({int runId, String profileId, HarnessWorktree worktree})?
+  fromRegistryJson(Map<String, dynamic> json) {
+    final rawRunId = json['runId'];
+    final runId = rawRunId is num
+        ? rawRunId.toInt()
+        : int.tryParse(rawRunId?.toString() ?? '');
+    final profileId = json['profileId']?.toString().trim() ?? '';
+    final repo = json['repoRoot']?.toString().trim() ?? '';
+    final path = json['path']?.toString().trim() ?? '';
+    final branch = json['branch']?.toString().trim() ?? '';
+    final detached = json['detached'] == true;
+    if (runId == null ||
+        profileId.isEmpty ||
+        repo.isEmpty ||
+        path.isEmpty ||
+        (!detached && branch.isEmpty)) {
+      return null;
+    }
+    return (
+      runId: runId,
+      profileId: profileId,
+      worktree: HarnessWorktree(
+        repo: repo,
+        path: path,
+        branch: branch,
+        baseCommit: json['baseCommit']?.toString() ?? '',
+        baseBranch: json['baseBranch']?.toString(),
+        removed: json['removed'] == true,
+        detached: detached,
+        merged: json['merged'] == true,
+      ),
+    );
+  }
+}
+
+class TrackedWorktree {
+  const TrackedWorktree({
+    required this.runId,
+    required this.profileId,
+    required this.worktree,
+  });
+
+  final int runId;
+  final String profileId;
+  final HarnessWorktree worktree;
+}
+
+class WorktreeCleanupResult {
+  const WorktreeCleanupResult({
+    this.removed = 0,
+    this.kept = 0,
+    this.failed = const [],
+  });
+
+  final int removed;
+  final int kept;
+  final List<String> failed;
+
+  String get summary {
+    if (removed == 0 && kept == 0 && failed.isEmpty) {
+      return 'No worktrees to clean.';
+    }
+    final parts = <String>[
+      if (removed > 0) 'Cleaned $removed worktree${removed == 1 ? '' : 's'}',
+      if (kept > 0) 'kept $kept',
+      if (failed.isNotEmpty) 'failed ${failed.length} (${failed.first})',
+    ];
+    return '${parts.join(', ')}.';
+  }
+}
+
+List<({String path, String? branch, bool detached, bool prunable})>
+parseWorktreeListPorcelain(String stdout) {
+  final result = <({String path, String? branch, bool detached, bool prunable})>[];
+  String? path;
+  String? branch;
+  var detached = false;
+  var prunable = false;
+
+  void flush() {
+    if (path != null && path!.isNotEmpty) {
+      result.add((
+        path: path!,
+        branch: branch,
+        detached: detached,
+        prunable: prunable,
+      ));
+    }
+    path = null;
+    branch = null;
+    detached = false;
+    prunable = false;
+  }
+
+  for (final rawLine in stdout.split(RegExp(r'\r?\n'))) {
+    final line = rawLine.trim();
+    if (line.isEmpty) {
+      flush();
+      continue;
+    }
+    if (line.startsWith('worktree ')) {
+      flush();
+      path = line.substring('worktree '.length).trim();
+    } else if (line.startsWith('branch ')) {
+      final ref = line.substring('branch '.length).trim();
+      branch = ref.startsWith('refs/heads/')
+          ? ref.substring('refs/heads/'.length)
+          : ref;
+    } else if (line == 'detached') {
+      detached = true;
+    } else if (line == 'prunable' || line.startsWith('prunable ')) {
+      prunable = true;
+    }
+  }
+  flush();
+  return result;
 }
 
 Future<({int exitCode, String stdout, String stderr})> defaultGitRunner(
@@ -99,6 +241,14 @@ class GitWorktrees {
     'HEAD',
   ]);
 
+  Future<({int exitCode, String stdout, String stderr})> listWorktrees(
+    String repoRoot,
+  ) => _gitRunner(['-C', repoRoot, 'worktree', 'list', '--porcelain']);
+
+  Future<({int exitCode, String stdout, String stderr})> pruneWorktrees(
+    String repoRoot,
+  ) => _gitRunner(['-C', repoRoot, 'worktree', 'prune']);
+
   Future<String?> dirtyMainRepoWarning(String? wsUri) async {
     final String repo;
     try {
@@ -149,7 +299,9 @@ class GitWorktrees {
   }) async {
     final safeId = profileId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     final stamp = DateTime.now().microsecondsSinceEpoch;
-    final branch = detached ? null : 'repultion/cluster-$runId-$index-$stamp';
+    final branch = detached
+        ? null
+        : '$kClusterWorktreeBranchPrefix$runId-$index-$stamp';
     final String baseCommit;
     final String? baseBranch;
     try {

@@ -36,8 +36,21 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     this.historyFileOverride,
     GitCommandRunner? gitRunner,
     this.turnInactivityTimeout = const Duration(minutes: 10),
+    this.cleanupRetryDelays = const [
+      Duration(milliseconds: 200),
+      Duration(milliseconds: 500),
+      Duration(milliseconds: 1000),
+    ],
   }) : _gitRunner = gitRunner ?? defaultGitRunner {
     _history.load();
+    _worktrees.loadRegistry();
+    if (_worktrees.hasRegistryFile) {
+      unawaited(
+        _worktrees.reconcile(
+          workspaceUri: _controller.settings.activeWorkspaceUri,
+        ),
+      );
+    }
   }
 
   static const int maxHistoryEntries = ClusterHistory.maxHistoryEntries;
@@ -46,6 +59,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   final File? historyFileOverride;
   final GitCommandRunner _gitRunner;
   final Duration turnInactivityTimeout;
+  final List<Duration> cleanupRetryDelays;
 
   final Set<String> _selectedProfileIds = <String>{};
   bool _selectionInitialized = false;
@@ -76,6 +90,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   DateTime? _runStartedAt;
   DateTime? _runFinishedAt;
   int _runSeq = 0;
+  String? _currentHistoryId;
+  int _historyIdSeq = 0;
+  bool _isViewingHistory = false;
   bool _cancelRequested = false;
   bool _disposed = false;
   final Map<String, int> _inFlightNodeInteractions = <String, int>{};
@@ -101,11 +118,27 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     isDisposed: () => _disposed,
     notify: notifyListeners,
     refreshActiveDiffs: _controller.refreshActiveDiffs,
+    logFilePath: () => _controller.logFilePath,
+    releaseWorker: _releaseWorkerForCleanup,
+    cleanupRetryDelays: cleanupRetryDelays,
+    onRunIdRestored: (restoredId) {
+      if (restoredId > _runSeq) _runSeq = restoredId;
+    },
   );
   late final _history = ClusterHistory(
     historyFileOverride,
     () => _controller.logFilePath,
   );
+
+  bool _releaseWorkerForCleanup(String profileId) {
+    if (_disposed || isRunning || profileId == _controller.activeAccount.id) {
+      return false;
+    }
+    final status = _controller.poolWorkerStatusFor(profileId);
+    if (!status.isRunning && !status.isStarting) return false;
+    _nodes.powerOffNode(profileId);
+    return true;
+  }
 
   HarnessMode get mode => _mode;
   HarnessWorkspaceMode get workspaceMode => _workspaceMode;
@@ -126,6 +159,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   DateTime? get runStartedAt => _runStartedAt;
   DateTime? get runFinishedAt => _runFinishedAt;
   List<HarnessRunRecord> get runHistory => List.unmodifiable(_history.records);
+  bool get isViewingHistory => _isViewingHistory;
+  List<TrackedWorktree> get knownWorktrees => _worktrees.knownWorktrees;
+  List<TrackedWorktree> get unmergedWorktrees => _worktrees.unmergedWorktrees;
+  bool get currentRunHasUnmergedWorktrees =>
+      _worktrees.hasUnmergedForRun(_worktrees.currentRunId);
+  int? get currentWorktreeRunId => _worktrees.currentRunId;
+  HarnessWorktree? worktreeFor(String profileId, {int? runId}) =>
+      _worktrees.worktreeFor(profileId, runId: runId);
 
   bool get isRunning =>
       _phase == HarnessPhase.booting ||
@@ -300,19 +341,38 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     return buf.toString().trim();
   }
 
-  Future<({bool ok, String message})> mergeWorktreeSlice(String profileId) =>
-      _worktrees.mergeWorktreeSlice(
-        profileId,
-        _slices.where((s) => s.profileId == profileId).firstOrNull,
-        isRunning: isRunning,
-      );
+  Future<({bool ok, String message})> mergeWorktreeSlice(
+    String profileId, {
+    int? runId,
+  }) => _worktrees.mergeWorktreeSlice(
+    profileId,
+    runId == null || runId == _worktrees.currentRunId
+        ? _slices.where((s) => s.profileId == profileId).firstOrNull
+        : null,
+    runId: runId,
+    isRunning: isRunning,
+  );
 
-  Future<void> cleanupWorktrees({bool force = false}) =>
+  Future<WorktreeCleanupResult> cleanupWorktrees({bool force = false}) =>
       _worktrees.cleanupWorktrees(
         force: force,
         protectActiveRun:
             isRunning || _phase == HarnessPhase.awaitingPlanApproval,
       );
+
+  Future<WorktreeCleanupResult> discardWorktree(
+    String profileId, {
+    int? runId,
+    bool force = true,
+  }) => _worktrees.discardWorktree(
+    runId ?? _worktrees.currentRunId ?? -1,
+    profileId,
+    force: force,
+  );
+
+  Future<void> reconcileWorktrees() => _worktrees.reconcile(
+    workspaceUri: _controller.settings.activeWorkspaceUri,
+  );
 
   AccountProfile _leadAccount(List<AccountProfile> targets) {
     final activeId = _controller.activeAccount.id;
@@ -326,11 +386,27 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     String prompt, {
     bool allowDirtyWorktree = false,
   }) async {
-    if (_disposed ||
-        _checkingDirtyWorktree ||
-        isRunning ||
-        _phase == HarnessPhase.awaitingPlanApproval ||
-        _worktrees.merging) {
+    if (_disposed) return;
+    if (_checkingDirtyWorktree) {
+      _runError = 'Already checking repository status before starting a run.';
+      notifyListeners();
+      return;
+    }
+    if (_worktrees.merging) {
+      _runError =
+          'Cannot start a cluster run while a worktree merge is in progress.';
+      notifyListeners();
+      return;
+    }
+    if (isRunning) {
+      _runError = 'A cluster run is already in progress.';
+      notifyListeners();
+      return;
+    }
+    if (_phase == HarnessPhase.awaitingPlanApproval) {
+      _runError =
+          'Review or cancel the pending plan before starting a new cluster run.';
+      notifyListeners();
       return;
     }
     _nodes.cancelAutoSleep();
@@ -377,6 +453,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
     final runId = ++_runSeq;
     _worktrees.currentRunId = runId;
+    _isViewingHistory = false;
+    _currentHistoryId =
+        'run_${DateTime.now().millisecondsSinceEpoch}_${++_historyIdSeq}';
     _runWorkspaceMode = _workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
     _runIncludeWorkspaceContext = _includeWorkspaceContext;
@@ -448,6 +527,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         HarnessRunOutcome.failed,
         'None of the selected account workers could start.',
       );
+      await _history.flush();
       return;
     }
 
@@ -490,6 +570,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         HarnessRunOutcome.failed,
         'No selected account passed pre-flight auth/quota checks.',
       );
+      await _history.flush();
       return;
     }
 
@@ -530,6 +611,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         final outcome = _turnFailure(e);
         if (outcome != HarnessRunOutcome.failed) {
           _finishRun(outcome, 'Decomposition failed: $e');
+          await _history.flush();
           return;
         }
         _decompositionError = 'Decomposition failed: $e';
@@ -1097,6 +1179,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         ),
       );
       _finishRun(HarnessRunOutcome.failed, 'Worker failed to start.');
+      await _history.flush();
       return;
     }
     await _runNodeSlice(runId, profileId);
@@ -1187,6 +1270,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           .firstOrNull;
       _synthesizedOutput = '';
       _finishRun(outcome, detail ?? 'No worker nodes completed with output.');
+      await _history.flush();
       return;
     }
 
@@ -1201,6 +1285,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (completed.length == 1 && _slices.length == 1) {
       _synthesizedOutput = completed.single.outputText;
       _finishRun(outcome, partialError);
+      await _history.flush();
       return;
     }
 
@@ -1247,6 +1332,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       }
       _synthesizedOutput = merged;
       _finishRun(outcome, partialError);
+      await _history.flush();
     } catch (e) {
       if (stale()) return;
       reportCaughtError('HARNESS_SYNTHESIZE', e);
@@ -1255,6 +1341,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         _turnFailure(e),
         'Synthesis failed ($e); showing combined worker outputs.',
       );
+      await _history.flush();
     }
   }
 
@@ -1321,12 +1408,15 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (cancellations.isNotEmpty) {
       await Future.wait(cancellations);
     }
+    await _history.flush();
     if (runId == _runSeq) _nodes.scheduleAutoSleepIfNeeded();
   }
 
   void resetRun() {
     if (_disposed || isRunning) return;
     _worktrees.reset();
+    _isViewingHistory = false;
+    _currentHistoryId = null;
     _phase = HarnessPhase.idle;
     _outcome = null;
     _runSeq++;
@@ -1346,6 +1436,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _runSeq++;
     _cancelRequested = false;
     _worktrees.currentRunId = null;
+    _isViewingHistory = true;
+    _currentHistoryId = record.id.isNotEmpty ? record.id : null;
     _decompositionError = null;
     _dirtyWorktreeWarning = null;
     _currentPrompt = record.prompt;
@@ -1369,14 +1461,16 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   void clearRunHistory() {
     _history.records = const [];
-    _history.save();
+    unawaited(_history.save());
     notifyListeners();
   }
 
   void _persistCurrentRunToHistory() {
     if (_slices.isEmpty && _synthesizedOutput.isEmpty) return;
+    final id = _currentHistoryId ??=
+        'run_${DateTime.now().millisecondsSinceEpoch}_${++_historyIdSeq}';
     final rec = HarnessRunRecord(
-      id: 'run_${DateTime.now().millisecondsSinceEpoch}',
+      id: id,
       timestamp: _runStartedAt ?? DateTime.now(),
       mode: _mode,
       workspaceMode: _runWorkspaceMode,
@@ -1387,11 +1481,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       error: _runError,
       outcome: _outcome,
     );
-    _history.records = [
-      rec,
-      ..._history.records,
-    ].take(maxHistoryEntries).toList();
-    _history.save();
+    _history.upsert(rec);
+    unawaited(_history.save());
   }
 
   void onWorkerStatusChanged() {

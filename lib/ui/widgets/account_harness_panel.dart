@@ -142,8 +142,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     );
   }
 
-  Future<void> _mergeWorktree(BuildContext context, String profileId) async {
-    final res = await _harness.mergeWorktreeSlice(profileId);
+  Future<void> _mergeWorktree(
+    BuildContext context,
+    String profileId, {
+    int? runId,
+  }) async {
+    final res = await _harness.mergeWorktreeSlice(profileId, runId: runId);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -151,6 +155,136 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         duration: const Duration(seconds: 3),
       ),
     );
+  }
+
+  Future<void> _cleanupWorktrees(
+    BuildContext context, {
+    required bool force,
+  }) async {
+    if (force) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Force clean worktrees?'),
+          content: const Text(
+            'This will permanently remove tracked cluster worktrees and branches, including uncommitted or unmerged changes.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Force clean'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !context.mounted) return;
+    }
+    final result = await _harness.cleanupWorktrees(force: force);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.summary),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _discardWorktree(
+    BuildContext context,
+    TrackedWorktree entry,
+  ) async {
+    final label = entry.worktree.branch.isNotEmpty
+        ? entry.worktree.branch
+        : entry.worktree.path;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard worktree?'),
+        content: Text(
+          'This will permanently remove "$label" and any uncommitted or unmerged changes inside it.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final result = await _harness.discardWorktree(
+      entry.profileId,
+      runId: entry.runId,
+      force: true,
+    );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.summary),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _confirmStartRun(BuildContext context) async {
+    final unmergedCount = _harness.unmergedWorktrees.length;
+    if (unmergedCount > 0) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Unmerged worktrees exist'),
+          content: Text(
+            'There ${unmergedCount == 1 ? 'is 1 unmerged worktree' : 'are $unmergedCount unmerged worktrees'} from a previous run. They will remain in Tracked Worktrees where you can merge or discard them.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Start run'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !context.mounted) return;
+    }
+    await _harness.startRun(_promptCtrl.text);
+  }
+
+  Future<void> _confirmResetRun(BuildContext context) async {
+    if (_harness.currentRunHasUnmergedWorktrees) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Unmerged worktrees in current run'),
+          content: const Text(
+            'Dirty or unmerged worktrees will stay on disk in Tracked Worktrees until you merge or force clean them.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Clear run'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !context.mounted) return;
+    }
+    _harness.resetRun();
   }
 
   @override
@@ -458,7 +592,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       child: FilledButton.icon(
                         onPressed: selectedCount == 0
                             ? null
-                            : () => _harness.startRun(_promptCtrl.text),
+                            : () => _confirmStartRun(context),
                         icon: const Icon(Icons.bolt_rounded, size: 16),
                         label: Text(
                           selectedCount > 1
@@ -471,7 +605,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         _harness.synthesizedOutput.isNotEmpty) ...[
                       const SizedBox(width: 6),
                       IconButton(
-                        onPressed: _harness.resetRun,
+                        onPressed: () => _confirmResetRun(context),
                         tooltip: 'Clear run',
                         icon: Icon(
                           Icons.delete_sweep_outlined,
@@ -615,25 +749,44 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               // 5. Slices (plan review OR live parallel execution)
               if (_harness.slices.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Text(
-                        _harness.phase == HarnessPhase.awaitingPlanApproval
-                            ? 'Review Assigned Slices'
-                            : 'Account Workers (${_harness.slices.length})',
-                        style: textTheme.labelMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
+                    Text(
+                      _harness.phase == HarnessPhase.awaitingPlanApproval
+                          ? 'Review Assigned Slices'
+                          : 'Account Workers (${_harness.slices.length})',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (_harness.hasActiveWorktrees && !_harness.isRunning)
+                    if (_harness.hasActiveWorktrees && !_harness.isRunning) ...[
                       TextButton.icon(
-                        onPressed: _harness.cleanupWorktrees,
-                        icon: const Icon(Icons.cleaning_services_outlined, size: 14),
+                        onPressed: () =>
+                            _cleanupWorktrees(context, force: false),
+                        icon: const Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 14,
+                        ),
                         label: const Text('Clean worktrees'),
                       ),
+                      TextButton.icon(
+                        onPressed: () =>
+                            _cleanupWorktrees(context, force: true),
+                        icon: Icon(
+                          Icons.delete_forever_outlined,
+                          size: 14,
+                          color: scheme.error,
+                        ),
+                        label: Text(
+                          'Force clean',
+                          style: TextStyle(color: scheme.error),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -642,6 +795,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   _buildSliceCard(context, i, _harness.slices[i]),
                 ],
               ],
+
+              // 5b. Tracked worktrees not shown on current slice cards (previous runs, restored, or history view)
+              ..._buildTrackedWorktreesSection(context, scheme, textTheme),
 
               // 6. Synthesized Result + Chat Integration
               if (_harness.synthesizedOutput.isNotEmpty) ...[
@@ -659,6 +815,123 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         );
       },
     );
+  }
+
+  List<Widget> _buildTrackedWorktreesSection(
+    BuildContext context,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final currentRunId = _harness.currentWorktreeRunId;
+    final otherWorktrees = _harness.knownWorktrees.where((entry) {
+      if (!_harness.isViewingHistory && entry.runId == currentRunId) {
+        final matchingSlice = _harness.slices
+            .where(
+              (s) =>
+                  s.profileId == entry.profileId &&
+                  s.worktreeBranch == entry.worktree.branch,
+            )
+            .firstOrNull;
+        if (matchingSlice != null && !entry.worktree.detached) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+    if (otherWorktrees.isEmpty) return const [];
+
+    return [
+      const SizedBox(height: 12),
+      Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            'Tracked Worktrees (${otherWorktrees.length})',
+            style: textTheme.labelMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (_harness.slices.isEmpty && !_harness.isRunning) ...[
+            TextButton.icon(
+              onPressed: () => _cleanupWorktrees(context, force: false),
+              icon: const Icon(Icons.cleaning_services_outlined, size: 14),
+              label: const Text('Clean worktrees'),
+            ),
+            TextButton.icon(
+              onPressed: () => _cleanupWorktrees(context, force: true),
+              icon: Icon(
+                Icons.delete_forever_outlined,
+                size: 14,
+                color: scheme.error,
+              ),
+              label: Text(
+                'Force clean',
+                style: TextStyle(color: scheme.error),
+              ),
+            ),
+          ],
+        ],
+      ),
+      const SizedBox(height: 6),
+      for (final entry in otherWorktrees)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          child: Row(
+            children: [
+              Icon(
+                entry.worktree.detached
+                    ? Icons.visibility_outlined
+                    : Icons.fork_right_rounded,
+                size: 14,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  entry.worktree.branch.isNotEmpty
+                      ? entry.worktree.branch
+                      : entry.worktree.path,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    fontFamily: kCodeFontFamily,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (entry.worktree.merged)
+                Text(
+                  'Merged',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.tertiary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                )
+              else if (!entry.worktree.detached &&
+                  !entry.worktree.removed &&
+                  !_harness.isRunning)
+                FilledButton.tonal(
+                  onPressed: () => _mergeWorktree(
+                    context,
+                    entry.profileId,
+                    runId: entry.runId,
+                  ),
+                  child: const Text('Merge'),
+                ),
+              if (!_harness.isRunning) ...[
+                const SizedBox(width: 4),
+                TextButton(
+                  onPressed: () => _discardWorktree(context, entry),
+                  child: const Text('Discard'),
+                ),
+              ],
+            ],
+          ),
+        ),
+    ];
   }
 
   Widget _buildAccountNodeCard(
@@ -1345,48 +1618,87 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           ],
 
           // Git worktree branch & merge bar
-          if (slice.worktreeBranch != null) ...[
-            const SizedBox(height: 6),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.fork_right_rounded,
-                    size: 14,
-                    color: scheme.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      slice.worktreeBranch!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        fontFamily: kCodeFontFamily,
-                        color: scheme.onSurfaceVariant,
+          if (slice.worktreeBranch != null)
+            Builder(
+              builder: (context) {
+                final activeRunId = _harness.currentWorktreeRunId;
+                final activeWorktree =
+                    !_harness.isViewingHistory && activeRunId != null
+                    ? _harness.worktreeFor(slice.profileId, runId: activeRunId)
+                    : null;
+                final isMerged =
+                    slice.worktreeMerged || (activeWorktree?.merged ?? false);
+                final canMergeSlice =
+                    activeWorktree != null &&
+                    !activeWorktree.detached &&
+                    !activeWorktree.removed &&
+                    !isMerged &&
+                    activeWorktree.branch == slice.worktreeBranch &&
+                    slice.status == HarnessNodeRunStatus.completed &&
+                    slice.worktreeDiffStat != null &&
+                    slice.worktreeDiffStat!.trim().isNotEmpty;
+                final canDiscardSlice =
+                    activeWorktree != null &&
+                    !activeWorktree.detached &&
+                    activeWorktree.branch == slice.worktreeBranch &&
+                    !_harness.isRunning;
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 2),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.fork_right_rounded,
+                        size: 14,
+                        color: scheme.primary,
                       ),
-                    ),
-                  ),
-                  if (slice.worktreeMerged)
-                    Text(
-                      'Merged',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.tertiary,
-                        fontWeight: FontWeight.w600,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          slice.worktreeBranch!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            fontFamily: kCodeFontFamily,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
                       ),
-                    )
-                  else if (slice.status == HarnessNodeRunStatus.completed &&
-                      slice.worktreeDiffStat != null &&
-                      slice.worktreeDiffStat!.trim().isNotEmpty)
-                    FilledButton.tonal(
-                      onPressed: () => _mergeWorktree(context, slice.profileId),
-                      child: const Text('Merge'),
-                    ),
-                ],
-              ),
+                      if (isMerged)
+                        Text(
+                          'Merged',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.tertiary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      else if (canMergeSlice)
+                        FilledButton.tonal(
+                          onPressed: () => _mergeWorktree(
+                            context,
+                            slice.profileId,
+                            runId: activeRunId,
+                          ),
+                          child: const Text('Merge'),
+                        ),
+                      if (canDiscardSlice && !isMerged) ...[
+                        const SizedBox(width: 4),
+                        TextButton(
+                          onPressed: () => _discardWorktree(
+                            context,
+                            TrackedWorktree(
+                              runId: activeRunId!,
+                              profileId: slice.profileId,
+                              worktree: activeWorktree,
+                            ),
+                          ),
+                          child: const Text('Discard'),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
             ),
-          ],
 
           // Recent tool calls / commands executed by this worker
           if (expanded && slice.recentTools.isNotEmpty) ...[
