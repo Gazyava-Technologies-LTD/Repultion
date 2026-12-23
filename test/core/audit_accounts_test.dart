@@ -634,4 +634,181 @@ void main() {
     expect(backend.cancelVoiceCalls, 1);
     expect(ctrl.voiceState.isRecording, isFalse);
   });
+
+  testWidgets(
+    'removeAccount keeps active account and directory when cluster starts during save',
+    (tester) async {
+      final backend = _AccountsBackend(
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          activeAccountId: 'acc_2',
+          accounts: [
+            AccountProfile(
+              id: 'default',
+              appDataDir: 'antigravity',
+              email: 'main@example.com',
+              isolated: false,
+            ),
+            AccountProfile(
+              id: 'acc_2',
+              appDataDir: 'antigravity',
+              email: 'acc2@example.com',
+              isolated: true,
+            ),
+          ],
+        ),
+      )..primaryProfile = 'acc_2';
+      final saveDefault = Completer<ClientSettings>();
+      final ctrl = _AccountsController(backend)
+        ..debugPersistClientSettings = (before, next) =>
+            next.activeAccountId == 'default'
+            ? saveDefault.future
+            : Future.value(next);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.initialize();
+      await tester.pump();
+      expect(ctrl.activeAccount.id, 'acc_2');
+      ctrl.setDraftText('chat-1', 'keep draft');
+      backend.removedProfileDirs.clear();
+
+      final removeFuture = ctrl.removeAccount('acc_2');
+      await tester.pump();
+
+      ctrl.harness.setMode(HarnessMode.autoSplit);
+      ctrl.harness.setReviewPlanBeforeRun(true);
+      ctrl.harness.setAutoSleepMinutes(0);
+      final startCluster = ctrl.harness.startRun('Block active remove');
+      await tester.pump();
+      expect(ctrl.harness.isRunning, isTrue);
+
+      saveDefault.complete(
+        ctrl.settings.copyWith(
+          activeAccountId: 'default',
+          accounts: ctrl.settings.accounts
+              .where((a) => a.id != 'acc_2')
+              .toList(),
+        ),
+      );
+      await tester.pump(Duration.zero);
+      await removeFuture;
+
+      final cancel = ctrl.harness.cancelRun();
+      await tester.pump(const Duration(seconds: 1));
+      await cancel;
+      await startCluster;
+      ctrl.harness.resetRun();
+
+      expect(ctrl.settings.accounts.any((a) => a.id == 'acc_2'), isTrue);
+      expect(ctrl.settings.activeAccountId, 'acc_2');
+      expect(ctrl.activeAccount.id, 'acc_2');
+      expect(backend.removedProfileDirs, isEmpty);
+      expect(ctrl.getDraftText('chat-1'), 'keep draft');
+      expect(ctrl.lastError, contains('cluster'));
+    },
+  );
+
+  testWidgets(
+    'abandoned profile dialog reports false when removal is blocked by active cluster',
+    (tester) async {
+      final backend = _AccountsBackend(
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          activeAccountId: 'default',
+          accounts: [
+            AccountProfile(
+              id: 'default',
+              appDataDir: 'antigravity',
+              email: 'main@example.com',
+              isolated: false,
+            ),
+            AccountProfile(
+              id: 'b',
+              appDataDir: 'antigravity',
+              email: 'b@example.com',
+              isolated: true,
+            ),
+            AccountProfile(
+              id: 'empty_iso',
+              appDataDir: 'antigravity',
+              label: 'Blocked Profile',
+              isolated: true,
+            ),
+          ],
+        ),
+      );
+      final ctrl = _AccountsController(backend);
+      final authCodeCtrl = TextEditingController();
+      addTearDown(ctrl.dispose);
+      addTearDown(authCodeCtrl.dispose);
+
+      await ctrl.initialize();
+      await tester.pump();
+      await tester.pump();
+      ctrl.startPoolWorker('b');
+
+      bool? dialogResult;
+      final observer = _PopResultObserver((result) => dialogResult = result);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.light,
+            seedColor: const Color(0xFF1A73E8),
+          ),
+          navigatorObservers: [observer],
+          home: Scaffold(body: AccountSettings(ctrl, authCodeCtrl)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      ctrl.harness.setMode(HarnessMode.autoSplit);
+      ctrl.harness.setReviewPlanBeforeRun(true);
+      ctrl.harness.setAutoSleepMinutes(0);
+      await ctrl.harness.startRun('Block dialog removal');
+      await tester.pump();
+      expect(ctrl.harness.phase, HarnessPhase.awaitingPlanApproval);
+
+      final row = find.ancestor(
+        of: find.text('Blocked Profile'),
+        matching: find.byType(Row),
+      );
+      final removeButton = find.descendant(
+        of: row.last,
+        matching: find.byTooltip('Remove profile'),
+      );
+      await tester.ensureVisible(removeButton);
+      await tester.tap(removeButton);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining('empty_iso'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+
+      ctrl.harness.resetRun();
+
+      expect(dialogResult, isFalse);
+      expect(ctrl.settings.accounts.any((a) => a.id == 'empty_iso'), isTrue);
+      expect(backend.removedProfileDirs, isEmpty);
+      expect(ctrl.lastError, contains('cluster'));
+    },
+  );
+}
+
+class _PopResultObserver extends NavigatorObserver {
+  _PopResultObserver(this.onPopBool);
+
+  final void Function(bool?) onPopBool;
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is DialogRoute<bool>) {
+      route.popped.then(onPopBool);
+    }
+  }
 }

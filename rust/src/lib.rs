@@ -25,9 +25,6 @@ use crate::service::{AgyService, InitOptions, StartServerOptions};
 #[cfg(not(test))]
 static SERVICE: OnceCell<AgyService> = OnceCell::new();
 
-#[cfg(not(test))]
-static DATA_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
-
 #[cfg(test)]
 use std::rc::Rc;
 
@@ -35,8 +32,6 @@ use std::rc::Rc;
 thread_local! {
     static TEST_SERVICE: once_cell::unsync::OnceCell<(Rc<AgyService>, tempfile::TempDir)> =
         const { once_cell::unsync::OnceCell::new() };
-    static TEST_DATA_DIR: std::cell::RefCell<Option<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 #[derive(Serialize)]
@@ -114,27 +109,8 @@ fn existing_service() -> Option<Rc<AgyService>> {
     TEST_SERVICE.with(|fixture| fixture.get().map(|(service, _)| Rc::clone(service)))
 }
 
-#[cfg(not(test))]
-fn set_data_dir(dir: Option<std::path::PathBuf>) {
-    *lock_or_recover(&DATA_DIR) = dir;
-}
-
-#[cfg(test)]
-fn set_data_dir(dir: Option<std::path::PathBuf>) {
-    TEST_DATA_DIR.with(|slot| *slot.borrow_mut() = dir);
-}
-
-#[cfg(not(test))]
 fn current_data_dir() -> Option<std::path::PathBuf> {
-    lock_or_recover(&DATA_DIR).clone()
-}
-
-#[cfg(test)]
-fn current_data_dir() -> Option<std::path::PathBuf> {
-    if let Some(dir) = TEST_DATA_DIR.with(|slot| slot.borrow().clone()) {
-        return Some(dir);
-    }
-    TEST_SERVICE.with(|fixture| fixture.get().map(|(_, dir)| dir.path().to_path_buf()))
+    existing_service().and_then(|s| s.data_dir())
 }
 
 fn ffi_boundary<T>(
@@ -200,15 +176,8 @@ pub unsafe extern "C" fn agy_core_init(options_json: *const c_char) -> *mut c_ch
                 Err(e) => return err_json(format!("invalid init options: {e}")),
             }
         };
-        let configured_dir = opts
-            .data_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from);
         match get_service().and_then(|s| s.init(opts).map_err(|e| e.to_string())) {
             Ok(settings) => {
-                set_data_dir(configured_dir);
                 diag_log::start_watchdog(|| {
                     existing_service()
                         .map(|service| service.diagnostic_snapshot())

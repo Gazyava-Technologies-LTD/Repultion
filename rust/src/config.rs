@@ -1154,9 +1154,58 @@ fn is_valid_profile_id_for_removal(profile_id: &str) -> bool {
     matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
 }
 
+const PROFILE_REMOVE_LEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const PROFILE_REMOVE_LEASE_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn wait_for_profile_lease_release(profile_dir: &Path) -> io::Result<()> {
+    let lease_path = profile_dir.join(".lease");
+    let deadline = std::time::Instant::now() + PROFILE_REMOVE_LEASE_WAIT;
+    loop {
+        match fs::symlink_metadata(&lease_path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "profile lease path must be a regular file",
+                ));
+            }
+            Ok(_) => {}
+        }
+
+        let file = match OpenOptions::new().read(true).write(true).open(&lease_path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                // Unlock and close before removing the directory (required on Windows and avoids
+                // extending flock lifetime across concurrent fork..exec).
+                let _ = file.unlock();
+                drop(file);
+                return Ok(());
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                drop(file);
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "profile directory is in use by a running process",
+                    ));
+                }
+                std::thread::sleep(PROFILE_REMOVE_LEASE_RETRY.min(deadline - now));
+            }
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+        }
+    }
+}
+
 /// Safely removes `<data_dir>/profiles/<profile_id>` for non-default isolated profiles.
-/// Rejects path traversal, separators, empty or `"default"` ids, and symlink escapes
-/// outside `profiles/`. Returns `Ok(true)` if removed or `Ok(false)` if absent.
+/// Rejects path traversal, separators, empty or `"default"` ids, symlink escapes,
+/// and profiles whose `.lease` file is still held by another process.
+/// Returns `Ok(true)` if removed or `Ok(false)` if absent.
 pub fn remove_profile_dir(override_dir: Option<&Path>, profile_id: &str) -> io::Result<bool> {
     if !is_valid_profile_id_for_removal(profile_id) {
         return Err(io::Error::new(
@@ -1206,13 +1255,16 @@ pub fn remove_profile_dir(override_dir: Option<&Path>, profile_id: &str) -> io::
 
     let canonical_root = fs::canonicalize(&profiles_root)?;
     let canonical_target = fs::canonicalize(&target)?;
-    if canonical_target == canonical_root || !canonical_target.starts_with(&canonical_root) {
+    if canonical_target == canonical_root
+        || canonical_target.parent() != Some(canonical_root.as_path())
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "profile directory escapes profiles root",
         ));
     }
 
+    wait_for_profile_lease_release(&canonical_target)?;
     fs::remove_dir_all(&canonical_target)?;
     Ok(true)
 }
@@ -1636,5 +1688,31 @@ mod tests {
         assert!(!valid.exists());
         assert!(!remove_profile_dir(Some(&data), "acc_2").unwrap());
         assert!(sentinel.exists());
+    }
+
+    #[test]
+    fn remove_profile_dir_refuses_leased_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let valid = profile_gemini_dir(Some(&data), "acc_leased");
+        let token_dir = valid.join("home").join(".gemini");
+        fs::create_dir_all(&token_dir).unwrap();
+        let token = token_dir.join("token");
+        fs::write(&token, b"tok").unwrap();
+
+        let lease = acquire_profile_lease(&data, "acc_leased")
+            .unwrap()
+            .expect("lease should be acquired");
+        let err = remove_profile_dir(Some(&data), "acc_leased")
+            .expect_err("leased profile directory must not be deleted");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(valid.exists());
+        assert!(token.exists());
+
+        let _ = lease.unlock();
+        drop(lease);
+
+        assert!(remove_profile_dir(Some(&data), "acc_leased").unwrap());
+        assert!(!valid.exists());
     }
 }

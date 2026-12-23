@@ -181,6 +181,10 @@ impl AgyService {
         })
     }
 
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        lock_or_recover(&self.data_dir).clone()
+    }
+
     pub fn init(&self, opts: InitOptions) -> CoreResult<ClientSettings> {
         let dir = opts
             .data_dir

@@ -407,42 +407,78 @@ class AccountController {
     );
   }
 
-  Future<void> _switchProfile(ClientSettings next, {String? loginFrom}) async {
-    if (_session.disposed) return;
-    if (_blockSwitchForActiveCluster()) return;
+  static bool _sameAccountIds(List<AccountProfile> a, List<AccountProfile> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id) return false;
+    }
+    return true;
+  }
+
+  Future<bool> _switchProfile(
+    ClientSettings next, {
+    String? loginFrom,
+    ClientSettings? revertSettings,
+  }) async {
+    if (_session.disposed) return false;
+    if (_blockSwitchForActiveCluster()) return false;
     final request = ++profileSwitchRequest;
     final previousActiveId = _readActiveAccount().id;
     _session.switchingProfile = true;
     try {
       final saved = await _saveClientSettings(next, notify: false);
-      if (_session.disposed || request != profileSwitchRequest) return;
+      if (_session.disposed || request != profileSwitchRequest) return false;
       final selectedId = _readActiveAccount().id;
       final requestedProfileSaved =
           saved && _session.settings.activeAccountId == next.activeAccountId;
       final settingsError = requestedProfileSaved ? null : _session.lastError;
       if (_isClusterRunActive?.call() == true) {
-        if (requestedProfileSaved &&
+        final ClientSettings? revertTarget;
+        if (revertSettings != null) {
+          final changed =
+              _session.settings.activeAccountId !=
+                  revertSettings.activeAccountId ||
+              !_sameAccountIds(
+                _session.settings.accounts,
+                revertSettings.accounts,
+              );
+          revertTarget = changed
+              ? _session.settings.copyWith(
+                  activeAccountId: revertSettings.activeAccountId,
+                  accounts: revertSettings.accounts,
+                )
+              : null;
+        } else if (requestedProfileSaved &&
             _session.settings.activeAccountId != previousActiveId) {
+          revertTarget = _session.settings.copyWith(
+            activeAccountId: previousActiveId,
+          );
+        } else {
+          revertTarget = null;
+        }
+        if (revertTarget != null) {
           final reverted = await _saveClientSettings(
-            _session.settings.copyWith(activeAccountId: previousActiveId),
+            revertTarget,
             notify: true,
           );
           if (!reverted) {
             _reportCaught(
               'PROFILE_SWITCH_REVERT',
-              _session.lastError ?? 'Failed to revert activeAccountId',
+              _session.lastError ?? 'Failed to revert profile switch settings',
             );
           }
-          if (_session.disposed || request != profileSwitchRequest) return;
+          if (_session.disposed || request != profileSwitchRequest) {
+            return false;
+          }
         }
         _blockSwitchForActiveCluster();
-        return;
+        return false;
       }
       if (!requestedProfileSaved && _readPrimaryProfileId() == selectedId) {
         _session.switchingProfile = false;
-        _notify({ChangeSlice.extensions});
+        _notify({ChangeSlice.extensions, ChangeSlice.settings});
         if (_session.serverStatus.isRunning) unawaited(_refreshOnConnect());
-        return;
+        return false;
       }
       final alreadyActive =
           (_session.serverStatus.isRunning &&
@@ -454,7 +490,7 @@ class AccountController {
         _session.lastError ??= settingsError;
         _notify({ChangeSlice.settings, ChangeSlice.extensions});
         if (_session.serverStatus.isRunning) unawaited(_refreshOnConnect());
-        return;
+        return requestedProfileSaved;
       }
       final loginProfile = requestedProfileSaved ? loginFrom : null;
       _advanceServerContext();
@@ -469,11 +505,11 @@ class AccountController {
       _autoLoginProfileId = loginProfile == null ? null : selectedId;
 
       _resetProfileState(previousActiveId);
-      if (_session.disposed || request != profileSwitchRequest) return;
+      if (_session.disposed || request != profileSwitchRequest) return false;
       _startServer(profileSwitchRequest: request);
-      if (_session.disposed || request != profileSwitchRequest) return;
+      if (_session.disposed || request != profileSwitchRequest) return false;
       if (_readPrimaryProfileId() != _readActiveAccount().id) _stopServer();
-      if (_session.disposed || request != profileSwitchRequest) return;
+      if (_session.disposed || request != profileSwitchRequest) return false;
       _session.lastError ??= settingsError;
       _drafts.notifyDraftChanged();
       _notify({
@@ -484,6 +520,7 @@ class AccountController {
         ChangeSlice.workspace,
         ChangeSlice.extensions,
       });
+      return requestedProfileSaved;
     } finally {
       if (request == profileSwitchRequest) _session.switchingProfile = false;
     }
@@ -499,11 +536,13 @@ class AccountController {
       label: label.isNotEmpty ? label : 'Account ${_readAccounts().length + 1}',
       isolated: true,
     );
+    final previousSettings = _session.settings;
     final previous = _readActiveAccount().id;
-    final nextList = [..._session.settings.accounts, profile];
+    final nextList = [...previousSettings.accounts, profile];
     await _switchProfile(
-      _session.settings.copyWith(activeAccountId: id, accounts: nextList),
+      previousSettings.copyWith(activeAccountId: id, accounts: nextList),
       loginFrom: previous,
+      revertSettings: previousSettings,
     );
   }
 
@@ -538,7 +577,8 @@ class AccountController {
       if (_blockSwitchForActiveCluster()) return;
     }
     if (_workers.poolWorkers.containsKey(accountId)) _stopPoolWorker(accountId);
-    final nextList = _session.settings.accounts
+    final previousSettings = _session.settings;
+    final nextList = previousSettings.accounts
         .where((a) => a.id != accountId)
         .toList();
     final canReturn = _readAccounts().any(
@@ -547,14 +587,32 @@ class AccountController {
     final nextActive = wasActive
         ? (canReturn ? returnTo! : 'default')
         : _readActiveAccount().id;
-    final next = _session.settings.copyWith(
+    final next = previousSettings.copyWith(
       activeAccountId: nextActive,
       accounts: nextList,
     );
     if (wasActive) {
-      await _switchProfile(next);
+      final switched = await _switchProfile(
+        next,
+        revertSettings: previousSettings,
+      );
+      if (!switched) return;
     } else {
-      await _saveClientSettings(next);
+      final saved = await _saveClientSettings(next);
+      if (_session.disposed || !saved) return;
+      if (_isClusterRunActive?.call() == true) {
+        final reverted = await _saveClientSettings(
+          _session.settings.copyWith(accounts: previousSettings.accounts),
+        );
+        if (!reverted) {
+          _reportCaught(
+            'PROFILE_REMOVE_REVERT',
+            _session.lastError ?? 'Failed to revert removed account',
+          );
+        }
+        _blockSwitchForActiveCluster();
+        return;
+      }
     }
     if (_session.disposed ||
         _session.settings.accounts.any((account) => account.id == accountId)) {

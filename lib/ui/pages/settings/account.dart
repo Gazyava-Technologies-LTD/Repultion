@@ -364,7 +364,7 @@ class AccountSettings extends StatelessWidget {
                       return false;
                     }
                     await ctrl.removeAccount(acct.id);
-                    return true;
+                    return !ctrl.settings.accounts.any((a) => a.id == acct.id);
                   },
                 ),
                 icon: Icon(
@@ -430,7 +430,7 @@ class AccountSettings extends StatelessWidget {
             onPressed: () => showDestructiveActionDialog(
               context: context,
               title: 'Remove profile?',
-              target: acct.displayTitle,
+              target: '${acct.displayTitle} ($detail)',
               actionLabel: 'Remove',
               onConfirm: () async {
                 if (!context.mounted ||
@@ -439,7 +439,7 @@ class AccountSettings extends StatelessWidget {
                   return false;
                 }
                 await ctrl.removeAccount(acct.id);
-                return true;
+                return !ctrl.settings.accounts.any((a) => a.id == acct.id);
               },
             ),
             icon: Icon(
