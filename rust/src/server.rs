@@ -22,6 +22,9 @@ use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 
 const MAX_LOG_LINES: usize = 600;
+pub(crate) const MAX_STDERR_TAIL_LINES: usize = 32;
+const MAX_LAST_ERROR_STDERR_LINES: usize = 3;
+const PIPE_EOF_TIMEOUT: Duration = Duration::from_millis(200);
 const STARTUP_TIMEOUT_SECS: u64 = 60;
 const READY_WAIT_TIMEOUT_SECS: u64 = 30;
 
@@ -104,6 +107,7 @@ pub struct RunningServer {
     pub csrf_token: String,
     pub binary_path: PathBuf,
     pub client: ConnectClient,
+    pub(crate) stderr_tail: Arc<Mutex<VecDeque<String>>>,
     readers: PipeReaders,
     #[cfg(unix)]
     pub(crate) process_group: Option<ProcessGroup>,
@@ -114,14 +118,29 @@ pub struct RunningServer {
 }
 
 #[derive(Default)]
-struct PipeReaders(Vec<JoinHandle<()>>);
+pub(crate) struct PipeReaders(Vec<JoinHandle<()>>);
 
 impl PipeReaders {
+    /// Waits up to `PIPE_EOF_TIMEOUT` for stdout/stderr readers to reach EOF before aborting stragglers.
+    pub(crate) async fn drain(&mut self) {
+        let mut pending = std::mem::take(&mut self.0);
+        let mut idx = 0;
+        let _ = tokio::time::timeout(PIPE_EOF_TIMEOUT, async {
+            while idx < pending.len() {
+                let _ = (&mut pending[idx]).await;
+                idx += 1;
+            }
+        })
+        .await;
+        self.0 = pending.split_off(idx);
+        self.stop().await;
+    }
+
     async fn stop(&mut self) {
         for task in &self.0 {
             task.abort();
         }
-        let _ = tokio::time::timeout(Duration::from_millis(200), async {
+        let _ = tokio::time::timeout(PIPE_EOF_TIMEOUT, async {
             for task in self.0.drain(..) {
                 let _ = task.await;
             }
@@ -284,12 +303,17 @@ impl RunningServer {
             csrf_token: "test".to_string(),
             binary_path: command.as_std().get_program().into(),
             client: ConnectClient::new(12345, "test".to_string()).unwrap(),
+            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
             readers: PipeReaders::default(),
             #[cfg(unix)]
             process_group: pid.and_then(ProcessGroup::new),
             #[cfg(target_os = "windows")]
             _job_guard: None,
         }
+    }
+
+    pub(crate) fn take_readers(&mut self) -> PipeReaders {
+        std::mem::take(&mut self.readers)
     }
 
     pub async fn terminate(&mut self) {
@@ -301,7 +325,7 @@ impl RunningServer {
             &mut self.process_group,
         )
         .await;
-        self.readers.stop().await;
+        self.readers.drain().await;
     }
 }
 
@@ -415,12 +439,39 @@ pub(crate) fn bounded_log_line(line: &str) -> &str {
     &line[..end]
 }
 
-pub(crate) fn append_log(logs: &Mutex<VecDeque<String>>, line: &str) {
-    let mut buf = lock_or_recover(logs);
-    if buf.len() >= MAX_LOG_LINES {
+fn append_bounded(buf: &Mutex<VecDeque<String>>, line: &str, max_lines: usize) {
+    let mut buf = lock_or_recover(buf);
+    while buf.len() >= max_lines {
         buf.pop_front();
     }
     buf.push_back(bounded_log_line(line).to_string());
+}
+
+pub(crate) fn append_log(logs: &Mutex<VecDeque<String>>, line: &str) {
+    append_bounded(logs, line, MAX_LOG_LINES);
+}
+
+pub(crate) fn format_last_stderr_output(tail: &Mutex<VecDeque<String>>) -> Option<String> {
+    let buf = lock_or_recover(tail);
+    let mut lines: Vec<&str> = buf
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .rev()
+        .take(MAX_LAST_ERROR_STDERR_LINES)
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    Some(lines.join(" | "))
+}
+
+pub(crate) fn process_exited_error(detail: String, tail: &Mutex<VecDeque<String>>) -> CoreError {
+    match format_last_stderr_output(tail) {
+        Some(output) => CoreError::ProcessExited(format!("{detail}; last output: {output}")),
+        None => CoreError::ProcessExited(detail),
+    }
 }
 
 /// Keeps only a bounded prefix, consuming the remainder through the next newline.
@@ -670,16 +721,21 @@ where
 
     let (port_tx, port_rx) = oneshot::channel::<ListeningEndpoint>();
     let port_tx = Arc::new(Mutex::new(Some(port_tx)));
+    let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_TAIL_LINES)));
 
     let spawn_reader = |reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
                         port_tx: Arc<Mutex<Option<oneshot::Sender<ListeningEndpoint>>>>,
-                        on_event: Arc<F>| {
+                        on_event: Arc<F>,
+                        stderr_tail: Option<Arc<Mutex<VecDeque<String>>>>| {
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
             let mut bytes = Vec::with_capacity(MAX_LOG_BYTES);
             while let Ok(Some(truncated)) = read_log_line(&mut reader, &mut bytes).await {
                 let decoded = String::from_utf8_lossy(&bytes);
                 let line = bounded_log_line(&decoded);
+                if let Some(ref tail) = stderr_tail {
+                    append_bounded(tail, line, MAX_STDERR_TAIL_LINES);
+                }
                 if let Some(endpoint) = parse_listening_endpoint(line) {
                     if let Some(tx) = lock_or_recover(&port_tx).take() {
                         let _ = tx.send(endpoint);
@@ -700,8 +756,14 @@ where
             Box::new(stdout),
             Arc::clone(&port_tx),
             Arc::clone(&on_event),
+            None,
         ),
-        spawn_reader(Box::new(stderr), port_tx, on_event),
+        spawn_reader(
+            Box::new(stderr),
+            port_tx,
+            on_event,
+            Some(Arc::clone(&stderr_tail)),
+        ),
     ]);
 
     // Wait until the reported HTTP/HTTPS listener actually accepts ConnectRPC calls (bridges
@@ -725,18 +787,24 @@ where
             Ok((endpoint.port, client))
         } => result,
     };
-    if startup.is_err() {
-        terminate_child(
-            &mut child,
-            #[cfg(target_os = "windows")]
-            pid.filter(|_| process_handle.is_some()),
-            #[cfg(unix)]
-            &mut process_group,
-        )
-        .await;
-        readers.stop().await;
-    }
-    let (port, client) = startup?;
+    let (port, client) = match startup {
+        Ok(ready) => ready,
+        Err(err) => {
+            terminate_child(
+                &mut child,
+                #[cfg(target_os = "windows")]
+                pid.filter(|_| process_handle.is_some()),
+                #[cfg(unix)]
+                &mut process_group,
+            )
+            .await;
+            readers.drain().await;
+            return Err(match err {
+                CoreError::ProcessExited(detail) => process_exited_error(detail, &stderr_tail),
+                other => other,
+            });
+        }
+    };
 
     Ok(RunningServer {
         child,
@@ -745,6 +813,7 @@ where
         csrf_token,
         binary_path,
         client,
+        stderr_tail,
         readers,
         #[cfg(unix)]
         process_group,

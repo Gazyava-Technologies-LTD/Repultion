@@ -138,7 +138,14 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!(caller = %std::panic::Location::caller(), "recovering poisoned mutex");
+            diag_log::log_line(
+                "ERROR",
+                "LOCK",
+                &format!(
+                    "recovering poisoned mutex at {}",
+                    std::panic::Location::caller()
+                ),
+            );
             poisoned.into_inner()
         }
     }

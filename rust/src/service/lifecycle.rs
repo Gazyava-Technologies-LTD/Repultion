@@ -7,7 +7,10 @@ use crate::config::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
-use crate::server::{append_log, spawn_language_server_cancellable, ServerEvent, ServerStatus};
+use crate::server::{
+    append_log, process_exited_error, spawn_language_server_cancellable, RunningServer,
+    ServerEvent, ServerStatus,
+};
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::future::Future;
@@ -20,6 +23,48 @@ use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 const PROFILE_BUSY_ERROR: &str = "Account is open in another Repultion window";
+
+fn is_glog_level(line: &str, prefix: u8) -> bool {
+    let bytes = line.as_bytes();
+    bytes.len() >= 6
+        && bytes[0] == prefix
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b' '
+}
+
+fn pool_log_level(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim_start();
+    if is_glog_level(trimmed, b'E') || is_glog_level(trimmed, b'F') {
+        return Some("ERROR");
+    }
+    if is_glog_level(trimmed, b'W') {
+        return Some("WARN");
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if upper.contains("FATAL")
+        || upper.contains("PANIC:")
+        || upper.contains("ERROR:")
+        || upper.contains("[ERROR]")
+        || upper.contains("LEVEL=ERROR")
+        || upper.starts_with("ERROR ")
+        || upper.contains(" ERROR ")
+    {
+        return Some("ERROR");
+    }
+    if upper.contains("WARNING:")
+        || upper.contains("WARN:")
+        || upper.contains("[WARN]")
+        || upper.contains("[WARNING]")
+        || upper.contains("LEVEL=WARN")
+        || upper.starts_with("WARN ")
+        || upper.starts_with("WARNING ")
+        || upper.contains(" WARN ")
+        || upper.contains(" WARNING ")
+    {
+        return Some("WARN");
+    }
+    None
+}
 
 pub(super) struct StartupCompletion {
     pub(super) server: Arc<Mutex<ServerState>>,
@@ -347,6 +392,7 @@ impl AgyService {
         let data_dir = lock_or_recover(&self.data_dir).clone();
         let lease_data_dir = resolve_data_dir(data_dir.as_deref());
         let lease_profile_id = profile_id.to_owned();
+        let pool_log_profile = (!is_primary).then(|| profile_id.to_owned());
         let isolate = opts.isolated || (!is_primary && profile_id != "default");
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(Some(profile_id), isolate);
@@ -421,9 +467,24 @@ impl AgyService {
                 let event = match event {
                     ServerEvent::StatusChanged(status) => current.status_event(status),
                     ServerEvent::OpenExternalUrl(url) if is_primary => CoreEvent::OpenExternalUrl { url },
-                    ServerEvent::LogLine(line) if is_primary => {
-                        append_log(&logs, &line);
-                        CoreEvent::LogLine { line }
+                    ServerEvent::LogLine(line) => {
+                        if is_primary {
+                            append_log(&logs, &line);
+                            CoreEvent::LogLine { line }
+                        } else {
+                            let profile = current.pool_profile.clone();
+                            drop(current);
+                            if let (Some(profile_id), Some(level)) =
+                                (profile, pool_log_level(&line))
+                            {
+                                crate::diag_log::log_line(
+                                    level,
+                                    &format!("POOL[{profile_id}]"),
+                                    &line,
+                                );
+                            }
+                            return;
+                        }
                     }
                     _ => return,
                 };
@@ -450,6 +511,13 @@ impl AgyService {
             let mut running = match spawned {
                 Ok(running) => running,
                 Err(err) => {
+                    if let Some(ref profile_id) = pool_log_profile {
+                        crate::diag_log::log_line(
+                            "ERROR",
+                            &format!("POOL[{profile_id}]"),
+                            &format!("startup failed: {err}"),
+                        );
+                    }
                     startup.fail(err.to_string());
                     return Err(err);
                 }
@@ -497,7 +565,7 @@ impl AgyService {
         next_generation: Arc<AtomicU64>,
         generation: u64,
     ) {
-        let (stop, stopped) = oneshot::channel();
+        let (stop, mut stopped) = oneshot::channel();
         {
             let mut current = lock_or_recover(&server);
             if current.generation != generation || current.running.is_none() {
@@ -517,19 +585,61 @@ impl AgyService {
             let wait = std::pin::pin!(running.child.wait());
             wait.poll(cx).map(Some)
         });
-        let error = tokio::select! {
+        let (exit_result, readers) = tokio::select! {
             biased;
-            _ = stopped => return,
+            _ = &mut stopped => return,
             exit = exit => match exit {
                 None => return,
-                Some(Ok(exit)) => CoreError::ProcessExited(exit.to_string()),
-                Some(Err(err)) => CoreError::Io(err),
+                Some(exit) => {
+                    let readers = {
+                        let mut current = lock_or_recover(&server);
+                        if current.generation != generation {
+                            return;
+                        }
+                        current.running.as_mut().map(RunningServer::take_readers)
+                    };
+                    (exit, readers)
+                }
             },
         };
+        if let Some(mut readers) = readers {
+            tokio::select! {
+                biased;
+                _ = &mut stopped => return,
+                () = readers.drain() => {}
+            }
+        }
         let wakeup = {
             let mut current = lock_or_recover(&server);
             if current.generation != generation {
                 return;
+            }
+            let tail_ref = current
+                .running
+                .as_ref()
+                .map(|running| Arc::clone(&running.stderr_tail));
+            let error = match exit_result {
+                Ok(exit) => match tail_ref.as_deref() {
+                    Some(tail) => process_exited_error(exit.to_string(), tail),
+                    None => CoreError::ProcessExited(exit.to_string()),
+                },
+                Err(err) => CoreError::Io(err),
+            };
+            if let Some(profile_id) = current.pool_profile.as_deref() {
+                let tail_lines = tail_ref
+                    .as_deref()
+                    .map(|tail| lock_or_recover(tail).iter().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let tail_body = if tail_lines.is_empty() {
+                    "<empty>".to_string()
+                } else {
+                    tail_lines.join("\n")
+                };
+                crate::diag_log::log_line(
+                    "ERROR",
+                    &format!("POOL[{profile_id}]"),
+                    &format!("{error}\n{tail_body}"),
+                );
             }
             let status = ServerStatus {
                 state: "error".to_string(),

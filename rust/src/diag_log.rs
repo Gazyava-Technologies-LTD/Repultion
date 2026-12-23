@@ -102,16 +102,67 @@ pub fn init_log_path(override_dir: Option<&Path>) -> PathBuf {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    lock_or_recover(&LOG_FILE_STATE).path = Some(path.clone());
+    LOG_FILE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .path = Some(path.clone());
     path
 }
 
+#[cfg(all(test, unix))]
+static TEST_LOG_OVERRIDE: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
+#[cfg(all(test, unix))]
+static TEST_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(all(test, unix))]
+pub(crate) struct TestLogGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(all(test, unix))]
+impl Drop for TestLogGuard {
+    fn drop(&mut self) {
+        *TEST_LOG_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn override_log_path_for_test(dir: &Path) -> (PathBuf, TestLogGuard) {
+    let lock = TEST_LOG_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = default_log_path(Some(dir));
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    *TEST_LOG_OVERRIDE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path.clone());
+    (path, TestLogGuard { _lock: lock })
+}
+
 pub fn current_log_path() -> Option<PathBuf> {
-    lock_or_recover(&LOG_FILE_STATE).path.clone()
+    #[cfg(all(test, unix))]
+    if let Some(path) = TEST_LOG_OVERRIDE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+    {
+        return Some(path);
+    }
+    LOG_FILE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .path
+        .clone()
 }
 
 fn write_raw_to_path(path: &Path, entry: &str) {
-    let _write = lock_or_recover(&LOG_WRITE);
+    let _write = LOG_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }

@@ -310,7 +310,7 @@ impl AgyService {
             }
         }
         let Some(reservation) = bytes.split(item.event_bytes) else {
-            tracing::error!("RPC result exceeds its byte reservation");
+            crate::diag_log::log_line("ERROR", "RPC", "RPC result exceeds its byte reservation");
             return None;
         };
         item._slot = Some(slot);

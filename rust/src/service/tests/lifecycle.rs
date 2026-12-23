@@ -531,3 +531,90 @@ fn profile_lease_is_held_until_running_server_stops() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn crash_reason_reaches_last_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crash-server.sh");
+    let options = StartServerOptions {
+        binary_path: Some(fixture.to_string_lossy().into_owned()),
+        ..StartServerOptions::default()
+    };
+
+    for iter in 0..20 {
+        let started = service
+            .start_server(options.clone())
+            .unwrap_or_else(|err| panic!("iter {iter}: start_server failed: {err}"));
+        assert_eq!(started.state, "running", "iter {iter}");
+        let status = until(|| {
+            let status = service.get_status();
+            (status.state == "error").then_some(status)
+        });
+        let last_error = status
+            .last_error
+            .as_deref()
+            .unwrap_or_else(|| panic!("iter {iter}: missing last_error"));
+        assert!(
+            last_error.starts_with(
+                "language server exited unexpectedly: exit status: 2; last output: "
+            ),
+            "iter {iter}: unexpected last_error format: {last_error}"
+        );
+        assert!(
+            last_error.contains("panic: crash reason"),
+            "iter {iter}: missing crash reason in last_error: {last_error}"
+        );
+        assert!(
+            last_error.contains("goroutine 1 [running]:") && last_error.contains("main.main()"),
+            "iter {iter}: expected up to 3 trailing stderr lines in last_error: {last_error}"
+        );
+        assert!(
+            service
+                .get_logs()
+                .iter()
+                .any(|line| line.contains("panic: crash reason")),
+            "iter {iter}: crash line missing from primary logs: {:?}",
+            service.get_logs()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pool_worker_crash_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (log_path, _log_guard) = crate::diag_log::override_log_path_for_test(dir.path());
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crash-server.sh");
+    let profile_id = "worker_crash";
+    service
+        .pool_start_worker_async(StartServerOptions {
+            profile_id: Some(profile_id.to_owned()),
+            binary_path: Some(fixture.to_string_lossy().into_owned()),
+            ..StartServerOptions::default()
+        })
+        .unwrap();
+
+    let status = until(|| {
+        let status = service.pool_statuses().get(profile_id)?.clone();
+        (status.state == "error").then_some(status)
+    });
+    let last_error = status.last_error.as_deref().unwrap();
+    assert!(
+        last_error.contains("exit status: 2") && last_error.contains("panic: crash reason"),
+        "unexpected worker last_error: {last_error}"
+    );
+    let log_contents = std::fs::read_to_string(&log_path).unwrap();
+    let tag = format!("[POOL[{profile_id}]]");
+    assert!(
+        log_contents.contains(&tag),
+        "expected {tag} entry in diag_log, got:\n{log_contents}"
+    );
+    assert!(
+        log_contents.contains("WARN: transient warning before exit")
+            && log_contents.contains("ERROR: pre-crash diagnostic")
+            && log_contents.contains("panic: crash reason"),
+        "expected WARN/ERROR lines and crash tail in diag_log, got:\n{log_contents}"
+    );
+}
