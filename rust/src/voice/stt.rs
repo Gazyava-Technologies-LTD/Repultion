@@ -641,6 +641,8 @@ not json diagnostic line
     #[test]
     fn stt_timeout_scales_with_duration() {
         assert_eq!(audio_duration_secs(0, 16_000), 0);
+        assert_eq!(audio_duration_secs(0, 0), 0);
+        assert_eq!(audio_duration_secs(16_000, 0), 16_000);
         assert_eq!(audio_duration_secs(16_000, 16_000), 1);
         assert_eq!(audio_duration_secs(16_001, 16_000), 2);
         assert_eq!(audio_duration_secs(300 * 16_000, 16_000), 300);
@@ -649,11 +651,19 @@ not json diagnostic line
         assert_eq!(stt_timeout_for_duration(60, true), Duration::from_secs(120));
         assert_eq!(stt_timeout_for_duration(61, true), Duration::from_secs(122));
         assert_eq!(stt_timeout_for_duration(300, true), Duration::from_secs(600));
+        assert_eq!(
+            stt_timeout_for_duration(u64::MAX, true),
+            Duration::from_secs(u64::MAX)
+        );
 
         assert_eq!(stt_timeout_for_duration(0, false), Duration::from_secs(60));
         assert_eq!(stt_timeout_for_duration(60, false), Duration::from_secs(60));
         assert_eq!(stt_timeout_for_duration(61, false), Duration::from_secs(61));
         assert_eq!(stt_timeout_for_duration(300, false), Duration::from_secs(300));
+        assert_eq!(
+            stt_timeout_for_duration(u64::MAX, false),
+            Duration::from_secs(u64::MAX)
+        );
     }
 
     #[tokio::test]
@@ -700,18 +710,36 @@ not json diagnostic line
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+
+            struct CancelOnDrop {
+                tx: watch::Sender<bool>,
+                abort: Option<tokio::task::AbortHandle>,
+            }
+            impl Drop for CancelOnDrop {
+                fn drop(&mut self) {
+                    let _ = self.tx.send(true);
+                    if let Some(abort) = self.abort.take() {
+                        abort.abort();
+                    }
+                }
+            }
+
             let pid_file = base.path().join("child.pid");
             let dir_file = base.path().join("temp.dir");
+            let pid_tmp = base.path().join("child.pid.tmp");
+            let dir_tmp = base.path().join("temp.dir.tmp");
             let script = base.path().join("fake-sherpa.sh");
             let body = format!(
                 "#!/bin/sh\n\
                  last=\"\"\n\
                  for a in \"$@\"; do last=\"$a\"; done\n\
-                 echo $$ > \"{}\"\n\
-                 dirname \"$last\" > \"{}\"\n\
+                 echo $$ > \"{pid_tmp}\" && mv \"{pid_tmp}\" \"{pid}\"\n\
+                 dirname \"$last\" > \"{dir_tmp}\" && mv \"{dir_tmp}\" \"{dir}\"\n\
                  exec sleep 60\n",
-                pid_file.display(),
-                dir_file.display()
+                pid_tmp = pid_tmp.display(),
+                pid = pid_file.display(),
+                dir_tmp = dir_tmp.display(),
+                dir = dir_file.display(),
             );
             std::fs::write(&script, body).unwrap();
             let mut perms = std::fs::metadata(&script).unwrap().permissions();
@@ -739,6 +767,10 @@ not json diagnostic line
                 )
                 .await
             });
+            let mut guard = CancelOnDrop {
+                tx: cancel_tx,
+                abort: Some(task.abort_handle()),
+            };
 
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             while !pid_file.is_file() || !dir_file.is_file() {
@@ -751,9 +783,13 @@ not json diagnostic line
             let pid_str = std::fs::read_to_string(&pid_file).unwrap();
             let pid: i32 = pid_str.trim().parse().unwrap();
             let wav_dir = PathBuf::from(std::fs::read_to_string(&dir_file).unwrap().trim());
-            assert!(wav_dir.is_dir(), "temp WAV dir should exist while child runs");
+            assert!(
+                !wav_dir.as_os_str().is_empty() && wav_dir.is_dir(),
+                "temp WAV dir should be non-empty and exist while child runs: {wav_dir:?}"
+            );
 
-            cancel_tx.send(true).unwrap();
+            guard.tx.send(true).unwrap();
+            guard.abort = None;
             let res = tokio::time::timeout(Duration::from_secs(10), task)
                 .await
                 .expect("transcription cancel timed out")

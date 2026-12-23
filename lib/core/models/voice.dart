@@ -2,12 +2,14 @@ enum VoicePhase {
   idle,
   recording,
   transcribing,
-  installing;
+  installing,
+  cancelling;
 
   static VoicePhase parse(String? raw) => switch (raw) {
     'recording' => VoicePhase.recording,
     'transcribing' => VoicePhase.transcribing,
     'installing' => VoicePhase.installing,
+    'cancelling' => VoicePhase.cancelling,
     _ => VoicePhase.idle,
   };
 }
@@ -35,6 +37,7 @@ class VoiceState {
   bool get isRecording => phase == VoicePhase.recording;
   bool get isTranscribing => phase == VoicePhase.transcribing;
   bool get isInstalling => phase == VoicePhase.installing;
+  bool get isCancelling => phase == VoicePhase.cancelling;
   bool get isActive => !isIdle;
 
   String get formattedDuration {

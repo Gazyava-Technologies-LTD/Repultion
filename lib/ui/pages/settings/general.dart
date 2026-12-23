@@ -804,9 +804,10 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     final modelInstalled = modelInfo?.installed ?? status.activeModelInstalled;
     final ready = status.runtimeInstalled && modelInstalled;
 
-    if (state.isInstalling) {
+    if (state.isInstalling || state.isCancelling) {
       final reduceMotion = MediaQuery.disableAnimationsOf(context);
-      final progress = state.progress > 0 && state.progress <= 1.0
+      final isCancelling = state.isCancelling;
+      final progress = !isCancelling && state.progress > 0 && state.progress <= 1.0
           ? state.progress
           : null;
       final pct = progress != null ? ' ${(progress * 100).round()}%' : '';
@@ -820,11 +821,13 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               label: settingLabel(
                 context,
                 'Offline engine',
-                '${state.statusMessage ?? 'Downloading local voice engine…'}$pct',
+                isCancelling
+                    ? (state.statusMessage ?? 'Cancelling…')
+                    : '${state.statusMessage ?? 'Downloading local voice engine…'}$pct',
               ),
               action: TextButton(
-                onPressed: ctrl.cancelVoiceInput,
-                child: const Text('Cancel'),
+                onPressed: isCancelling ? null : ctrl.cancelVoiceInput,
+                child: Text(isCancelling ? 'Cancelling…' : 'Cancel'),
               ),
             ),
             ClipRRect(

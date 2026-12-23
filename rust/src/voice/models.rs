@@ -606,7 +606,13 @@ fn format_dest_rel_marker(voice_root: &Path, dest: &Path) -> Option<String> {
 }
 
 fn try_restore_old_dest(voice_root: &Path, staging: &Path, backup: &Path) -> bool {
-    let Ok(marker) = fs::read_to_string(staging.join(STAGING_DEST_MARKER)) else {
+    let marker_path = staging.join(STAGING_DEST_MARKER);
+    if !fs::symlink_metadata(&marker_path)
+        .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    {
+        return true;
+    }
+    let Ok(marker) = fs::read_to_string(&marker_path) else {
         return true;
     };
     let Some(rel) = parse_allowed_dest_rel(&marker) else {
@@ -865,23 +871,29 @@ async fn extract_tar_bz2_async(
     tar_cmd.arg("-xjf").arg(archive).arg("-C").arg(dest);
     apply_no_window_tokio(&mut tar_cmd);
 
-    match run_command_cancellable(tar_cmd, None, cancel_rx).await {
+    let tar_error = match run_command_cancellable(tar_cmd, None, cancel_rx).await {
         CommandOutcome::Cancelled => return Err(CoreError::InvalidInput("Cancelled".to_string())),
         CommandOutcome::Exited(output) => {
             if output.status.success() {
                 return Ok(());
             }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(CoreError::Io(io::Error::other(format!(
-                    "Failed to extract archive with tar: {}",
-                    stderr.trim()
-                ))));
-            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            CoreError::Io(io::Error::other(format!(
+                "Failed to extract archive with tar: {}",
+                stderr.trim()
+            )))
         }
-        CommandOutcome::SpawnFailed(_) | CommandOutcome::WaitFailed(_) => {}
-        CommandOutcome::TimedOut => {}
+        CommandOutcome::SpawnFailed(err) | CommandOutcome::WaitFailed(err) => CoreError::Io(
+            io::Error::new(err.kind(), format!("Failed to run tar: {err}")),
+        ),
+        CommandOutcome::TimedOut => {
+            CoreError::Transport("Archive extraction with tar timed out".to_string())
+        }
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(tar_error)
     }
 
     #[cfg(target_os = "windows")]
@@ -904,16 +916,20 @@ async fn extract_tar_bz2_async(
                     return Err(CoreError::InvalidInput("Cancelled".to_string()));
                 }
                 CommandOutcome::Exited(out1) if out1.status.success() => {}
-                CommandOutcome::Exited(_) => {
-                    return Err(CoreError::Io(io::Error::other(
-                        "Failed to decompress bz2 archive with 7-Zip",
-                    )));
+                CommandOutcome::Exited(out1) => {
+                    let stderr = String::from_utf8_lossy(&out1.stderr);
+                    return Err(CoreError::Io(io::Error::other(format!(
+                        "Failed to decompress bz2 archive with 7-Zip: {}",
+                        stderr.trim()
+                    ))));
                 }
                 CommandOutcome::SpawnFailed(err) | CommandOutcome::WaitFailed(err) => {
                     return Err(CoreError::Io(err));
                 }
                 CommandOutcome::TimedOut => {
-                    return Err(CoreError::Transport("Archive extraction timed out".to_string()));
+                    return Err(CoreError::Transport(
+                        "Archive decompression with 7-Zip timed out".to_string(),
+                    ));
                 }
             }
             let inner_tar = fs::read_dir(&inner_dir)?
@@ -935,17 +951,26 @@ async fn extract_tar_bz2_async(
                     return Err(CoreError::InvalidInput("Cancelled".to_string()));
                 }
                 CommandOutcome::Exited(out2) if out2.status.success() => return Ok(()),
+                CommandOutcome::Exited(out2) => {
+                    let stderr = String::from_utf8_lossy(&out2.stderr);
+                    return Err(CoreError::Io(io::Error::other(format!(
+                        "Failed to extract inner .tar archive with 7-Zip: {}",
+                        stderr.trim()
+                    ))));
+                }
                 CommandOutcome::SpawnFailed(err) | CommandOutcome::WaitFailed(err) => {
                     return Err(CoreError::Io(err));
                 }
-                CommandOutcome::Exited(_) | CommandOutcome::TimedOut => {}
+                CommandOutcome::TimedOut => {
+                    return Err(CoreError::Transport(
+                        "Archive extraction with 7-Zip timed out".to_string(),
+                    ));
+                }
             }
         }
-    }
 
-    Err(CoreError::Io(io::Error::other(
-        "Failed to extract .tar.bz2 archive (ensure tar with bzip2 support is installed)",
-    )))
+        Err(tar_error)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1327,22 +1352,41 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let old_time = std::time::SystemTime::now() - (STALE_STAGING_MAX_AGE + Duration::from_secs(60));
-            for p in [
-                stale_orphan.join("partial.tar.bz2"),
-                stale_orphan.clone(),
-                broken_staging.join(STAGING_DEST_MARKER),
-                old_dest.clone(),
-                broken_staging.clone(),
-                evil_staging.join(STAGING_DEST_MARKER),
-                evil_backup.clone(),
-                evil_staging.clone(),
-            ] {
-                File::open(&p).unwrap().set_modified(old_time).unwrap();
+            fn set_tree_mtime(path: &Path, time: std::time::SystemTime) {
+                if let Ok(entries) = fs::read_dir(path) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            set_tree_mtime(&p, time);
+                        } else {
+                            File::open(&p).unwrap().set_modified(time).unwrap();
+                        }
+                    }
+                }
+                File::open(path).unwrap().set_modified(time).unwrap();
+            }
+
+            let old_time =
+                std::time::SystemTime::now() - (STALE_STAGING_MAX_AGE + Duration::from_secs(60));
+            for root in [&stale_orphan, &broken_staging, &evil_staging] {
+                set_tree_mtime(root, old_time);
             }
 
             let fresh = dir.path().join(".staging-fresh");
             fs::create_dir_all(&fresh).unwrap();
+
+            // Old outer staging dir with a fresh nested file must not be swept.
+            let nested_fresh = dir.path().join(".staging-nested-fresh");
+            let nested_sub = nested_fresh.join("extracted").join("sub");
+            fs::create_dir_all(&nested_sub).unwrap();
+            let nested_file = nested_sub.join("part.onnx");
+            fs::write(&nested_file, b"active").unwrap();
+            for p in [
+                nested_fresh.join("extracted"),
+                nested_fresh.clone(),
+            ] {
+                File::open(&p).unwrap().set_modified(old_time).unwrap();
+            }
 
             let outside = tempfile::tempdir().unwrap();
             let outside_keep = outside.path().join("keep.txt");
@@ -1365,6 +1409,8 @@ mod tests {
             assert!(!broken_staging.exists(), "recovered staging dir must be removed");
             assert!(!evil_staging.exists(), "invalid staging dir must be swept");
             assert!(fresh.exists(), "fresh .staging-* dir must not be swept");
+            assert!(nested_fresh.exists(), "staging dir with fresh nested file must not be swept");
+            assert!(fs::symlink_metadata(&sym_staging).is_ok(), "symlinked .staging-* entry must not be removed");
             assert!(outside_keep.exists(), "symlinked .staging-* target must not be deleted");
             assert!(is_model_installed(dir.path(), "whisper-tiny"), "old-dest must be restored");
             assert_eq!(
@@ -1372,6 +1418,18 @@ mod tests {
                     .unwrap(),
                 "restored\n"
             );
+
+            // Symlinked marker file must be ignored rather than followed.
+            let sym_marker_staging = dir.path().join(".staging-sym-marker");
+            let sym_marker_backup = sym_marker_staging.join("old-dest");
+            fs::create_dir_all(&sym_marker_backup).unwrap();
+            let target_file = outside.path().join("marker.txt");
+            fs::write(&target_file, "models/whisper-base\n").unwrap();
+            let sym_marker = sym_marker_staging.join(STAGING_DEST_MARKER);
+            std::os::unix::fs::symlink(&target_file, &sym_marker).unwrap();
+            sweep_stale_staging_dirs(dir.path(), Duration::ZERO);
+            assert!(!sym_marker_staging.exists());
+            assert!(!model_dir(dir.path(), "whisper-base").exists());
         }
 
         #[cfg(not(unix))]
@@ -1382,6 +1440,23 @@ mod tests {
             assert!(!evil_staging.exists());
             assert!(is_model_installed(dir.path(), "whisper-tiny"));
         }
+
+        assert_eq!(
+            parse_allowed_dest_rel("runtime/v2.0.4"),
+            Some(PathBuf::from("runtime").join("v2.0.4"))
+        );
+        assert_eq!(
+            parse_allowed_dest_rel("models/whisper-tiny"),
+            Some(PathBuf::from("models").join("whisper-tiny"))
+        );
+        assert_eq!(parse_allowed_dest_rel("runtime/.."), None);
+        assert_eq!(parse_allowed_dest_rel("runtime/."), None);
+        assert_eq!(parse_allowed_dest_rel("runtime/"), None);
+        assert_eq!(parse_allowed_dest_rel("models/unknown-id"), None);
+        assert_eq!(parse_allowed_dest_rel("models/whisper-tiny/extra"), None);
+        assert_eq!(parse_allowed_dest_rel("/etc/passwd"), None);
+        assert_eq!(parse_allowed_dest_rel("C:/Windows/System32"), None);
+        assert_eq!(parse_allowed_dest_rel("../outside"), None);
     }
 
     #[tokio::test]

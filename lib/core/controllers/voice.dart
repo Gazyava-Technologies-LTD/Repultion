@@ -47,6 +47,7 @@ class VoiceController {
   bool get isRecording => state.isRecording;
   bool get isTranscribing => state.isTranscribing;
   bool get isInstalling => state.isInstalling;
+  bool get isCancelling => state.isCancelling;
   bool get isActive => state.isActive;
 
   String? get activeError => transientError ?? state.error;
@@ -75,7 +76,17 @@ class VoiceController {
       final fetched = _backend.getVoiceStatus();
       if (_session.disposed) return;
       status = fetched;
-      state = fetched.state;
+      final fetchedError = fetched.state.error;
+      final currentError = state.error;
+      final keepCurrentIdleError =
+          fetched.state.isIdle &&
+          (fetchedError == null || fetchedError.isEmpty) &&
+          state.isIdle &&
+          currentError != null &&
+          currentError.isNotEmpty;
+      if (!keepCurrentIdleError) {
+        state = fetched.state;
+      }
       statusLoaded = true;
       if (_session.settings.voiceEngine != 'local' || fetched.localReady) {
         needsLocalSetupPrompt = false;
@@ -108,7 +119,7 @@ class VoiceController {
       }
       return;
     }
-    if (state.isInstalling) {
+    if (state.isInstalling || state.isCancelling) {
       return;
     }
 
@@ -205,6 +216,7 @@ class VoiceController {
 
   Future<void> installLocalVoiceEngine({String? modelId}) async {
     if (_session.disposed) return;
+    if (state.isCancelling) return;
     if (!_backend.supportsVoiceInput) {
       transientError =
           'Voice input requires the updated native agy_core library.';
@@ -278,7 +290,8 @@ class VoiceController {
     }
     if (next.isIdle && previousPhase != VoicePhase.idle) {
       _clearCapturedTarget();
-      if (previousPhase == VoicePhase.installing) {
+      if (previousPhase == VoicePhase.installing ||
+          previousPhase == VoicePhase.cancelling) {
         unawaited(refreshVoiceStatus());
       }
     }

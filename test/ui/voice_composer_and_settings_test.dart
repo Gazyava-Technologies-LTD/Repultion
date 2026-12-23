@@ -358,6 +358,19 @@ void main() {
       expect(tester.binding.transientCallbackCount, 0);
       expect(find.text('Transcribing speech…'), findsOneWidget);
 
+      // Cancelling state uses static icon under reduced motion with no overflow.
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': const VoiceState(
+          phase: VoicePhase.cancelling,
+          statusMessage: 'Cancelling…',
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(find.text('Cancelling…'), findsOneWidget);
+
       // Error state renders and dismiss clears it.
       ctrl.emitVoiceState({
         'type': 'voiceState',

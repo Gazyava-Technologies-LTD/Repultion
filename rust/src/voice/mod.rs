@@ -234,21 +234,43 @@ pub(super) fn apply_no_window_tokio(cmd: &mut Command) {
     }
 }
 
+const MAX_MTIME_DEPTH: usize = 4;
+
 pub(super) fn newest_entry_mtime(dir: &Path) -> Option<SystemTime> {
-    let mut newest = std::fs::symlink_metadata(dir).ok()?.modified().ok();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
-                if let Ok(mtime) = meta.modified() {
-                    newest = Some(match newest {
-                        Some(prev) => prev.max(mtime),
-                        None => mtime,
-                    });
-                }
-            }
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    let mut newest = meta.modified().ok();
+    collect_newest_mtime(dir, MAX_MTIME_DEPTH, &mut newest);
+    newest
+}
+
+fn collect_newest_mtime(dir: &Path, depth: usize, newest: &mut Option<SystemTime>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if let Ok(mtime) = meta.modified() {
+            *newest = Some(match *newest {
+                Some(prev) => prev.max(mtime),
+                None => mtime,
+            });
+        }
+        if meta.is_dir() {
+            collect_newest_mtime(&path, depth - 1, newest);
         }
     }
-    newest
 }
 
 pub(super) fn is_dir_older_than(dir: &Path, max_age: Duration) -> bool {
@@ -1273,7 +1295,21 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let bin = dir.path().join(models::sherpa_exe_name());
-            std::fs::write(&bin, "#!/bin/sh\necho '{\"text\":\"hello retry\"}'\n").unwrap();
+            let mode_file = dir.path().join("sherpa.mode");
+            let script = format!(
+                "#!/bin/sh\n\
+                 mode=$(cat \"{mode_file}\")\n\
+                 if [ \"$mode\" = \"fail\" ]; then\n\
+                   echo \"boom\" >&2\n\
+                   exit 1\n\
+                 elif [ \"$mode\" = \"empty\" ]; then\n\
+                   echo '{{\"text\":\"   \"}}'\n\
+                 else\n\
+                   echo '{{\"text\":\"hello retry\"}}'\n\
+                 fi\n",
+                mode_file = mode_file.display()
+            );
+            std::fs::write(&bin, script).unwrap();
             let mut perms = std::fs::metadata(&bin).unwrap().permissions();
             perms.set_mode(0o755);
             std::fs::set_permissions(&bin, perms).unwrap();
@@ -1287,8 +1323,51 @@ mod tests {
 
             let ready_settings = ClientSettings {
                 voice_runtime_path: Some(bin.to_string_lossy().into_owned()),
-                ..settings
+                ..settings.clone()
             };
+
+            // Retry failure keeps the buffer.
+            std::fs::write(&mode_file, "fail").unwrap();
+            controller
+                .retry_last_transcription(
+                    &Handle::current(),
+                    Arc::clone(&events),
+                    ready_settings.clone(),
+                    Some(dir.path().to_path_buf()),
+                )
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while controller.current_state().phase != "idle" {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(controller.current_state().error.is_some());
+            assert!(controller.has_failed_recording());
+
+            // Empty transcript ("No speech recognized") keeps the buffer.
+            std::fs::write(&mode_file, "empty").unwrap();
+            controller
+                .retry_last_transcription(
+                    &Handle::current(),
+                    Arc::clone(&events),
+                    ready_settings.clone(),
+                    Some(dir.path().to_path_buf()),
+                )
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while controller.current_state().phase != "idle" {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(controller
+                .current_state()
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("No speech recognized")));
+            assert!(controller.has_failed_recording());
+
+            // Successful retry emits transcript and clears the saved buffer.
+            std::fs::write(&mode_file, "ok").unwrap();
             let retried = controller
                 .retry_last_transcription(
                     &Handle::current(),
@@ -1316,5 +1395,36 @@ mod tests {
                 vec![("main".to_string(), "hello retry".to_string())]
             );
         }
+
+        // cancel() clears any saved failed recording buffer.
+        {
+            let mut inner = lock_or_recover(&controller.inner);
+            inner.generation = inner.generation.wrapping_add(1);
+            let gen = inner.generation;
+            inner.state.phase = "recording".to_string();
+            inner.state.elapsed_ms = 500;
+            drop(inner);
+            let samples: Vec<i16> = (0..16_000)
+                .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+                .collect();
+            launch_transcription(
+                &Handle::current(),
+                Arc::clone(&controller.inner),
+                Arc::clone(&events),
+                gen,
+                "main".to_string(),
+                samples,
+                settings,
+                dir.path().join("missing-voice-root"),
+            );
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while controller.current_state().phase != "idle" {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(controller.has_failed_recording());
+        assert_eq!(controller.cancel(&events).phase, "idle");
+        assert!(!controller.has_failed_recording());
     }
 }

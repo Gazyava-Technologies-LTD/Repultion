@@ -315,4 +315,44 @@ void main() {
     expect(ctrl.voiceState.isRecording, isTrue);
     unregister();
   });
+
+  test('VoicePhase.cancelling parses as active/busy and blocks start/install until idle', () async {
+    expect(VoicePhase.parse('cancelling'), VoicePhase.cancelling);
+    const cancelling = VoiceState(
+      phase: VoicePhase.cancelling,
+      statusMessage: 'Cancelling…',
+    );
+    expect(cancelling.isCancelling, isTrue);
+    expect(cancelling.isActive, isTrue);
+    expect(cancelling.isIdle, isFalse);
+    expect(VoiceState.fromJson(cancelling.toJson()), cancelling);
+
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': cancelling.toJson(),
+    });
+    expect(ctrl.voiceState.isCancelling, isTrue);
+    expect(ctrl.voiceState.isActive, isTrue);
+
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    await ctrl.installLocalVoiceEngine();
+    expect(backend.startVoiceCalls, 0);
+    expect(backend.installVoiceCalls, 0);
+
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(ctrl.voiceState.isIdle, isTrue);
+    expect(ctrl.voiceStatus.localReady, isTrue);
+  });
 }

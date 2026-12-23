@@ -77,7 +77,9 @@ class ComposerVoiceButton extends StatelessWidget {
         final isRecordingHere = state.isRecording && isOwnTarget;
         final isTranscribingHere = state.isTranscribing && isOwnTarget;
         final isInstalling = state.isInstalling;
-        final activeElsewhere = state.isActive && !isOwnTarget && !isInstalling;
+        final isCancelling = state.isCancelling;
+        final activeElsewhere =
+            state.isActive && !isOwnTarget && !isInstalling && !isCancelling;
 
         final VoidCallback? onPressed;
         final String tooltip;
@@ -127,6 +129,25 @@ class ComposerVoiceButton extends StatelessWidget {
                 : CircularProgressIndicator(
                     strokeWidth: 2,
                     color: scheme.primary,
+                  ),
+          );
+        } else if (isCancelling) {
+          onPressed = null;
+          tooltip = 'Cancelling…';
+          backgroundColor = scheme.surfaceContainerHigh;
+          foregroundColor = scheme.onSurfaceVariant;
+          icon = SizedBox(
+            width: 15,
+            height: 15,
+            child: reduceMotion
+                ? Icon(
+                    Icons.hourglass_top_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  )
+                : CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.onSurfaceVariant,
                   ),
           );
         } else if (activeElsewhere) {
@@ -214,6 +235,10 @@ class ComposerVoiceStrip extends StatelessWidget {
             state.isInstalling &&
             (state.targetKey == targetKey ||
                 (state.targetKey == null && targetKey == 'main'));
+        final showCancelling =
+            state.isCancelling &&
+            (state.targetKey == targetKey ||
+                (state.targetKey == null && targetKey == 'main'));
         final error = controller.voiceError;
         final showError =
             error != null &&
@@ -221,12 +246,14 @@ class ComposerVoiceStrip extends StatelessWidget {
             !state.isRecording &&
             !state.isTranscribing &&
             !state.isInstalling &&
+            !state.isCancelling &&
             isOwnTarget;
 
         if (!showPrompt &&
             !showRecording &&
             !showTranscribing &&
             !showInstalling &&
+            !showCancelling &&
             !showError) {
           return const SizedBox.shrink();
         }
@@ -241,6 +268,7 @@ class ComposerVoiceStrip extends StatelessWidget {
               if (showRecording) _buildRecording(context, state),
               if (showTranscribing) _buildTranscribing(context, state),
               if (showInstalling) _buildInstalling(context, state),
+              if (showCancelling) _buildCancelling(context, state),
               if (showPrompt) _buildSetupPrompt(context),
               if (showError) _buildError(context, error),
             ],
@@ -465,6 +493,44 @@ class ComposerVoiceStrip extends StatelessWidget {
               value: progress ?? (reduceMotion ? 0.35 : null),
               minHeight: 4,
               backgroundColor: scheme.surfaceContainerHighest,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCancelling(BuildContext context, VoiceState state) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return _buildShell(
+      context,
+      backgroundColor: scheme.surfaceContainerHigh,
+      borderColor: scheme.outlineVariant.withValues(alpha: 0.55),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: reduceMotion
+                ? Icon(
+                    Icons.hourglass_top_rounded,
+                    size: 14,
+                    color: scheme.onSurfaceVariant,
+                  )
+                : CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.onSurfaceVariant,
+                  ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              state.statusMessage ?? 'Cancelling…',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
             ),
           ),
         ],
