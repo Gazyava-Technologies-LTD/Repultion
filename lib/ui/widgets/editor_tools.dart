@@ -600,8 +600,10 @@ List<DiffHunk> extractDiffHunks(ComputedDiff diff) {
     var add = 0;
     var rem = 0;
     while (i < rows.length && rows[i].kind != DiffRowKind.context) {
-      if (rows[i].kind == DiffRowKind.added) add++;
-      if (rows[i].kind == DiffRowKind.removed) rem++;
+      if (!rows[i].isNoNewlineMarker) {
+        if (rows[i].kind == DiffRowKind.added) add++;
+        if (rows[i].kind == DiffRowKind.removed) rem++;
+      }
       i++;
     }
     out.add(DiffHunk(
@@ -625,7 +627,12 @@ String revertSingleHunk(
   final diff = computeUnifiedDiff(original, modified);
   final hunks = extractDiffHunks(diff);
   if (targetHunkIndex < 0 || targetHunkIndex >= hunks.length) {
-    return modified;
+    throw RangeError.index(
+      targetHunkIndex,
+      hunks,
+      'targetHunkIndex',
+      hunks.isEmpty ? 'No hunks available to revert' : 'Hunk index out of range',
+    );
   }
   return revertComputedHunk(diff, hunks[targetHunkIndex]);
 }
@@ -634,6 +641,7 @@ String revertComputedHunk(ComputedDiff diff, DiffHunk target) {
   final outLines = <String>[];
   for (var i = 0; i < diff.rawRows.length; i++) {
     final row = diff.rawRows[i];
+    if (row.isNoNewlineMarker) continue;
     final inTarget = i >= target.rawStartIdx && i < target.rawEndIdx;
     if (row.kind == DiffRowKind.context) {
       outLines.add(row.text);

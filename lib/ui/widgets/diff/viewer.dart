@@ -25,6 +25,7 @@ class UnifiedDiffViewer extends StatefulWidget {
     this.onOpenFile,
     this.onCopyPath,
     this.onAddLineComment,
+    this.onAddRemovedLineComment,
   });
 
   final String filePath;
@@ -40,6 +41,7 @@ class UnifiedDiffViewer extends StatefulWidget {
   final VoidCallback? onOpenFile;
   final VoidCallback? onCopyPath;
   final void Function(int lineNumber, String comment)? onAddLineComment;
+  final void Function(int lineNumber, String comment)? onAddRemovedLineComment;
 
   @override
   State<UnifiedDiffViewer> createState() => _UnifiedDiffViewerState();
@@ -99,7 +101,12 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
     final target = commentTarget;
     final text = commentCtrl.text.trim();
     if (target != null && text.isNotEmpty) {
-      widget.onAddLineComment?.call(target.lineNo, text);
+      if (target.kind == DiffRowKind.removed &&
+          widget.onAddRemovedLineComment != null) {
+        widget.onAddRemovedLineComment!(target.lineNo, text);
+      } else {
+        widget.onAddLineComment?.call(target.lineNo, text);
+      }
     }
     setState(() {
       commentTarget = null;
@@ -379,7 +386,12 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
       _ => Colors.transparent,
     };
     final lineNo = row.newLine ?? row.oldLine;
-    final canComment = widget.onAddLineComment != null && lineNo != null;
+    final canComment =
+        lineNo != null &&
+        (row.kind == DiffRowKind.removed
+            ? (widget.onAddRemovedLineComment != null ||
+                widget.onAddLineComment != null)
+            : widget.onAddLineComment != null);
     final isCommenting = canComment &&
         commentTarget?.kind == row.kind &&
         commentTarget?.oldLine == row.oldLine &&
@@ -438,7 +450,9 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                     onSubmitted: (_) => submitComment(),
                     style: Theme.of(context).textTheme.bodySmall,
                     decoration: InputDecoration(
-                      hintText: 'Comment on line $lineNo for agent…',
+                      hintText: row.kind == DiffRowKind.removed
+                          ? 'Comment on original line $lineNo for agent…'
+                          : 'Comment on line $lineNo for agent…',
                       border: InputBorder.none,
                       isDense: true,
                     ),

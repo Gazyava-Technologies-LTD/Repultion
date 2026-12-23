@@ -360,12 +360,14 @@ class DiffLineComment extends StatelessWidget {
     required this.controller,
     required this.onSubmit,
     required this.onCancel,
+    this.isOriginalLine = false,
   });
 
   final int lineNo;
   final TextEditingController controller;
   final VoidCallback onSubmit;
   final VoidCallback onCancel;
+  final bool isOriginalLine;
 
   @override
   Widget build(BuildContext context) {
@@ -387,7 +389,9 @@ class DiffLineComment extends StatelessWidget {
               onSubmitted: (_) => onSubmit(),
               style: Theme.of(context).textTheme.bodySmall,
               decoration: InputDecoration(
-                hintText: 'Comment on line $lineNo for agent…',
+                hintText: isOriginalLine
+                    ? 'Comment on original line $lineNo for agent…'
+                    : 'Comment on line $lineNo for agent…',
                 border: InputBorder.none,
                 isDense: true,
               ),

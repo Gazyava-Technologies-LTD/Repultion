@@ -697,6 +697,9 @@ class GitService {
         : WorkspaceController.maxTextPreviewBytes;
     try {
       final norm = p.posix.joinAll(p.split(relPath));
+      // Note: --filters runs configured eol/smudge filters from .gitattributes
+      // and .git/config (just like checkout), so CRLF working copies match the
+      // index/HEAD in inline diffs (WS-5).
       final process = await startGitProcess(
         ['cat-file', '--filters', '$revision:$norm'],
         workingDirectory: repo,

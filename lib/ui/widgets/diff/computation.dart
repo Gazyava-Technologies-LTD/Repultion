@@ -16,6 +16,7 @@ class DiffRow {
     this.hasLowerContext = true,
     this.changedStart,
     this.changedEnd,
+    this.isNoNewlineMarker = false,
   });
 
   final DiffRowKind kind;
@@ -28,6 +29,7 @@ class DiffRow {
   final bool hasLowerContext;
   final int? changedStart;
   final int? changedEnd;
+  final bool isNoNewlineMarker;
 
   DiffRow copyWithChangedRange(int start, int end) => DiffRow(
         kind: kind,
@@ -40,6 +42,7 @@ class DiffRow {
         hasLowerContext: hasLowerContext,
         changedStart: start,
         changedEnd: end,
+        isNoNewlineMarker: isNoNewlineMarker,
       );
 }
 
@@ -346,6 +349,20 @@ ComputedDiff computeUnifiedDiff(String original, String modified) {
   }
 
   diffSlice(0, a.length, 0, b.length);
+
+  if (a.isNotEmpty &&
+      b.isNotEmpty &&
+      added == 0 &&
+      removed == 0 &&
+      origEndsWithNewline != modEndsWithNewline) {
+    rows.add(
+      DiffRow(
+        kind: modEndsWithNewline ? DiffRowKind.removed : DiffRowKind.added,
+        text: r'\ No newline at end of file',
+        isNoNewlineMarker: true,
+      ),
+    );
+  }
 
   // Compute O(line.length) word-level changed ranges for paired removed/added blocks.
   _annotateWordDiffRanges(rows);

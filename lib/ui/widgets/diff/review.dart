@@ -893,6 +893,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
               controller: commentCtrl,
               onSubmit: () => submitComment(f),
               onCancel: () => setState(() => commentTarget = null),
+              isOriginalLine: row.kind == DiffRowKind.removed,
             ),
           ),
       ],

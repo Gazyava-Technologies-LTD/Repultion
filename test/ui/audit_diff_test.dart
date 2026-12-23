@@ -537,4 +537,175 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  test('trailing newline only diff produces visible revertible hunk', () {
+    final removedNl = computeUnifiedDiff('a\nb\n', 'a\nb');
+    expect(removedNl.addedCount, 0);
+    expect(removedNl.removedCount, 0);
+    expect(removedNl.rawRows.any((r) => r.isNoNewlineMarker), isTrue);
+    expect(
+      removedNl.rawRows.singleWhere((r) => r.isNoNewlineMarker).text,
+      r'\ No newline at end of file',
+    );
+    final remHunks = extractDiffHunks(removedNl);
+    expect(remHunks, hasLength(1));
+    expect(revertComputedHunk(removedNl, remHunks.single), 'a\nb\n');
+    expect(
+      revertReviewHunkContent(
+        const FileDiffItem(
+          uri: 'file:///workspace/nl.txt',
+          originalContent: 'a\nb\n',
+          modifiedContent: 'a\nb',
+        ),
+        0,
+      ),
+      'a\nb\n',
+    );
+
+    final addedNl = computeUnifiedDiff('a\nb', 'a\nb\n');
+    expect(addedNl.addedCount, 0);
+    expect(addedNl.removedCount, 0);
+    expect(addedNl.rawRows.any((r) => r.isNoNewlineMarker), isTrue);
+    final addHunks = extractDiffHunks(addedNl);
+    expect(addHunks, hasLength(1));
+    expect(revertComputedHunk(addedNl, addHunks.single), 'a\nb');
+    expect(
+      revertReviewHunkContent(
+        const FileDiffItem(
+          uri: 'file:///workspace/nl.txt',
+          originalContent: 'a\nb',
+          modifiedContent: 'a\nb\n',
+        ),
+        0,
+      ),
+      'a\nb',
+    );
+
+    final emptyToNewline = computeUnifiedDiff('', '\n');
+    expect(emptyToNewline.addedCount, 1);
+    expect(emptyToNewline.removedCount, 0);
+    expect(extractDiffHunks(emptyToNewline), hasLength(1));
+    expect(
+      revertComputedHunk(
+        emptyToNewline,
+        extractDiffHunks(emptyToNewline).single,
+      ),
+      '',
+    );
+
+    final newlineToEmpty = computeUnifiedDiff('\n', '');
+    expect(newlineToEmpty.addedCount, 0);
+    expect(newlineToEmpty.removedCount, 1);
+    expect(extractDiffHunks(newlineToEmpty), hasLength(1));
+    expect(
+      revertComputedHunk(
+        newlineToEmpty,
+        extractDiffHunks(newlineToEmpty).single,
+      ),
+      '\n',
+    );
+  });
+
+  test('myers budget overflow falls back without dropping lines', () {
+    // Each line appears twice so Patience finds zero unique anchors,
+    // m*n = 90000 > 30000, and edit distance = 600 > 512.
+    final orig = List.generate(300, (i) => 'orig_${i % 150}');
+    final mod = List.generate(300, (i) => 'mod_${i % 150}');
+    final diff = computeUnifiedDiff(orig.join('\n'), mod.join('\n'));
+    expect(diff.removedCount, 300);
+    expect(diff.addedCount, 300);
+    expect(
+      diff.rawRows
+          .where((r) => r.kind == DiffRowKind.removed)
+          .map((r) => r.text)
+          .toList(),
+      orig,
+    );
+    expect(
+      diff.rawRows
+          .where((r) => r.kind == DiffRowKind.added)
+          .map((r) => r.text)
+          .toList(),
+      mod,
+    );
+  });
+
+  test('empty hunks throw RangeError in revertReviewHunkContent and revertSingleHunk', () {
+    const unchanged = FileDiffItem(
+      uri: 'file:///workspace/same.txt',
+      originalContent: 'same\n',
+      modifiedContent: 'same\n',
+    );
+    expect(() => revertReviewHunkContent(unchanged, 0), throwsRangeError);
+    expect(() => revertSingleHunk('same\n', 'same\n', 0), throwsRangeError);
+    expect(() => revertSingleHunk('old\n', 'new\n', -1), throwsRangeError);
+    expect(() => revertSingleHunk('old\n', 'new\n', 5), throwsRangeError);
+  });
+
+  test('word highlight preserves surrogate pairs at start, end, and adjacent', () {
+    final cases = [
+      (a: '😀 end', b: '😁 end', remExp: '😀', addExp: '😁'),
+      (a: 'start 😀', b: 'start 😁', remExp: '😀', addExp: '😁'),
+      (a: '😀😀', b: '😀😁', remExp: '😀', addExp: '😁'),
+    ];
+    for (final c in cases) {
+      final diff = computeUnifiedDiff(c.a, c.b);
+      final rem = diff.rawRows.singleWhere((r) => r.kind == DiffRowKind.removed);
+      final add = diff.rawRows.singleWhere((r) => r.kind == DiffRowKind.added);
+      expect(rem.changedStart, isNotNull, reason: '${c.a} vs ${c.b}');
+      expect(rem.changedEnd, isNotNull, reason: '${c.a} vs ${c.b}');
+      expect(rem.text.substring(rem.changedStart!, rem.changedEnd!), c.remExp);
+      expect(add.text.substring(add.changedStart!, add.changedEnd!), c.addExp);
+    }
+  });
+
+  testWidgets('UnifiedDiffViewer labels removed line comment as original line', (tester) async {
+    final removedComments = <(int, String)>[];
+    final regularComments = <(int, String)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 600,
+            height: 300,
+            child: UnifiedDiffViewer(
+              filePath: 'lib/sample.dart',
+              original: 'keep\nold line\nbottom\n',
+              modified: 'keep\nnew line\nbottom\n',
+              fontSize: 12.5,
+              onAddLineComment: (line, text) => regularComments.add((line, text)),
+              onAddRemovedLineComment: (line, text) =>
+                  removedComments.add((line, text)),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+
+    final remText = find.byWidgetPredicate(
+      (w) => w is RichText && w.text.toPlainText().contains('old line'),
+    );
+    await mouse.moveTo(tester.getCenter(remText));
+    await tester.pump();
+    final remRow = find.ancestor(of: remText, matching: find.byType(Row)).first;
+    await tester.tap(
+      find.descendant(of: remRow, matching: find.byIcon(Icons.add_rounded)),
+    );
+    await tester.pump();
+
+    expect(
+      find.text('Comment on original line 2 for agent…'),
+      findsOneWidget,
+    );
+    await tester.enterText(find.byType(TextField), 'why gone?');
+    await tester.tap(find.text('Add'));
+    await tester.pump();
+
+    expect(removedComments, [(2, 'why gone?')]);
+    expect(regularComments, isEmpty);
+  });
 }
