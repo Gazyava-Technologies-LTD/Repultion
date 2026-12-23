@@ -1005,9 +1005,9 @@ class PluginController {
   }
 
   void clearPluginSession() {
+    _slashCommandsRequest++;
     _pluginRefreshSeq++;
     _sidecarRefreshSeq++;
-    _lastSlashModelId = null;
     _lastSlashConfigKey = null;
     _inFlightSlashConfigKey = null;
     _plugins = const [];
@@ -1027,11 +1027,8 @@ class PluginController {
   List<SlashCommandItem> _slashCommands = const [];
   List<SlashCommandItem> get slashCommands => _slashCommands;
   int _slashCommandsRequest = 0;
-  String? _lastSlashModelId;
   String? _lastSlashConfigKey;
   String? _inFlightSlashConfigKey;
-
-  String? get lastSlashModelId => _lastSlashModelId;
 
   Future<void> refreshSlashCommands({bool force = false}) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
@@ -1042,6 +1039,12 @@ class PluginController {
     if (!force &&
         (configKey == _lastSlashConfigKey ||
             configKey == _inFlightSlashConfigKey)) {
+      if (configKey == _lastSlashConfigKey &&
+          _inFlightSlashConfigKey != null &&
+          _inFlightSlashConfigKey != configKey) {
+        _slashCommandsRequest++;
+        _inFlightSlashConfigKey = null;
+      }
       return;
     }
     final context = _session.serverContext;
@@ -1060,13 +1063,11 @@ class PluginController {
         cmds['commands'],
         SlashCommandItem.fromJson,
       ).where((command) => command.name.length > 1).toList();
-      _lastSlashModelId = model.id;
       _lastSlashConfigKey = configKey;
     } catch (e) {
       _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
     } finally {
-      if (context == _session.serverContext &&
-          request == _slashCommandsRequest) {
+      if (request == _slashCommandsRequest) {
         _inFlightSlashConfigKey = null;
       }
     }
@@ -1081,7 +1082,6 @@ class PluginController {
   void resetPlugins() {
     _slashCommandsRequest++;
     _pluginRefreshSeq++;
-    _lastSlashModelId = null;
     _lastSlashConfigKey = null;
     _inFlightSlashConfigKey = null;
     _slashCommands = const [];

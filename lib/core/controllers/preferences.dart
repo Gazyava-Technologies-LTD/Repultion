@@ -32,7 +32,9 @@ class ServerPreferences {
   final Future<void> Function() _refreshSlashCommands;
   final ModelOption? Function() _readSelectedModelOption;
 
+  String _confirmedGlobalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+  ({int request, String? cascadeId, String? preset})? _pendingLocalRollback;
   int _permissionPresetRequest = 0;
   Map<String, dynamic> _permissionSettingsRaw = const {};
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
@@ -47,7 +49,9 @@ class ServerPreferences {
 
   void resetProfile() {
     _permissionPresetRequest++;
+    _confirmedGlobalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+    _pendingLocalRollback = null;
     _state.localPermissionPreset = null;
     _permissionSettingsRaw = const {};
     _remoteControlInfo = const RemoteControlInfo();
@@ -78,24 +82,37 @@ class ServerPreferences {
     String preset, {
     bool saveAsGlobal = false,
   }) async {
-    final previousLocal = _state.localPermissionPreset;
-    final previousGlobal = _globalPermissionPreset;
-    final request = saveAsGlobal
-        ? ++_permissionPresetRequest
-        : _permissionPresetRequest;
-    _state.localPermissionPreset = preset;
-    if (saveAsGlobal) {
-      _globalPermissionPreset = preset;
+    if (!saveAsGlobal) {
+      _pendingLocalRollback = null;
+      _state.localPermissionPreset = preset;
+      _notify({ChangeSlice.mainConversation});
+      return;
     }
-    _notify({
-      ChangeSlice.mainConversation,
-      if (saveAsGlobal) ChangeSlice.settings,
-    });
-    if (saveAsGlobal && _session.serverStatus.isRunning) {
+    final cascadeId = _state.activeCascadeId;
+    final pending = _pendingLocalRollback;
+    final baseLocal = (pending != null && pending.cascadeId == cascadeId)
+        ? pending.preset
+        : _state.localPermissionPreset;
+    final request = ++_permissionPresetRequest;
+    _pendingLocalRollback = _session.serverStatus.isRunning
+        ? (request: request, cascadeId: cascadeId, preset: baseLocal)
+        : null;
+    _state.localPermissionPreset = preset;
+    _globalPermissionPreset = preset;
+    _notify({ChangeSlice.mainConversation, ChangeSlice.settings});
+    if (_session.serverStatus.isRunning) {
       final context = _session.serverContext;
       try {
         await rpc('UpdatePermissionSettings', {'preset': preset});
-        if (_session.disposed || context != _session.serverContext) return;
+        if (_session.disposed ||
+            context != _session.serverContext ||
+            request != _permissionPresetRequest) {
+          return;
+        }
+        _confirmedGlobalPermissionPreset = preset;
+        if (_pendingLocalRollback?.request == request) {
+          _pendingLocalRollback = null;
+        }
         await _refreshServerSettings();
       } catch (e) {
         if (_session.disposed ||
@@ -103,11 +120,20 @@ class ServerPreferences {
             request != _permissionPresetRequest) {
           return;
         }
-        if (_state.localPermissionPreset == preset) {
-          _state.localPermissionPreset = previousLocal;
+        final shouldRollbackLocal = _pendingLocalRollback?.request == request;
+        final rollbackLocal = shouldRollbackLocal
+            ? _pendingLocalRollback!.preset
+            : null;
+        if (shouldRollbackLocal) {
+          _pendingLocalRollback = null;
+        }
+        if (shouldRollbackLocal &&
+            _state.activeCascadeId == cascadeId &&
+            _state.localPermissionPreset == preset) {
+          _state.localPermissionPreset = rollbackLocal;
         }
         if (_globalPermissionPreset == preset) {
-          _globalPermissionPreset = previousGlobal;
+          _globalPermissionPreset = _confirmedGlobalPermissionPreset;
         }
         _session.lastError = 'Failed to save permission preset: $e';
         _notify({ChangeSlice.mainConversation, ChangeSlice.settings});
@@ -166,6 +192,7 @@ class ServerPreferences {
       _permissionSettingsRaw = ps;
       final gp = _permissionSettingsRaw['globalPreset']?.toString() ?? '';
       if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+        _confirmedGlobalPermissionPreset = gp;
         _globalPermissionPreset = gp;
       }
     } catch (e) {
