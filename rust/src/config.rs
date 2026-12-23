@@ -218,24 +218,154 @@ impl Default for ClientSettings {
     }
 }
 
-/// Applies or clears OS sleep prevention while AgyClient is running.
+#[cfg(any(target_os = "windows", test))]
+enum PreventSleepCommand {
+    Set(bool),
+    Shutdown,
+}
+
+#[cfg(any(target_os = "windows", test))]
+struct PreventSleepWorker {
+    tx: std::sync::mpsc::Sender<PreventSleepCommand>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+struct PreventSleepOwner {
+    apply: std::sync::Arc<dyn Fn(bool) + Send + Sync>,
+    worker: std::sync::Mutex<Option<PreventSleepWorker>>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl PreventSleepOwner {
+    fn new(apply: impl Fn(bool) + Send + Sync + 'static) -> Self {
+        Self {
+            apply: std::sync::Arc::new(apply),
+            worker: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn spawn_worker(&self) -> Option<PreventSleepWorker> {
+        let (tx, rx) = std::sync::mpsc::channel::<PreventSleepCommand>();
+        let apply = std::sync::Arc::clone(&self.apply);
+        match std::thread::Builder::new()
+            .name("prevent-sleep".to_string())
+            .spawn(move || {
+                let mut active = false;
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        PreventSleepCommand::Set(enabled) => {
+                            active = enabled;
+                            apply(enabled);
+                        }
+                        PreventSleepCommand::Shutdown => {
+                            if active {
+                                active = false;
+                                apply(false);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if active {
+                    apply(false);
+                }
+            }) {
+            Ok(handle) => Some(PreventSleepWorker {
+                tx,
+                handle: Some(handle),
+            }),
+            Err(err) => {
+                crate::diag_log::log_line(
+                    "WARN",
+                    "SLEEP",
+                    &format!("failed to spawn prevent-sleep owner thread: {err}"),
+                );
+                None
+            }
+        }
+    }
+
+    fn set(&self, enabled: bool) {
+        let mut guard = crate::lock_or_recover(&self.worker);
+        if !enabled && guard.is_none() {
+            return;
+        }
+        if guard.is_none() {
+            *guard = self.spawn_worker();
+        }
+        let Some(worker) = guard.as_ref() else {
+            return;
+        };
+        if let Err(err) = worker.tx.send(PreventSleepCommand::Set(enabled)) {
+            crate::diag_log::log_line(
+                "WARN",
+                "SLEEP",
+                &format!("prevent-sleep owner thread exited before command: {err}"),
+            );
+            *guard = None;
+        }
+    }
+
+    #[cfg(test)]
+    fn shutdown(&self) {
+        let worker = crate::lock_or_recover(&self.worker).take();
+        if let Some(mut worker) = worker {
+            let _ = worker.tx.send(PreventSleepCommand::Shutdown);
+            if let Some(handle) = worker.handle.take() {
+                if handle.thread().id() != std::thread::current().id() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl Drop for PreventSleepOwner {
+    fn drop(&mut self) {
+        let worker = self.worker.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut worker) = worker {
+            let _ = worker.tx.send(PreventSleepCommand::Shutdown);
+            if let Some(handle) = worker.handle.take() {
+                if handle.thread().id() != std::thread::current().id() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_thread_execution_state(enabled: bool) {
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetThreadExecutionState(es_flags: u32) -> u32;
+    }
+    let flags = if enabled {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    let result = unsafe { SetThreadExecutionState(flags) };
+    if result == 0 {
+        crate::diag_log::log_line(
+            "WARN",
+            "SLEEP",
+            &format!("SetThreadExecutionState(0x{flags:08x}) failed"),
+        );
+    }
+}
+
+/// Applies or clears OS sleep prevention while Repultion is running.
 pub fn apply_prevent_sleep(enabled: bool) {
     #[cfg(target_os = "windows")]
     {
-        const ES_CONTINUOUS: u32 = 0x8000_0000;
-        const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn SetThreadExecutionState(es_flags: u32) -> u32;
-        }
-        let flags = if enabled {
-            ES_CONTINUOUS | ES_SYSTEM_REQUIRED
-        } else {
-            ES_CONTINUOUS
-        };
-        unsafe {
-            SetThreadExecutionState(flags);
-        }
+        static OWNER: LazyLock<PreventSleepOwner> =
+            LazyLock::new(|| PreventSleepOwner::new(set_thread_execution_state));
+        OWNER.set(enabled);
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -340,20 +470,118 @@ pub fn load_settings(override_dir: Option<&Path>) -> io::Result<ClientSettings> 
     settings_document(&path).map(|(_, settings)| settings)
 }
 
-fn persist_settings_file(mut temporary: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+/// Loads client settings, moving a corrupt regular file aside to
+/// `client_settings.json.corrupt-<unix_secs>` (with `-<n>` suffix on collision)
+/// and returning default settings along with the backup path.
+/// Symlinks, directories, and non-`InvalidData` I/O errors are left untouched.
+pub fn load_settings_recovering(
+    override_dir: Option<&Path>,
+) -> io::Result<(ClientSettings, Option<PathBuf>)> {
+    let initial_err = match load_settings(override_dir) {
+        Ok(settings) => return Ok((settings, None)),
+        Err(err) if err.kind() == io::ErrorKind::InvalidData => err,
+        Err(err) => return Err(err),
+    };
+
+    let path = settings_file_path(override_dir);
+    let Some(parent) = path.parent() else {
+        return Err(initial_err);
+    };
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => return Err(initial_err),
+        Err(meta_err) if meta_err.kind() == io::ErrorKind::NotFound => {
+            return Ok((ClientSettings::default(), None));
+        }
+        Err(meta_err) => return Err(meta_err),
+        Ok(_) => {}
+    }
+
+    match settings_document(&path) {
+        Ok((_, settings)) => return Ok((settings, None)),
+        Err(recheck_err) if recheck_err.kind() == io::ErrorKind::InvalidData => {}
+        Err(recheck_err) => return Err(recheck_err),
+    }
+
+    let unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut backup_path = parent.join(format!("client_settings.json.corrupt-{unix_secs}"));
+    let mut suffix = 1u64;
+    while fs::symlink_metadata(&backup_path).is_ok() {
+        backup_path = parent.join(format!("client_settings.json.corrupt-{unix_secs}-{suffix}"));
+        suffix += 1;
+    }
+    fs::rename(&path, &backup_path)?;
+    if let Err(sync_err) = sync_parent_dir(parent) {
+        crate::diag_log::log_line(
+            "WARN",
+            "CORE",
+            &format!("failed to fsync settings dir after corrupt backup: {sync_err}"),
+        );
+    }
+    Ok((ClientSettings::default(), Some(backup_path)))
+}
+
+fn is_retryable_persist_error_for_platform(error: &io::Error, is_windows: bool) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        || (is_windows && matches!(error.raw_os_error(), Some(32 | 33)))
+}
+
+fn persist_with_retry<T>(
+    mut value: T,
+    path: &Path,
+    is_windows: bool,
+    mut persist: impl FnMut(T, &Path) -> Result<(), (T, io::Error)>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
     for delay_ms in [5, 10, 20, 40, 80] {
-        match temporary.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(persist_error)
-                if persist_error.error.kind() == io::ErrorKind::PermissionDenied =>
+        match persist(value, path) {
+            Ok(()) => return Ok(()),
+            Err((returned, error))
+                if is_retryable_persist_error_for_platform(&error, is_windows) =>
             {
-                temporary = persist_error.file;
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                value = returned;
+                sleep(std::time::Duration::from_millis(delay_ms));
             }
-            Err(persist_error) => return Err(persist_error.error),
+            Err((_, error)) => return Err(error),
         }
     }
-    temporary.persist(path).map(|_| ()).map_err(|error| error.error)
+    persist(value, path).map_err(|(_, error)| error)
+}
+
+fn persist_settings_file(temporary: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    persist_with_retry(
+        temporary,
+        path,
+        cfg!(windows),
+        |file, target| {
+            file.persist(target)
+                .map(|_| ())
+                .map_err(|persist_error| (persist_error.file, persist_error.error))
+        },
+        std::thread::sleep,
+    )
+}
+
+fn sync_parent_dir(parent: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+    }
+    Ok(())
 }
 
 /// Merges edits based on the settings seen by the caller, preserving unrelated
@@ -362,6 +590,22 @@ pub fn save_settings(
     override_dir: Option<&Path>,
     before: &ClientSettings,
     after: &ClientSettings,
+) -> io::Result<ClientSettings> {
+    save_settings_with(
+        override_dir,
+        before,
+        after,
+        persist_settings_file,
+        sync_parent_dir,
+    )
+}
+
+fn save_settings_with(
+    override_dir: Option<&Path>,
+    before: &ClientSettings,
+    after: &ClientSettings,
+    persist: impl FnOnce(tempfile::NamedTempFile, &Path) -> io::Result<()>,
+    sync_parent: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<ClientSettings> {
     let path = settings_file_path(override_dir);
     let parent = path
@@ -424,7 +668,8 @@ pub fn save_settings(
     serde_json::to_writer_pretty(&mut temporary, &document).map_err(invalid_settings)?;
     temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
-    persist_settings_file(temporary, &path)?;
+    persist(temporary, &path)?;
+    sync_parent(parent)?;
     Ok(settings)
 }
 
@@ -1154,5 +1399,126 @@ mod tests {
         assert_eq!(reloaded.voice_api_model, "whisper-1");
         assert_eq!(reloaded.voice_api_key, "example-key");
         assert_eq!(voice_root_dir(settings_dir), dir.path().join("voice"));
+    }
+
+    #[test]
+    fn persist_retries_sharing_violation() {
+        let perm_denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let sharing_violation = io::Error::from_raw_os_error(32);
+        let lock_violation = io::Error::from_raw_os_error(33);
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
+        let other_os_error = io::Error::from_raw_os_error(34);
+
+        assert!(is_retryable_persist_error_for_platform(&perm_denied, true));
+        assert!(is_retryable_persist_error_for_platform(
+            &sharing_violation,
+            true
+        ));
+        assert!(is_retryable_persist_error_for_platform(&lock_violation, true));
+        assert!(!is_retryable_persist_error_for_platform(&not_found, true));
+        assert!(!is_retryable_persist_error_for_platform(
+            &other_os_error,
+            true
+        ));
+
+        assert!(is_retryable_persist_error_for_platform(&perm_denied, false));
+        assert!(!is_retryable_persist_error_for_platform(
+            &sharing_violation,
+            false
+        ));
+        assert!(!is_retryable_persist_error_for_platform(
+            &lock_violation,
+            false
+        ));
+
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let target = Path::new("client_settings.json");
+        persist_with_retry(
+            (),
+            target,
+            true,
+            |state, _| {
+                attempts += 1;
+                match attempts {
+                    1 => Err((state, io::Error::from_raw_os_error(32))),
+                    2 => Err((state, io::Error::from_raw_os_error(33))),
+                    _ => Ok(()),
+                }
+            },
+            |delay| sleeps.push(delay.as_millis()),
+        )
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, vec![5, 10]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_dir_is_synced_after_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = ClientSettings::default();
+        let after = ClientSettings {
+            theme_mode: "dark".to_string(),
+            ..before.clone()
+        };
+        let order = std::cell::RefCell::new(Vec::new());
+        save_settings_with(
+            Some(dir.path()),
+            &before,
+            &after,
+            |temporary, path| {
+                order.borrow_mut().push("persist");
+                persist_settings_file(temporary, path)
+            },
+            |parent| {
+                order.borrow_mut().push("sync_parent");
+                assert_eq!(parent, dir.path());
+                sync_parent_dir(parent)
+            },
+        )
+        .unwrap();
+        assert_eq!(*order.borrow(), vec!["persist", "sync_parent"]);
+        assert_eq!(load_settings(Some(dir.path())).unwrap().theme_mode, "dark");
+
+        let missing = dir.path().join("does-not-exist");
+        assert!(sync_parent_dir(&missing).is_err());
+    }
+
+    #[test]
+    fn prevent_sleep_runs_on_owner_thread() {
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        let calls: Arc<Mutex<Vec<(thread::ThreadId, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let owner = PreventSleepOwner::new(move |enabled| {
+            recorded.lock().unwrap().push((thread::current().id(), enabled));
+        });
+
+        let caller_threads: Vec<thread::ThreadId> = [true, false, true]
+            .into_iter()
+            .map(|enabled| {
+                let owner_ref = &owner;
+                thread::scope(|scope| {
+                    scope
+                        .spawn(move || {
+                            let tid = thread::current().id();
+                            owner_ref.set(enabled);
+                            tid
+                        })
+                        .join()
+                        .unwrap()
+                })
+            })
+            .collect();
+
+        owner.shutdown();
+        let log = calls.lock().unwrap();
+        let values: Vec<bool> = log.iter().map(|(_, enabled)| *enabled).collect();
+        assert_eq!(values, vec![true, false, true, false]);
+        let owner_tid = log[0].0;
+        assert!(log.iter().all(|(tid, _)| *tid == owner_tid));
+        assert!(!caller_threads.contains(&owner_tid));
     }
 }

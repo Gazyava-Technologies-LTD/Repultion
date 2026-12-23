@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -125,6 +127,52 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+  });
+
+  group('Prevent sleep visibility (DT-17)', () {
+    for (final platform in [TargetPlatform.linux, TargetPlatform.macOS]) {
+      testWidgets('hidden on ${platform.name}', (tester) async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        final fake = FakeNativeBackend(
+          initialSettings: const ClientSettings(autoStartServer: false),
+        );
+        final ctrl = createHermeticController(backend: fake);
+
+        await _openApplicationSettings(tester, ctrl);
+        expect(find.text('Auto-start language_server'), findsOneWidget);
+        expect(find.text('Prevent sleep'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        debugDefaultTargetPlatformOverride = null;
+      });
+    }
+
+    testWidgets('visible on Windows with Repultion subtitle', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final fake = FakeNativeBackend(
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+      final ctrl = createHermeticController(backend: fake);
+
+      await _openApplicationSettings(tester, ctrl);
+      expect(find.text('Prevent sleep'), findsOneWidget);
+      expect(
+        find.text(
+          'Uses OS sleep lock (SetThreadExecutionState) while Repultion is running.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('AgyClient'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
     });
   });
 }

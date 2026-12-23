@@ -351,7 +351,7 @@ fn failed_init_preserves_prior_valid_data_dir_and_settings() {
         r#"{"themeMode":"dark","recentWorkspaces":["file:///valid"]}"#,
     )
     .unwrap();
-    fs::write(&corrupt_path, "{corrupt").unwrap();
+    fs::create_dir(&corrupt_path).unwrap();
 
     let service = AgyService::new_with_data_dir(default_dir.path().to_path_buf());
     let initial = service
@@ -389,7 +389,7 @@ fn failed_init_preserves_prior_valid_data_dir_and_settings() {
     };
     service.save_settings(Some(reloaded), updated).unwrap();
     assert!(load_settings(Some(valid_dir.path())).unwrap().notify_sound);
-    assert_eq!(fs::read_to_string(&corrupt_path).unwrap(), "{corrupt");
+    assert!(corrupt_path.is_dir());
 }
 
 #[test]
@@ -545,4 +545,100 @@ fn concurrent_load_and_save_settings_stay_consistent_under_locks() {
             });
         }
     });
+}
+
+#[test]
+fn corrupt_settings_are_moved_aside_and_defaults_load() {
+    let default_json = serde_json::to_value(ClientSettings::default()).unwrap();
+    for raw in [r#"{corrupt"#, r#"{"themeMode":true}"#] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = settings_file_path(Some(directory.path()));
+        fs::write(&path, raw).unwrap();
+
+        let service = AgyService::new_with_data_dir(directory.path().to_path_buf());
+        let loaded = service
+            .init(InitOptions {
+                data_dir: Some(directory.path().to_string_lossy().into_owned()),
+            })
+            .unwrap();
+
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), default_json);
+        assert!(
+            !path.exists(),
+            "corrupt client_settings.json should have been moved aside"
+        );
+
+        let backups: Vec<_> = fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("client_settings.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one corrupt backup file");
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), raw);
+
+        let status = service.get_status();
+        assert_eq!(status.state, "stopped");
+        let warning = status
+            .last_error
+            .expect("expected recovery warning in status.last_error");
+        assert!(
+            warning.contains(".corrupt-"),
+            "unexpected warning message: {warning}"
+        );
+        assert!(
+            service
+                .get_logs()
+                .iter()
+                .any(|line| line.contains(".corrupt-")),
+            "expected recovery warning in service logs"
+        );
+
+        let updated = ClientSettings {
+            theme_mode: "dark".to_string(),
+            ..loaded
+        };
+        let saved = service.save_settings(None, updated).unwrap();
+        assert_eq!(saved.theme_mode, "dark");
+        assert_eq!(load_settings(Some(directory.path())).unwrap().theme_mode, "dark");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn init_does_not_rename_corrupt_settings_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = target_dir.path().join("dotfile_settings.json");
+    fs::write(&target, "{corrupt").unwrap();
+
+    let path = settings_file_path(Some(directory.path()));
+    symlink(&target, &path).unwrap();
+
+    let service = AgyService::new_with_data_dir(directory.path().to_path_buf());
+    assert!(service
+        .init(InitOptions {
+            data_dir: Some(directory.path().to_string_lossy().into_owned()),
+        })
+        .is_err());
+
+    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{corrupt");
+    let backups: Vec<_> = fs::read_dir(directory.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("client_settings.json.corrupt-")
+        })
+        .collect();
+    assert!(backups.is_empty());
 }

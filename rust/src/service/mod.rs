@@ -1,6 +1,6 @@
 use crate::config::{
-    apply_prevent_sleep, discover_language_server_binary_in, load_settings, save_settings,
-    ClientSettings,
+    apply_prevent_sleep, discover_language_server_binary_in, load_settings,
+    load_settings_recovering, save_settings, ClientSettings,
 };
 use crate::connect::MAX_CONNECT_FRAME_BYTES;
 use crate::error::{CoreError, CoreResult};
@@ -105,6 +105,7 @@ pub struct AgyService {
     default_data_dir: Option<PathBuf>,
     data_dir: Mutex<Option<PathBuf>>,
     settings: Mutex<ClientSettings>,
+    settings_write: Mutex<()>,
     active_profile_id: Mutex<String>,
     server: Arc<Mutex<ServerState>>,
     pool: Mutex<HashMap<String, Arc<Mutex<ServerState>>>>,
@@ -151,6 +152,7 @@ impl AgyService {
             default_data_dir: data_dir.clone(),
             data_dir: Mutex::new(data_dir),
             settings: Mutex::new(settings),
+            settings_write: Mutex::new(()),
             active_profile_id: Mutex::new(active_profile_id),
             server: Arc::new(Mutex::new(ServerState::default())),
             pool: Mutex::new(HashMap::new()),
@@ -176,7 +178,7 @@ impl AgyService {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .or_else(|| self.default_data_dir.clone());
-        let loaded = load_settings(dir.as_deref())?;
+        let (loaded, recovered_backup) = load_settings_recovering(dir.as_deref())?;
         let log_path = crate::diag_log::init_log_path(dir.as_deref());
         crate::diag_log::log_line(
             "INFO",
@@ -195,6 +197,18 @@ impl AgyService {
             apply_prevent_sleep(loaded.prevent_sleep);
             *data_dir = dir;
             *settings = loaded.clone();
+        }
+        if let Some(backup_path) = recovered_backup {
+            let warning = format!(
+                "Corrupt client_settings.json was moved to {}; loaded default settings.",
+                backup_path.display()
+            );
+            crate::diag_log::log_line("WARN", "CORE", &warning);
+            crate::server::append_log(&self.logs, &warning);
+            let mut server = lock_or_recover(&self.server);
+            if server.status.last_error.is_none() {
+                server.status.last_error = Some(warning);
+            }
         }
         let reopened = {
             let _lifecycle = lock_or_recover(&self.lifecycle);
@@ -232,11 +246,41 @@ impl AgyService {
         before: Option<ClientSettings>,
         next: ClientSettings,
     ) -> CoreResult<ClientSettings> {
-        let dir = lock_or_recover(&self.data_dir);
-        let mut current = lock_or_recover(&self.settings);
-        let merged = save_settings(dir.as_deref(), before.as_ref().unwrap_or(&current), &next)?;
-        apply_prevent_sleep(merged.prevent_sleep);
-        *current = merged.clone();
+        self.save_settings_with(before, next, |dir, base, after| {
+            save_settings(dir, base, after)
+        })
+    }
+
+    fn save_settings_with(
+        &self,
+        before: Option<ClientSettings>,
+        next: ClientSettings,
+        persist: impl FnOnce(
+            Option<&std::path::Path>,
+            &ClientSettings,
+            &ClientSettings,
+        ) -> std::io::Result<ClientSettings>,
+    ) -> CoreResult<ClientSettings> {
+        let _write = lock_or_recover(&self.settings_write);
+        let dir = lock_or_recover(&self.data_dir).clone();
+        let base = match before {
+            Some(base) => base,
+            None => lock_or_recover(&self.settings).clone(),
+        };
+        let merged = persist(dir.as_deref(), &base, &next)?;
+        let applied = {
+            let current_dir = lock_or_recover(&self.data_dir);
+            if *current_dir == dir {
+                let mut current = lock_or_recover(&self.settings);
+                *current = merged.clone();
+                true
+            } else {
+                false
+            }
+        };
+        if applied {
+            apply_prevent_sleep(merged.prevent_sleep);
+        }
         Ok(merged)
     }
 

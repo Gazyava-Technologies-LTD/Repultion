@@ -164,3 +164,57 @@ fn test_server(service: &AgyService, port: u16) -> RunningServer {
     running.client = ConnectClient::new_with_scheme(port, false, "test-token".to_owned()).unwrap();
     running
 }
+
+#[test]
+fn save_does_not_hold_service_mutex_during_fsync() {
+    let (dir, service) = test_service();
+    let initial = service.get_settings();
+    let updated = crate::config::ClientSettings {
+        theme_mode: "dark".to_string(),
+        ..initial.clone()
+    };
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+    let service_ref = &service;
+    let updated_for_writer = updated.clone();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            service_ref
+                .save_settings_with(None, updated_for_writer, |d, before, after| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                    crate::config::save_settings(d, before, after)
+                })
+                .unwrap()
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let data_dir_unlocked = service.data_dir.try_lock().is_ok();
+        let settings_unlocked = service.settings.try_lock().is_ok();
+
+        let read_result = if settings_unlocked {
+            Some(service.get_settings().theme_mode)
+        } else {
+            None
+        };
+
+        release_tx.send(()).unwrap();
+        let saved = writer.join().unwrap();
+
+        assert!(data_dir_unlocked, "data_dir mutex was held during fsync");
+        assert!(settings_unlocked, "settings mutex was held during fsync");
+        assert_eq!(read_result.as_deref(), Some("system"));
+        assert_eq!(saved.theme_mode, "dark");
+    });
+
+    assert_eq!(service.get_settings().theme_mode, "dark");
+    assert_eq!(
+        crate::config::load_settings(Some(dir.path()))
+            .unwrap()
+            .theme_mode,
+        "dark"
+    );
+}

@@ -49,12 +49,12 @@ void main() {
     await tester.tap(find.text('Application'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Prevent sleep'), findsOneWidget);
+    expect(find.text('Auto-start language_server'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Close settings (Esc)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Prevent sleep'), findsNothing);
+    expect(find.text('Auto-start language_server'), findsNothing);
 
     await tester.tap(find.text('Plugins'));
     await tester.pump();

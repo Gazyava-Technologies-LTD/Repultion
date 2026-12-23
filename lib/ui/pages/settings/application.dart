@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -98,16 +100,17 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       const SettingsHeading('General'),
       SettingsGroup(
         children: [
-          switchTile(
-            context,
-            title: 'Prevent sleep',
-            subtitle:
-                'Uses OS sleep lock (SetThreadExecutionState) while AgyClient is running.',
-            value: settings.preventSleep,
-            onChanged: (v) => ctrl.updateClientSettings(
-              settings.copyWith(preventSleep: v),
+          if (defaultTargetPlatform == TargetPlatform.windows)
+            switchTile(
+              context,
+              title: 'Prevent sleep',
+              subtitle:
+                  'Uses OS sleep lock (SetThreadExecutionState) while Repultion is running.',
+              value: settings.preventSleep,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(preventSleep: v),
+              ),
             ),
-          ),
           switchTile(
             context,
             title: 'Auto-start language_server',
