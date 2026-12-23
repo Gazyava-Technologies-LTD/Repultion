@@ -12,18 +12,74 @@ import 'diag_reporter.dart';
 import 'services/git_process.dart';
 
 typedef FileLinker = void Function(File source, File destination);
+typedef ChmodRunner = ProcessResult Function(String mode, String path);
 
 @visibleForTesting
 FileLinker? debugLinkFileExclusive;
 
+@visibleForTesting
+ChmodRunner? debugChmodRunner;
+
+const leftoverReviewFileMinAge = Duration(minutes: 30);
+const _skippedSweepDirs = {'.git', 'node_modules', '.dart_tool', 'build'};
+
 final _leftoverReviewFilePattern = RegExp(
-  r'^\.agy-review-\d+-[0-9a-f]+\.(?:original|tmp)$',
+  r'^\.agy-review-(\d+)-[0-9a-f]+\.(?:original|tmp)$',
 );
 
 /// Runs file ops in a background isolate in production, or in-place when
-/// [debugLinkFileExclusive] is set so tests can intercept link calls.
+/// test hooks are set so tests can intercept link/chmod calls.
 Future<T> runDiscardFileOp<T>(FutureOr<T> Function() action) =>
-    debugLinkFileExclusive != null ? Future.sync(action) : Isolate.run(action);
+    debugLinkFileExclusive != null || debugChmodRunner != null
+    ? Future.sync(action)
+    : Isolate.run(action);
+
+bool tryPreserveFileModeSync(int mode, String path) {
+  if (Platform.isWindows) return true;
+  if (FileSystemEntity.typeSync(path, followLinks: false) !=
+      FileSystemEntityType.file) {
+    reportCaughtError(
+      'FILE_MODE',
+      'Skipped chmod for non-regular file: $path',
+      null,
+      'WARN',
+    );
+    return false;
+  }
+  final modeStr = (mode & 0x1ff).toRadixString(8);
+  final override = debugChmodRunner;
+  try {
+    final result = override != null
+        ? override(modeStr, path)
+        : Process.runSync('chmod', [modeStr, '--', path]);
+    if (result.exitCode != 0) {
+      reportCaughtError(
+        'FILE_MODE',
+        'chmod $modeStr failed for $path (exit ${result.exitCode}): ${result.stderr}',
+        null,
+        'WARN',
+      );
+      return false;
+    }
+    return true;
+  } on ProcessException catch (e) {
+    reportCaughtError(
+      'FILE_MODE',
+      'chmod $modeStr failed for $path: $e',
+      null,
+      'WARN',
+    );
+    return false;
+  } on FileSystemException catch (e) {
+    reportCaughtError(
+      'FILE_MODE',
+      'chmod $modeStr failed for $path: $e',
+      null,
+      'WARN',
+    );
+    return false;
+  }
+}
 
 bool isHardLinkUnsupportedError(FileSystemException error) {
   final code = error.osError?.errorCode;
@@ -49,6 +105,18 @@ bool _isCrossDeviceError(FileSystemException error) {
   final code = error.osError?.errorCode;
   if (code == null) return false;
   return Platform.isWindows ? code == 17 : code == 18;
+}
+
+bool _isPidAliveBestEffort(int targetPid) {
+  if (targetPid <= 0) return false;
+  if (targetPid == pid) return true;
+  if (Platform.isLinux) {
+    final proc = Directory('/proc');
+    if (proc.existsSync()) {
+      return Directory('/proc/$targetPid').existsSync();
+    }
+  }
+  return false;
 }
 
 int _callPosixLink(File source, File destination) => using((arena) {
@@ -183,32 +251,30 @@ void copyFileExclusiveSync(
         !filesHaveIdenticalBytesSync(source, destination)) {
       throw StateError('Copied file verification failed: ${destination.path}');
     }
-    if (preserveMode && !Platform.isWindows) {
-      final sourceMode = beforeSource.mode & 0x1ff;
-      final destMode = FileStat.statSync(destination.path).mode & 0x1ff;
-      if (sourceMode != destMode) {
-        final permissions = Process.runSync('chmod', [
-          sourceMode.toRadixString(8),
-          destination.path,
-        ]);
-        if (permissions.exitCode != 0) {
-          throw FileSystemException(
-            'Cannot preserve file permissions',
-            destination.path,
-          );
-        }
-      }
-    }
   } catch (_) {
-    if (FileSystemEntity.typeSync(destination.path, followLinks: false) ==
-        FileSystemEntityType.file) {
-      try {
+    try {
+      if (FileSystemEntity.typeSync(destination.path, followLinks: false) ==
+          FileSystemEntityType.file) {
         destination.deleteSync();
-      } on PathNotFoundException {
-        // ignore-silent-catch: destination disappeared during cleanup.
       }
+    } on PathNotFoundException {
+      // ignore-silent-catch: destination disappeared during cleanup.
+    } catch (cleanupError) {
+      reportCaughtError('COPY_CLEANUP', cleanupError, null, 'WARN');
     }
     rethrow;
+  }
+  // Best-effort permission preservation runs after copy verification so
+  // chmod failures on FAT/exFAT/SMB/CIFS never delete the copied file.
+  if (preserveMode &&
+      !Platform.isWindows &&
+      FileSystemEntity.typeSync(destination.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+    final sourceMode = beforeSource.mode & 0x1ff;
+    final destMode = FileStat.statSync(destination.path).mode & 0x1ff;
+    if (sourceMode != destMode) {
+      tryPreserveFileModeSync(sourceMode, destination.path);
+    }
   }
 }
 
@@ -225,11 +291,17 @@ bool pinFileExclusiveSync(File source, File destination) {
       throw StateError('Only regular files can be pinned');
     }
     try {
-      copyFileExclusiveSync(source, destination, preserveMode: true);
+      copyFileExclusiveSync(source, destination, preserveMode: false);
       if (stampDiscardFile(source.path) != before) {
-        if (FileSystemEntity.typeSync(destination.path, followLinks: false) ==
-            FileSystemEntityType.file) {
-          destination.deleteSync();
+        try {
+          if (FileSystemEntity.typeSync(destination.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+            destination.deleteSync();
+          }
+        } on PathNotFoundException {
+          // ignore-silent-catch: destination disappeared during cleanup.
+        } catch (cleanupError) {
+          reportCaughtError('COPY_CLEANUP', cleanupError, null, 'WARN');
         }
         throw StateError('File changed while creating a safe copy');
       }
@@ -267,9 +339,15 @@ void publishFileExclusiveSync(
   }
 }
 
-/// Removes leftover `.agy-review-<pid>-<hex>.(original|tmp)` regular files
-/// under [rootPath] without following symlinks inside the workspace tree.
-Future<int> sweepLeftoverReviewFiles(String rootPath) async {
+/// Removes stale `.agy-review-<pid>-<hex>.(original|tmp)` regular files under
+/// [rootPath] without following symlinks inside the workspace tree. Skips
+/// `.git`, `node_modules`, `.dart_tool`, `build`, files owned by this or live
+/// processes (best-effort via `/proc` on Linux), and files newer than [minAge].
+Future<int> sweepLeftoverReviewFiles(
+  String rootPath, {
+  Duration minAge = leftoverReviewFileMinAge,
+}) async {
+  final now = DateTime.now();
   final result = await Isolate.run(() {
     var deleted = 0;
     final errors = <String>[];
@@ -310,18 +388,34 @@ Future<int> sweepLeftoverReviewFiles(String rootPath) async {
         if (type == FileSystemEntityType.link) continue;
         final name = p.basename(entry.path);
         if (type == FileSystemEntityType.directory) {
-          if (name == '.git') continue;
+          if (_skippedSweepDirs.contains(name)) continue;
           pending.add(Directory(entry.path));
-        } else if (type == FileSystemEntityType.file &&
-            _leftoverReviewFilePattern.hasMatch(name)) {
-          try {
-            File(entry.path).deleteSync();
-            deleted++;
-          } on PathNotFoundException {
+          continue;
+        }
+        final match = _leftoverReviewFilePattern.firstMatch(name);
+        if (type != FileSystemEntityType.file || match == null) continue;
+        final filePid = int.tryParse(match.group(1)!);
+        if (filePid == null ||
+            filePid == pid ||
+            _isPidAliveBestEffort(filePid)) {
+          continue;
+        }
+        try {
+          final stat = FileStat.statSync(entry.path);
+          if (stat.type != FileSystemEntityType.file ||
+              now.difference(stat.modified) < minAge) {
             continue;
-          } on FileSystemException catch (e) {
-            errors.add('${entry.path}: $e');
           }
+          if (FileSystemEntity.typeSync(entry.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+            continue;
+          }
+          File(entry.path).deleteSync();
+          deleted++;
+        } on PathNotFoundException {
+          continue;
+        } on FileSystemException catch (e) {
+          errors.add('${entry.path}: $e');
         }
       }
     }

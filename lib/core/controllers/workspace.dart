@@ -108,6 +108,7 @@ class WorkspaceController {
   int _directoryRequest = 0;
   int workspaceGeneration = 0;
   final gitRoots = <String, String>{};
+  final resolvedWorkspaceKeys = <String, String>{};
   final _sweptReviewRoots = <String>{};
   String? _vcsStreamId;
   String? _vcsWorkspaceUri;
@@ -152,20 +153,33 @@ class WorkspaceController {
     if (activeWorkingTreeOps.isEmpty) return false;
     if (workspaceUriOrPath == null || workspaceUriOrPath.isEmpty) return false;
     final wsKey = fileKey(workspaceUriOrPath);
+    final resolvedWsKey = resolvedWorkspaceKeys[wsKey];
     String? repoKey;
     for (final entry in gitRoots.entries) {
-      if (fileKey(entry.key) == wsKey) {
+      final entryKey = fileKey(entry.key);
+      if (entryKey == wsKey ||
+          (resolvedWsKey != null && entryKey == resolvedWsKey)) {
         repoKey = fileKey(entry.value);
         break;
       }
     }
     for (final op in activeWorkingTreeOps.values) {
       final opKey = op.repoKey ?? op.workspaceKey;
-      if (wsKey == op.workspaceKey ||
+      final matchesWorkspace =
+          wsKey == op.workspaceKey ||
+          (resolvedWsKey != null && resolvedWsKey == op.workspaceKey) ||
           (op.repoKey != null &&
-              (wsKey == op.repoKey || p.isWithin(op.repoKey!, wsKey))) ||
-          (repoKey != null &&
-              (repoKey == opKey || p.isWithin(opKey, repoKey)))) {
+              (wsKey == op.repoKey ||
+                  p.isWithin(op.repoKey!, wsKey) ||
+                  (resolvedWsKey != null &&
+                      (resolvedWsKey == op.repoKey ||
+                          p.isWithin(op.repoKey!, resolvedWsKey)))));
+      final matchesRepo =
+          repoKey != null &&
+          (repoKey == opKey ||
+              p.isWithin(opKey, repoKey) ||
+              p.isWithin(repoKey, opKey));
+      if (matchesWorkspace || matchesRepo) {
         return true;
       }
     }
@@ -336,8 +350,9 @@ class WorkspaceController {
     final workspaceChanged =
         activeUri == null || fileKey(activeUri) != fileKey(uri);
     final targetUri = workspaceChanged ? uri : activeUri;
+    final targetKey = fileKey(targetUri);
     final fsPath = fileUriToPath(targetUri);
-    if (fsPath.isNotEmpty && _sweptReviewRoots.add(fileKey(targetUri))) {
+    if (fsPath.isNotEmpty && _sweptReviewRoots.add(targetKey)) {
       unawaited(sweepLeftoverReviewFiles(fsPath));
     }
     if (workspaceChanged) {
@@ -354,7 +369,7 @@ class WorkspaceController {
     final recent = [
       targetUri,
       ..._session.settings.recentWorkspaces.where(
-        (w) => fileKey(w) != fileKey(targetUri),
+        (w) => fileKey(w) != targetKey,
       ),
     ].take(12).toList();
     _updateClientSettings(
@@ -363,8 +378,27 @@ class WorkspaceController {
         recentWorkspaces: recent,
       ),
     );
-    if (!trackedWorkspaces.any((w) => fileKey(w) == fileKey(targetUri))) {
+    if (!trackedWorkspaces.any((w) => fileKey(w) == targetKey)) {
       trackedWorkspaces = [targetUri, ...trackedWorkspaces];
+    }
+
+    if (fsPath.isNotEmpty) {
+      unawaited(
+        Directory(fsPath)
+            .resolveSymbolicLinks()
+            .then((resolved) {
+              if (!_session.disposed &&
+                  context == _session.serverContext &&
+                  generation == workspaceGeneration) {
+                resolvedWorkspaceKeys[targetKey] = fileKey(resolved);
+              }
+            })
+            .catchError((Object e) {
+              if (e is! FileSystemException) {
+                _reportCaught('WORKSPACE_RESOLVE', e, null, 'DEBUG');
+              }
+            }),
+      );
     }
 
     if (!_session.disposed &&

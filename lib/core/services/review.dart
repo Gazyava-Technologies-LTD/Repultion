@@ -241,18 +241,11 @@ class ReviewService {
         staged = File('$prefix.tmp')..createSync(exclusive: true);
         final output = staged.openSync(mode: FileMode.write);
         try {
-          if (exists && !Platform.isWindows) {
-            final mode = file.statSync().mode & 0x1ff;
-            final permissions = await Process.run('chmod', [
-              mode.toRadixString(8),
-              staged.path,
-            ]);
-            if (permissions.exitCode != 0) {
-              throw FileSystemException(
-                'Cannot preserve file permissions',
-                file.path,
-              );
-            }
+          if (exists &&
+              !Platform.isWindows &&
+              FileSystemEntity.typeSync(file.path, followLinks: false) ==
+                  FileSystemEntityType.file) {
+            tryPreserveFileModeSync(file.statSync().mode, staged.path);
           }
           output.writeFromSync(replacement);
           output.flushSync();

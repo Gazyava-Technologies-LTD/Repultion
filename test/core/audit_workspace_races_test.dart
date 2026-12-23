@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_ffi.dart';
+import 'package:agy_client/core/controllers/workspace.dart';
 import 'package:agy_client/core/git_discard.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,6 +75,8 @@ class _Controller extends HermeticTestController {
 
   final _Backend fakeBackend;
   List<Map<String, dynamic>> diffs = const [];
+
+  WorkspaceController get testWorkspace => workspaceController;
 
   @override
   Future<Map<String, dynamic>> rpc(
@@ -307,16 +310,45 @@ void main() {
     final root = Directory(p.join(temp.path, 'ws'))..createSync();
     final outside = Directory(p.join(temp.path, 'outside'))..createSync();
     final sub = Directory(p.join(root.path, 'sub'))..createSync();
+    final nodeModules = Directory(p.join(root.path, 'node_modules'))
+      ..createSync();
+    final staleTime = DateTime.now().subtract(
+      leftoverReviewFileMinAge + const Duration(minutes: 5),
+    );
 
     final leftoverOriginal = File(
       p.join(root.path, '.agy-review-999999-a1b2c3d4.original'),
-    )..writeAsStringSync('orig');
+    )
+      ..writeAsStringSync('orig')
+      ..setLastModifiedSync(staleTime);
     final leftoverTmp = File(
       p.join(sub.path, '.agy-review-999999-deadbeef.tmp'),
-    )..writeAsStringSync('tmp');
+    )
+      ..writeAsStringSync('tmp')
+      ..setLastModifiedSync(staleTime);
+    final ownPidOld = File(
+      p.join(root.path, '.agy-review-$pid-abcd1234.tmp'),
+    )
+      ..writeAsStringSync('own-pid')
+      ..setLastModifiedSync(staleTime);
+    final freshForeign = File(
+      p.join(root.path, '.agy-review-999999-fedcba98.tmp'),
+    )..writeAsStringSync('fresh');
+    final livePidOld = File(
+      p.join(root.path, '.agy-review-1-12345678.original'),
+    )
+      ..writeAsStringSync('live-pid')
+      ..setLastModifiedSync(staleTime);
+    final nodeModulesOld = File(
+      p.join(nodeModules.path, '.agy-review-999999-99999999.tmp'),
+    )
+      ..writeAsStringSync('ignored-dir')
+      ..setLastModifiedSync(staleTime);
     final backupFile = File(
       p.join(root.path, '.agy-review-999999-a1b2c3d4.original.backup'),
-    )..writeAsStringSync('keep-backup');
+    )
+      ..writeAsStringSync('keep-backup')
+      ..setLastModifiedSync(staleTime);
     final secret = File(p.join(outside.path, 'secret.txt'))
       ..writeAsStringSync('secret');
     final symlinkTmp = Link(
@@ -324,7 +356,9 @@ void main() {
     )..createSync(secret.path);
     final outsideTmp = File(
       p.join(outside.path, '.agy-review-999999-22222222.tmp'),
-    )..writeAsStringSync('outside-tmp');
+    )
+      ..writeAsStringSync('outside-tmp')
+      ..setLastModifiedSync(staleTime);
     Link(p.join(root.path, 'linked-dir')).createSync(outside.path);
 
     final backend = _Backend(activeWorkspaceUri: root.uri.toString());
@@ -334,8 +368,14 @@ void main() {
 
     await _waitUntil(
       () => !leftoverOriginal.existsSync() && !leftoverTmp.existsSync(),
-      reason: 'leftover .agy-review files were not removed at startup',
+      reason: 'stale leftover .agy-review files were not removed at startup',
     );
+    expect(ownPidOld.existsSync(), isTrue);
+    expect(freshForeign.existsSync(), isTrue);
+    if (Platform.isLinux && Directory('/proc/1').existsSync()) {
+      expect(livePidOld.existsSync(), isTrue);
+    }
+    expect(nodeModulesOld.existsSync(), isTrue);
     expect(backupFile.existsSync(), isTrue);
     expect(FileSystemEntity.isLinkSync(symlinkTmp.path), isTrue);
     expect(secret.readAsStringSync(), 'secret');
@@ -405,6 +445,143 @@ void main() {
       () => publishFileExclusiveSync(doc, dst),
       throwsA(isA<FileSystemException>()),
     );
+    expect(
+      () => pinFileExclusiveSync(doc, dst),
+      throwsA(isA<FileSystemException>()),
+    );
     expect(dst.readAsStringSync(), 'keep');
+
+    // Verify platform-specific unsupported hard-link error codes.
+    final unsupportedCodes = Platform.isWindows
+        ? [1, 5, 17, 50]
+        : (Platform.isMacOS || Platform.isIOS)
+        ? [1, 18, 45, 102]
+        : [1, 18, 95];
+    for (final code in unsupportedCodes) {
+      expect(
+        isHardLinkUnsupportedError(
+          FileSystemException('err', dst.path, OSError('err', code)),
+        ),
+        isTrue,
+        reason: 'expected code $code to trigger fallback',
+      );
+    }
+    expect(
+      isHardLinkUnsupportedError(
+        FileSystemException(
+          'exists',
+          dst.path,
+          OSError('EEXIST', Platform.isWindows ? 80 : 17),
+        ),
+      ),
+      isFalse,
+    );
+  });
+
+  test('chmod failure during copy fallback and review revert is best-effort', () async {
+    if (Platform.isWindows) return;
+    final temp = Directory.systemTemp.createTempSync('agy-ws-chmod-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final repo = Directory(p.join(temp.path, 'repo'))..createSync();
+    final source = File(p.join(repo.path, 'script.sh'))
+      ..writeAsStringSync('#!/bin/sh\necho ok\n');
+    final chmodSrc = Process.runSync('chmod', ['755', '--', source.path]);
+    expect(chmodSrc.exitCode, 0);
+
+    var chmodCalls = 0;
+    addTearDown(() {
+      debugLinkFileExclusive = null;
+      debugChmodRunner = null;
+    });
+    debugLinkFileExclusive = (_, destination) {
+      throw FileSystemException(
+        'Invalid cross-device link',
+        destination.path,
+        const OSError('EXDEV', 18),
+      );
+    };
+    debugChmodRunner = (mode, path) {
+      chmodCalls++;
+      return ProcessResult(0, 1, '', 'EPERM');
+    };
+
+    final copied = File(p.join(temp.path, 'copied.sh'));
+    publishFileExclusiveSync(source, copied, preserveMode: true);
+    expect(copied.existsSync(), isTrue);
+    expect(copied.readAsStringSync(), '#!/bin/sh\necho ok\n');
+    expect(chmodCalls, greaterThanOrEqualTo(1));
+
+    final pin = File(p.join(temp.path, 'pin.sh'));
+    final callsBeforePin = chmodCalls;
+    expect(pinFileExclusiveSync(source, pin), isFalse);
+    expect(pin.existsSync(), isTrue);
+    expect(chmodCalls, callsBeforePin);
+
+    // Review revert must succeed even when chmod fails on staged file.
+    final backend = _Backend();
+    final ctrl = _Controller(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await ctrl.openWorkspace(repo.path);
+    await ctrl.selectConversation('A');
+    ctrl.diffs = [
+      {
+        'uri': source.uri.toString(),
+        'originalContent': '#!/bin/sh\necho orig\n',
+        'modifiedContent': '#!/bin/sh\necho ok\n',
+      },
+    ];
+    await ctrl.refreshActiveDiffs();
+    expect(
+      await ctrl.revertFileDiff(ctrl.activeDiffs.single),
+      isTrue,
+      reason: 'lastError=${ctrl.lastError}',
+    );
+    expect(source.readAsStringSync(), '#!/bin/sh\necho orig\n');
+  });
+
+  test('isGitWorkingTreeBusyFor handles symmetric unresolved op and symlink aliases', () async {
+    final temp = Directory.systemTemp.createTempSync('agy-ws-busy-sym-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final realRepo = Directory(p.join(temp.path, 'real-repo'))..createSync();
+    await _initRepo(realRepo, {'a.txt': 'v1\n'});
+    final sub = Directory(p.join(realRepo.path, 'sub'))..createSync();
+    final linkRepo = Link(p.join(temp.path, 'link-repo'))
+      ..createSync(realRepo.path);
+
+    final backend = _Backend();
+    final ctrl = _Controller(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await ctrl.openWorkspace(realRepo.path);
+
+    // Symmetric check: active op started in /repo/sub with repoKey == null
+    // while active workspace knows repoKey == /repo.
+    final realKey = realRepo.resolveSymbolicLinksSync();
+    final subKey = sub.resolveSymbolicLinksSync();
+    ctrl.testWorkspace.gitRoots[realKey] = realKey;
+    ctrl.testWorkspace.activeWorkingTreeOps[1] = (
+      workspaceKey: subKey,
+      repoKey: null,
+    );
+    expect(ctrl.testWorkspace.isGitWorkingTreeBusyFor(realRepo.path), isTrue);
+
+    // Symlink alias check after openWorkspace caches resolvedWorkspaceKeys.
+    ctrl.testWorkspace.activeWorkingTreeOps.clear();
+    await ctrl.openWorkspace(linkRepo.path);
+    await _waitUntil(
+      () => ctrl.testWorkspace.resolvedWorkspaceKeys.containsKey(
+        WorkspaceController.fileKey(linkRepo.path),
+      ),
+      reason: 'resolvedWorkspaceKeys did not cache symlink alias',
+    );
+    ctrl.testWorkspace.activeWorkingTreeOps[2] = (
+      workspaceKey: realKey,
+      repoKey: realKey,
+    );
+    expect(ctrl.testWorkspace.isGitWorkingTreeBusyFor(linkRepo.path), isTrue);
+    expect(ctrl.gitWorkingTreeBusy, isTrue);
+    ctrl.testWorkspace.activeWorkingTreeOps.clear();
+    expect(ctrl.gitWorkingTreeBusy, isFalse);
   });
 }
