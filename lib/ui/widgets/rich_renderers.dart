@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart'
+    show GestureBinding, PointerScrollEvent;
 import 'package:flutter/services.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -803,7 +805,7 @@ Iterable<String> _mermaidFlowStatements(String line) sync* {
   yield line.substring(start).trim();
 }
 
-class NativeMermaidCanvas extends StatelessWidget {
+class NativeMermaidCanvas extends StatefulWidget {
   const NativeMermaidCanvas({
     super.key,
     required this.graph,
@@ -812,10 +814,48 @@ class NativeMermaidCanvas extends StatelessWidget {
   final MermaidGraph graph;
 
   @override
+  State<NativeMermaidCanvas> createState() => _NativeMermaidCanvasState();
+}
+
+class _NativeMermaidCanvasState extends State<NativeMermaidCanvas> {
+  static const double _minScale = 0.6;
+  static const double _maxScale = 2.2;
+
+  final TransformationController _transformationController =
+      TransformationController();
+
+  @override
+  void dispose() {
+    _transformationController.dispose();
+    super.dispose();
+  }
+
+  bool _isCtrlPressed() {
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+    return keys.contains(LogicalKeyboardKey.controlLeft) ||
+        keys.contains(LogicalKeyboardKey.controlRight);
+  }
+
+  void _zoomAt(Offset focalPoint, double scrollDeltaDy) {
+    final currentScale = _transformationController.value.getMaxScaleOnAxis();
+    final scaleFactor = math.exp(-scrollDeltaDy / 200.0);
+    final nextScale = (currentScale * scaleFactor).clamp(_minScale, _maxScale);
+    if ((nextScale - currentScale).abs() < 1e-6) return;
+    final ratio = nextScale / currentScale;
+    final current = _transformationController.value.clone();
+    _transformationController.value = Matrix4.identity()
+      ..translateByDouble(focalPoint.dx, focalPoint.dy, 0, 1)
+      ..scaleByDouble(ratio, ratio, 1, 1)
+      ..translateByDouble(-focalPoint.dx, -focalPoint.dy, 0, 1)
+      ..multiply(current);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textScaler = MediaQuery.textScalerOf(context);
     final textDirection = Directionality.of(context);
+    final graph = widget.graph;
     _MermaidLayout computeLayout() =>
         _computeLayout(graph, textScaler, textDirection);
     // The canvas measures intrinsic geometry before the viewport constrains it.
@@ -830,19 +870,32 @@ class NativeMermaidCanvas extends StatelessWidget {
 
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 420),
-      child: InteractiveViewer(
-        constrained: false,
-        boundaryMargin: const EdgeInsets.all(24),
-        minScale: 0.6,
-        maxScale: 2.2,
-        child: CustomPaint(
-          size: layout.canvasSize,
-          painter: _MermaidPainter(
-            graph: graph,
-            layout: layout,
-            scheme: scheme,
-            textScaler: textScaler,
-            textDirection: textDirection,
+      child: Listener(
+        onPointerSignal: (event) {
+          if (event is PointerScrollEvent &&
+              event.scrollDelta.dy != 0 &&
+              _isCtrlPressed()) {
+            GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+              _zoomAt(event.localPosition, event.scrollDelta.dy);
+            });
+          }
+        },
+        child: InteractiveViewer(
+          transformationController: _transformationController,
+          scaleEnabled: false,
+          constrained: false,
+          boundaryMargin: const EdgeInsets.all(24),
+          minScale: _minScale,
+          maxScale: _maxScale,
+          child: CustomPaint(
+            size: layout.canvasSize,
+            painter: _MermaidPainter(
+              graph: graph,
+              layout: layout,
+              scheme: scheme,
+              textScaler: textScaler,
+              textDirection: textDirection,
+            ),
           ),
         ),
       ),

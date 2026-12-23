@@ -25,6 +25,7 @@ class ChatStepCard extends StatefulWidget {
     required this.step,
     required this.showThinking,
     required this.codeFontSize,
+    this.conversationRunning = false,
     this.showActionBar = true,
     this.controller,
     this.cascadeId,
@@ -49,6 +50,7 @@ class ChatStepCard extends StatefulWidget {
   final ChatStep step;
   final bool showThinking;
   final double codeFontSize;
+  final bool conversationRunning;
   final bool showActionBar;
   final AgyController? controller;
   final String? cascadeId;
@@ -118,11 +120,13 @@ class _ChatStepCardState extends State<ChatStepCard> {
     _syncThinkingDuration();
   }
 
+  bool get _isStepLive => widget.conversationRunning && widget.step.isRunning;
+
   void _syncThinkingDuration() {
     final step = widget.step;
     final activelyThinking =
         step.kind == ChatStepKind.plannerResponse &&
-        step.isRunning &&
+        _isStepLive &&
         step.thinking.isNotEmpty &&
         step.text.isEmpty;
 
@@ -142,7 +146,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   String _thinkingLabel(ChatStep step) {
     final activelyThinking =
-        step.isRunning && step.thinking.isNotEmpty && step.text.isEmpty;
+        _isStepLive && step.thinking.isNotEmpty && step.text.isEmpty;
     if (activelyThinking) {
       final start = step.startedAt ?? _localStart;
       if (start != null) {
@@ -342,7 +346,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final hasThinking = widget.showThinking && step.thinking.trim().isNotEmpty;
     final hasText = step.text.trim().isNotEmpty;
     final activelyThinking =
-        step.isRunning && step.thinking.isNotEmpty && step.text.isEmpty;
+        _isStepLive && step.thinking.isNotEmpty && step.text.isEmpty;
 
     if (!hasThinking &&
         !hasText &&
@@ -462,7 +466,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: AgyMarkdownView(
               data: step.text,
-              isStreaming: step.isRunning,
+              isStreaming: _isStepLive,
               codeFontSize: widget.codeFontSize,
               controller: widget.controller,
               onOpenFile: widget.onOpenFile,
@@ -477,7 +481,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               padding: const EdgeInsets.only(top: 10),
               child: widget.turnFooter!,
             ),
-          if (widget.showActionBar && !step.isRunning)
+          if (widget.showActionBar && !_isStepLive)
             _buildAssistantActionBar(context, step),
         ],
         if (step.waitingForInteraction) _buildInteractionSection(context, step),
@@ -885,7 +889,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             const SizedBox(height: 10),
             AgyMarkdownView(
               data: step.text,
-              isStreaming: step.isRunning,
+              isStreaming: _isStepLive,
               codeFontSize: widget.codeFontSize,
               controller: widget.controller,
               onOpenFile: widget.onOpenFile,
@@ -1042,6 +1046,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   children: [
                     _ToolPillHeader(
                       step: step,
+                      isLive: _isStepLive,
                       expanded: _detailsExpanded,
                       hasBody: hasBody,
                     ),
@@ -1951,11 +1956,13 @@ class _ElapsedDurationLabelState extends State<ElapsedDurationLabel> {
 class _ToolPillHeader extends StatelessWidget {
   const _ToolPillHeader({
     required this.step,
+    required this.isLive,
     required this.expanded,
     required this.hasBody,
   });
 
   final ChatStep step;
+  final bool isLive;
   final bool expanded;
   final bool hasBody;
 
@@ -1988,7 +1995,7 @@ class _ToolPillHeader extends StatelessWidget {
           );
           return Row(
             children: [
-              if (step.isRunning)
+              if (isLive)
                 ChatRunningIndicator(
                   size: 15,
                   strokeWidth: 2,
@@ -2024,7 +2031,7 @@ class _ToolPillHeader extends StatelessWidget {
                 ),
               ] else
                 const Spacer(),
-              if (stepDur != null && !step.isRunning) ...[
+              if (stepDur != null && !isLive) ...[
                 const SizedBox(width: 8),
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: labelWidth * 0.15),

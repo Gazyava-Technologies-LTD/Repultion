@@ -211,7 +211,12 @@ class AgyMarkdownView extends StatelessWidget {
 
     switch (block.kind) {
       case _MdKind.code:
-        return _MarkdownCodeBlock(block: block, codeFontSize: codeFontSize);
+        final card = _MarkdownCodeBlock(block: block, codeFontSize: codeFontSize);
+        if (block.indentLevel <= 0) return card;
+        return Padding(
+          padding: EdgeInsets.only(left: block.indentLevel * 20.0),
+          child: card,
+        );
 
       case _MdKind.heading:
         final style = switch (block.level) {
@@ -223,9 +228,16 @@ class AgyMarkdownView extends StatelessWidget {
               fontWeight: FontWeight.w700,
               letterSpacing: -0.15,
             ),
-          _ => textTheme.titleSmall?.copyWith(
+          3 || 4 => textTheme.titleSmall?.copyWith(
               fontSize: 15,
               fontWeight: FontWeight.w700,
+            ),
+          5 => textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          _ => textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: scheme.onSurfaceVariant,
             ),
         };
         return Text.rich(_inlineSpans(context, entry, block.text, style));
@@ -252,21 +264,24 @@ class AgyMarkdownView extends StatelessWidget {
               ),
             ),
           ),
-          child: Text.rich(
-            _inlineSpans(
-              context,
-              entry,
-              block.text,
-              textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.5,
-              ),
-            ),
-          ),
+          child: block.text.isEmpty
+              ? const SizedBox(height: 12)
+              : Text.rich(
+                  _inlineSpans(
+                    context,
+                    entry,
+                    block.text,
+                    textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
         );
 
       case _MdKind.listItem:
         final indentPx = block.indentLevel * 20.0;
+        final isTask = block.taskChecked != null;
         final isBullet = block.prefix == '•';
         final marker = isBullet
             ? (block.indentLevel == 0
@@ -278,22 +293,42 @@ class AgyMarkdownView extends StatelessWidget {
           fontWeight: isBullet ? FontWeight.w700 : FontWeight.w500,
           height: 1.55,
         );
-        final markerWidth = TextPainter.computeWidth(
-          text: TextSpan(text: marker, style: markerStyle),
-          textDirection: Directionality.of(context),
-          textScaler: MediaQuery.textScalerOf(context),
-        ).ceilToDouble();
+        final markerWidth = isTask
+            ? 22.0
+            : TextPainter.computeWidth(
+                text: TextSpan(text: marker, style: markerStyle),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+              ).ceilToDouble();
         return Padding(
           padding: EdgeInsets.only(left: indentPx),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: (markerWidth + 4).clamp(
-                  isBullet ? 18.0 : 24.0,
-                  double.infinity,
-                ),
-                child: Text(marker, style: markerStyle),
+                width: isTask
+                    ? 22.0
+                    : (markerWidth + 4).clamp(
+                        isBullet ? 18.0 : 24.0,
+                        double.infinity,
+                      ),
+                child: isTask
+                    ? Semantics(
+                        checked: block.taskChecked!,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Icon(
+                            block.taskChecked!
+                                ? Icons.check_box_rounded
+                                : Icons.check_box_outline_blank_rounded,
+                            size: 16,
+                            color: block.taskChecked!
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      )
+                    : Text(marker, style: markerStyle),
               ),
               Expanded(
                 child: Text.rich(
@@ -710,7 +745,11 @@ List<InlineSpan> _parseInline(
       0x2a || 0x7e => _inlineFormatting.matchAsPrefix(formattingText, offset),
       _ => null,
     };
-    if (link == null && formatting == null) {
+    final isEscapedPipe =
+        text.codeUnitAt(offset) == 0x5c &&
+        offset + 1 < text.length &&
+        text.codeUnitAt(offset + 1) == 0x7c;
+    if (link == null && formatting == null && !isEscapedPipe) {
       offset++;
       continue;
     }
@@ -718,7 +757,10 @@ List<InlineSpan> _parseInline(
       spans.add(TextSpan(text: text.substring(last, offset), style: base));
     }
 
-    if (link != null) {
+    if (isEscapedPipe) {
+      spans.add(TextSpan(text: '|', style: base));
+      offset += 2;
+    } else if (link != null) {
       spans.add(
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
@@ -788,6 +830,7 @@ class _MdBlock {
     this.prefix = '•',
     this.indentLevel = 0,
     this.tableRows = const [],
+    this.taskChecked,
   });
 
   final _MdKind kind;
@@ -797,6 +840,70 @@ class _MdBlock {
   final String prefix;
   final int indentLevel;
   final List<List<String>> tableRows;
+  final bool? taskChecked;
+}
+
+int _countLeadingSpaces(String line) {
+  var count = 0;
+  while (count < line.length && line.codeUnitAt(count) == 0x20) {
+    count++;
+  }
+  return count;
+}
+
+String _stripLeadingSpaces(String line, int maxSpaces) {
+  var count = 0;
+  while (count < maxSpaces &&
+      count < line.length &&
+      line.codeUnitAt(count) == 0x20) {
+    count++;
+  }
+  return count == 0 ? line : line.substring(count);
+}
+
+({String char, int length, String language, int indent})? _matchOpeningFence(
+  String line, {
+  int maxLeadingSpaces = 3,
+}) {
+  final indent = _countLeadingSpaces(line);
+  if (indent > maxLeadingSpaces || indent >= line.length) return null;
+  final ch = line[indent];
+  if (ch != '`' && ch != '~') return null;
+  var len = 0;
+  while (indent + len < line.length && line[indent + len] == ch) {
+    len++;
+  }
+  if (len < 3) return null;
+  final info = line.substring(indent + len).trim();
+  if (ch == '`' && info.contains('`')) return null;
+  return (char: ch, length: len, language: info, indent: indent);
+}
+
+bool _isClosingFence(String line, String fenceChar, int minLength) {
+  final indent = _countLeadingSpaces(line);
+  if (indent > 3 || indent >= line.length || line[indent] != fenceChar) {
+    return false;
+  }
+  var len = 0;
+  while (indent + len < line.length && line[indent + len] == fenceChar) {
+    len++;
+  }
+  return len >= minLength && line.substring(indent + len).trim().isEmpty;
+}
+
+bool _endsWithUnescapedPipe(String s) {
+  if (!s.endsWith('|')) return false;
+  var backslashes = 0;
+  for (var i = s.length - 2; i >= 0 && s.codeUnitAt(i) == 0x5c; i--) {
+    backslashes++;
+  }
+  return backslashes.isEven;
+}
+
+String _stripQuotePrefix(String trimmed) {
+  if (trimmed == '>') return '';
+  final after = trimmed.substring(1);
+  return after.startsWith(' ') ? after.substring(1) : after;
 }
 
 List<_MdBlock> _parseBlocks(String input) {
@@ -804,8 +911,21 @@ List<_MdBlock> _parseBlocks(String input) {
   final blocks = <_MdBlock>[];
   var inCode = false;
   var codeLang = '';
+  var codeFenceChar = '';
+  var codeFenceLen = 0;
+  var codeStripIndent = 0;
+  var codeIndentLevel = 0;
+  int? activeListContentIndent;
+  int? activeListIndentLevel;
+  var sawBlankAfterList = false;
   final codeBuf = StringBuffer();
   final paraBuf = StringBuffer();
+
+  void clearListContext() {
+    activeListContentIndent = null;
+    activeListIndentLevel = null;
+    sawBlankAfterList = false;
+  }
 
   void flushParagraph() {
     final p = paraBuf.toString().trim();
@@ -820,37 +940,62 @@ List<_MdBlock> _parseBlocks(String input) {
     final line = lines[idx];
     idx++;
 
-    if (line.trimLeft().startsWith('```')) {
-      if (!inCode) {
-        flushParagraph();
-        inCode = true;
-        codeLang = line.trimLeft().substring(3).trim();
-        codeBuf.clear();
-      } else {
+    if (inCode) {
+      final contentLine = _stripLeadingSpaces(line, codeStripIndent);
+      if (_isClosingFence(contentLine, codeFenceChar, codeFenceLen)) {
         inCode = false;
         blocks.add(_MdBlock(
           kind: _MdKind.code,
           text: codeBuf.toString().trimRight(),
           language: codeLang,
+          indentLevel: codeIndentLevel,
         ));
         codeBuf.clear();
+      } else {
+        codeBuf.writeln(contentLine);
       }
-      continue;
-    }
-
-    if (inCode) {
-      codeBuf.writeln(line);
       continue;
     }
 
     final trimmed = line.trim();
     if (trimmed.isEmpty) {
       flushParagraph();
+      if (activeListContentIndent != null) {
+        sawBlankAfterList = true;
+      }
+      continue;
+    }
+
+    final leadingSpaces = _countLeadingSpaces(line);
+    final inListFence =
+        activeListContentIndent != null &&
+        (leadingSpaces >= activeListContentIndent! ||
+            (!sawBlankAfterList && leadingSpaces >= 2));
+    final listStripBase = inListFence
+        ? (leadingSpaces >= activeListContentIndent!
+              ? activeListContentIndent!
+              : leadingSpaces)
+        : 0;
+    final openingFence = _matchOpeningFence(
+      inListFence ? _stripLeadingSpaces(line, listStripBase) : line,
+    );
+    if (openingFence != null) {
+      flushParagraph();
+      inCode = true;
+      codeFenceChar = openingFence.char;
+      codeFenceLen = openingFence.length;
+      codeLang = openingFence.language;
+      codeStripIndent = listStripBase + openingFence.indent;
+      codeIndentLevel = inListFence
+          ? (activeListIndentLevel! + 1).clamp(0, 4)
+          : 0;
+      codeBuf.clear();
       continue;
     }
 
     if (trimmed.startsWith(r'$$')) {
       flushParagraph();
+      clearListContext();
       if (trimmed.length > 4 && trimmed.endsWith(r'$$')) {
         blocks.add(_MdBlock(
           kind: _MdKind.math,
@@ -877,6 +1022,7 @@ List<_MdBlock> _parseBlocks(String input) {
 
     if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed)) {
       flushParagraph();
+      clearListContext();
       blocks.add(const _MdBlock(kind: _MdKind.divider));
       continue;
     }
@@ -884,17 +1030,18 @@ List<_MdBlock> _parseBlocks(String input) {
     // Markdown pipe table
     if (trimmed.length > 1 &&
         trimmed.startsWith('|') &&
-        trimmed.endsWith('|') &&
+        _endsWithUnescapedPipe(trimmed) &&
         idx < lines.length &&
         RegExp(r'^\|[\s:|-]+\|$').hasMatch(lines[idx].trim())) {
       flushParagraph();
+      clearListContext();
       final tableRows = <List<String>>[_splitTableRow(trimmed)];
       idx++; // skip separator row
       while (idx < lines.length) {
         final nextTrim = lines[idx].trim();
         if (nextTrim.length <= 1 ||
             !nextTrim.startsWith('|') ||
-            !nextTrim.endsWith('|')) {
+            !_endsWithUnescapedPipe(nextTrim)) {
           break;
         }
         tableRows.add(_splitTableRow(nextTrim));
@@ -912,6 +1059,7 @@ List<_MdBlock> _parseBlocks(String input) {
         r'''<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)''',
       ).allMatches(trimmed);
       flushParagraph();
+      clearListContext();
       for (final m in pluginCardMatch) {
         final cid = m.group(1)?.trim() ?? '';
         if (cid.isNotEmpty) {
@@ -924,6 +1072,7 @@ List<_MdBlock> _parseBlocks(String input) {
     final imgMatch = RegExp(r'^!\[([^\]]*)\]\(([^)]+)\)$').firstMatch(trimmed);
     if (imgMatch != null) {
       flushParagraph();
+      clearListContext();
       blocks.add(_MdBlock(
         kind: _MdKind.image,
         language: imgMatch.group(1)?.trim() ?? '',
@@ -932,9 +1081,10 @@ List<_MdBlock> _parseBlocks(String input) {
       continue;
     }
 
-    final headingMatch = RegExp(r'^(#{1,4})\s+(.+)$').firstMatch(trimmed);
+    final headingMatch = RegExp(r'^(#{1,6})\s+(.+)$').firstMatch(trimmed);
     if (headingMatch != null) {
       flushParagraph();
+      clearListContext();
       blocks.add(_MdBlock(
         kind: _MdKind.heading,
         level: headingMatch.group(1)!.length,
@@ -943,39 +1093,81 @@ List<_MdBlock> _parseBlocks(String input) {
       continue;
     }
 
-    if (trimmed.startsWith('> ')) {
+    if (trimmed.startsWith('>')) {
       flushParagraph();
-      blocks.add(_MdBlock(kind: _MdKind.quote, text: trimmed.substring(2)));
+      clearListContext();
+      final quoteLines = <String>[_stripQuotePrefix(trimmed)];
+      while (idx < lines.length && lines[idx].trim().startsWith('>')) {
+        quoteLines.add(_stripQuotePrefix(lines[idx].trim()));
+        idx++;
+      }
+      blocks.add(_MdBlock(kind: _MdKind.quote, text: quoteLines.join('\n')));
       continue;
     }
 
-    final leadingSpaces = line.length - line.trimLeft().length;
     final indentLevel = (leadingSpaces ~/ 2).clamp(0, 4);
 
-    final bulletMatch = RegExp(r'^[-*]\s+(.+)$').firstMatch(trimmed);
+    final bulletMatch = RegExp(r'^([-*+])(\s+)(.+)$').firstMatch(trimmed);
     if (bulletMatch != null) {
       flushParagraph();
+      final rawItem = bulletMatch.group(3)!;
+      final taskMatch = RegExp(
+        r'^\[([ xX])\](?:\s+(.*)|$)',
+      ).firstMatch(rawItem);
+      final isTask = taskMatch != null;
+      final checked = isTask && taskMatch.group(1)!.toLowerCase() == 'x';
+      activeListContentIndent =
+          leadingSpaces +
+          bulletMatch.group(1)!.length +
+          bulletMatch.group(2)!.length;
+      activeListIndentLevel = indentLevel;
+      sawBlankAfterList = false;
       blocks.add(_MdBlock(
         kind: _MdKind.listItem,
-        prefix: '•',
+        prefix: isTask ? (checked ? '☑' : '☐') : '•',
         indentLevel: indentLevel,
-        text: bulletMatch.group(1)!,
+        text: isTask ? (taskMatch.group(2) ?? '') : rawItem,
+        taskChecked: isTask ? checked : null,
       ));
       continue;
     }
 
-    final numMatch = RegExp(r'^(\d+\.)\s+(.+)$').firstMatch(trimmed);
+    final numMatch = RegExp(r'^(\d+[.)])(\s+)(.+)$').firstMatch(trimmed);
     if (numMatch != null) {
       flushParagraph();
+      activeListContentIndent =
+          leadingSpaces +
+          numMatch.group(1)!.length +
+          numMatch.group(2)!.length;
+      activeListIndentLevel = indentLevel;
+      sawBlankAfterList = false;
       blocks.add(_MdBlock(
         kind: _MdKind.listItem,
         prefix: numMatch.group(1)!,
         indentLevel: indentLevel,
-        text: numMatch.group(2)!,
+        text: numMatch.group(3)!,
       ));
       continue;
     }
 
+    if (paraBuf.isEmpty &&
+        !sawBlankAfterList &&
+        activeListContentIndent != null &&
+        leadingSpaces >= 2 &&
+        blocks.isNotEmpty &&
+        blocks.last.kind == _MdKind.listItem) {
+      final prev = blocks.last;
+      blocks[blocks.length - 1] = _MdBlock(
+        kind: _MdKind.listItem,
+        prefix: prev.prefix,
+        indentLevel: prev.indentLevel,
+        text: '${prev.text}\n$trimmed',
+        taskChecked: prev.taskChecked,
+      );
+      continue;
+    }
+
+    clearListContext();
     if (paraBuf.isNotEmpty) paraBuf.write('\n');
     paraBuf.write(trimmed);
   }
@@ -985,6 +1177,7 @@ List<_MdBlock> _parseBlocks(String input) {
       kind: _MdKind.code,
       text: codeBuf.toString().trimRight(),
       language: codeLang,
+      indentLevel: codeIndentLevel,
     ));
   }
   flushParagraph();
@@ -992,9 +1185,76 @@ List<_MdBlock> _parseBlocks(String input) {
 }
 
 List<String> _splitTableRow(String line) {
-  if (line.length <= 1) return const [];
-  final inner = line.substring(1, line.length - 1);
-  return inner.split('|').map((c) => c.trim()).toList();
+  final start = line.startsWith('|') ? 1 : 0;
+  final end = _endsWithUnescapedPipe(line) ? line.length - 1 : line.length;
+  if (start >= end) return const [];
+  final inner = line.substring(start, end);
+
+  final remainingTicks = <int, int>{};
+  if (inner.contains('`')) {
+    var j = 0;
+    while (j < inner.length) {
+      if (inner.codeUnitAt(j) == 0x60) {
+        var run = 1;
+        while (j + run < inner.length && inner.codeUnitAt(j + run) == 0x60) {
+          run++;
+        }
+        remainingTicks[run] = (remainingTicks[run] ?? 0) + 1;
+        j += run;
+      } else {
+        j++;
+      }
+    }
+  }
+
+  final cells = <String>[];
+  final cell = StringBuffer();
+  var codeTickLen = 0;
+  var i = 0;
+  while (i < inner.length) {
+    final cu = inner.codeUnitAt(i);
+    if (cu == 0x5c && i + 1 < inner.length) {
+      final next = inner.codeUnitAt(i + 1);
+      if (next == 0x7c) {
+        cell.write('|');
+        i += 2;
+        continue;
+      }
+      if (next == 0x5c) {
+        cell.write(r'\\');
+        i += 2;
+        continue;
+      }
+    }
+    if (cu == 0x60) {
+      var run = 1;
+      while (i + run < inner.length && inner.codeUnitAt(i + run) == 0x60) {
+        run++;
+      }
+      final rem = (remainingTicks[run] ?? 1) - 1;
+      remainingTicks[run] = rem;
+      if (codeTickLen == 0) {
+        if (rem > 0) codeTickLen = run;
+      } else if (run == codeTickLen) {
+        codeTickLen = 0;
+      }
+      for (var k = 0; k < run; k++) {
+        cell.write('`');
+      }
+      i += run;
+      continue;
+    }
+    if (cu == 0x7c && codeTickLen == 0) {
+      cells.add(cell.toString().trim());
+      cell.clear();
+      i++;
+      continue;
+    }
+    cell.writeCharCode(cu);
+    i++;
+  }
+  cells.add(cell.toString().trim());
+  return cells;
 }
 
 /// Converts common LaTeX math commands into clean Unicode mathematical typography

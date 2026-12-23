@@ -304,6 +304,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
                     showThinking: ctrl.settings.showThinking,
                     codeFontSize: ctrl.settings.codeFontSize,
                     isActiveTurn: isActive(index, entry),
+                    conversationRunning: ctrl.splitIsRunning,
                     focusTitle: entry.focusTitle,
                     onOpenFile: widget.onOpenFile,
                   );
@@ -325,6 +326,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
                   step: step,
                   showThinking: ctrl.settings.showThinking,
                   codeFontSize: ctrl.settings.codeFontSize,
+                  conversationRunning: ctrl.splitIsRunning,
                   showActionBar: isReply(entry),
                   controller: ctrl,
                   cascadeId: ctrl.splitCascadeId,

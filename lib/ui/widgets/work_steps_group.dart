@@ -23,6 +23,7 @@ class WorkStepsGroupCard extends StatefulWidget {
     required this.showThinking,
     required this.codeFontSize,
     required this.isActiveTurn,
+    this.conversationRunning = false,
     this.focusTitle,
     this.onOpenFile,
   });
@@ -31,6 +32,7 @@ class WorkStepsGroupCard extends StatefulWidget {
   final bool showThinking;
   final double codeFontSize;
   final bool isActiveTurn;
+  final bool conversationRunning;
   final String? focusTitle;
   final ValueChanged<String>? onOpenFile;
 
@@ -43,7 +45,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   final Set<int> _expandedStepIndices = <int>{};
   DateTime? _localActiveStart;
   Duration? _localCapturedDuration;
-  bool get _hasRunningStep => widget.steps.any((s) => s.isRunning);
+  bool get _canBeLive => widget.isActiveTurn || widget.conversationRunning;
+  bool get _hasRunningStep =>
+      _canBeLive && widget.steps.any((s) => s.isRunning);
   bool get _isLive => widget.isActiveTurn || _hasRunningStep;
 
   bool get _hasExpandableSteps => widget.steps.any((s) {
@@ -74,7 +78,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   void didUpdateWidget(covariant WorkStepsGroupCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     final wasLive =
-        oldWidget.isActiveTurn || oldWidget.steps.any((s) => s.isRunning);
+        oldWidget.isActiveTurn ||
+        (oldWidget.conversationRunning &&
+            oldWidget.steps.any((s) => s.isRunning));
     _syncLiveTiming(wasLive: wasLive);
     // When an active phase finishes, let it collapse back to `Worked for Xm >`
     // unless the user explicitly toggled it after completion.
@@ -384,6 +390,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3.5),
               child: _CompactStepHeader(
                 step: step,
+                isLive: _canBeLive && step.isRunning,
                 isOpen: isOpen,
                 isProgressUpdate: isProgressUpdate,
                 hasExpandableBody: hasExpandableBody,
@@ -622,6 +629,7 @@ class _VirtualizedStepCodeBoxState extends State<_VirtualizedStepCodeBox> {
 class _CompactStepHeader extends StatelessWidget {
   const _CompactStepHeader({
     required this.step,
+    required this.isLive,
     required this.isOpen,
     required this.isProgressUpdate,
     required this.hasExpandableBody,
@@ -629,6 +637,7 @@ class _CompactStepHeader extends StatelessWidget {
   });
 
   final ChatStep step;
+  final bool isLive;
   final bool isOpen;
   final bool isProgressUpdate;
   final bool hasExpandableBody;
@@ -664,7 +673,7 @@ class _CompactStepHeader extends StatelessWidget {
         step.kind == ChatStepKind.codeAction;
     return Row(
       children: [
-        if (step.isRunning) ...[
+        if (isLive) ...[
           ChatRunningIndicator(
             size: 12,
             strokeWidth: 1.7,

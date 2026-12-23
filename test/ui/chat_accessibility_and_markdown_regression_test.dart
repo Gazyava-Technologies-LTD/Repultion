@@ -40,10 +40,15 @@ Widget _app(
   home: Scaffold(body: SingleChildScrollView(child: child)),
 );
 
-Widget _card(ChatStep step, {VoidCallback? onEditMessage}) => ChatStepCard(
+Widget _card(
+  ChatStep step, {
+  VoidCallback? onEditMessage,
+  bool conversationRunning = false,
+}) => ChatStepCard(
   step: step,
   showThinking: true,
   codeFontSize: 13,
+  conversationRunning: conversationRunning,
   onEditMessage: onEditMessage,
 );
 
@@ -317,7 +322,7 @@ void main() {
       _app(
         Column(
           children: [
-            _card(_running),
+            _card(_running, conversationRunning: true),
             const WorkStepsGroupCard(
               steps: [_running],
               showThinking: true,
@@ -382,7 +387,7 @@ void main() {
           enabled: enabled,
           child: Column(
             children: [
-              _card(step),
+              _card(step, conversationRunning: true),
               WorkStepsGroupCard(
                 steps: [step],
                 showThinking: true,

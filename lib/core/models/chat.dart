@@ -1118,9 +1118,19 @@ String formatThoughtDuration(Duration d) {
   final totalSeconds = d.inSeconds;
   if (d.inMilliseconds < 1000) return '<1s';
   if (totalSeconds < 60) return '${totalSeconds}s';
-  final mins = totalSeconds ~/ 60;
-  final remSecs = totalSeconds % 60;
-  return remSecs == 0 ? '${mins}m' : '${mins}m ${remSecs}s';
+  if (totalSeconds < 3600) {
+    final mins = totalSeconds ~/ 60;
+    final remSecs = totalSeconds % 60;
+    return remSecs == 0 ? '${mins}m' : '${mins}m ${remSecs}s';
+  }
+  if (totalSeconds < 86400) {
+    final hours = totalSeconds ~/ 3600;
+    final remMins = (totalSeconds % 3600) ~/ 60;
+    return remMins == 0 ? '${hours}h' : '${hours}h ${remMins}m';
+  }
+  final days = totalSeconds ~/ 86400;
+  final remHours = (totalSeconds % 86400) ~/ 3600;
+  return remHours == 0 ? '${days}d' : '${days}d ${remHours}h';
 }
 
 String _prettyStepType(String raw) {

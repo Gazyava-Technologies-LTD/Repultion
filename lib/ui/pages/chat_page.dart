@@ -756,6 +756,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
                             isActiveTurn: isLatestEntry && ctrl.activeIsRunning,
+                            conversationRunning: ctrl.activeIsRunning,
                             focusTitle: entry.focusTitle,
                             onOpenFile: openFile,
                           )
@@ -763,6 +764,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                             step: entry.step!,
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
+                            conversationRunning: ctrl.activeIsRunning,
                             showActionBar: showActionBar,
                             controller: ctrl,
                             tokenUsage: showActionBar
