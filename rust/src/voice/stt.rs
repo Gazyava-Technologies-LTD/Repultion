@@ -1,7 +1,6 @@
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -13,11 +12,51 @@ use crate::error::{CoreError, CoreResult};
 
 use super::audio::{encode_wav_pcm16_mono, split_pcm_chunks, VOICE_SAMPLE_RATE};
 use super::models::{sherpa_lib_dirs, ResolvedModelFiles};
+use super::{apply_no_window_tokio, is_dir_older_than, run_command_cancellable, CommandOutcome};
 
 const LOCAL_STT_TIMEOUT: Duration = Duration::from_secs(120);
 const API_STT_TIMEOUT: Duration = Duration::from_secs(60);
+const STALE_TEMP_PREFIX: &str = "agy-voice-";
+const STALE_TEMP_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 const WHISPER_MAX_CHUNK_SECS: usize = 28;
 const NEMO_MAX_CHUNK_SECS: usize = 120;
+
+static TEMP_SWEEP_ONCE: OnceLock<()> = OnceLock::new();
+
+pub fn audio_duration_secs(sample_count: usize, sample_rate: u32) -> u64 {
+    let rate = u64::from(sample_rate.max(1));
+    (sample_count as u64).div_ceil(rate)
+}
+
+pub fn stt_timeout_for_duration(secs: u64, local: bool) -> Duration {
+    if local {
+        Duration::from_secs(secs.saturating_mul(2).max(LOCAL_STT_TIMEOUT.as_secs()))
+    } else {
+        Duration::from_secs(secs.max(API_STT_TIMEOUT.as_secs()))
+    }
+}
+
+pub(crate) fn sweep_stale_temp_dirs_in(base_dir: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(base_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(STALE_TEMP_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if is_dir_older_than(&path, max_age) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
 
 static BLANK_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\[\s*(?:blank_audio|silence|music|inaudible|noise)\s*\]|\(\s*(?:silence|music|blank audio|inaudible)\s*\)")
@@ -122,12 +161,33 @@ pub async fn transcribe_local_with_sherpa(
     model: &ResolvedModelFiles,
     samples: &[i16],
     language: &str,
+    cancel_rx: watch::Receiver<bool>,
+) -> CoreResult<String> {
+    if TEMP_SWEEP_ONCE.get().is_none() {
+        let _ = tokio::task::spawn_blocking(|| {
+            TEMP_SWEEP_ONCE.get_or_init(|| {
+                sweep_stale_temp_dirs_in(&std::env::temp_dir(), STALE_TEMP_MAX_AGE);
+            });
+        })
+        .await;
+    }
+    transcribe_local_with_sherpa_in_temp(None, binary, model, samples, language, cancel_rx).await
+}
+
+pub(crate) async fn transcribe_local_with_sherpa_in_temp(
+    temp_parent: Option<&Path>,
+    binary: &Path,
+    model: &ResolvedModelFiles,
+    samples: &[i16],
+    language: &str,
     mut cancel_rx: watch::Receiver<bool>,
 ) -> CoreResult<String> {
-    let temp = tempfile::Builder::new()
-        .prefix("agy-voice-")
-        .tempdir()
-        .map_err(CoreError::Io)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(STALE_TEMP_PREFIX);
+    let temp = match temp_parent {
+        Some(parent) => builder.tempdir_in(parent).map_err(CoreError::Io)?,
+        None => builder.tempdir().map_err(CoreError::Io)?,
+    };
 
     let max_chunk_secs = if model.kind == "whisper" {
         WHISPER_MAX_CHUNK_SECS
@@ -141,6 +201,11 @@ pub async fn transcribe_local_with_sherpa(
 
     let mut wav_paths = Vec::with_capacity(chunks.len());
     for (idx, chunk) in chunks.iter().enumerate() {
+        if *cancel_rx.borrow() {
+            return Err(CoreError::InvalidInput(
+                "Transcription cancelled".to_string(),
+            ));
+        }
         let wav_bytes = encode_wav_pcm16_mono(chunk, VOICE_SAMPLE_RATE)?;
         let path = temp.path().join(format!("chunk_{idx:03}.wav"));
         tokio::fs::write(&path, wav_bytes)
@@ -155,11 +220,7 @@ pub async fn transcribe_local_with_sherpa(
     let args = build_sherpa_args(model, language, threads, &wav_paths);
 
     let mut cmd = Command::new(binary);
-    cmd.args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(&args);
 
     let lib_dirs = sherpa_lib_dirs(binary);
     if !lib_dirs.is_empty() {
@@ -179,35 +240,33 @@ pub async fn transcribe_local_with_sherpa(
             prepend_env_paths(std::env::var_os("PATH"), &lib_dirs),
         );
     }
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    apply_no_window_tokio(&mut cmd);
 
-    if *cancel_rx.borrow() {
-        return Err(CoreError::InvalidInput(
-            "Transcription cancelled".to_string(),
-        ));
-    }
+    let timeout = stt_timeout_for_duration(
+        audio_duration_secs(samples.len(), VOICE_SAMPLE_RATE),
+        true,
+    );
+    let outcome = run_command_cancellable(cmd, Some(timeout), &mut cancel_rx).await;
+    // Remove temp WAV directory only after the child has exited (or been killed and reaped).
+    drop(temp);
 
-    let output = tokio::select! {
-        biased;
-        _ = cancel_rx.changed() => {
-            return Err(CoreError::InvalidInput("Transcription cancelled".to_string()));
+    let output = match outcome {
+        CommandOutcome::Exited(out) => out,
+        CommandOutcome::Cancelled => {
+            return Err(CoreError::InvalidInput(
+                "Transcription cancelled".to_string(),
+            ));
         }
-        res = tokio::time::timeout(LOCAL_STT_TIMEOUT, cmd.output()) => {
-            match res {
-                Ok(Ok(out)) => out,
-                Ok(Err(err)) => {
-                    return Err(CoreError::Io(std::io::Error::new(
-                        err.kind(),
-                        format!("Failed to run speech engine: {err}"),
-                    )));
-                }
-                Err(_) => {
-                    return Err(CoreError::Transport(
-                        "Local speech transcription timed out.".to_string(),
-                    ));
-                }
-            }
+        CommandOutcome::TimedOut => {
+            return Err(CoreError::Transport(
+                "Local speech transcription timed out.".to_string(),
+            ));
+        }
+        CommandOutcome::SpawnFailed(err) | CommandOutcome::WaitFailed(err) => {
+            return Err(CoreError::Io(std::io::Error::new(
+                err.kind(),
+                format!("Failed to run speech engine: {err}"),
+            )));
         }
     };
 
@@ -403,9 +462,13 @@ pub async fn transcribe_openai_compatible(
     let boundary = format!("----RepultionVoice{}", uuid::Uuid::new_v4().simple());
     let body = build_multipart_wav_body(&boundary, &wav_bytes, model, language);
 
+    let api_timeout = stt_timeout_for_duration(
+        audio_duration_secs(samples.len(), VOICE_SAMPLE_RATE),
+        false,
+    );
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(API_STT_TIMEOUT)
+        .timeout(api_timeout)
         .user_agent("Repultion/0.2.0")
         .build()
         .map_err(|e| {
@@ -573,5 +636,139 @@ not json diagnostic line
             "Plain transcript"
         );
         assert_eq!(parse_api_response_body(r#"{"unexpected": 1}"#), "");
+    }
+
+    #[test]
+    fn stt_timeout_scales_with_duration() {
+        assert_eq!(audio_duration_secs(0, 16_000), 0);
+        assert_eq!(audio_duration_secs(16_000, 16_000), 1);
+        assert_eq!(audio_duration_secs(16_001, 16_000), 2);
+        assert_eq!(audio_duration_secs(300 * 16_000, 16_000), 300);
+
+        assert_eq!(stt_timeout_for_duration(0, true), Duration::from_secs(120));
+        assert_eq!(stt_timeout_for_duration(60, true), Duration::from_secs(120));
+        assert_eq!(stt_timeout_for_duration(61, true), Duration::from_secs(122));
+        assert_eq!(stt_timeout_for_duration(300, true), Duration::from_secs(600));
+
+        assert_eq!(stt_timeout_for_duration(0, false), Duration::from_secs(60));
+        assert_eq!(stt_timeout_for_duration(60, false), Duration::from_secs(60));
+        assert_eq!(stt_timeout_for_duration(61, false), Duration::from_secs(61));
+        assert_eq!(stt_timeout_for_duration(300, false), Duration::from_secs(300));
+    }
+
+    #[tokio::test]
+    async fn temp_wav_dir_removed_after_child_is_killed() {
+        let base = tempfile::tempdir().unwrap();
+        let stale_temp = base.path().join("agy-voice-stale");
+        let keep_other = base.path().join("other-dir");
+        std::fs::create_dir_all(&stale_temp).unwrap();
+        std::fs::write(stale_temp.join("chunk_000.wav"), b"wav").unwrap();
+        std::fs::create_dir_all(&keep_other).unwrap();
+
+        #[cfg(unix)]
+        {
+            let old_time =
+                std::time::SystemTime::now() - (STALE_TEMP_MAX_AGE + Duration::from_secs(60));
+            for p in [stale_temp.join("chunk_000.wav"), stale_temp.clone()] {
+                std::fs::File::open(&p)
+                    .unwrap()
+                    .set_modified(old_time)
+                    .unwrap();
+            }
+            let fresh_temp = base.path().join("agy-voice-fresh");
+            std::fs::create_dir_all(&fresh_temp).unwrap();
+
+            let outside = tempfile::tempdir().unwrap();
+            let outside_keep = outside.path().join("keep.txt");
+            std::fs::write(&outside_keep, b"keep").unwrap();
+            let sym_temp = base.path().join("agy-voice-symlink");
+            std::os::unix::fs::symlink(outside.path(), &sym_temp).unwrap();
+
+            sweep_stale_temp_dirs_in(base.path(), STALE_TEMP_MAX_AGE);
+            assert!(!stale_temp.exists());
+            assert!(fresh_temp.exists());
+            assert!(keep_other.exists());
+            assert!(outside_keep.exists());
+        }
+        #[cfg(not(unix))]
+        {
+            sweep_stale_temp_dirs_in(base.path(), Duration::ZERO);
+            assert!(!stale_temp.exists());
+            assert!(keep_other.exists());
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let pid_file = base.path().join("child.pid");
+            let dir_file = base.path().join("temp.dir");
+            let script = base.path().join("fake-sherpa.sh");
+            let body = format!(
+                "#!/bin/sh\n\
+                 last=\"\"\n\
+                 for a in \"$@\"; do last=\"$a\"; done\n\
+                 echo $$ > \"{}\"\n\
+                 dirname \"$last\" > \"{}\"\n\
+                 exec sleep 60\n",
+                pid_file.display(),
+                dir_file.display()
+            );
+            std::fs::write(&script, body).unwrap();
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+
+            let model = ResolvedModelFiles {
+                kind: "whisper".to_string(),
+                encoder: base.path().join("e.onnx"),
+                decoder: base.path().join("d.onnx"),
+                joiner: None,
+                tokens: base.path().join("t.txt"),
+            };
+            let samples: Vec<i16> = vec![1000; 16_000];
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            let temp_parent = base.path().to_path_buf();
+            let task = tokio::spawn(async move {
+                transcribe_local_with_sherpa_in_temp(
+                    Some(&temp_parent),
+                    &script,
+                    &model,
+                    &samples,
+                    "en",
+                    cancel_rx,
+                )
+                .await
+            });
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !pid_file.is_file() || !dir_file.is_file() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "fake sherpa child did not write pid/dir markers"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let pid_str = std::fs::read_to_string(&pid_file).unwrap();
+            let pid: i32 = pid_str.trim().parse().unwrap();
+            let wav_dir = PathBuf::from(std::fs::read_to_string(&dir_file).unwrap().trim());
+            assert!(wav_dir.is_dir(), "temp WAV dir should exist while child runs");
+
+            cancel_tx.send(true).unwrap();
+            let res = tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .expect("transcription cancel timed out")
+                .unwrap();
+            assert!(
+                matches!(&res, Err(CoreError::InvalidInput(msg)) if msg == "Transcription cancelled"),
+                "unexpected result: {res:?}"
+            );
+            assert!(
+                !wav_dir.exists(),
+                "temp WAV dir must be removed after child is killed"
+            );
+            // SAFETY: kill(pid, 0) only probes process existence without delivering a signal.
+            let alive = unsafe { libc::kill(pid, 0) == 0 };
+            assert!(!alive, "child process {pid} must be terminated and reaped");
+        }
     }
 }
