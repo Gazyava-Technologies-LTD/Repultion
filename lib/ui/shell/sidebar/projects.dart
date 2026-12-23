@@ -11,7 +11,7 @@ import 'conversations.dart';
 import 'controls.dart';
 import 'project_row.dart';
 
-class SidebarProjects extends StatelessWidget {
+class SidebarProjects extends StatefulWidget {
   const SidebarProjects(
     this.shell,
     this.ctrl,
@@ -26,8 +26,29 @@ class SidebarProjects extends StatelessWidget {
   final String query;
 
   @override
+  State<SidebarProjects> createState() => _SidebarProjectsState();
+}
+
+class _SidebarProjectsState extends State<SidebarProjects> {
+  static const int _initialConversationLimit = 15;
+  final Set<String> _expandedProjectLists = {};
+
+  @override
   Widget build(BuildContext context) {
+    final shell = widget.shell;
+    final ctrl = widget.ctrl;
+    final projects = widget.projects;
+    final convById = widget.convById;
+    final query = widget.query;
     final scheme = Theme.of(context).colorScheme;
+    final internalProjectConvIds = <String>{};
+    for (final p in ctrl.projects) {
+      if (p.isInternalProject &&
+          p.id != 'outside-of-project' &&
+          p.name.toLowerCase() != 'outside of project') {
+        internalProjectConvIds.addAll(p.conversationIds);
+      }
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -106,9 +127,11 @@ class SidebarProjects extends StatelessWidget {
                     for (final proj in projects)
                       ..._buildProjectGroup(
                         context,
+                        shell,
                         ctrl,
                         proj,
                         convById,
+                        internalProjectConvIds,
                         query,
                       ),
                   ],
@@ -121,21 +144,40 @@ class SidebarProjects extends StatelessWidget {
 
   List<Widget> _buildProjectGroup(
     BuildContext context,
+    ShellNavigation shell,
     AgyController ctrl,
     ProjectItem proj,
     Map<String, ConversationSummary> convById,
+    Set<String> internalProjectConvIds,
     String query,
   ) {
     final scheme = Theme.of(context).colorScheme;
     final matchingConvs = <String>{...proj.conversationIds}
         .map((id) => convById[id])
         .whereType<ConversationSummary>()
-        .where((c) => query.isEmpty || c.title.toLowerCase().contains(query))
+        .where((c) {
+          if (c.archived ||
+              c.isHiddenFromSidebar ||
+              internalProjectConvIds.contains(c.cascadeId)) {
+            return false;
+          }
+          if (query.isNotEmpty && !c.title.toLowerCase().contains(query)) {
+            return false;
+          }
+          if (shell.sidebarFilter == 'pinned') return c.pinned;
+          if (shell.sidebarFilter == 'active') {
+            return c.isRunning || c.isWaitingForUser;
+          }
+          return true;
+        })
         .toList();
 
     if (query.isNotEmpty &&
         matchingConvs.isEmpty &&
         !proj.name.toLowerCase().contains(query)) {
+      return const [];
+    }
+    if (shell.sidebarFilter != 'all' && matchingConvs.isEmpty) {
       return const [];
     }
 
@@ -150,6 +192,11 @@ class SidebarProjects extends StatelessWidget {
 
     final expanded =
         query.isNotEmpty || shell.expandedProjects.contains(proj.id);
+    final showAll = _expandedProjectLists.contains(proj.id);
+    final visibleConvs = showAll
+        ? matchingConvs
+        : matchingConvs.take(_initialConversationLimit).toList();
+    final remaining = matchingConvs.length - visibleConvs.length;
 
     return [
       SidebarProjectRow(
@@ -247,13 +294,41 @@ class SidebarProjects extends StatelessWidget {
                         ],
                       ),
                     )
-                  else
-                    for (final c in matchingConvs.take(15))
+                  else ...[
+                    for (final c in visibleConvs)
                       Padding(
                         key: ValueKey(c.cascadeId),
                         padding: const EdgeInsets.only(left: 14),
                         child: SidebarChatTile(shell, ctrl, c),
                       ),
+                    if (remaining > 0)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(34, 2, 10, 4),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => setState(
+                              () => _expandedProjectLists.add(proj.id),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 3,
+                              ),
+                              child: Text(
+                                'Show $remaining more',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ],
               )
             : const SizedBox.shrink(),

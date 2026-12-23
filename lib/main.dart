@@ -177,10 +177,13 @@ class _AgyClientAppState extends State<AgyClientApp>
   }
 
   ThemeData _getCachedTheme(Brightness brightness, ColorScheme? dynamicScheme) {
-    final usePluginSeed = _activePluginTheme?.primaryArgb != null;
+    final pt = _activePluginTheme;
+    final pluginApplies = pt != null && pluginThemeMatchesBrightness(pt, brightness);
+    final pluginSeed = pluginApplies ? pt.primaryArgb : null;
+    final usePluginSeed = pluginSeed != null;
     final effDynamic = (_useDynamicColor && !usePluginSeed) ? dynamicScheme : null;
-    final effSeed = _activePluginTheme?.primaryArgb ?? _seedColorArgb;
-    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}|$_pluginThemeSig';
+    final effSeed = usePluginSeed ? (pluginSeed | 0xFF000000) : _seedColorArgb;
+    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}|${pluginApplies ? _pluginThemeSig : ''}';
     if (brightness == Brightness.light) {
       if (_cachedLightKey != key || _cachedLightTheme == null) {
         _cachedLightKey = key;
@@ -188,7 +191,7 @@ class _AgyClientAppState extends State<AgyClientApp>
           brightness: Brightness.light,
           dynamicScheme: effDynamic,
           seedColor: Color(effSeed),
-          pluginTheme: _activePluginTheme,
+          pluginTheme: pluginApplies ? pt : null,
         );
       }
       return _cachedLightTheme!;
@@ -199,7 +202,7 @@ class _AgyClientAppState extends State<AgyClientApp>
           brightness: Brightness.dark,
           dynamicScheme: effDynamic,
           seedColor: Color(effSeed),
-          pluginTheme: _activePluginTheme,
+          pluginTheme: pluginApplies ? pt : null,
         );
       }
       return _cachedDarkTheme!;

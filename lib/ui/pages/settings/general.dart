@@ -506,7 +506,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     ),
     (
       'OpenAI',
-      'https://api.openai.com/openai/v1/audio/transcriptions',
+      'https://api.openai.com/v1/audio/transcriptions',
       'whisper-1',
     ),
     (
@@ -574,7 +574,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                     selected: isLocal ? 'local' : 'openai_compatible',
                     onSelected: (v) {
                       ctrl.updateClientSettings(
-                        settings.copyWith(voiceEngine: v),
+                        ctrl.settings.copyWith(voiceEngine: v),
                       );
                       if (v == 'local') {
                         unawaited(ctrl.refreshVoiceStatus());
@@ -675,8 +675,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             initialValue: currentId,
             onSelected: (v) => ctrl.updateClientSettings(
               v.isEmpty
-                  ? settings.copyWith(clearVoiceInputDevice: true)
-                  : settings.copyWith(voiceInputDevice: v),
+                  ? ctrl.settings.copyWith(clearVoiceInputDevice: true)
+                  : ctrl.settings.copyWith(voiceInputDevice: v),
             ),
             items: [
               const PopupMenuItem<String>(
@@ -723,8 +723,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         context,
         label: label,
         initialValue: current,
-        onSelected: (v) =>
-            ctrl.updateClientSettings(settings.copyWith(voiceLanguage: v)),
+        onSelected: (v) => ctrl.updateClientSettings(
+          ctrl.settings.copyWith(voiceLanguage: v),
+        ),
         items: [
           for (final entry in _languages)
             PopupMenuItem<String>(value: entry.$1, child: Text(entry.$2)),
@@ -770,7 +771,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         label: label,
         initialValue: settings.voiceModelId,
         onSelected: (v) {
-          ctrl.updateClientSettings(settings.copyWith(voiceModelId: v));
+          ctrl.updateClientSettings(ctrl.settings.copyWith(voiceModelId: v));
           unawaited(ctrl.refreshVoiceStatus());
         },
         items: [
@@ -929,8 +930,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               onSave: (val) {
                 ctrl.updateClientSettings(
                   val.isEmpty
-                      ? settings.copyWith(clearVoiceRuntimePath: true)
-                      : settings.copyWith(voiceRuntimePath: val),
+                      ? ctrl.settings.copyWith(clearVoiceRuntimePath: true)
+                      : ctrl.settings.copyWith(voiceRuntimePath: val),
                 );
                 unawaited(ctrl.refreshVoiceStatus());
               },
@@ -941,7 +942,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             TextButton(
               onPressed: () {
                 ctrl.updateClientSettings(
-                  settings.copyWith(clearVoiceRuntimePath: true),
+                  ctrl.settings.copyWith(clearVoiceRuntimePath: true),
                 );
                 unawaited(ctrl.refreshVoiceStatus());
               },
@@ -972,7 +973,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               ActionChip(
                 label: Text(preset.$1),
                 onPressed: () => ctrl.updateClientSettings(
-                  settings.copyWith(
+                  ctrl.settings.copyWith(
                     voiceApiUrl: preset.$2,
                     voiceApiModel: preset.$3,
                   ),
@@ -1001,8 +1002,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           title: 'Transcription endpoint URL',
           hintText: 'https://api.groq.com/openai/v1/audio/transcriptions',
           initialValue: settings.voiceApiUrl,
-          onSave: (val) =>
-              ctrl.updateClientSettings(settings.copyWith(voiceApiUrl: val)),
+          onSave: (val) => ctrl.updateClientSettings(
+            ctrl.settings.copyWith(voiceApiUrl: val),
+          ),
         ),
         child: const Text('Edit'),
       ),
@@ -1026,8 +1028,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           title: 'Transcription model',
           hintText: 'whisper-large-v3-turbo',
           initialValue: settings.voiceApiModel,
-          onSave: (val) =>
-              ctrl.updateClientSettings(settings.copyWith(voiceApiModel: val)),
+          onSave: (val) => ctrl.updateClientSettings(
+            ctrl.settings.copyWith(voiceApiModel: val),
+          ),
         ),
         child: const Text('Edit'),
       ),
@@ -1057,15 +1060,16 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               initialValue: '',
               obscureText: true,
               onSave: (val) => ctrl.updateClientSettings(
-                settings.copyWith(voiceApiKey: val),
+                ctrl.settings.copyWith(voiceApiKey: val),
               ),
             ),
             child: const Text('Set key'),
           ),
           if (configured)
             TextButton(
-              onPressed: () =>
-                  ctrl.updateClientSettings(settings.copyWith(voiceApiKey: '')),
+              onPressed: () => ctrl.updateClientSettings(
+                ctrl.settings.copyWith(voiceApiKey: ''),
+              ),
               child: const Text('Clear'),
             ),
         ],

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,6 +16,8 @@ class CreateProjectDialogOutcome {
 
   const CreateProjectDialogOutcome.created(ProjectItem project)
       : this._(project: project);
+
+  const CreateProjectDialogOutcome.createdPending() : this._();
 
   const CreateProjectDialogOutcome.skipped() : this._(skipped: true);
 
@@ -110,6 +114,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
   bool _submitting = false;
   String? _error;
   ProjectItem? _createdProject;
+  bool _createdPendingRefresh = false;
 
   bool get _isRemote => _target == _CreateProjectTarget.remote;
   bool get _isSsh => _target == _CreateProjectTarget.ssh;
@@ -119,7 +124,8 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     super.didChangeDependencies();
     final route = ModalRoute.of<Object?>(context);
     final project = _createdProject;
-    if (project != null && (route?.isCurrent ?? false)) {
+    if ((project != null || _createdPendingRefresh) &&
+        (route?.isCurrent ?? false)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _popCreatedProject(route, project);
       });
@@ -227,9 +233,15 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     );
     if (!mounted) return;
     final project = result.project;
-    if (result.ok && project != null) {
-      _createdProject = project;
-      _popCreatedProject(route, project);
+    if (result.ok) {
+      if (project != null) {
+        _createdProject = project;
+        _popCreatedProject(route, project);
+      } else {
+        _createdPendingRefresh = true;
+        unawaited(widget.controller.refreshConversations());
+        _popCreatedProject(route, null);
+      }
       return;
     }
     setState(() {
@@ -238,9 +250,13 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     });
   }
 
-  void _popCreatedProject(ModalRoute<Object?>? route, ProjectItem project) {
+  void _popCreatedProject(ModalRoute<Object?>? route, ProjectItem? project) {
     if (mounted && (route?.isCurrent ?? false)) {
-      Navigator.of(context).pop(CreateProjectDialogOutcome.created(project));
+      Navigator.of(context).pop(
+        project != null
+            ? CreateProjectDialogOutcome.created(project)
+            : const CreateProjectDialogOutcome.createdPending(),
+      );
     }
   }
 

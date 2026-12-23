@@ -83,7 +83,7 @@ void main() {
 
       expect(parseHexColorArgb('#abc'), 0xFFAABBCC);
       expect(parseHexColorArgb('#1a73e8'), 0xFF1A73E8);
-      expect(parseHexColorArgb('801A73E8'), 0x801A73E8);
+      expect(parseHexColorArgb('1A73E880'), 0x801A73E8);
       expect(parseHexColorArgb('not-a-color'), isNull);
       expect(parseHexColorArgb('#12'), isNull);
     });

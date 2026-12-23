@@ -366,14 +366,42 @@ ColorScheme _refineSurfaceHierarchy(ColorScheme s, Brightness brightness) {
   return s.copyWith(surface: const Color(0xFFFFFFFF));
 }
 
+/// Returns true when [theme] applies to [brightness]. When [theme.mode] is
+/// empty, infers brightness from the theme's background color if present.
+bool pluginThemeMatchesBrightness(PluginThemeInfo theme, Brightness brightness) {
+  final mode = theme.mode.trim().toLowerCase();
+  final expected = brightness == Brightness.dark ? 'dark' : 'light';
+  if (mode.isNotEmpty) return mode == expected;
+  final bgArgb = theme.backgroundArgb;
+  if (bgArgb == null) return true;
+  return ThemeData.estimateBrightnessForColor(_opaque(bgArgb)) == brightness;
+}
+
+Color _opaque(int argb) => Color(argb | 0xFF000000);
+
+double _contrastRatio(Color a, Color b) {
+  final l1 = a.computeLuminance();
+  final l2 = b.computeLuminance();
+  final lighter = l1 > l2 ? l1 : l2;
+  final darker = l1 > l2 ? l2 : l1;
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+Color _ensureReadableOn(Color background, Color preferred, Color fallback) {
+  if (_contrastRatio(background, preferred) >= 4.5) return preferred;
+  if (_contrastRatio(background, fallback) >= 4.5) return fallback;
+  return _contrastRatio(background, Colors.black) >=
+          _contrastRatio(background, Colors.white)
+      ? Colors.black
+      : Colors.white;
+}
+
 ColorScheme _applyPluginTheme(
   ColorScheme base,
   PluginThemeInfo theme,
   Brightness brightness,
 ) {
-  final mode = theme.mode.trim().toLowerCase();
-  final expected = brightness == Brightness.dark ? 'dark' : 'light';
-  if (mode.isNotEmpty && mode != expected) return base;
+  if (!pluginThemeMatchesBrightness(theme, brightness)) return base;
 
   final bgArgb = theme.backgroundArgb;
   final sidebarArgb = theme.sidebarArgb;
@@ -383,20 +411,25 @@ ColorScheme _applyPluginTheme(
   final primaryFgArgb = theme.primaryForegroundArgb;
   final errArgb = theme.errorArgb;
 
-  final onSurface = fgArgb != null ? Color(fgArgb) : base.onSurface;
-  final surface = bgArgb != null ? Color(bgArgb) : base.surface;
+  final surface = bgArgb != null ? _opaque(bgArgb) : base.surface;
+  final onSurface = fgArgb != null ? _opaque(fgArgb) : base.onSurface;
+  if ((bgArgb != null || fgArgb != null) &&
+      _contrastRatio(surface, onSurface) < 4.5) {
+    return base;
+  }
+
   final surfaceLowest = bgArgb != null
       ? (brightness == Brightness.dark
             ? Color.lerp(surface, Colors.black, 0.18)!
             : surface)
       : base.surfaceContainerLowest;
   final surfaceLow = sidebarArgb != null
-      ? Color(sidebarArgb)
+      ? _opaque(sidebarArgb)
       : (bgArgb != null
             ? Color.alphaBlend(onSurface.withValues(alpha: 0.04), surface)
             : base.surfaceContainerLow);
   final surfaceContainer = cardArgb != null
-      ? Color(cardArgb)
+      ? _opaque(cardArgb)
       : (bgArgb != null
             ? Color.alphaBlend(onSurface.withValues(alpha: 0.07), surface)
             : base.surfaceContainer);
@@ -405,20 +438,56 @@ ColorScheme _applyPluginTheme(
       : (bgArgb != null
             ? Color.alphaBlend(onSurface.withValues(alpha: 0.11), surface)
             : base.surfaceContainerHigh);
+  final surfaceHighest = cardArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.09), surfaceContainer)
+      : (bgArgb != null
+            ? Color.alphaBlend(onSurface.withValues(alpha: 0.15), surface)
+            : base.surfaceContainerHighest);
+  final surfaceDim = bgArgb != null
+      ? (brightness == Brightness.dark
+            ? surfaceLowest
+            : Color.alphaBlend(onSurface.withValues(alpha: 0.06), surface))
+      : base.surfaceDim;
+  final surfaceBright = bgArgb != null
+      ? (brightness == Brightness.dark
+            ? Color.alphaBlend(onSurface.withValues(alpha: 0.16), surface)
+            : surface)
+      : base.surfaceBright;
+  final outline = bgArgb != null || fgArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.38), surface)
+      : base.outline;
+  final outlineVariant = bgArgb != null || fgArgb != null
+      ? Color.alphaBlend(onSurface.withValues(alpha: 0.16), surface)
+      : base.outlineVariant;
+
+  final primary = primaryArgb != null ? _opaque(primaryArgb) : base.primary;
+  final onPrimary = primaryArgb != null
+      ? (primaryFgArgb != null
+            ? _ensureReadableOn(
+                primary,
+                _opaque(primaryFgArgb),
+                base.onPrimary,
+              )
+            : _ensureReadableOn(primary, base.onPrimary, Colors.white))
+      : base.onPrimary;
 
   return base.copyWith(
+    primary: primary,
+    onPrimary: onPrimary,
     surface: surface,
+    surfaceDim: surfaceDim,
+    surfaceBright: surfaceBright,
     surfaceContainerLowest: surfaceLowest,
     surfaceContainerLow: surfaceLow,
     surfaceContainer: surfaceContainer,
     surfaceContainerHigh: surfaceHigh,
+    surfaceContainerHighest: surfaceHighest,
     onSurface: onSurface,
     onSurfaceVariant: fgArgb != null
-        ? onSurface.withValues(alpha: 0.72)
+        ? Color.alphaBlend(onSurface.withValues(alpha: 0.72), surface)
         : base.onSurfaceVariant,
-    onPrimary: primaryArgb != null && primaryFgArgb != null
-        ? Color(primaryFgArgb)
-        : base.onPrimary,
-    error: errArgb != null ? Color(errArgb) : base.error,
+    outline: outline,
+    outlineVariant: outlineVariant,
+    error: errArgb != null ? _opaque(errArgb) : base.error,
   );
 }
