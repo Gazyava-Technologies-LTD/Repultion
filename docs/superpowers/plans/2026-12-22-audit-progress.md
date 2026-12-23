@@ -34,7 +34,7 @@
 | 1.19 | US-2, US-3, US-5, US-19 | merged | high | `fix/1.19` | `32abc4e` | 3 | Защищены действия по ID и SSH-контексту, удаления подтверждаются. Ограничены баннеры, дубли ReadProjects объединены без потерь ссылок. На третьем ревью воспроизвели ещё два сбоя, прошли 81 + 28 тестов и независимые пробы меню и RPC. При интеграции 81 успешный тест, 624 сценария раскладки без ошибок и чистый analyze. |
 | 1.20 | RP-2 | merged | high | `fix/1.20` | `2db1925` | 1 | Исправлены порядок и повтор последнего буфера после Stop и отказ повторного добавления буфера из RP-11. Синтетический WinMM дал 3/3 в независимой проверке. При интеграции Rust voice 24/24, Clippy Linux и Windows и analyze чистые. Реального микрофона не требовалось. |
 | 1.21 | DB-10, DT-1 | merged | high | `fix/1.21` | `ea834a3` | 1 | Добавлен `--new-window` (Windows пропускает `SingleInstanceGuard`, сохраняя CRLF) и межпроцессная аренда `<data_dir>/profiles/<id>/.lease` с явным `unlock()` в `ProcessLease::drop`. Ревью подтвердило RED на базе и APPROVE с 1 `low` (`drop(lease)` до `startup.fail`). Интеграция: Rust 128 + 1 игнор, Linux/Windows Clippy чистые, Dart тесты и analyze чистые. Ручная проверка Ctrl+Shift+N на Windows остаётся за владельцем. |
-| 2.1 | RC-1, DB-5, DB-6 | queued | high | `fix/2.1` | | 0 | |
+| 2.1 | RC-1, DB-5, DB-6 | merged | high | `fix/2.1` | `92c6d0e` | 1 | `take_aborted_streams` / `abort_streams() -> Vec<String>`, `advance_generation` кладёт `StreamClosed { error: "server stopped" }` с владельцем нового поколения и сохраняет `wakeup_armed`; Dart хранит `profileId` у custom-слушателей, `clearWatches` удаляет только ключи `_watches`, `closeCustomStreamsForProfile` вызывается на `stopped|error`/смене PID воркера и `_advanceServerContext`, `turns.dart` конвертирует закрытие в failover-ошибку. Ревью: RED на Rust и Dart, 132+1 Rust, Linux/Windows Clippy чистые, 32/32 Dart и analyze чист; интеграция аналогично зелёная. |
 | 2.2 | UP-4, RC-2, DB-8 | queued | high | `fix/2.2` | | 0 | |
 | 2.3 | RC-3, RC-12, DT-27 | queued | high | `fix/2.3` | | 0 | |
 | 2.4 | RC-8, RC-9 | queued | high | `fix/2.4` | | 0 | |
@@ -235,6 +235,8 @@
 - N-21, low, UR-6 (из 1.9). `lib/core/models/chat.dart:875-892`: ветка парсинга `writeToFile` создаёт `ChatStepKind.codeAction` без `codeOrOutput` — если такой шаг будет ждать одобрения, в раскрытой карточке не будет текста/диффа. Проверить в раунде 1, срез 2.
 
 - N-22, low, WS-9 (ревью 2.17 ц.2). `lib/core/controllers/workspace.dart:111,181,334`: `resolvedWorkspaceKeys` не очищается в `resetWorkspaceWatch()`, а `p.isWithin(repoKey, opKey)` в `matchesRepo` срабатывает и при `op.repoKey != null` (вложенный репо внутри родительского пометит родителя busy). Проверить в раунде 1, срез 2.
+
+- N-23, medium/low, RC-1 / DB-5 (ревью 2.1). `lib/core/services/events.dart:148-156` при смене primary `serverContext` отбрасывает все `streamMessage`/`streamClosed`, включая pool-потоки (нет `owner` в событии Dart); `lib/core/cluster/workers.dart:156-166` (`stopPoolWorker`/`stopAllPoolWorkers`) не вызывают `closeCustomStreamsForProfile`; `lib/core/services/stream.dart:176` при промоушене воркера в primary не закрывает слушатель с `profileId` нового primary; `rust/src/service/tests/streams.rs:163,270` и `lifecycle.rs:336` (ручной `server.generation = 1` без `new_generation()` и таймаут `2s` вместо `10s`). Проверить в раунде 1, срез 1/4 и в задаче 5.3.
 
 ## Раунд 1
 
