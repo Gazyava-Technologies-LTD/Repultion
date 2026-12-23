@@ -126,9 +126,14 @@ class _ManagerTestController extends HermeticTestController {
   @override
   Future<bool> revokePluginPermissionGrant(PluginPermissionGrantInfo grant) async {
     events.add('revoke:${grant.grant}');
-    final list = List<PluginPermissionGrantInfo>.from(_grants[grant.plugin] ?? const []);
+    final key = _grants.entries
+        .where((e) => e.value.any((g) => g.grant == grant.grant))
+        .map((e) => e.key)
+        .firstOrNull ??
+        grant.plugin;
+    final list = List<PluginPermissionGrantInfo>.from(_grants[key] ?? const []);
     list.removeWhere((g) => g.grant == grant.grant);
-    _grants[grant.plugin] = list;
+    _grants[key] = list;
     notifyListeners();
     return true;
   }
@@ -394,7 +399,7 @@ void main() {
         ),
       ],
       authProviders: const {
-        'acme': [
+        'workspace:acme-dir': [
           PluginAuthProviderInfo(
             plugin: 'acme',
             provider: 'oauth',
@@ -407,7 +412,7 @@ void main() {
         ],
       },
       grants: const {
-        'acme': [
+        'workspace:acme-dir': [
           PluginPermissionGrantInfo(
             grant: 'net(acme.test)',
             plugin: 'acme',
@@ -459,7 +464,7 @@ void main() {
     }
 
     await scrollAndTap(find.text('Set default'));
-    expect(ctrl.events, contains('default:acme:oauth:a2'));
+    expect(ctrl.events, contains('default:workspace:acme-dir:oauth:a2'));
 
     await tester.scrollUntilVisible(find.text('Save & Restart MCP'), 200, scrollable: mainScroll);
     await tester.ensureVisible(find.byType(TextField).first);
@@ -474,6 +479,13 @@ void main() {
     await scrollAndTap(find.text('Apply Theme'));
     expect(ctrl.events, contains('theme:acme-ocean'));
     expect(find.text('Active · Reset'), findsOneWidget);
+
+    await scrollAndTap(find.text('Revoke'));
+    expect(find.text('Revoke permission?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Revoke permission?'), findsNothing);
+    expect(ctrl.events, isNot(contains('revoke:net(acme.test)')));
 
     await scrollAndTap(find.text('Revoke'));
     expect(find.text('Revoke permission?'), findsOneWidget);

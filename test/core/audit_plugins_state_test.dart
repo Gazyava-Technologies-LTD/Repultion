@@ -4,6 +4,7 @@ import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/controllers/settings.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/session.dart';
+import 'package:agy_client/ui/pages/extensions/sidecars.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/plugin_detail_view.dart';
 import 'package:agy_client/ui/theme.dart';
@@ -61,6 +62,12 @@ class _StateTestController extends HermeticTestController {
   void pushPlugins(List<Map<String, dynamic>> plugins) {
     final slices = <ChangeSlice>{};
     pluginController.applyPluginEvent('plugins', {'plugins': plugins}, slices);
+    notifyListeners();
+  }
+
+  void pushSidecars(List<Map<String, dynamic>> sidecars) {
+    final slices = <ChangeSlice>{};
+    pluginController.applyPluginEvent('sidecars', {'sidecars': sidecars}, slices);
     notifyListeners();
   }
 
@@ -680,5 +687,214 @@ void main() {
     expect(grantCalls, 2);
     expect(find.text('user2@test'), findsOneWidget);
     expect(find.text('Grant 2'), findsOneWidget);
+  });
+
+  testWidgets(
+    'global and workspace plugins with same dirName and name keep independent auth and grant caches',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var workspaceAccount = 'ws-user@test';
+      final rpcBodies = <(String method, Map<String, dynamic> body)>[];
+
+      final ctrl = _StateTestController(
+        backend: _MutableServerBackend(),
+        handlers: {
+          'GetAllPlugins': (_) async => {
+            'plugins': [
+              {
+                'id': 'shared',
+                'name': 'shared',
+                'displayName': 'Shared Global',
+                'path': '/home/.gemini/plugins/shared',
+                'isGlobal': true,
+                'enabled': true,
+                'readme': '# Global',
+                'authRequired': true,
+              },
+              {
+                'id': 'shared',
+                'name': 'shared',
+                'displayName': 'Shared Workspace',
+                'path': '/repo/.gemini/plugins/shared',
+                'isGlobal': false,
+                'enabled': true,
+                'readme': '# Workspace',
+                'authRequired': true,
+              },
+            ],
+          },
+          'ListPluginAuthProviders': (body) async {
+            rpcBodies.add(('ListPluginAuthProviders', body));
+            final isGlobal = body['scope'] == 'global';
+            return {
+              'providers': [
+                {
+                  'plugin': 'shared',
+                  'provider': 'oauth',
+                  'connected': true,
+                  'accounts': [
+                    {
+                      'accountId': isGlobal ? 'g1' : 'w1',
+                      'identity': isGlobal ? 'global-user@test' : workspaceAccount,
+                      'isDefault': true,
+                    },
+                  ],
+                },
+              ],
+            };
+          },
+          'ListPluginPermissionGrants': (body) async {
+            rpcBodies.add(('ListPluginPermissionGrants', body));
+            final isGlobal = body['scope'] == 'global';
+            return {
+              'grants': [
+                {
+                  'grant': isGlobal ? 'net(global.test)' : 'net(ws.test)',
+                  'plugin': 'shared',
+                  'actionLabel': isGlobal ? 'Global Grant' : 'Workspace Grant',
+                  'scope': 'PLUGIN_PERMISSION_GRANT_SCOPE_GLOBAL',
+                },
+              ],
+            };
+          },
+          'StartPluginAuthSignIn': (body) async {
+            rpcBodies.add(('StartPluginAuthSignIn', body));
+            return const {'authUrl': ''};
+          },
+          'SignInPluginAuthProvider': (body) async {
+            rpcBodies.add(('SignInPluginAuthProvider', body));
+            workspaceAccount = 'ws-updated@test';
+            return const {'connected': true};
+          },
+          'SetDefaultPluginAuthAccount': (body) async {
+            rpcBodies.add(('SetDefaultPluginAuthAccount', body));
+            return const {'success': true};
+          },
+        },
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await ctrl.refreshPlugins();
+
+      Widget detail(String key) => MaterialApp(
+        theme: buildAgyTheme(
+          brightness: Brightness.light,
+          seedColor: const Color(kAgyDefaultSeedArgb),
+        ),
+        home: Scaffold(
+          body: PluginDetailView(
+            controller: ctrl,
+            pluginKey: key,
+            onBack: () {},
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(detail('global:shared'));
+      await tester.pumpAndSettle();
+      expect(find.text('global-user@test'), findsOneWidget);
+      expect(find.text('Global Grant'), findsOneWidget);
+
+      await tester.pumpWidget(detail('workspace:shared'));
+      await tester.pumpAndSettle();
+      expect(find.text('ws-user@test'), findsOneWidget);
+      expect(find.text('Workspace Grant'), findsOneWidget);
+      expect(find.text('global-user@test'), findsNothing);
+      expect(find.text('Global Grant'), findsNothing);
+
+      // Auth mutations with full PluginKey parse dirName+scope for RPC and keep full key in cache.
+      await ctrl.startPluginAuthSignIn(
+        plugin: 'workspace:shared',
+        provider: 'oauth',
+      );
+      expect(
+        await ctrl.signInPluginAuthWithSecret(
+          plugin: 'workspace:shared',
+          provider: 'oauth',
+          secret: 'tok',
+        ),
+        isTrue,
+      );
+      expect(
+        await ctrl.setDefaultPluginAuthAccount(
+          plugin: 'workspace:shared',
+          provider: 'oauth',
+          accountId: 'w1',
+        ),
+        isTrue,
+      );
+
+      for (final method in [
+        'StartPluginAuthSignIn',
+        'SignInPluginAuthProvider',
+        'SetDefaultPluginAuthAccount',
+      ]) {
+        final sent = rpcBodies.lastWhere((e) => e.$1 == method).$2;
+        expect(sent['plugin'], 'shared');
+        expect(sent['scope'], 'workspace');
+      }
+
+      expect(
+        ctrl.pluginAuthProvidersFor('global:shared').single.accounts.single.identity,
+        'global-user@test',
+      );
+      expect(
+        ctrl.pluginAuthProvidersFor('workspace:shared').single.accounts.single.identity,
+        'ws-updated@test',
+      );
+      expect(
+        ctrl.pluginPermissionGrantsFor('global:shared').single.grant,
+        'net(global.test)',
+      );
+      expect(
+        ctrl.pluginPermissionGrantsFor('workspace:shared').single.grant,
+        'net(ws.test)',
+      );
+    },
+  );
+
+  test('signInPluginAuthWithSecret sets notice when offline and matchSidecars rejects conflicting pluginPath', () async {
+    final backend = _MutableServerBackend(serverState: 'stopped');
+    final ctrl = await _started(backend: backend);
+    ctrl.clearInAppNotice();
+    expect(
+      await ctrl.signInPluginAuthWithSecret(
+        plugin: 'workspace:shared',
+        provider: 'token',
+        secret: 's3cr3t',
+      ),
+      isFalse,
+    );
+    expect(
+      ctrl.inAppNotice,
+      'Connect to language_server to sign in to plugins.',
+    );
+
+    const globalPlugin = PluginItem(
+      id: 'shared',
+      dirName: 'shared',
+      name: 'shared',
+      path: '/home/.gemini/plugins/shared',
+      isGlobal: true,
+    );
+    ctrl.pushSidecars(const [
+      {
+        'sidecarId': 'shared/panel',
+        'pluginPath': '/repo/.gemini/plugins/shared',
+        'status': 'SIDECAR_STATUS_RUNNING',
+      },
+      {
+        'sidecarId': 'shared/legacy-panel',
+        'status': 'SIDECAR_STATUS_RUNNING',
+      },
+    ]);
+    expect(
+      matchSidecars(ctrl, globalPlugin).map((s) => s.sidecarId),
+      ['shared/legacy-panel'],
+    );
   });
 }

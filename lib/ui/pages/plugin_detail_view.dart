@@ -53,7 +53,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   bool _loadingGrants = false;
   bool _hooksExpanded = false;
   bool _busyAction = false;
-  String? _lastLoadedPluginName;
+  String? _lastLoadedPluginKey;
   final Map<String, TextEditingController> _varControllers = {};
   final Set<String> _dirtyVars = {};
   final Map<String, String> _lastSyncedVarValues = {};
@@ -78,8 +78,9 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final ctrl = widget.controller;
     if (ctrl.serverContext != _lastServerContext) {
       _lastServerContext = ctrl.serverContext;
+      _loadSeq++;
       _fetchedPlugin = null;
-      _lastLoadedPluginName = null;
+      _lastLoadedPluginKey = null;
       _savedOverrides.clear();
       _needsReloadAfterContextChange = true;
       if (ctrl.serverStatus.isRunning) {
@@ -98,7 +99,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         !_loadingDetails &&
         !_loadingAuth &&
         !_loadingGrants) {
-      if (_lastLoadedPluginName != null) {
+      if (_lastLoadedPluginKey != null) {
         _needsReloadAfterContextChange = false;
       } else if (ctrl.findPluginByKey(widget.pluginKey) != null) {
         _needsReloadAfterContextChange = false;
@@ -127,7 +128,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     if (oldWidget.pluginKey != widget.pluginKey ||
         oldWidget.controller != widget.controller) {
       _fetchedPlugin = null;
-      _lastLoadedPluginName = null;
+      _lastLoadedPluginKey = null;
       _disposeVarControllers();
       _dirtyVars.clear();
       _lastSyncedVarValues.clear();
@@ -401,8 +402,9 @@ class _PluginDetailViewState extends State<PluginDetailView> {
 
     final resolved = plugin ?? _fetchedPlugin;
     if (resolved == null || !ctrl.serverStatus.isRunning) return;
-    if (!force && _lastLoadedPluginName == resolved.name) return;
-    _lastLoadedPluginName = resolved.name;
+    final resolvedKey = resolved.pluginKey.encode();
+    if (!force && _lastLoadedPluginKey == resolvedKey) return;
+    _lastLoadedPluginKey = resolvedKey;
     _needsReloadAfterContextChange = false;
 
     if (mounted) {
@@ -413,12 +415,12 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     }
     try {
       await Future.wait([
-        ctrl.refreshPluginAuthProviders(resolved.name).whenComplete(() {
+        ctrl.refreshPluginAuthProviders(resolvedKey).whenComplete(() {
           if (mounted && seq == _loadSeq) {
             setState(() => _loadingAuth = false);
           }
         }),
-        ctrl.refreshPluginPermissionGrants(resolved.name).whenComplete(() {
+        ctrl.refreshPluginPermissionGrants(resolvedKey).whenComplete(() {
           if (mounted && seq == _loadSeq) {
             setState(() => _loadingGrants = false);
           }
@@ -538,7 +540,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     secretCtrl.dispose();
     if (submitted == null || submitted.isEmpty || !mounted) return;
     await widget.controller.signInPluginAuthWithSecret(
-      plugin: plugin.name,
+      plugin: plugin.pluginKey.encode(),
       provider: provider.provider,
       secret: submitted,
       addAccount: addAccount,
@@ -579,7 +581,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     labelCtrl.dispose();
     if (nextLabel == null || !mounted) return;
     await widget.controller.setPluginAuthAccountLabel(
-      plugin: plugin.name,
+      plugin: plugin.pluginKey.encode(),
       provider: provider.provider,
       accountId: account.accountId,
       label: nextLabel,
@@ -797,8 +799,9 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     PluginItem plugin,
   ) {
     final update = ctrl.pluginUpdateFor(plugin);
-    final authProviders = ctrl.pluginAuthProvidersFor(plugin.name);
-    final permissionGrants = ctrl.pluginPermissionGrantsFor(plugin.name);
+    final pluginKey = plugin.pluginKey.encode();
+    final authProviders = ctrl.pluginAuthProvidersFor(pluginKey);
+    final permissionGrants = ctrl.pluginPermissionGrantsFor(pluginKey);
     final mcpWithVars = plugin.mcpServers
         .where((s) => s.variables.isNotEmpty)
         .toList();

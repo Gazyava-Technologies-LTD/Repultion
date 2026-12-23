@@ -700,9 +700,10 @@ class PluginController {
       await _callRefreshTriggersAndSidecars();
       return !_session.disposed && context == _session.serverContext;
     } catch (e) {
-      _reportCaught('SIDECARS', e);
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught('SIDECARS', error);
       if (_session.disposed || context != _session.serverContext) return false;
-      _session.lastError = 'Failed to manage sidecar $sidecarId: $e';
+      _session.lastError = 'Failed to manage sidecar $sidecarId: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     }
@@ -732,9 +733,10 @@ class PluginController {
       _sidecarLogsErrors.remove(sidecarId);
       return resp['logs']?.toString() ?? '';
     } catch (e) {
-      _reportCaught('SIDECARS', e);
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught('SIDECARS', error);
       if (_session.disposed || context != _session.serverContext) return '';
-      final message = 'Failed to load logs for $sidecarId: $e';
+      final message = 'Failed to load logs for $sidecarId: $error';
       _sidecarLogsErrors[sidecarId] = message;
       _session.lastError = message;
       _notify({ChangeSlice.extensions}, shellVisible: true);

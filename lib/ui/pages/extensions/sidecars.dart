@@ -12,15 +12,17 @@ List<SidecarStatusItem> matchSidecars(AgyController ctrl, PluginItem plugin) {
   final ids = {for (final s in plugin.sidecars) s.sidecarId};
   final prefix = '${plugin.effectiveDirName}/';
   final namePrefix = '${plugin.name}/';
-  return ctrl.sidecarItems
-      .where(
-        (s) =>
-            ids.contains(s.sidecarId) ||
-            s.sidecarId.startsWith(prefix) ||
-            s.sidecarId.startsWith(namePrefix) ||
-            (plugin.path.isNotEmpty && s.pluginPath == plugin.path),
-      )
-      .toList();
+  return ctrl.sidecarItems.where((s) {
+    if (plugin.path.isNotEmpty && s.pluginPath == plugin.path) return true;
+    if (s.pluginPath.isNotEmpty &&
+        plugin.path.isNotEmpty &&
+        s.pluginPath != plugin.path) {
+      return false;
+    }
+    if (ids.contains(s.sidecarId)) return true;
+    if (s.pluginPath.isNotEmpty && s.pluginPath != plugin.path) return false;
+    return s.sidecarId.startsWith(prefix) || s.sidecarId.startsWith(namePrefix);
+  }).toList();
 }
 
 Widget buildSidecarsSection(

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../controllers/settings.dart';
 import '../models.dart';
 import '../services/desktop.dart';
 import '../session.dart';
@@ -157,10 +158,12 @@ class PluginAccess {
       return null;
     }
     final context = _session.serverContext;
+    final parsed = PluginKey.parse(plugin);
     try {
       final resp = pluginRpcResponse(
         await _rpc('StartPluginAuthSignIn', {
-          'plugin': plugin,
+          'plugin': parsed.dirName,
+          if (parsed.scope.isNotEmpty) 'scope': parsed.scope,
           'provider': provider,
           'accountId': ?accountId,
           if (addAccount) 'addAccount': true,
@@ -178,9 +181,10 @@ class PluginAccess {
       _syncAuthPendingPoll(plugin, context, providers);
       return url.isEmpty ? null : url;
     } catch (e) {
-      _reportCaught('PLUGIN_AUTH', e);
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught('PLUGIN_AUTH', error);
       if (_session.disposed || context != _session.serverContext) return null;
-      _session.lastError = 'Failed to start sign-in for $provider: $e';
+      _session.lastError = 'Failed to start sign-in for $provider: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return null;
     }
@@ -193,12 +197,20 @@ class PluginAccess {
     String? accountId,
     bool addAccount = false,
   }) async {
-    if (_session.disposed || !_session.serverStatus.isRunning) return false;
+    if (_session.disposed) return false;
+    if (!_session.serverStatus.isRunning) {
+      _desktop.setInAppNotice(
+        'Connect to language_server to sign in to plugins.',
+      );
+      return false;
+    }
     final context = _session.serverContext;
+    final parsed = PluginKey.parse(plugin);
     try {
       final resp = pluginRpcResponse(
         await _rpc('SignInPluginAuthProvider', {
-          'plugin': plugin,
+          'plugin': parsed.dirName,
+          if (parsed.scope.isNotEmpty) 'scope': parsed.scope,
           'provider': provider,
           'secret': secret,
           'accountId': ?accountId,
@@ -274,10 +286,12 @@ class PluginAccess {
       return false;
     }
     final context = _session.serverContext;
+    final parsed = PluginKey.parse(plugin);
     try {
       final resp = pluginRpcResponse(
         await _rpc(method, {
-          'plugin': plugin,
+          'plugin': parsed.dirName,
+          if (parsed.scope.isNotEmpty) 'scope': parsed.scope,
           'provider': provider,
           'accountId': accountId,
           'label': ?label,
@@ -288,9 +302,10 @@ class PluginAccess {
       await _callRefreshPluginAuthProviders(plugin);
       return !_session.disposed && context == _session.serverContext;
     } catch (e) {
-      _reportCaught(method, e);
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught(method, error);
       if (_session.disposed || context != _session.serverContext) return false;
-      _session.lastError = 'Failed to update $provider account: $e';
+      _session.lastError = 'Failed to update $provider account: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     }
@@ -382,9 +397,10 @@ class PluginAccess {
       }
       return !_session.disposed && context == _session.serverContext;
     } catch (e) {
-      _reportCaught('PLUGIN_PERMISSIONS', e);
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught('PLUGIN_PERMISSIONS', error);
       if (_session.disposed || context != _session.serverContext) return false;
-      _session.lastError = 'Failed to revoke permission: $e';
+      _session.lastError = 'Failed to revoke permission: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     }

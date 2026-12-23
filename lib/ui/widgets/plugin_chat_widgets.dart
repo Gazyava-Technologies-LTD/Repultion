@@ -371,7 +371,9 @@ class _InlinePluginMarketplaceCardState
         borderRadius: ExpressiveShape.radius(10),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: canManage ? () => widget.onOpenPlugin!(installed.effectiveDirName) : null,
+          onTap: canManage
+              ? () => widget.onOpenPlugin!(installed.pluginKey.encode())
+              : null,
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -610,7 +612,7 @@ class _InlinePluginMarketplaceCardState
         FilledButton.tonalIcon(
           onPressed: widget.onOpenPlugin == null
               ? null
-              : () => widget.onOpenPlugin!(installed.effectiveDirName),
+              : () => widget.onOpenPlugin!(installed.pluginKey.encode()),
           icon: const Icon(Icons.login_rounded, size: 16),
           label: const Text('Sign in'),
         ),
@@ -641,7 +643,7 @@ class _InlinePluginMarketplaceCardState
     if (widget.onOpenPlugin != null) {
       actions.add(
         OutlinedButton.icon(
-          onPressed: () => widget.onOpenPlugin!(installed.effectiveDirName),
+          onPressed: () => widget.onOpenPlugin!(installed.pluginKey.encode()),
           icon: const Icon(Icons.tune_rounded, size: 15),
           label: const Text('Manage'),
         ),

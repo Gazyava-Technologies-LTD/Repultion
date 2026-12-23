@@ -241,7 +241,7 @@ void main() {
 
         await tester.tap(find.text('Manage'));
         await tester.pump();
-        expect(managedDir, 'tasks-cat');
+        expect(managedDir, 'workspace:tasks-cat');
       });
     }
   }

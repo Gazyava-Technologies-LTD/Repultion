@@ -104,7 +104,7 @@ Widget buildAuthSection(
                           } else {
                             unawaited(
                               ctrl.startPluginAuthSignIn(
-                                plugin: plugin.name,
+                                plugin: plugin.pluginKey.encode(),
                                 provider: provider.provider,
                                 addAccount: provider.connected,
                               ),
@@ -201,7 +201,7 @@ Widget buildAuthSection(
                                 TextButton(
                                   onPressed: () => unawaited(
                                     ctrl.setDefaultPluginAuthAccount(
-                                      plugin: plugin.name,
+                                      plugin: plugin.pluginKey.encode(),
                                       provider: provider.provider,
                                       accountId: acc.accountId,
                                     ),
@@ -211,7 +211,7 @@ Widget buildAuthSection(
                               TextButton(
                                 onPressed: () => unawaited(
                                   ctrl.signOutPluginAuthProvider(
-                                    plugin: plugin.name,
+                                    plugin: plugin.pluginKey.encode(),
                                     provider: provider.provider,
                                     accountId: acc.accountId,
                                   ),

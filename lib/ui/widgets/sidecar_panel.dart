@@ -470,6 +470,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
 
   Future<void> _showSidecarLogs(SidecarStatusItem sidecar) async {
     final logs = await widget.controller.fetchSidecarLogs(sidecar.sidecarId);
+    final error = widget.controller.sidecarLogsErrorFor(sidecar.sidecarId);
     if (!mounted) return;
     await showManagedDialog<void>(
       context: context,
@@ -478,7 +479,15 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         content: SizedBox(
           width: 600,
           height: 360,
-          child: logs.trim().isEmpty
+          child: error != null
+              ? Center(
+                  child: Text(
+                    error,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                )
+              : logs.trim().isEmpty
               ? const Center(child: Text('No logs available.'))
               : SingleChildScrollView(
                   child: SelectableText(
