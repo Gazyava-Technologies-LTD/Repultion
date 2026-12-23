@@ -135,7 +135,7 @@ impl AgyService {
     pub(super) fn stop_pool(&self) -> Vec<watch::Receiver<bool>> {
         lock_or_recover(&self.pool)
             .values()
-            .filter_map(|worker| self.stop_state(worker).1)
+            .flat_map(|worker| self.stop_state(worker).1)
             .collect()
     }
 

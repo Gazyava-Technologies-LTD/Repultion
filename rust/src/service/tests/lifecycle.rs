@@ -648,7 +648,7 @@ fn start_waits_for_terminating_with_cancel_and_deadline() {
 
     // 1) A pending start waiting on a stuck termination is cancelled promptly by Stop.
     let (_stuck_cancel_tx, stuck_cancel_rx) = watch::channel(false);
-    lock_or_recover(&service.server).terminating = Some(stuck_cancel_rx);
+    lock_or_recover(&service.server).terminating.push(stuck_cancel_rx);
     let cancelled_task = service.queue_server_start(opts.clone());
     assert_eq!(service.get_status().state, "starting");
     assert_eq!(service.stop_server_async().state, "stopped");
@@ -664,7 +664,7 @@ fn start_waits_for_terminating_with_cancel_and_deadline() {
 
     // 2) Without Stop, a stuck termination fails after the 15s deadline instead of hanging.
     let (_stuck_deadline_tx, stuck_deadline_rx) = watch::channel(false);
-    lock_or_recover(&service.server).terminating = Some(stuck_deadline_rx);
+    lock_or_recover(&service.server).terminating.push(stuck_deadline_rx);
     let started_at = std::time::Instant::now();
     let timed_out_task = service.queue_server_start(opts);
     assert_eq!(service.get_status().state, "starting");
@@ -749,7 +749,7 @@ fn graceful_stop_waits_up_to_three_seconds() {
 fn shutdown_times_out_when_termination_stalls() {
     let (_data_dir, service) = test_service();
     let (_stuck_tx, stuck_rx) = watch::channel(false);
-    lock_or_recover(&service.server).terminating = Some(stuck_rx);
+    lock_or_recover(&service.server).terminating.push(stuck_rx);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let started_at = std::time::Instant::now();
     std::thread::spawn(move || {
@@ -763,4 +763,97 @@ fn shutdown_times_out_when_termination_stalls() {
         elapsed >= Duration::from_secs(4),
         "expected ~5s shutdown timeout, got {elapsed:?}"
     );
+}
+
+#[test]
+fn start_preserves_live_terminating_when_cancelling_pending_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join(if cfg!(windows) {
+        "stub.exe"
+    } else {
+        "stub"
+    });
+    std::fs::write(&executable, b"stub").unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let opts = StartServerOptions {
+        binary_path: Some(executable.to_string_lossy().into_owned()),
+        ..StartServerOptions::default()
+    };
+
+    // 1) stop_server_async() cancelling Start #1 must keep stuck_rx alive for has_process() and Start #2.
+    let (stuck_tx, stuck_rx) = watch::channel(false);
+    lock_or_recover(&service.server).terminating.push(stuck_rx);
+    let start1 = service.queue_server_start(opts.clone());
+    assert_eq!(service.get_status().state, "starting");
+    assert_eq!(service.stop_server_async().state, "stopped");
+    let res1 = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start1).await })
+        .expect("cancelled Start #1 must exit promptly")
+        .unwrap();
+    assert!(
+        matches!(res1, Err(CoreError::StartSuperseded)),
+        "expected StartSuperseded, got {res1:?}"
+    );
+    assert!(
+        lock_or_recover(&service.server).has_process(),
+        "live terminating receiver must stay active after cancelling Start #1"
+    );
+
+    let mut start2 = service.queue_server_start(opts.clone());
+    let early = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_millis(300), &mut start2).await });
+    assert!(
+        early.is_err(),
+        "Start #2 must keep waiting on live terminating instead of skipping past closed start1.done: {early:?}"
+    );
+    stuck_tx.send(true).unwrap();
+    let res2 = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start2).await })
+        .expect("Start #2 must resume once live terminating finishes")
+        .unwrap();
+    assert!(
+        !matches!(res2, Err(CoreError::StartSuperseded)),
+        "Start #2 should have proceeded past terminating, got {res2:?}"
+    );
+    assert!(!lock_or_recover(&service.server).has_process());
+
+    // 2) Start #2 directly superseding Start #1 must keep waiting on live terminating (not RecvError of Start #1).
+    let (stuck_tx2, stuck_rx2) = watch::channel(false);
+    lock_or_recover(&service.server).terminating.push(stuck_rx2);
+    let start_a = service.queue_server_start(opts.clone());
+    let mut start_b = service.queue_server_start(opts);
+    let res_a = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start_a).await })
+        .expect("superseded Start #1 must exit promptly")
+        .unwrap();
+    assert!(
+        matches!(res_a, Err(CoreError::StartSuperseded)),
+        "expected StartSuperseded, got {res_a:?}"
+    );
+    assert!(
+        lock_or_recover(&service.server).has_process(),
+        "live terminating receiver must stay active when Start #2 supersedes Start #1"
+    );
+    let early_b = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_millis(300), &mut start_b).await });
+    assert!(
+        early_b.is_err(),
+        "Start #2 must keep waiting on live terminating after Start #1 drops its sender: {early_b:?}"
+    );
+    stuck_tx2.send(true).unwrap();
+    let res_b = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start_b).await })
+        .expect("Start #2 must resume once live terminating finishes")
+        .unwrap();
+    assert!(
+        !matches!(res_b, Err(CoreError::StartSuperseded)),
+        "Start #2 should have proceeded past terminating, got {res_b:?}"
+    );
+    assert!(!lock_or_recover(&service.server).has_process());
 }

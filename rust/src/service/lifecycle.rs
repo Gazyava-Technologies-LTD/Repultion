@@ -155,10 +155,11 @@ impl ServerState {
     pub(super) fn has_process(&self) -> bool {
         self.running.is_some()
             || self.starting.is_some()
-            || self
-                .terminating
-                .as_ref()
-                .is_some_and(|done| !*done.borrow() && done.has_changed().is_ok())
+            || self.terminating.iter().any(is_terminating_active)
+    }
+
+    fn prune_terminating(&mut self) {
+        self.terminating.retain(is_terminating_active);
     }
 
     fn set_status(
@@ -196,11 +197,14 @@ impl ServerState {
         }
     }
 
-    fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
+    fn terminate_previous(&mut self, runtime: &Handle) -> Vec<watch::Receiver<bool>> {
         drop(self.stop_monitor.take());
+        self.prune_terminating();
         if let Some(starting) = self.starting.take() {
             let _ = starting.cancel.send(true);
-            self.terminating = Some(starting.done);
+            if is_terminating_active(&starting.done) {
+                self.terminating.push(starting.done);
+            }
         }
         if let Some(mut running) = self.running.take() {
             let lease = self.process_lease.take();
@@ -211,10 +215,14 @@ impl ServerState {
                 drop(lease);
                 let _ = done.send(true);
             });
-            self.terminating = Some(receiver);
+            self.terminating.push(receiver);
         }
         self.terminating.clone()
     }
+}
+
+fn is_terminating_active(done: &watch::Receiver<bool>) -> bool {
+    !*done.borrow() && done.has_changed().is_ok()
 }
 
 impl AgyService {
@@ -249,8 +257,12 @@ impl AgyService {
             let _lifecycle = lock_or_recover(&self.lifecycle);
             self.stop_state(&self.server)
         };
-        if let Some(mut done) = terminating {
-            let _ = self.rt.block_on(done.wait_for(|done| *done));
+        if !terminating.is_empty() {
+            self.rt.block_on(async {
+                for mut done in terminating {
+                    let _ = done.wait_for(|done| *done).await;
+                }
+            });
         }
         Ok(status)
     }
@@ -267,7 +279,7 @@ impl AgyService {
     pub(super) fn stop_state(
         &self,
         server: &Mutex<ServerState>,
-    ) -> (ServerStatus, Option<watch::Receiver<bool>>) {
+    ) -> (ServerStatus, Vec<watch::Receiver<bool>>) {
         let status = ServerStatus::default();
         let mut server = lock_or_recover(server);
         if server.pool_profile.is_some()
@@ -275,6 +287,7 @@ impl AgyService {
             && server.starting.is_none()
             && server.running.is_none()
         {
+            server.prune_terminating();
             return (status, server.terminating.clone());
         }
         let close_wakeup =
@@ -409,29 +422,32 @@ impl AgyService {
         let task = self.rt.spawn(async move {
             // Keep the pending start visible to Stop until process and pipe cleanup finishes.
             let startup = startup;
-            if let Some(mut done) = terminating {
-                let wait_result = tokio::select! {
-                    biased;
-                    _ = cancelled.wait_for(|cancelled| *cancelled) => {
-                        return Err(CoreError::StartSuperseded);
+            if !terminating.is_empty() {
+                let deadline = tokio::time::Instant::now() + TERMINATING_WAIT_TIMEOUT;
+                for mut done in terminating {
+                    let wait_result = tokio::select! {
+                        biased;
+                        _ = cancelled.wait_for(|cancelled| *cancelled) => {
+                            return Err(CoreError::StartSuperseded);
+                        }
+                        result = tokio::time::timeout_at(
+                            deadline,
+                            done.wait_for(|done| *done),
+                        ) => result,
+                    };
+                    if wait_result.is_err() {
+                        let message = format!(
+                            "timed out waiting for previous language server to terminate after {}s",
+                            TERMINATING_WAIT_TIMEOUT.as_secs()
+                        );
+                        let tag = pool_log_profile
+                            .as_deref()
+                            .map(|id| format!("POOL[{id}]"))
+                            .unwrap_or_else(|| "SERVER".to_string());
+                        crate::diag_log::log_line("ERROR", &tag, &message);
+                        startup.fail(message.clone());
+                        return Err(CoreError::Transport(message));
                     }
-                    result = tokio::time::timeout(
-                        TERMINATING_WAIT_TIMEOUT,
-                        done.wait_for(|done| *done),
-                    ) => result,
-                };
-                if wait_result.is_err() {
-                    let message = format!(
-                        "timed out waiting for previous language server to terminate after {}s",
-                        TERMINATING_WAIT_TIMEOUT.as_secs()
-                    );
-                    let tag = pool_log_profile
-                        .as_deref()
-                        .map(|id| format!("POOL[{id}]"))
-                        .unwrap_or_else(|| "SERVER".to_string());
-                    crate::diag_log::log_line("ERROR", &tag, &message);
-                    startup.fail(message.clone());
-                    return Err(CoreError::Transport(message));
                 }
             }
             let binary_path = binary?;

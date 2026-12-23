@@ -86,7 +86,7 @@ struct ServerState {
     running: Option<RunningServer>,
     stop_monitor: Option<oneshot::Sender<()>>,
     process_lease: Option<ProcessLease>,
-    terminating: Option<watch::Receiver<bool>>,
+    terminating: Vec<watch::Receiver<bool>>,
 }
 
 struct Subscription {
