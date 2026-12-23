@@ -32,6 +32,7 @@ class AccountHarnessPanel extends StatefulWidget {
 
 class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   final TextEditingController _promptCtrl = TextEditingController();
+  final ScrollController _slicesScrollCtrl = ScrollController();
   final Map<String, TextEditingController> _customCtrls = {};
   final Set<String> _expandedOutputs = {};
   bool _historyExpanded = false;
@@ -41,6 +42,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   @override
   void dispose() {
     _promptCtrl.dispose();
+    _slicesScrollCtrl.dispose();
     for (final c in _customCtrls.values) {
       c.dispose();
     }
@@ -303,6 +305,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         final selectedIds = _harness.selectedProfileIds;
         final selectedCount = selectedIds.length;
         final onlineCount = _harness.onlineSelectedCount;
+        final slices = _harness.slices;
         final hasPoolWorkers = ctrl.poolWorkerStatuses.values
             .any((s) => s.isRunning || s.isStarting);
 
@@ -790,10 +793,32 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                for (var i = 0; i < _harness.slices.length; i++) ...[
-                  if (i > 0) const Divider(height: 5),
-                  _buildSliceCard(context, i, _harness.slices[i]),
-                ],
+                if (slices.length > 6)
+                  SizedBox(
+                    height: 480,
+                    child: ListView.builder(
+                      controller: _slicesScrollCtrl,
+                      itemCount: slices.length,
+                      itemBuilder: (context, i) => KeyedSubtree(
+                        key: ValueKey('cluster_slice_${slices[i].profileId}'),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (i > 0) const Divider(height: 5),
+                            _buildSliceCard(context, i, slices[i]),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  for (var i = 0; i < slices.length; i++) ...[
+                    if (i > 0) const Divider(height: 5),
+                    KeyedSubtree(
+                      key: ValueKey('cluster_slice_${slices[i].profileId}'),
+                      child: _buildSliceCard(context, i, slices[i]),
+                    ),
+                  ],
               ],
 
               // 5b. Tracked worktrees not shown on current slice cards (previous runs, restored, or history view)

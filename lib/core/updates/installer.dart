@@ -405,6 +405,8 @@ Future<String> installLanguageServerVersion(
 
     final totalBytes = resp.contentLength;
     var receivedBytes = 0;
+    var lastProgressAt = elapsed.elapsed;
+    int? lastProgressPercent = totalBytes > 0 ? 0 : null;
     final archive = await archiveFile.open(mode: FileMode.write);
     try {
       await for (final chunk in boundedResponse(
@@ -417,14 +419,29 @@ Future<String> installLanguageServerVersion(
       )) {
         await archive.writeFrom(chunk);
         receivedBytes += chunk.length;
+        final now = elapsed.elapsed;
         if (totalBytes > 0) {
+          final progress = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+          final percent = (progress * 100).floor();
+          final isComplete = receivedBytes >= totalBytes;
+          if (!isComplete &&
+              (percent == lastProgressPercent ||
+                  now - lastProgressAt < const Duration(milliseconds: 100))) {
+            continue;
+          }
+          lastProgressAt = now;
+          lastProgressPercent = percent;
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
           final mbTotal = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
           onProgress?.call(
             'Downloading v${release.version} ($mbDone / $mbTotal MB)…',
-            (receivedBytes / totalBytes).clamp(0.0, 1.0),
+            progress,
           );
         } else {
+          if (now - lastProgressAt < const Duration(milliseconds: 100)) {
+            continue;
+          }
+          lastProgressAt = now;
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
           onProgress?.call(
             'Downloading v${release.version} ($mbDone MB)…',

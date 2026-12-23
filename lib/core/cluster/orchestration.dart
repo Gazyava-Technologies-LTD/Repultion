@@ -8,6 +8,7 @@ import '../agy_ffi.dart';
 import '../chat/interaction_decision.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
+import '../session.dart' show jsonEquals;
 import 'history.dart';
 import 'host.dart';
 import 'models.dart';
@@ -16,6 +17,65 @@ import 'planning.dart';
 import 'run_worktrees.dart';
 import 'turns.dart';
 import 'worktrees.dart';
+
+bool _toolActivityEquals(HarnessToolActivity a, HarnessToolActivity b) =>
+    a.stepIndex == b.stepIndex &&
+    a.kind == b.kind &&
+    a.title == b.title &&
+    a.subtitle == b.subtitle &&
+    a.isRunning == b.isRunning &&
+    a.waitingForInteraction == b.waitingForInteraction;
+
+bool _toolsEquals(List<HarnessToolActivity> a, List<HarnessToolActivity> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!_toolActivityEquals(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool _chatStepEquals(ChatStep? a, ChatStep? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  return a.index == b.index &&
+      a.kind == b.kind &&
+      a.rawType == b.rawType &&
+      a.status == b.status &&
+      a.text == b.text &&
+      a.title == b.title &&
+      a.subtitle == b.subtitle &&
+      a.waitingForInteraction == b.waitingForInteraction &&
+      jsonEquals(a.requestedInteraction, b.requestedInteraction) &&
+      jsonEquals(a.raw, b.raw);
+}
+
+bool _sliceEquals(HarnessSlice a, HarnessSlice b) =>
+    identical(a, b) ||
+    (a.profileId == b.profileId &&
+        a.accountLabel == b.accountLabel &&
+        a.email == b.email &&
+        a.planTier == b.planTier &&
+        a.title == b.title &&
+        a.prompt == b.prompt &&
+        a.modelOverride == b.modelOverride &&
+        a.status == b.status &&
+        a.cascadeId == b.cascadeId &&
+        a.trajectoryId == b.trajectoryId &&
+        a.outputText == b.outputText &&
+        a.thinkingText == b.thinkingText &&
+        a.stepCount == b.stepCount &&
+        _toolsEquals(a.recentTools, b.recentTools) &&
+        _chatStepEquals(a.pendingInteractionStep, b.pendingInteractionStep) &&
+        a.worktreePath == b.worktreePath &&
+        a.worktreeBranch == b.worktreeBranch &&
+        a.worktreeDiffStat == b.worktreeDiffStat &&
+        a.worktreeMerged == b.worktreeMerged &&
+        a.reassignedFrom == b.reassignedFrom &&
+        a.executedByProfileId == b.executedByProfileId &&
+        a.error == b.error &&
+        a.startedAt == b.startedAt &&
+        a.finishedAt == b.finishedAt);
 
 /// Returns true when a waiting step represents a code edit or command whose
 /// Allow button must be disabled/hidden in Read-Only mode.
@@ -54,12 +114,15 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   }
 
   static const int maxHistoryEntries = ClusterHistory.maxHistoryEntries;
+  static const Duration progressNotifyInterval = Duration(milliseconds: 150);
 
   final ClusterHost _controller;
   final File? historyFileOverride;
   final GitCommandRunner _gitRunner;
   final Duration turnInactivityTimeout;
   final List<Duration> cleanupRetryDelays;
+  Timer? _progressNotifyTimer;
+  bool _hasPendingProgressNotify = false;
 
   final Set<String> _selectedProfileIds = <String>{};
   bool _selectionInitialized = false;
@@ -886,6 +949,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
                           ? HarnessNodeRunStatus.running
                           : s.status),
               ),
+              throttle: true,
             ),
         onWaitingChanged: (waiting, step) => _updateSliceByProfile(
           sliceProfileId,
@@ -964,7 +1028,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       final resp = await _controller.poolRpc(
         slice.effectiveProfileId,
         'GetAllCascadeTrajectories',
-        const <String, dynamic>{},
+        const {'excludeSubtrajectories': true},
         kLanguageServerService,
         const Duration(seconds: 10),
       );
@@ -1323,9 +1387,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         onCascadeStarted: (cid) =>
             _coordinator = (profileId: leadProfileId, cascadeId: cid),
         onProgress: (text, _, _, _, _) {
-          if (text.isNotEmpty) {
+          if (text.isNotEmpty && text != _synthesizedOutput) {
             _synthesizedOutput = text;
-            notifyListeners();
+            _scheduleProgressNotify();
           }
         },
         onWaitingChanged: (_, _) {},
@@ -1495,17 +1559,73 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _onProgressNotifyTimer() {
+    if (_disposed) {
+      _progressNotifyTimer = null;
+      _hasPendingProgressNotify = false;
+      return;
+    }
+    if (_hasPendingProgressNotify) {
+      _hasPendingProgressNotify = false;
+      _progressNotifyTimer = Timer(
+        progressNotifyInterval,
+        _onProgressNotifyTimer,
+      );
+      super.notifyListeners();
+    } else {
+      _progressNotifyTimer = null;
+    }
+  }
+
+  void _scheduleProgressNotify() {
+    if (_disposed) return;
+    if (_progressNotifyTimer != null) {
+      _hasPendingProgressNotify = true;
+      return;
+    }
+    _hasPendingProgressNotify = false;
+    _progressNotifyTimer = Timer(
+      progressNotifyInterval,
+      _onProgressNotifyTimer,
+    );
+    super.notifyListeners();
+  }
+
+  @override
+  void notifyListeners() {
+    _progressNotifyTimer?.cancel();
+    _progressNotifyTimer = null;
+    _hasPendingProgressNotify = false;
+    super.notifyListeners();
+  }
+
   void _updateSliceByProfile(
     String profileId,
-    HarnessSlice Function(HarnessSlice) transform,
-  ) {
+    HarnessSlice Function(HarnessSlice) transform, {
+    bool throttle = false,
+  }) {
     if (_disposed) return;
     final idx = _slices.indexWhere((s) => s.profileId == profileId);
     if (idx == -1) return;
+    final prev = _slices[idx];
+    final updated = transform(prev);
+    if (_sliceEquals(prev, updated)) return;
     final next = List<HarnessSlice>.of(_slices);
-    next[idx] = transform(next[idx]);
+    next[idx] = updated;
     _slices = next;
-    notifyListeners();
+    final isUrgent =
+        !throttle ||
+        prev.status != updated.status ||
+        prev.error != updated.error ||
+        !_chatStepEquals(
+          prev.pendingInteractionStep,
+          updated.pendingInteractionStep,
+        );
+    if (isUrgent) {
+      notifyListeners();
+    } else {
+      _scheduleProgressNotify();
+    }
   }
 
   @override
@@ -1513,6 +1633,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _cancelRequested = true;
+    _progressNotifyTimer?.cancel();
+    _progressNotifyTimer = null;
+    _hasPendingProgressNotify = false;
     _inFlightNodeInteractions.clear();
     _nodes.dispose();
     _turns.stopAll();

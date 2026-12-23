@@ -3,6 +3,7 @@ import 'dart:async';
 import '../agy_ffi.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
+import '../session.dart' show jsonEquals;
 
 import 'host.dart';
 import 'models.dart';
@@ -274,12 +275,18 @@ class ClusterTurns {
             ? indices.length
             : rawSteps.length;
         var updated = false;
+        var anyRawChanged = false;
         for (var i = 0; i < count; i++) {
           final idx = (indices[i] as num?)?.toInt();
           final raw = rawSteps[i];
           if (idx != null && raw is Map<String, dynamic>) {
+            final prev = steps[idx];
+            if (prev != null && jsonEquals(prev.raw, raw)) {
+              continue;
+            }
+            anyRawChanged = true;
             final parsed = ChatStep.fromJson(idx, raw);
-            if (stepChanged(steps[idx], parsed)) {
+            if (stepChanged(prev, parsed)) {
               updated = true;
             }
             steps[idx] = parsed;
@@ -288,13 +295,15 @@ class ClusterTurns {
             }
           }
         }
-        onProgress(
-          latestOutput(),
-          latestThinking(),
-          steps.length,
-          collectRecentTools(),
-          findWaitingStep(),
-        );
+        if (anyRawChanged) {
+          onProgress(
+            latestOutput(),
+            latestThinking(),
+            steps.length,
+            collectRecentTools(),
+            findWaitingStep(),
+          );
+        }
         return updated;
       }
 
@@ -371,7 +380,9 @@ class ClusterTurns {
             final wasWaiting = isWaiting;
             isWaiting = false;
             cancelWaitingTimer();
-            onWaitingChanged(false, null);
+            if (wasWaiting || prevWaitingStep != null) {
+              onWaitingChanged(false, null);
+            }
             if (wasWaiting || hadStepUpdate) resetInactivityTimer();
           } else if (upperStatus.contains('IDLE') && isWaiting) {
             isWaiting = false;
@@ -464,11 +475,17 @@ class ClusterTurns {
             final prevWaitingStep = findWaitingStep();
             final raw = resp['steps'] as List<dynamic>? ?? const [];
             var stepsChanged = false;
+            var anyRawChanged = false;
             for (var i = 0; i < raw.length; i++) {
               final item = raw[i];
               if (item is Map<String, dynamic>) {
+                final prev = steps[i];
+                if (prev != null && jsonEquals(prev.raw, item)) {
+                  continue;
+                }
+                anyRawChanged = true;
                 final parsed = ChatStep.fromJson(i, item);
-                if (stepChanged(steps[i], parsed)) {
+                if (stepChanged(prev, parsed)) {
                   stepsChanged = true;
                 }
                 steps[i] = parsed;
@@ -477,15 +494,15 @@ class ClusterTurns {
                 }
               }
             }
-            final out = latestOutput();
-            final waitingStep = findWaitingStep();
-            onProgress(
-              out,
-              latestThinking(),
-              steps.length,
-              collectRecentTools(),
-              waitingStep,
-            );
+            if (anyRawChanged) {
+              onProgress(
+                latestOutput(),
+                latestThinking(),
+                steps.length,
+                collectRecentTools(),
+                findWaitingStep(),
+              );
+            }
             final trajectory = resp['trajectory'];
             var status =
                 resp['status'] ??

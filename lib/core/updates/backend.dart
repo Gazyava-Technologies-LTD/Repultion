@@ -521,6 +521,9 @@ class BackendUpdates {
         await _switchBackendBinary(existing.binaryPath, verify: true);
         return;
       }
+      final progressClock = Stopwatch()..start();
+      Duration? lastProgressNotify;
+      int? lastProgressPercent;
       final installedPath = await installLanguageServerVersion(
         release,
         managedRootOverride: managedRoot,
@@ -529,6 +532,23 @@ class BackendUpdates {
           if (_session.disposed) return;
           _backendInstallStage = stage;
           _backendInstallProgress = progress;
+          final now = progressClock.elapsed;
+          final percent = progress == null
+              ? null
+              : (progress.clamp(0.0, 1.0) * 100).floor();
+          final isDownloadTick = stage.startsWith('Downloading v');
+          final isBoundary =
+              !isDownloadTick ||
+              progress == 0.0 ||
+              (progress != null && progress >= 1.0);
+          if (!isBoundary &&
+              lastProgressNotify != null &&
+              (now - lastProgressNotify! < const Duration(milliseconds: 100) ||
+                  (percent != null && percent == lastProgressPercent))) {
+            return;
+          }
+          lastProgressNotify = now;
+          lastProgressPercent = percent;
           _notify({ChangeSlice.server});
         },
       );
