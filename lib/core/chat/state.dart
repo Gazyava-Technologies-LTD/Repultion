@@ -103,6 +103,35 @@ bool sameSummary(ConversationSummary? a, ConversationSummary? b) =>
         a.notFullyIdle == b.notFullyIdle &&
         a.waitingStepCount == b.waitingStepCount);
 
+String _normalizeRunStatusName(String status) {
+  const prefix = 'CASCADE_RUN_STATUS_';
+  final normalized = status.trim().toUpperCase();
+  return normalized.startsWith(prefix)
+      ? normalized.substring(prefix.length)
+      : normalized;
+}
+
+bool runStatusIsIdle(String status) => switch (_normalizeRunStatusName(status)) {
+  'IDLE' ||
+  'DONE' ||
+  'COMPLETED' ||
+  'CANCELED' ||
+  'CANCELLED' ||
+  'FAILED' ||
+  'ERROR' ||
+  'INTERRUPTED' ||
+  'ABORTED' ||
+  'STOPPED' => true,
+  _ => false,
+};
+
+bool runStatusIsActive(String status) {
+  final normalized = _normalizeRunStatusName(status);
+  return normalized.isNotEmpty &&
+      normalized != 'UNSPECIFIED' &&
+      !runStatusIsIdle(status);
+}
+
 class ConversationState {
   ConversationState({
     required this._readActiveAccount,
@@ -764,13 +793,15 @@ class ConversationState {
     final state = conversationRunStates[cascadeId];
     if (state != null) return state;
     final summary = summaryFor(cascadeId);
+    final status = summary?.status ?? '';
     return (
-      status: summary?.status ?? '',
+      status: status,
       idle:
           summary == null ||
           !(summary.notFullyIdle ||
               summary.isRunning ||
-              summary.isWaitingForUser),
+              summary.isWaitingForUser ||
+              runStatusIsActive(status)),
     );
   }
 
@@ -779,16 +810,20 @@ class ConversationState {
     Object? fullyIdle, {
     bool waitingStep = false,
   }) {
-    if (status?.contains('WAITING') == true) {
+    final upper = status?.trim().toUpperCase() ?? '';
+    if (upper.contains('WAITING')) {
       return (status: 'CASCADE_RUN_STATUS_WAITING', idle: false);
     }
-    if (status?.contains('RUNNING') == true) {
+    if (upper.contains('RUNNING')) {
       return (status: status!, idle: false);
+    }
+    final terminal = status != null && runStatusIsIdle(status);
+    if (status != null && !terminal && runStatusIsActive(status)) {
+      return (status: status, idle: false);
     }
     if (fullyIdle == false) {
       return (status: 'CASCADE_RUN_STATUS_RUNNING', idle: false);
     }
-    final terminal = status != null && _isTerminalRunStatus(status);
     if (fullyIdle == true || terminal) {
       return (
         status: terminal ? status : 'CASCADE_RUN_STATUS_IDLE',
@@ -799,15 +834,6 @@ class ConversationState {
     return null;
   }
 
-  static bool _isTerminalRunStatus(String status) {
-    final upper = status.toUpperCase();
-    return upper.contains('IDLE') ||
-        upper.contains('DONE') ||
-        upper.contains('CANCEL') ||
-        upper.contains('FAIL') ||
-        upper.contains('ERROR');
-  }
-
   void resetRunState() {
     clearInteractions();
     conversationRunStates.clear();
@@ -816,6 +842,14 @@ class ConversationState {
     openElsewhereDismissed = false;
     loadingConversation = false;
     busy = false;
+    if (optimisticUserStep != null) {
+      optimisticUserStep = null;
+      invalidateSteps(split: false);
+    }
+    if (optimisticSplitStep != null) {
+      optimisticSplitStep = null;
+      invalidateSteps(split: true);
+    }
   }
 
   static ConversationSummary _idleConversationSummary(ConversationSummary s) {

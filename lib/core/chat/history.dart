@@ -406,16 +406,31 @@ class ConversationHistory {
             ? streamedStepCount
             : knownStepCount;
         if (info.summary.stepCount < minFreshStepCount) continue;
-        final newStep = queue.pendingTurns.isNotEmpty
+        final state = info.state;
+        final previousRun = _state.stateFor(id);
+        if (state != null) {
+          _queue.bumpAgentStateEpoch(id);
+          _state.conversationRunStates[id] = state;
+        }
+        final hasPending = queue.pendingTurns.isNotEmpty;
+        final newStep = hasPending
             ? _queue.hasObservedSummaryStepCount(id, info.summary.stepCount)
             : info.summary.stepCount > info.prevStepCount;
-        final state = info.state;
         if (state != null || newStep) {
-          if (state != null) _state.conversationRunStates[id] = state;
+          final isRunningOrWaiting =
+              state != null &&
+              (state.status.contains('RUNNING') ||
+                  state.status.contains('WAITING'));
           _queue.updateQueueReadiness(
             id,
             ready: state?.idle == true,
-            turnObserved: state?.idle == false || newStep,
+            observedSummaryStepCount: hasPending
+                ? info.summary.stepCount
+                : null,
+            runningBeforeEpoch:
+                isRunningOrWaiting && previousRun.idle && !newStep
+                ? _queue.agentStateEpochFor(id)
+                : null,
           );
         }
       }
@@ -462,10 +477,11 @@ class ConversationHistory {
     List<dynamic> rawSteps, {
     String? cascadeId,
   }) {
-    assert(
-      identical(steps, _state.activeStepsByIndex) ||
-          identical(steps, _state.splitStepsByIndex),
-    );
+    final split = identical(steps, _state.splitStepsByIndex);
+    assert(identical(steps, _state.activeStepsByIndex) || split);
+    final matchesPane =
+        cascadeId != null &&
+        cascadeId == (split ? _state.splitCascadeId : _state.activeCascadeId);
     final previousLength = steps.length;
     for (var index = 0; index < rawSteps.length; index++) {
       final item = rawSteps[index];
@@ -473,13 +489,17 @@ class ConversationHistory {
         final resolved = cascadeId == null
             ? ChatStep.fromJson(index, item)
             : _state.resolveIncomingStep(cascadeId, index, item);
-        steps[index] =
+        var step =
             resolved ??
             ChatStep.fromJson(index, item, interactionResumed: true);
+        if (matchesPane && step.kind == ChatStepKind.userInput) {
+          step = _queue.confirmUserStep(step, split: split);
+        }
+        steps[index] = step;
       }
     }
     if (steps.length != previousLength) {
-      _state.invalidateSteps(split: identical(steps, _state.splitStepsByIndex));
+      _state.invalidateSteps(split: split);
     }
     if (cascadeId == null) return false;
     _queue.recordKnownSteps(cascadeId, steps);
@@ -599,21 +619,36 @@ class ConversationHistory {
               }
             }
             if (id != _state.activeCascadeId && id != _state.splitCascadeId) {
+              final previousRun = _state.stateFor(id);
               final notIdle = val['notFullyIdle'];
               final state = ConversationState.runState(
                 val.containsKey('status') ? parsed.status : null,
                 notIdle is bool ? !notIdle : null,
               );
-              if (state != null) _state.conversationRunStates[id] = state;
+              if (state != null) {
+                _queue.bumpAgentStateEpoch(id);
+                _state.conversationRunStates[id] = state;
+              }
               final queue = _queue.messageQueues[id];
-              final newStep = queue != null && queue.pendingTurns.isNotEmpty
+              final hasPending = queue != null && queue.pendingTurns.isNotEmpty;
+              final newStep = hasPending
                   ? _queue.hasObservedSummaryStepCount(id, parsed.stepCount)
                   : parsed.stepCount > (_state.summaryFor(id)?.stepCount ?? 0);
               if (state != null || newStep) {
+                final isRunningOrWaiting =
+                    state != null &&
+                    (state.status.contains('RUNNING') ||
+                        state.status.contains('WAITING'));
                 _queue.updateQueueReadiness(
                   id,
                   ready: state?.idle == true,
-                  turnObserved: state?.idle == false || newStep,
+                  observedSummaryStepCount: hasPending
+                      ? parsed.stepCount
+                      : null,
+                  runningBeforeEpoch:
+                      isRunningOrWaiting && previousRun.idle && !newStep
+                      ? _queue.agentStateEpochFor(id)
+                      : null,
                 );
               }
             }

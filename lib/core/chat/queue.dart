@@ -34,6 +34,18 @@ class QueuedChatMessage {
 
 typedef AttachmentIdentity = ({String mimeType, String data});
 
+String? _extractClientMessageId(Map<String, dynamic> raw) {
+  final input = raw['userInput'];
+  final value =
+      raw['clientMessageId'] ??
+      raw['client_message_id'] ??
+      (input is Map
+          ? (input['clientMessageId'] ?? input['client_message_id'])
+          : null);
+  final id = value?.toString().trim() ?? '';
+  return id.isEmpty ? null : id;
+}
+
 class PendingTurn {
   PendingTurn({
     required this.text,
@@ -41,6 +53,7 @@ class PendingTurn {
     required this.baselineMatchingUserInputs,
     required this.baselineSummaryStepCount,
     required this.createdAgentStateEpoch,
+    this.clientMessageId,
   });
 
   final String text;
@@ -48,17 +61,26 @@ class PendingTurn {
   final int baselineMatchingUserInputs;
   final int baselineSummaryStepCount;
   final int createdAgentStateEpoch;
-  bool matchesStep(ChatStep step) => _matchesStep(step, text, attachments);
+  final String? clientMessageId;
+
+  bool matchesStep(ChatStep step) =>
+      _matchesStep(step, text, attachments, clientMessageId: clientMessageId);
 
   static bool _matchesStep(
     ChatStep step,
     String text,
-    List<AttachmentIdentity> attachments,
-  ) =>
-      step.kind == ChatStepKind.userInput &&
-      step.text.trim() == text &&
-      (text.isNotEmpty || attachments.isNotEmpty) &&
-      listEquals(_stepAttachments(step), attachments);
+    List<AttachmentIdentity> attachments, {
+    String? clientMessageId,
+  }) {
+    if (step.kind != ChatStepKind.userInput) return false;
+    final stepClientId = _extractClientMessageId(step.raw);
+    if (clientMessageId != null && stepClientId != null) {
+      return clientMessageId == stepClientId;
+    }
+    return step.text.trim() == text &&
+        (text.isNotEmpty || attachments.isNotEmpty) &&
+        listEquals(_stepAttachments(step), attachments);
+  }
 
   static List<AttachmentIdentity>? _stepAttachments(ChatStep step) {
     // Displayed steps can contain media copied from the optimistic message.
@@ -89,8 +111,17 @@ class PendingTurn {
     return media;
   }
 
-  bool isObservedInSteps(Iterable<ChatStep> steps) =>
-      steps.where(matchesStep).length > baselineMatchingUserInputs;
+  bool isObservedInSteps(Iterable<ChatStep> steps) {
+    if (clientMessageId != null &&
+        steps.any(
+          (step) =>
+              step.kind == ChatStepKind.userInput &&
+              _extractClientMessageId(step.raw) == clientMessageId,
+        )) {
+      return true;
+    }
+    return steps.where(matchesStep).length > baselineMatchingUserInputs;
+  }
 }
 
 class KnownStepSnapshot {
@@ -169,6 +200,8 @@ class MessageQueue {
 
   final Map<String, KnownStepSnapshot> knownSteps = {};
   final Map<String, int> agentStateEpochs = {};
+  ({ChatStep step, PendingTurn turn})? _optimisticMain;
+  ({ChatStep step, PendingTurn turn})? _optimisticSplit;
 
   bool get splitIsRunning {
     if (!_session.serverStatus.isRunning) return false;
@@ -198,7 +231,7 @@ class MessageQueue {
   bool get activeGenerating =>
       _session.serverStatus.isRunning &&
       (messageQueues[_state.activeCascadeId]?.pendingTurns.isNotEmpty == true ||
-          _readActiveRunStatus().contains('RUNNING') ||
+          runStatusIsActive(_readActiveRunStatus()) ||
           _state.activeWaitingForInteraction ||
           (!_state.activeFullyIdle &&
               _readActiveBackgroundTaskCount() == 0 &&
@@ -209,7 +242,7 @@ class MessageQueue {
       _session.serverStatus.isRunning &&
       (messageQueues[_state.activeCascadeId]?.pendingTurns.isNotEmpty == true ||
           !_state.activeFullyIdle ||
-          _readActiveRunStatus().contains('RUNNING') ||
+          runStatusIsActive(_readActiveRunStatus()) ||
           _readActiveBackgroundTaskCount() > 0 ||
           _readActiveHasRunningSubagents());
 
@@ -218,7 +251,7 @@ class MessageQueue {
       return true;
     }
     final run = _state.stateFor(cascadeId);
-    if (run.status.contains('RUNNING') || run.status.contains('WAITING')) {
+    if (runStatusIsActive(run.status)) {
       return true;
     }
     final summary = _state.summaryFor(cascadeId);
@@ -347,8 +380,9 @@ class MessageQueue {
     String cascadeId,
     String text,
     List<PendingAttachment> attachments,
-    ConversationMessageQueue queue,
-  ) {
+    ConversationMessageQueue queue, {
+    String? clientMessageId,
+  }) {
     final trimmed = text.trim();
     final media = [
       for (final attachment in attachments)
@@ -369,7 +403,14 @@ class MessageQueue {
     if (steps != null) {
       knownStepCount = steps.isEmpty ? 0 : steps.keys.last + 1;
       baselineMatchingUserInputs = steps.values
-          .where((step) => PendingTurn._matchesStep(step, trimmed, media))
+          .where(
+            (step) => PendingTurn._matchesStep(
+              step,
+              trimmed,
+              media,
+              clientMessageId: clientMessageId,
+            ),
+          )
           .length;
     } else {
       final snap = knownSteps[cascadeId];
@@ -382,7 +423,9 @@ class MessageQueue {
     }
 
     for (final existing in queue.pendingTurns) {
-      if (existing.text == trimmed && listEquals(existing.attachments, media)) {
+      if (existing.text == trimmed &&
+          listEquals(existing.attachments, media) &&
+          (clientMessageId == null || existing.clientMessageId == null)) {
         baselineMatchingUserInputs++;
       }
     }
@@ -398,17 +441,24 @@ class MessageQueue {
       baselineMatchingUserInputs: baselineMatchingUserInputs,
       baselineSummaryStepCount: baselineSummaryStepCount,
       createdAgentStateEpoch: agentStateEpochFor(cascadeId),
+      clientMessageId: clientMessageId,
     );
   }
 
-  bool hasObservedPendingTurn(String cascadeId, Iterable<ChatStep> steps) {
+  List<PendingTurn> observedPendingTurns(
+    String cascadeId,
+    Iterable<ChatStep> steps,
+  ) {
     final queue = messageQueues[cascadeId];
-    if (queue == null || queue.pendingTurns.isEmpty) return false;
-    for (final turn in queue.pendingTurns) {
-      if (turn.isObservedInSteps(steps)) return true;
-    }
-    return false;
+    if (queue == null || queue.pendingTurns.isEmpty) return const [];
+    return [
+      for (final turn in queue.pendingTurns)
+        if (turn.isObservedInSteps(steps)) turn,
+    ];
   }
+
+  bool hasObservedPendingTurn(String cascadeId, Iterable<ChatStep> steps) =>
+      observedPendingTurns(cascadeId, steps).isNotEmpty;
 
   bool hasObservedIdleAfterPendingTurns(String cascadeId, int startEpoch) {
     final currentEpoch = agentStateEpochFor(cascadeId);
@@ -481,12 +531,37 @@ class MessageQueue {
     String id, {
     required bool ready,
     bool turnObserved = false,
+    Iterable<PendingTurn>? observedTurns,
+    int? observedSummaryStepCount,
+    int? runningBeforeEpoch,
+    String? clientMessageId,
   }) {
     if (_session.switchingProfile) return;
     final profileId = _readActiveAccount().id;
     final queue = messageQueues[id];
     if (queue == null) return;
-    if (turnObserved) queue.pendingTurns.clear();
+    if (observedTurns != null) {
+      queue.pendingTurns.removeAll(observedTurns);
+    }
+    if (observedSummaryStepCount != null) {
+      queue.pendingTurns.removeWhere(
+        (turn) => observedSummaryStepCount > turn.baselineSummaryStepCount,
+      );
+    }
+    if (runningBeforeEpoch != null) {
+      queue.pendingTurns.removeWhere(
+        (turn) =>
+            (clientMessageId == null ||
+                turn.clientMessageId == null ||
+                turn.clientMessageId == clientMessageId) &&
+            turn.createdAgentStateEpoch < runningBeforeEpoch,
+      );
+    }
+    if (turnObserved) {
+      queue.pendingTurns.removeWhere(
+        (turn) => turn.clientMessageId == clientMessageId,
+      );
+    }
     if (ready && queue.pendingTurns.isNotEmpty) return;
     queue.ready = ready;
     if (ready) {
@@ -680,8 +755,9 @@ class MessageQueue {
 
   ChatStep _optimisticMessage(
     String text,
-    List<PendingAttachment> attachments,
-  ) {
+    List<PendingAttachment> attachments, {
+    String? clientMessageId,
+  }) {
     final now = DateTime.now();
     return ChatStep(
       index: -1,
@@ -693,21 +769,64 @@ class MessageQueue {
       startedAt: now,
       completedAt: now,
       mediaBase64: attachments,
+      raw: clientMessageId == null
+          ? const {}
+          : {'clientMessageId': clientMessageId},
     );
+  }
+
+  static bool _attachmentsMatchForConfirm(ChatStep optimistic, ChatStep step) {
+    if (step.mediaBase64.isEmpty) return true;
+    final optMedia = [
+      for (final attachment in optimistic.mediaBase64)
+        (
+          mimeType: attachment.mimeType.toLowerCase(),
+          data: attachment.base64Data,
+        ),
+    ];
+    final stepMedia = [
+      for (final attachment in step.mediaBase64)
+        (
+          mimeType: attachment.mimeType.toLowerCase(),
+          data: attachment.base64Data,
+        ),
+    ];
+    return listEquals(optMedia, stepMedia);
   }
 
   ChatStep confirmUserStep(ChatStep step, {bool split = false}) {
     final optimistic = split
         ? _state.optimisticSplitStep
         : _state.optimisticUserStep;
-    if (optimistic == null || optimistic.text.trim() != step.text.trim()) {
-      return step;
+    if (optimistic == null) return step;
+    final tracked = split ? _optimisticSplit : _optimisticMain;
+    final activeTurn = (tracked != null && identical(tracked.step, optimistic))
+        ? tracked.turn
+        : null;
+    final optClientId =
+        _extractClientMessageId(optimistic.raw) ?? activeTurn?.clientMessageId;
+    final stepClientId = _extractClientMessageId(step.raw);
+    if (optClientId != null && stepClientId != null) {
+      if (optClientId != stepClientId) return step;
+    } else {
+      if (optimistic.text.trim() != step.text.trim() ||
+          !_attachmentsMatchForConfirm(optimistic, step)) {
+        return step;
+      }
+      if (activeTurn != null &&
+          step.index >= 0 &&
+          step.index < activeTurn.baselineSummaryStepCount) {
+        return step;
+      }
     }
     if (split) {
       _state.optimisticSplitStep = null;
+      _optimisticSplit = null;
     } else {
       _state.optimisticUserStep = null;
+      _optimisticMain = null;
     }
+    _state.invalidateSteps(split: split);
     if (step.mediaBase64.isNotEmpty || optimistic.mediaBase64.isEmpty) {
       return step;
     }
@@ -837,10 +956,8 @@ class MessageQueue {
     final status =
         (response['status'] ??
                 (trajectory is Map ? trajectory['status'] : null))
-            ?.toString()
-            .toUpperCase();
-    if (status?.contains('RUNNING') == true ||
-        status?.contains('WAITING') == true) {
+            ?.toString();
+    if (status != null && runStatusIsActive(status)) {
       throw StateError(
         'The conversation is still active. Check the previous send again when it is idle.',
       );
@@ -869,7 +986,10 @@ class MessageQueue {
           );
         }
         if (landed) {
-          queue.ready = false;
+          message._unconfirmedTurn = null;
+          queue.pendingTurns.remove(unconfirmed);
+          queue.ready =
+              queue.pendingTurns.isEmpty && _state.stateFor(cascadeId).idle;
           unawaited(_refreshConversations());
           return null;
         }
@@ -882,18 +1002,31 @@ class MessageQueue {
 
     final text = message.text;
     final attachments = message.attachments;
-    final turn = _createPendingTurn(cascadeId, text, attachments, queue);
+    final clientMessageId = _extractClientMessageId(message._request);
+    final turn = _createPendingTurn(
+      cascadeId,
+      text,
+      attachments,
+      queue,
+      clientMessageId: clientMessageId,
+    );
     if (queue.pendingTurns.isEmpty) queue.readyBeforeSend = queue.ready;
     queue.ready = false;
     queue.pendingTurns.add(turn);
     queue.inFlight++;
-    final optimistic = _optimisticMessage(text, attachments);
+    final optimistic = _optimisticMessage(
+      text,
+      attachments,
+      clientMessageId: clientMessageId,
+    );
     if (_state.activeCascadeId == cascadeId) {
       _state.optimisticUserStep = optimistic;
+      _optimisticMain = (step: optimistic, turn: turn);
       _state.invalidateSteps(split: false);
     }
     if (_state.splitCascadeId == cascadeId) {
       _state.optimisticSplitStep = optimistic;
+      _optimisticSplit = (step: optimistic, turn: turn);
       _state.invalidateSteps(split: true);
     }
 
@@ -918,7 +1051,11 @@ class MessageQueue {
       if (current()) {
         if (queue.pendingTurns.contains(turn) &&
             _isPendingTurnObservedAfterSend(cascadeId, turn, rpcResp)) {
-          updateQueueReadiness(cascadeId, ready: false, turnObserved: true);
+          updateQueueReadiness(
+            cascadeId,
+            ready: false,
+            observedTurns: [turn],
+          );
         }
         unawaited(_refreshConversations());
       }
@@ -937,6 +1074,8 @@ class MessageQueue {
             final landed = await _reconcileSend(cascadeId, turn, current);
             if (current() && landed) {
               queue.pendingTurns.remove(turn);
+              queue.ready =
+                  queue.pendingTurns.isEmpty && _state.stateFor(cascadeId).idle;
               unawaited(_refreshConversations());
               return null;
             }
@@ -948,13 +1087,14 @@ class MessageQueue {
       if (queue.pendingTurns.remove(turn) && queue.pendingTurns.isEmpty) {
         queue.ready = queue.readyBeforeSend;
       }
-      if (!current()) return e;
       if (identical(_state.optimisticUserStep, optimistic)) {
         _state.optimisticUserStep = null;
+        _optimisticMain = null;
         _state.invalidateSteps(split: false);
       }
       if (identical(_state.optimisticSplitStep, optimistic)) {
         _state.optimisticSplitStep = null;
+        _optimisticSplit = null;
         _state.invalidateSteps(split: true);
       }
       return e;

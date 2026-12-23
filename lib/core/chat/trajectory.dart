@@ -97,7 +97,6 @@ class TrajectoryController {
       }
       final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
       var stepsChanged = false;
-      var newUserStep = false;
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
         if (item is Map<String, dynamic> &&
@@ -113,7 +112,6 @@ class TrajectoryController {
           var step = resolved;
           if (step.kind == ChatStepKind.userInput &&
               _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
-            newUserStep = true;
             step = _queue.confirmUserStep(step);
           }
           _state.activeStepsByIndex[i] = step;
@@ -131,12 +129,10 @@ class TrajectoryController {
       final previousExecutionStatus = _state.activeExecutionStatus;
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
-      final turnObserved =
-          _queue.hasObservedPendingTurn(
-            cascadeId,
-            _state.activeStepsByIndex.values,
-          ) ||
-          (newUserStep && previous.isNotEmpty);
+      final observedTurns = _queue.observedPendingTurns(
+        cascadeId,
+        _state.activeStepsByIndex.values,
+      );
       // Reconcile stuck running/resuming state against streamed summary metadata.
       final summary =
           _state.streamedSummaries[cascadeId] ??
@@ -156,6 +152,7 @@ class TrajectoryController {
           !summary.notFullyIdle &&
           !summary.isRunning &&
           !summary.isWaitingForUser &&
+          !runStatusIsActive(summary.status) &&
           summaryCoversLastStep &&
           (_readActiveIsRunning() ||
               _queue.messageQueues[cascadeId]?.ready == false) &&
@@ -169,13 +166,13 @@ class TrajectoryController {
         _queue.updateQueueReadiness(
           cascadeId,
           ready: true,
-          turnObserved: turnObserved,
+          observedTurns: observedTurns,
         );
-      } else if (turnObserved) {
+      } else if (observedTurns.isNotEmpty) {
         _queue.updateQueueReadiness(
           cascadeId,
           ready: false,
-          turnObserved: true,
+          observedTurns: observedTurns,
         );
       }
       final statusChanged =
@@ -226,7 +223,6 @@ class TrajectoryController {
       }
       final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
       var changed = false;
-      var newUserStep = false;
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
         if (item is Map<String, dynamic> &&
@@ -242,7 +238,6 @@ class TrajectoryController {
           var step = resolved;
           if (step.kind == ChatStepKind.userInput &&
               _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
-            newUserStep = true;
             step = _queue.confirmUserStep(step, split: true);
           }
           _state.splitStepsByIndex[i] = step;
@@ -258,12 +253,10 @@ class TrajectoryController {
       }
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
-      final turnObserved =
-          _queue.hasObservedPendingTurn(
-            cascadeId,
-            _state.splitStepsByIndex.values,
-          ) ||
-          (newUserStep && previous.isNotEmpty);
+      final observedTurns = _queue.observedPendingTurns(
+        cascadeId,
+        _state.splitStepsByIndex.values,
+      );
       if (_state.activeCascadeId != cascadeId) {
         final summary =
             _state.streamedSummaries[cascadeId] ??
@@ -283,6 +276,7 @@ class TrajectoryController {
             !summary.notFullyIdle &&
             !summary.isRunning &&
             !summary.isWaitingForUser &&
+            !runStatusIsActive(summary.status) &&
             summaryCoversLastStep &&
             (_queue.isConversationGenerating(cascadeId) ||
                 _queue.messageQueues[cascadeId]?.ready == false) &&
@@ -295,21 +289,21 @@ class TrajectoryController {
           _queue.updateQueueReadiness(
             cascadeId,
             ready: true,
-            turnObserved: turnObserved,
+            observedTurns: observedTurns,
           );
           changed = true;
-        } else if (turnObserved) {
+        } else if (observedTurns.isNotEmpty) {
           _queue.updateQueueReadiness(
             cascadeId,
             ready: false,
-            turnObserved: true,
+            observedTurns: observedTurns,
           );
         }
-      } else if (turnObserved) {
+      } else if (observedTurns.isNotEmpty) {
         _queue.updateQueueReadiness(
           cascadeId,
           ready: false,
-          turnObserved: true,
+          observedTurns: observedTurns,
         );
       }
       final pendingChanged =
@@ -515,16 +509,24 @@ class TrajectoryController {
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
       if (_state.activeCascadeId != splitId && (state != null || newUserStep)) {
         if (state != null) _state.conversationRunStates[splitId] = state;
+        final observedTurns = _queue.observedPendingTurns(
+          splitId,
+          _state.splitStepsByIndex.values,
+        );
+        final isRunningOrWaiting =
+            state != null &&
+            (state.status.contains('RUNNING') ||
+                state.status.contains('WAITING'));
         _queue.updateQueueReadiness(
           splitId,
           ready: state?.idle == true,
-          turnObserved:
-              newUserStep ||
-              state?.idle == false ||
-              _queue.hasObservedPendingTurn(
-                splitId,
-                _state.splitStepsByIndex.values,
-              ),
+          observedTurns: observedTurns,
+          runningBeforeEpoch:
+              isRunningOrWaiting &&
+                  previousRun.idle &&
+                  !(newUserStep && observedTurns.isEmpty)
+              ? _queue.agentStateEpochFor(splitId)
+              : null,
         );
       }
       slices.add(ChangeSlice.splitConversation);
@@ -702,16 +704,24 @@ class TrajectoryController {
         }
       }
       if (state != null || newUserStep) {
+        final observedTurns = _queue.observedPendingTurns(
+          activeId,
+          _state.activeStepsByIndex.values,
+        );
+        final isRunningOrWaiting =
+            state != null &&
+            (state.status.contains('RUNNING') ||
+                state.status.contains('WAITING'));
         _queue.updateQueueReadiness(
           activeId,
           ready: state?.idle == true,
-          turnObserved:
-              newUserStep ||
-              state?.idle == false ||
-              _queue.hasObservedPendingTurn(
-                activeId,
-                _state.activeStepsByIndex.values,
-              ),
+          observedTurns: observedTurns,
+          runningBeforeEpoch:
+              isRunningOrWaiting &&
+                  previousRun.idle &&
+                  !(newUserStep && observedTurns.isEmpty)
+              ? _queue.agentStateEpochFor(activeId)
+              : null,
         );
       }
       slices.add(ChangeSlice.mainConversation);

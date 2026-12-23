@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
@@ -6,6 +7,22 @@ import 'package:agy_client/core/app_updater.dart';
 import 'package:agy_client/core/updates/backend.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+
+Future<void> pumpUntil(
+  bool Function() cond, {
+  Duration budget = const Duration(seconds: 10),
+}) async {
+  final stopwatch = Stopwatch()..start();
+  while (!cond()) {
+    if (stopwatch.elapsed >= budget) {
+      throw TimeoutException(
+        'Condition was not met within ${budget.inMilliseconds}ms',
+        budget,
+      );
+    }
+    await Future<void>.delayed(Duration.zero);
+  }
+}
 
 const hermeticGitEnvironment = {
   'GIT_CONFIG_GLOBAL': '/dev/null',
