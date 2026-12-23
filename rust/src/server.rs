@@ -26,6 +26,12 @@ pub(crate) const MAX_STDERR_TAIL_LINES: usize = 32;
 const MAX_LAST_ERROR_STDERR_LINES: usize = 3;
 const MAX_LAST_ERROR_OUTPUT_BYTES: usize = 2048;
 const PIPE_EOF_TIMEOUT: Duration = Duration::from_millis(200);
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(unix)]
+const SIGKILL_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+const TERMINATE_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(target_os = "windows")]
+const TASKKILL_FORCE_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_TIMEOUT_SECS: u64 = 60;
 const READY_WAIT_TIMEOUT_SECS: u64 = 30;
 
@@ -405,39 +411,81 @@ impl Drop for ProcessGroup {
     }
 }
 
+#[cfg(target_os = "windows")]
+async fn run_taskkill(pid: u32, force: bool, deadline: tokio::time::Instant) -> Option<bool> {
+    let mut cmd = Command::new("taskkill");
+    let pid_arg = pid.to_string();
+    cmd.args(["/pid", &pid_arg, "/T"]);
+    if force {
+        cmd.arg("/F");
+    }
+    cmd.stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    match tokio::time::timeout_at(deadline, cmd.status()).await {
+        Ok(Ok(status)) => Some(status.success()),
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
+
 async fn terminate_child(
     child: &mut Child,
     #[cfg(target_os = "windows")] spawn_pid: Option<u32>,
     #[cfg(unix)] process_group: &mut Option<ProcessGroup>,
 ) {
+    let deadline = tokio::time::Instant::now() + TERMINATE_WAIT_TIMEOUT;
+    #[cfg(target_os = "windows")]
+    let target_pid = child.id().or(spawn_pid);
+    #[cfg(not(target_os = "windows"))]
+    let target_pid = child.id();
+
     #[cfg(unix)]
     if let Some(mut group) = process_group.take() {
         let _ = group.signal(libc::SIGTERM);
-        if !group
-            .wait_until_gone(child, Duration::from_millis(250))
-            .await
-        {
+        if !group.wait_until_gone(child, GRACEFUL_STOP_TIMEOUT).await {
             let _ = group.signal(libc::SIGKILL);
             // Orphaned zombies can remain visible until the OS reaps them.
-            group
-                .wait_until_gone(child, Duration::from_millis(500))
-                .await;
+            group.wait_until_gone(child, SIGKILL_WAIT_TIMEOUT).await;
         }
         // The group has already been signalled, and its ID can be reused after it exits.
         group.kill_on_drop = false;
     }
     #[cfg(target_os = "windows")]
-    if let Some(pid) = child.id().or(spawn_pid) {
-        let mut cmd = Command::new("taskkill");
-        cmd.args(["/pid", &pid.to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
+    if let Some(pid) = target_pid {
+        let graceful_deadline = (tokio::time::Instant::now() + GRACEFUL_STOP_TIMEOUT).min(deadline);
+        let graceful_ok = run_taskkill(pid, false, graceful_deadline).await;
+        let exited_gracefully = if graceful_ok == Some(true) {
+            matches!(child.try_wait(), Ok(Some(_)))
+                || matches!(
+                    tokio::time::timeout_at(graceful_deadline, child.wait()).await,
+                    Ok(Ok(_))
+                )
+        } else {
+            false
+        };
+        if !exited_gracefully {
+            let force_deadline =
+                (tokio::time::Instant::now() + TASKKILL_FORCE_TIMEOUT).min(deadline);
+            let _ = run_taskkill(pid, true, force_deadline).await;
+        }
     }
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.start_kill();
+    }
+    if tokio::time::timeout_at(deadline, child.wait())
+        .await
+        .is_err()
+    {
+        crate::diag_log::log_line(
+            "WARN",
+            "SERVER",
+            &format!(
+                "timed out waiting for language server termination (pid={target_pid:?}) after {}s; abandoning wait",
+                TERMINATE_WAIT_TIMEOUT.as_secs()
+            ),
+        );
+    }
 }
 
 pub(crate) const MAX_LOG_BYTES: usize = 16 * 1024;

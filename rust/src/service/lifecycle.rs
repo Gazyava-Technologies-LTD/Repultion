@@ -18,11 +18,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::Poll;
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 const PROFILE_BUSY_ERROR: &str = "Account is open in another Repultion window";
+const TERMINATING_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn is_glog_level(line: &str, prefix: u8) -> bool {
     let bytes = line.as_bytes();
@@ -407,7 +410,29 @@ impl AgyService {
             // Keep the pending start visible to Stop until process and pipe cleanup finishes.
             let startup = startup;
             if let Some(mut done) = terminating {
-                let _ = done.wait_for(|done| *done).await;
+                let wait_result = tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|cancelled| *cancelled) => {
+                        return Err(CoreError::StartSuperseded);
+                    }
+                    result = tokio::time::timeout(
+                        TERMINATING_WAIT_TIMEOUT,
+                        done.wait_for(|done| *done),
+                    ) => result,
+                };
+                if wait_result.is_err() {
+                    let message = format!(
+                        "timed out waiting for previous language server to terminate after {}s",
+                        TERMINATING_WAIT_TIMEOUT.as_secs()
+                    );
+                    let tag = pool_log_profile
+                        .as_deref()
+                        .map(|id| format!("POOL[{id}]"))
+                        .unwrap_or_else(|| "SERVER".to_string());
+                    crate::diag_log::log_line("ERROR", &tag, &message);
+                    startup.fail(message.clone());
+                    return Err(CoreError::Transport(message));
+                }
             }
             let binary_path = binary?;
             let in_process_lease = tokio::select! {
@@ -682,10 +707,26 @@ impl AgyService {
             waiters.extend(self.stop_state(&self.server).1);
             waiters
         };
-        self.rt.block_on(async {
-            for mut done in waiters {
-                let _ = done.wait_for(|done| *done).await;
-            }
-        });
+        let timed_out = self
+            .rt
+            .block_on(async {
+                tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+                    for mut done in waiters {
+                        let _ = done.wait_for(|done| *done).await;
+                    }
+                })
+                .await
+            })
+            .is_err();
+        if timed_out {
+            crate::diag_log::log_line(
+                "WARN",
+                "CORE",
+                &format!(
+                    "shutdown timed out waiting for processes to stop after {}s",
+                    SHUTDOWN_TIMEOUT.as_secs()
+                ),
+            );
+        }
     }
 }

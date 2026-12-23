@@ -97,8 +97,8 @@ fn stalled_backend(dir: &tempfile::TempDir, name: &str) -> (PathBuf, StartServer
     (path, options)
 }
 
-fn until<T>(mut observe: impl FnMut() -> Option<T>) -> T {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+fn until_within<T>(timeout: Duration, mut observe: impl FnMut() -> Option<T>) -> T {
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         if let Some(value) = observe() {
             return value;
@@ -106,6 +106,10 @@ fn until<T>(mut observe: impl FnMut() -> Option<T>) -> T {
         assert!(std::time::Instant::now() < deadline, "condition not met");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn until<T>(observe: impl FnMut() -> Option<T>) -> T {
+    until_within(Duration::from_secs(2), observe)
 }
 
 #[cfg(unix)]
@@ -123,7 +127,7 @@ fn child_pid(service: &AgyService, path: &std::path::Path) -> u32 {
 
 #[cfg(unix)]
 fn assert_child_gone(pid: u32) {
-    until(|| {
+    until_within(Duration::from_secs(6), || {
         let running = std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())

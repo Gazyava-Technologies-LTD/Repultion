@@ -630,3 +630,137 @@ fn pool_worker_crash_is_logged() {
         );
     }
 }
+
+#[test]
+fn start_waits_for_terminating_with_cancel_and_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join(if cfg!(windows) {
+        "stub.exe"
+    } else {
+        "stub"
+    });
+    std::fs::write(&executable, b"stub").unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let opts = StartServerOptions {
+        binary_path: Some(executable.to_string_lossy().into_owned()),
+        ..StartServerOptions::default()
+    };
+
+    // 1) A pending start waiting on a stuck termination is cancelled promptly by Stop.
+    let (_stuck_cancel_tx, stuck_cancel_rx) = watch::channel(false);
+    lock_or_recover(&service.server).terminating = Some(stuck_cancel_rx);
+    let cancelled_task = service.queue_server_start(opts.clone());
+    assert_eq!(service.get_status().state, "starting");
+    assert_eq!(service.stop_server_async().state, "stopped");
+    let cancelled = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), cancelled_task).await })
+        .expect("cancelled start must not hang waiting on terminating")
+        .unwrap();
+    assert!(
+        matches!(cancelled, Err(CoreError::StartSuperseded)),
+        "expected StartSuperseded, got {cancelled:?}"
+    );
+
+    // 2) Without Stop, a stuck termination fails after the 15s deadline instead of hanging.
+    let (_stuck_deadline_tx, stuck_deadline_rx) = watch::channel(false);
+    lock_or_recover(&service.server).terminating = Some(stuck_deadline_rx);
+    let started_at = std::time::Instant::now();
+    let timed_out_task = service.queue_server_start(opts);
+    assert_eq!(service.get_status().state, "starting");
+    let timed_out = service
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(20), timed_out_task).await })
+        .expect("start must fail on terminating deadline instead of hanging")
+        .unwrap();
+    let elapsed = started_at.elapsed();
+    assert!(
+        matches!(timed_out, Err(CoreError::Transport(ref msg)) if msg.contains("timed out")),
+        "expected timeout error, got {timed_out:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(14),
+        "expected ~15s terminating deadline, got {elapsed:?}"
+    );
+    let status = service.get_status();
+    assert_eq!(status.state, "error");
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("timed out")),
+        "unexpected status after terminating timeout: {status:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn graceful_stop_waits_up_to_three_seconds() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("graceful.marker");
+    let (_data_dir, service) = test_service();
+    let mut command = tokio::process::Command::new("sh");
+    command
+        .args([
+            "-c",
+            "trap 'sleep 1; printf graceful > \"$1\"; exit 0' TERM; printf 'ready\\n'; sleep 30 & wait",
+            "sh",
+        ])
+        .arg(&marker)
+        .stdout(std::process::Stdio::piped());
+
+    let mut running = service
+        .rt
+        .block_on(async { RunningServer::spawn_test(command) });
+    service.rt.block_on(async {
+        use tokio::io::AsyncBufReadExt;
+
+        let stdout = running.child.stdout.take().unwrap();
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let ready = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ready.as_deref(), Some("ready"));
+        running.terminate().await;
+    });
+
+    let exit = running
+        .child
+        .try_wait()
+        .unwrap()
+        .expect("child must have exited");
+    assert_eq!(
+        exit.signal(),
+        None,
+        "child should exit gracefully without SIGKILL, got {exit:?}"
+    );
+    assert_eq!(exit.code(), Some(0), "unexpected exit status: {exit:?}");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap_or_default(),
+        "graceful",
+        "SIGTERM handler did not finish writing marker before process exited"
+    );
+}
+
+#[test]
+fn shutdown_times_out_when_termination_stalls() {
+    let (_data_dir, service) = test_service();
+    let (_stuck_tx, stuck_rx) = watch::channel(false);
+    lock_or_recover(&service.server).terminating = Some(stuck_rx);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let started_at = std::time::Instant::now();
+    std::thread::spawn(move || {
+        service.shutdown();
+        let _ = done_tx.send(started_at.elapsed());
+    });
+    let elapsed = done_rx
+        .recv_timeout(Duration::from_secs(8))
+        .expect("shutdown must time out instead of hanging forever");
+    assert!(
+        elapsed >= Duration::from_secs(4),
+        "expected ~5s shutdown timeout, got {elapsed:?}"
+    );
+}
