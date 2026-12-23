@@ -11,15 +11,6 @@ import '../../core/models.dart';
 import 'agy_search_field.dart';
 import 'chat_composer_shortcuts.dart';
 
-bool _isPosixFileUri(String uri) {
-  final parsed = Uri.tryParse(uri);
-  if (parsed == null || parsed.scheme.toLowerCase() != 'file') return false;
-  if (parsed.host.isNotEmpty && parsed.host != 'localhost') return false;
-  final decodedPath = safeDecodeUri(parsed.path);
-  return decodedPath.startsWith('/') &&
-      !RegExp(r'^/[a-zA-Z]:(?:$|/)').hasMatch(decodedPath);
-}
-
 @visibleForTesting
 ({String path, String uri, String name})? resolvePaletteWorkspaceFile(
   String raw,
@@ -27,7 +18,7 @@ bool _isPosixFileUri(String uri) {
   bool? windows,
 }) {
   final useWindows = windows ?? (p.style == p.Style.windows);
-  final usePosix = !useWindows || _isPosixFileUri(workspaceUri);
+  final usePosix = !useWindows || isPosixFileUri(workspaceUri);
   if (usePosix) {
     final workspacePath = fileUriToPath(workspaceUri, windows: false);
     final resultPath = fileUriToPath(raw, windows: false);

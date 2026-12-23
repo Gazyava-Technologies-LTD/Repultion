@@ -1004,4 +1004,23 @@ void main() {
       expect(picked, isNull);
     },
   );
+
+  test(
+    'mentionFilePathFromUri keeps POSIX remote URIs and Windows drive URIs distinct',
+    () {
+      final posixPath = mentionFilePathFromUri(
+        'file:///home/u/My%20Project/notes.md',
+        windows: true,
+      );
+      expect(posixPath, '/home/u/My Project/notes.md');
+      expect(formatMentionPath(posixPath), '@"/home/u/My Project/notes.md"');
+
+      final winPath = mentionFilePathFromUri(
+        'file:///C:/My%20Project/notes.md',
+        windows: true,
+      );
+      expect(winPath, r'C:\My Project\notes.md');
+      expect(formatMentionPath(winPath), r'@"C:\My Project\notes.md"');
+    },
+  );
 }

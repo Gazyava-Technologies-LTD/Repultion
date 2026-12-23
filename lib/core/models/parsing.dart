@@ -62,6 +62,17 @@ bool _isWindowsDevicePath(String path) {
   );
 }
 
+/// Returns true when [uri] is a local `file:` URI using a POSIX root path
+/// rather than a Windows drive-letter path (for example remote SSH hosts).
+bool isPosixFileUri(String uri) {
+  final parsed = Uri.tryParse(uri);
+  if (parsed == null || parsed.scheme.toLowerCase() != 'file') return false;
+  if (parsed.host.isNotEmpty && parsed.host != 'localhost') return false;
+  final decodedPath = safeDecodeUri(parsed.path);
+  return decodedPath.startsWith('/') &&
+      !RegExp(r'^/[a-zA-Z]:(?:$|/)').hasMatch(decodedPath);
+}
+
 /// Returns an empty string when the URI cannot be used as a local file path.
 String fileUriToPath(String uri, {bool? windows}) {
   final useWindows = windows ?? Platform.isWindows;

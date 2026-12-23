@@ -5,6 +5,13 @@ import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import 'suggestions.dart';
 
+@visibleForTesting
+String mentionFilePathFromUri(String uri, {bool? windows}) {
+  final useWindows = windows ?? (p.style == p.Style.windows);
+  final usePosix = !useWindows || isPosixFileUri(uri);
+  return fileUriToPath(uri, windows: !usePosix);
+}
+
 const List<SlashCommandItem> _builtinSlashCommands = [
   SlashCommandItem(
     name: '/btw',
@@ -182,7 +189,7 @@ List<MentionCandidate> matchingMentions(
       r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
       multiLine: true,
     );
-    final fsPath = fileUriToPath(ctrl.openedFileUri!);
+    final fsPath = mentionFilePathFromUri(ctrl.openedFileUri!);
     final mentionPath = formatMentionPath(fsPath);
     final lines = ctrl.openedFileContent.split('\n');
     for (var li = 0; li < lines.length; li++) {
@@ -264,7 +271,7 @@ List<MentionCandidate> matchingMentions(
   // Workspace files & directories from current folder
   final seenPaths = <String>{};
   for (final entry in ctrl.dirEntries) {
-    final fsPath = fileUriToPath(entry.uri);
+    final fsPath = mentionFilePathFromUri(entry.uri);
     seenPaths.add(fsPath.toLowerCase());
     items.add(
       MentionCandidate(
@@ -282,12 +289,12 @@ List<MentionCandidate> matchingMentions(
   }
   // Workspace index results from read-only queryWorkspaceFiles
   for (final raw in workspaceFiles) {
-    final fsPath = fileUriToPath(raw);
+    final fsPath = mentionFilePathFromUri(raw);
     if (fsPath.isEmpty || !seenPaths.add(fsPath.toLowerCase())) continue;
     items.add(
       MentionCandidate(
         category: 'File',
-        label: p.basename(fsPath),
+        label: isPosixFileUri(raw) ? p.posix.basename(fsPath) : p.basename(fsPath),
         subtitle: fsPath,
         insertText: formatMentionPath(fsPath),
         icon: Icons.description_outlined,
@@ -297,7 +304,7 @@ List<MentionCandidate> matchingMentions(
   }
   // Active diffs (modified files)
   for (final diff in ctrl.activeDiffs) {
-    final fsPath = fileUriToPath(diff.uri);
+    final fsPath = mentionFilePathFromUri(diff.uri);
     if (seenPaths.add(fsPath.toLowerCase())) {
       items.add(
         MentionCandidate(
