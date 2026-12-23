@@ -52,6 +52,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
     required this.onOpenFile,
     required this.onCopyPath,
     required this.onAddLineComment,
+    this.onAddRemovedLineComment,
     this.onStartLineComment,
     this.onAcceptFile,
     this.onRevertFile,
@@ -69,6 +70,8 @@ class VirtualizedReviewDiffList extends StatefulWidget {
   final VoidCallback? onStartLineComment;
   final void Function(String uri, String filePath, int lineNumber, String comment)
       onAddLineComment;
+  final void Function(String uri, String filePath, int lineNumber, String comment)?
+      onAddRemovedLineComment;
   final ValueChanged<String>? onAcceptFile;
   final ValueChanged<String>? onRevertFile;
   final void Function(String uri, int hunkIndex)? onRevertHunk;
@@ -385,7 +388,17 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     final target = commentTarget;
     final text = commentCtrl.text.trim();
     if (target != null && target.uri == file.uri && text.isNotEmpty) {
-      widget.onAddLineComment(file.uri, file.filePath, target.lineNo, text);
+      if (target.kind == DiffRowKind.removed &&
+          widget.onAddRemovedLineComment != null) {
+        widget.onAddRemovedLineComment!(
+          file.uri,
+          file.filePath,
+          target.lineNo,
+          text,
+        );
+      } else {
+        widget.onAddLineComment(file.uri, file.filePath, target.lineNo, text);
+      }
     }
     setState(() {
       commentTarget = null;

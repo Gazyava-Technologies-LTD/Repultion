@@ -628,7 +628,18 @@ void main() {
         find.byType(VirtualizedReviewDiffList),
       );
       list.onRevertHunk!(created.uri.toString(), 0);
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(created.existsSync(), isTrue);
+
+      list.onRevertHunk!(created.uri.toString(), 0);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Revert'));
+      await tester.pumpAndSettle();
       for (var i = 0; i < 200 && created.existsSync() && ctrl.lastError == null; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)),

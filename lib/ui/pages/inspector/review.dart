@@ -600,11 +600,48 @@ class InspectorReviewTab extends StatelessWidget {
               .where((file) => file.uri == uri)
               .firstOrNull;
           if (target == null || rendered == null || rendered.loading) return;
-          final patched = revertReviewHunkContent(
-            target,
-            hunkIdx,
-            precomputedDiff: rendered.diff,
+          final String? patched;
+          try {
+            patched = revertReviewHunkContent(
+              target,
+              hunkIdx,
+              precomputedDiff: rendered.diff,
+            );
+          } on RangeError {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Hunk ${hunkIdx + 1} is out of date in ${target.displayName}',
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+            return;
+          }
+          final confirmed = await showManagedDialog<bool>(
+            context: context,
+            builder: (dCtx) => AlertDialog(
+              title: Text('Revert hunk ${hunkIdx + 1} in ${target.displayName}?'),
+              content: Text(
+                patched == null
+                    ? 'This deletes the newly created file from disk.'
+                    : 'This restores hunk ${hunkIdx + 1} on disk to its state before the agent edited it.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dCtx).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(dCtx).pop(true),
+                  child: const Text('Revert'),
+                ),
+              ],
+            ),
           );
+          if (confirmed != true) return;
           final ok = await ctrl.revertFileDiff(target, patched: patched);
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -638,25 +675,53 @@ class InspectorReviewTab extends StatelessWidget {
           state.reviewCommentTarget = ctrl.captureChatDraft();
         },
         onAddLineComment: (uri, fsPath, lineNo, comment) {
-          final note = '@$fsPath#L$lineNo $comment';
-          final added = ctrl.appendToChatDraft(
-            note,
-            target: state.reviewCommentTarget,
+          _appendReviewComment(
+            context,
+            fsPath: fsPath,
+            lineNo: lineNo,
+            comment: comment,
+            isOriginalLine: false,
           );
-          final fileName = p.basename(fsPath);
-          if (added && context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Added review comment on $fileName:$lineNo to chat draft',
-                ),
-                duration: const Duration(seconds: 2),
-              ),
-            );
-          }
+        },
+        onAddRemovedLineComment: (uri, fsPath, lineNo, comment) {
+          _appendReviewComment(
+            context,
+            fsPath: fsPath,
+            lineNo: lineNo,
+            comment: comment,
+            isOriginalLine: true,
+          );
         },
       ),
     );
+  }
+
+  void _appendReviewComment(
+    BuildContext context, {
+    required String fsPath,
+    required int lineNo,
+    required String comment,
+    required bool isOriginalLine,
+  }) {
+    final location = isOriginalLine
+        ? '$fsPath (original line $lineNo)'
+        : '$fsPath#L$lineNo';
+    final fileName = p.basename(fsPath);
+    final displayLocation = isOriginalLine
+        ? '$fileName (original line $lineNo)'
+        : '$fileName:$lineNo';
+    final added = ctrl.appendToChatDraft(
+      '@$location $comment',
+      target: state.reviewCommentTarget,
+    );
+    if (added && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Added review comment on $displayLocation to chat draft'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   Widget _agentEdits(

@@ -698,7 +698,7 @@ class GitService {
     try {
       final norm = p.posix.joinAll(p.split(relPath));
       final process = await startGitProcess(
-        ['show', '$revision:$norm'],
+        ['cat-file', '--filters', '$revision:$norm'],
         workingDirectory: repo,
         environment: _environment,
       );

@@ -649,7 +649,12 @@ String revertComputedHunk(ComputedDiff diff, DiffHunk target) {
       }
     }
   }
-  return outLines.join('\n');
+  if (outLines.isEmpty) return '';
+  final touchesEnd = target.rawEndIdx == diff.rawRows.length;
+  final trailingNewline = touchesEnd
+      ? diff.originalEndsWithNewline
+      : diff.modifiedEndsWithNewline;
+  return trailingNewline ? '${outLines.join('\n')}\n' : outLines.join('\n');
 }
 
 // =============================================================================
