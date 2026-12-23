@@ -130,12 +130,13 @@ class TrajectoryController {
               idx,
         ];
         if (staleTrailing.isNotEmpty) {
+          final staleSet = staleTrailing.toSet();
           for (final idx in staleTrailing) {
             _state.activeStepsByIndex.remove(idx);
           }
-          _state.stepTokenUsage.removeWhere((idx, _) => idx >= rawSteps.length);
+          _state.stepTokenUsage.removeWhere((idx, _) => staleSet.contains(idx));
           _state.genCallUsage.removeWhere(
-            (_, rec) => rec.maxStep >= rawSteps.length,
+            (_, rec) => staleSet.contains(rec.maxStep),
           );
           stepsChanged = true;
         }

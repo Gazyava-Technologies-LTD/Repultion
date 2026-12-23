@@ -78,24 +78,26 @@ class ConversationHistory {
       if (summaries is Map<String, dynamic>) {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
-            if (deletedDuringRefresh.contains(id) ||
-                updatedDuringRefresh.contains(id)) {
-              return;
+            if (deletedDuringRefresh.contains(id)) return;
+            final earlyUpdated = updatedDuringRefresh.contains(id);
+            if (!earlyUpdated || _state.knownTrajectoryIdFor(id) == null) {
+              _state.recordTrajectoryId(id, extractTrajectoryId(val));
             }
-            _state.recordTrajectoryId(id, extractTrajectoryId(val));
             final parsed = ConversationSummary.fromMapEntry(id, val);
             if (parsed.isHiddenFromSidebar) {
+              if (earlyUpdated) return;
               hiddenIds.add(id);
               _state.hiddenConversationIds.add(id);
               byId.remove(id);
               return;
             }
-            if (!_state.sideQuestionEntries.any((e) => e.cascadeId == id)) {
+            if (!earlyUpdated &&
+                !_state.sideQuestionEntries.any((e) => e.cascadeId == id)) {
               hiddenIds.remove(id);
               _state.hiddenConversationIds.remove(id);
             }
             if (parsed.isCloud) _state.sessionCloudConversations.remove(id);
-            if (_queue.messageQueues.containsKey(id)) {
+            if (!earlyUpdated && _queue.messageQueues.containsKey(id)) {
               final notIdle = val['notFullyIdle'];
               final state = ConversationState.runState(
                 val.containsKey('status') ? parsed.status : null,
@@ -108,6 +110,12 @@ class ConversationHistory {
               );
             }
             final prev = byId[id];
+            if (earlyUpdated) {
+              if (prev != null) {
+                byId[id] = _mergeStreamedSummary(parsed, prev);
+              }
+              return;
+            }
             byId[id] = prev != null && prev.isCloud && !parsed.isCloud
                 ? parsed.copyWith(
                     isCloud: true,
@@ -380,10 +388,10 @@ class ConversationHistory {
         summaryUpdates.remove(id);
       }
       for (final id in updatedDuringRefresh) {
+        summaryUpdates.remove(id);
         final next = _state.streamedSummaries[id];
         if (next == null || next.isHiddenFromSidebar) {
           byId.remove(id);
-          summaryUpdates.remove(id);
           continue;
         }
         byId[id] = _mergeStreamedSummary(byId[id], next);
@@ -524,13 +532,24 @@ class ConversationHistory {
     ConversationSummary? prev,
     ConversationSummary next,
   ) {
+    final prevHasRealTid =
+        prev != null &&
+        prev.trajectoryId.isNotEmpty &&
+        prev.trajectoryId != prev.cascadeId;
+    final nextHasRealTid =
+        next.trajectoryId.isNotEmpty && next.trajectoryId != next.cascadeId;
     if (prev != null &&
         ((prev.workspaceName.isNotEmpty && next.workspaceName.isEmpty) ||
+            (prev.workspaceUris.isNotEmpty && next.workspaceUris.isEmpty) ||
+            (prevHasRealTid && !nextHasRealTid) ||
             (prev.isCloud && !next.isCloud) ||
             (prev.title != 'New Conversation' &&
                 next.title == 'New Conversation') ||
             (prev.projectId.isNotEmpty && next.projectId.isEmpty))) {
       return next.copyWith(
+        trajectoryId: nextHasRealTid
+            ? next.trajectoryId
+            : (prevHasRealTid ? prev.trajectoryId : next.trajectoryId),
         title: next.title != 'New Conversation' ? next.title : prev.title,
         snippet: next.snippet.isNotEmpty ? next.snippet : prev.snippet,
         workspaceName: next.workspaceName.isNotEmpty

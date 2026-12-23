@@ -874,4 +874,495 @@ void main() {
       }
     },
   );
+
+  test(
+    'X-4 + CH-24 (review): transient RPC error does not poison unresolved trajectory cache',
+    () async {
+      var failLookup = true;
+      final backend = FakeNativeBackend(
+        nativeLoaded: false,
+        serverState: 'running',
+        supportsEventWakeup: true,
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+      final ctrl = _HistoryTestController(
+        backend: backend,
+        rpcHandler: (method, body, service, timeout) async {
+          if (method == 'GetCascadeTrajectory') {
+            if (failLookup) {
+              throw TimeoutException('transient timeout');
+            }
+            return {'trajectoryId': 'traj-recovered'};
+          }
+          if (method == 'GetAllCascadeTrajectories') {
+            return const {'trajectorySummaries': {}};
+          }
+          return const {};
+        },
+      );
+      try {
+        await ctrl.initialize();
+        await ctrl.selectConversation('t');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        ctrl.rpcCalls.clear();
+
+        await ctrl.respondToInteraction(
+          cascadeId: 't',
+          stepIndex: 1,
+          interactionPayload: {
+            'runCommand': {'confirm': true},
+          },
+        );
+        expect(
+          ctrl.rpcCalls.where((c) => c.method == 'GetCascadeTrajectory'),
+          hasLength(1),
+        );
+        expect(
+          ctrl.state.isTrajectoryIdUnresolved('t', ctrl.serverContext),
+          isFalse,
+        );
+
+        failLookup = false;
+        await ctrl.respondToInteraction(
+          cascadeId: 't',
+          stepIndex: 2,
+          interactionPayload: {
+            'runCommand': {'confirm': true},
+          },
+        );
+        expect(
+          ctrl.rpcCalls.where((c) => c.method == 'GetCascadeTrajectory'),
+          hasLength(2),
+        );
+        final lastHandle = ctrl.rpcCalls
+            .where((c) => c.method == 'HandleCascadeUserInteraction')
+            .last;
+        expect(
+          (lastHandle.body['interaction'] as Map<String, dynamic>)['trajectoryId'],
+          'traj-recovered',
+        );
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'CH-8 (review): stream status flip at same stepCount during refresh is not reverted',
+    () async {
+      final cloudProjectsGate = Completer<Map<String, dynamic>>();
+      var holdCloud = false;
+      final backend = FakeNativeBackend(
+        nativeLoaded: false,
+        serverState: 'running',
+        supportsEventWakeup: true,
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+      final ctrl = _HistoryTestController(
+        backend: backend,
+        rpcHandler: (method, body, service, timeout) async {
+          if (method == 'GetAllCascadeTrajectories') {
+            return {
+              'trajectorySummaries': {
+                'bg': {
+                  'summary': 'Background Chat',
+                  'stepCount': 2,
+                  'status': 'CASCADE_RUN_STATUS_RUNNING',
+                  'notFullyIdle': true,
+                },
+              },
+            };
+          }
+          if (method == 'ListProjects' &&
+              holdCloud &&
+              body['backend'] == 'BACKEND_TYPE_REMOTE_AICODE') {
+            return cloudProjectsGate.future;
+          }
+          if (method == 'ListProjects') return const {'projectIds': []};
+          if (method == 'SearchConversations') return const {'results': []};
+          return const {};
+        },
+      );
+      try {
+        await ctrl.initialize();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        ctrl.queue.messageQueues['bg'] = ConversationMessageQueue()
+          ..ready = false
+          ..pendingTurns.add(
+            PendingTurn(
+              text: 'unobserved',
+              attachments: const [],
+              baselineMatchingUserInputs: 0,
+              baselineSummaryStepCount: 99,
+              createdAgentStateEpoch: 0,
+            ),
+          );
+        ctrl.state.conversationRunStates['bg'] = (
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          idle: false,
+        );
+        ctrl.rpcCalls.clear();
+        holdCloud = true;
+        final refresh = ctrl.refreshConversations();
+        await pumpUntil(
+          () => ctrl.rpcCalls.any(
+            (c) =>
+                c.method == 'ListProjects' &&
+                c.body['backend'] == 'BACKEND_TYPE_REMOTE_AICODE',
+          ),
+        );
+
+        backend.enqueueEvent(
+          const CoreEvent(
+            type: 'streamMessage',
+            raw: {
+              'streamId': 'summaries_local',
+              'payload': {
+                'updates': {
+                  'bg': {
+                    'summary': 'Background Chat',
+                    'stepCount': 2,
+                    'status': 'CASCADE_RUN_STATUS_IDLE',
+                    'notFullyIdle': false,
+                  },
+                },
+              },
+            },
+          ),
+        );
+        await pumpUntil(() => ctrl.state.stateFor('bg').idle);
+
+        cloudProjectsGate.complete(const {'projectIds': []});
+        await refresh;
+
+        expect(ctrl.state.stateFor('bg').idle, isTrue);
+        expect(
+          ctrl.state.stateFor('bg').status,
+          'CASCADE_RUN_STATUS_IDLE',
+        );
+      } finally {
+        if (!cloudProjectsGate.isCompleted) {
+          cloudProjectsGate.complete(const {'projectIds': []});
+        }
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'CH-8 (review): early stream update before GetAll preserves GetAll metadata',
+    () async {
+      final getAllGate = Completer<Map<String, dynamic>>();
+      var holdGetAll = false;
+      final backend = FakeNativeBackend(
+        nativeLoaded: false,
+        serverState: 'running',
+        supportsEventWakeup: true,
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+      final ctrl = _HistoryTestController(
+        backend: backend,
+        rpcHandler: (method, body, service, timeout) async {
+          if (method == 'GetAllCascadeTrajectories') {
+            if (holdGetAll) return getAllGate.future;
+            return const {'trajectorySummaries': {}};
+          }
+          if (method == 'SearchConversations') return const {'results': []};
+          if (method == 'ListProjects') return const {'projectIds': []};
+          return const {};
+        },
+      );
+      try {
+        await ctrl.initialize();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        ctrl.rpcCalls.clear();
+        holdGetAll = true;
+        final refresh = ctrl.refreshConversations();
+        await pumpUntil(
+          () => ctrl.rpcCalls.any((c) => c.method == 'GetAllCascadeTrajectories'),
+        );
+
+        backend.enqueueEvent(
+          const CoreEvent(
+            type: 'streamMessage',
+            raw: {
+              'streamId': 'summaries_local',
+              'payload': {
+                'updates': {
+                  'early': {
+                    'summary': 'Stream Title',
+                    'lastModifiedTime': '2026-12-01T16:00:00Z',
+                  },
+                },
+              },
+            },
+          ),
+        );
+        await pumpUntil(
+          () => ctrl.state.streamedSummaries['early']?.title == 'Stream Title',
+        );
+
+        getAllGate.complete({
+          'trajectorySummaries': {
+            'early': {
+              'trajectoryId': 'traj-early',
+              'summary': 'Old GetAll Title',
+              'workspaces': [
+                {'workspaceFolderAbsoluteUri': 'file:///work/my-repo'},
+              ],
+              'trajectoryMetadata': {'projectId': 'proj-early'},
+              'lastModifiedTime': '2026-12-01T10:00:00Z',
+            },
+          },
+        });
+        await refresh;
+
+        final early = ctrl.conversations.singleWhere((c) => c.cascadeId == 'early');
+        expect(early.title, 'Stream Title');
+        expect(early.workspaceName, 'my-repo');
+        expect(early.workspaceUris, ['file:///work/my-repo']);
+        expect(early.projectId, 'proj-early');
+        expect(ctrl.state.knownTrajectoryIdFor('early'), 'traj-early');
+      } finally {
+        if (!getAllGate.isCompleted) {
+          getAllGate.complete(const {'trajectorySummaries': {}});
+        }
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'CH-14 (review): pre-send IDLE without new epoch falls back to GetCascadeTrajectory',
+    () async {
+      var failSend = true;
+      Map<String, dynamic> trajResponse = const {};
+      final backend = FakeNativeBackend(
+        nativeLoaded: false,
+        serverState: 'running',
+        supportsEventWakeup: true,
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+      final ctrl = _HistoryTestController(
+        backend: backend,
+        rpcHandler: (method, body, service, timeout) async {
+          if (method == 'SendUserCascadeMessage' && failSend) {
+            failSend = false;
+            throw TimeoutException('Send timed out');
+          }
+          if (method == 'GetCascadeTrajectorySteps') {
+            return const {'steps': []};
+          }
+          if (method == 'GetCascadeTrajectory') {
+            return trajResponse;
+          }
+          return const {};
+        },
+      );
+      try {
+        await ctrl.initialize();
+        await ctrl.selectConversation('c');
+        ctrl.state.conversationRunStates['c'] = (
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          idle: true,
+        );
+        ctrl.queue.bumpAgentStateEpoch('c');
+        ctrl.rpcCalls.clear();
+
+        // Timeout with steps: [] and no status; GetCascadeTrajectory says RUNNING.
+        trajResponse = const {'status': 'CASCADE_RUN_STATUS_RUNNING'};
+        await ctrl.sendMessage('maybe landed');
+        expect(
+          ctrl.rpcCalls.where((c) => c.method == 'GetCascadeTrajectory'),
+          hasLength(1),
+        );
+        expect(ctrl.queuedMessages, hasLength(1));
+
+        // Manual retry with no new stream event must still call GetCascadeTrajectory
+        // and refuse duplicate resend while status is unknown.
+        trajResponse = const {};
+        ctrl.retryQueuedMessage(ctrl.queuedMessages.single);
+        await pumpUntil(
+          () =>
+              !ctrl.queuedMessages.single.sending &&
+              (ctrl.queuedMessages.single.error?.contains('Could not verify') ??
+                  false),
+        );
+        expect(
+          ctrl.rpcCalls.where((c) => c.method == 'GetCascadeTrajectory'),
+          hasLength(2),
+        );
+        expect(
+          ctrl.rpcCalls.where((c) => c.method == 'SendUserCascadeMessage'),
+          hasLength(1),
+        );
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'CH-16 (review): revertToStep(0) followed by stale summary uses baseline 0',
+    () async {
+      var steps = <Map<String, dynamic>>[
+        _userStep('u0'),
+        _replyStep('r0'),
+        _userStep('u1'),
+        _replyStep('r1'),
+        _userStep('u2'),
+      ];
+      final sendGate = Completer<Map<String, dynamic>>();
+      final backend = FakeNativeBackend(
+        nativeLoaded: false,
+        serverState: 'running',
+        supportsEventWakeup: true,
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+      final ctrl = _HistoryTestController(
+        backend: backend,
+        rpcHandler: (method, body, service, timeout) async {
+          if (method == 'GetCascadeTrajectorySteps') {
+            return {'steps': steps};
+          }
+          if (method == 'RevertToCascadeStep') {
+            steps = [];
+            return const {};
+          }
+          if (method == 'SendUserCascadeMessage') {
+            return sendGate.future;
+          }
+          return const {};
+        },
+      );
+      try {
+        await ctrl.initialize();
+        await ctrl.selectConversation('c');
+        expect(ctrl.activeSteps, hasLength(5));
+
+        final reverted = await ctrl.revertToStep(0, conversationOnly: true);
+        expect(reverted, isTrue);
+        expect(ctrl.activeSteps, isEmpty);
+
+        // Stale summary arrives with stepCount: 5 after revertToStep(0).
+        ctrl.state.streamedSummaries['c'] = const ConversationSummary(
+          cascadeId: 'c',
+          trajectoryId: 'c',
+          title: 'Chat',
+          stepCount: 5,
+        );
+        final sending = ctrl.sendMessage('fresh start');
+        await pumpUntil(
+          () => ctrl.queue.messageQueues['c']?.pendingTurns.isNotEmpty == true,
+        );
+        expect(
+          ctrl.queue.messageQueues['c']!.pendingTurns.single.baselineSummaryStepCount,
+          0,
+        );
+        sendGate.complete(const {});
+        await sending;
+      } finally {
+        if (!sendGate.isCompleted) sendGate.complete(const {});
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'CH-17 (review): trailing truncation preserves live step token usage',
+    () async {
+      final heldSync = Completer<Map<String, dynamic>>();
+      var holdSync = false;
+      final backend = FakeNativeBackend(
+        nativeLoaded: false,
+        serverState: 'running',
+        supportsEventWakeup: true,
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+      final ctrl = _HistoryTestController(
+        backend: backend,
+        rpcHandler: (method, body, service, timeout) async {
+          if (method == 'GetCascadeTrajectorySteps') {
+            if (holdSync) {
+              holdSync = false;
+              return heldSync.future;
+            }
+            return {
+              'steps': [
+                _userStep('u0'),
+                _replyStep('r0'),
+                _userStep('u1'),
+                _replyStep('r1'),
+              ],
+            };
+          }
+          return const {};
+        },
+      );
+      try {
+        await ctrl.initialize();
+        await ctrl.selectConversation('c');
+        const usageOld = StepTokenUsage(inputTokens: 10, outputTokens: 20);
+        const usageLive = StepTokenUsage(inputTokens: 30, outputTokens: 40);
+        ctrl.state.stepTokenUsage[3] = usageOld;
+        ctrl.state.genCallUsage['old'] = (maxStep: 3, usage: usageOld);
+
+        holdSync = true;
+        backend.enqueueEvent(
+          const CoreEvent(
+            type: 'streamClosed',
+            raw: {'streamId': 'agent_state', 'error': 'EOF'},
+          ),
+        );
+        await pumpUntil(
+          () =>
+              ctrl.rpcCalls
+                  .where((c) => c.method == 'GetCascadeTrajectorySteps')
+                  .length >=
+              2,
+          budget: const Duration(seconds: 5),
+        );
+
+        // Live step 2 replaces old step 2 while sync returning len=2 is in flight.
+        backend.enqueueEvent(
+          CoreEvent(
+            type: 'streamMessage',
+            raw: {
+              'streamId': 'agent_state',
+              'payload': {
+                'update': {
+                  'conversationId': 'c',
+                  'mainTrajectoryUpdate': {
+                    'stepsUpdate': {
+                      'indices': [2],
+                      'steps': [_replyStep('live 2')],
+                    },
+                  },
+                },
+              },
+            },
+          ),
+        );
+        await pumpUntil(
+          () => ctrl.activeSteps.any((s) => s.text == 'live 2'),
+        );
+        ctrl.state.stepTokenUsage[2] = usageLive;
+        ctrl.state.genCallUsage['live'] = (maxStep: 2, usage: usageLive);
+
+        heldSync.complete({'steps': [_userStep('u0'), _replyStep('r0')]});
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(ctrl.activeSteps.map((s) => s.text), ['u0', 'r0', 'live 2']);
+        expect(ctrl.state.stepTokenUsage.containsKey(3), isFalse);
+        expect(ctrl.state.genCallUsage.containsKey('old'), isFalse);
+        expect(ctrl.state.stepTokenUsage[2], usageLive);
+        expect(ctrl.state.genCallUsage['live']?.usage, usageLive);
+      } finally {
+        if (!heldSync.isCompleted) {
+          heldSync.complete({'steps': [_userStep('u0'), _replyStep('r0')]});
+        }
+        ctrl.dispose();
+      }
+    },
+  );
 }

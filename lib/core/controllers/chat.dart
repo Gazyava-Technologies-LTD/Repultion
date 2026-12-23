@@ -429,9 +429,11 @@ class ChatController {
         rawSteps,
         cascadeId: cascadeId,
       );
+      _state.failedHistoryLoads.remove(cascadeId);
     } catch (e) {
       _reportCaught('SELECT_CONVERSATION', e);
       if (isCurrent()) {
+        _state.failedHistoryLoads.add(cascadeId);
         _state.loadingConversation = false;
         _session.lastError = 'Failed to load conversation history: $e';
         _notify({ChangeSlice.mainConversation}, shellVisible: true);
@@ -685,6 +687,9 @@ class ChatController {
             ? 0
             : _state.activeStepsByIndex.keys.last + 1;
         _state.resetSummaryStepCount(id, reloadedCount);
+        if (reloadedCount == 0 && !_state.failedHistoryLoads.contains(id)) {
+          _queue.markAuthoritativeEmpty(id);
+        }
       }
       return ok;
     } catch (e) {
@@ -783,6 +788,7 @@ class ChatController {
       _state.trajectoryIdsByCascadeId.remove(cascadeId);
       _state.unresolvedTrajectoryIds.remove(cascadeId);
       _state.hiddenConversationIds.remove(cascadeId);
+      _state.failedHistoryLoads.remove(cascadeId);
       _state.clearInteractionsFor(cascadeId);
       _queue.messageQueues.remove(cascadeId);
       _queue.knownSteps.remove(cascadeId);
@@ -878,6 +884,7 @@ class ChatController {
     if (_state.isTrajectoryIdUnresolved(cascadeId, context)) {
       return cascadeId;
     }
+    var lookupFailed = false;
     try {
       final resp = await _rpc(
         'GetCascadeTrajectory',
@@ -894,6 +901,7 @@ class ChatController {
         return resolved;
       }
     } catch (e) {
+      lookupFailed = true;
       _reportCaught('TRAJECTORY_ID', e, null, 'DEBUG');
     }
     if (_session.disposed || context != _session.serverContext) {
@@ -918,9 +926,12 @@ class ChatController {
         }
       }
     } catch (e) {
+      lookupFailed = true;
       _reportCaught('TRAJECTORY_ID', e, null, 'DEBUG');
     }
-    if (!_session.disposed && context == _session.serverContext) {
+    if (!lookupFailed &&
+        !_session.disposed &&
+        context == _session.serverContext) {
       _state.markTrajectoryIdUnresolved(cascadeId, context);
     }
     return cascadeId;
@@ -1098,6 +1109,7 @@ class ChatController {
     _state.streamedSummaries.clear();
     _state.sessionCloudConversations.clear();
     _state.hiddenConversationIds.clear();
+    _state.failedHistoryLoads.clear();
     _state.clearTrajectoryIdCache();
     _state.clearInteractions();
     _state.conversationAccountRevision++;

@@ -176,6 +176,7 @@ class ConversationState {
   final Map<String, ConversationSummary> streamedSummaries = {};
   final Map<String, ConversationSummary> sessionCloudConversations = {};
   final Set<String> hiddenConversationIds = {};
+  final Set<String> failedHistoryLoads = {};
   final Map<String, String> trajectoryIdsByCascadeId = {};
   final Set<String> unresolvedTrajectoryIds = {};
   int? _unresolvedTrajectoryContext;

@@ -126,6 +126,7 @@ class PendingTurn {
 
 class KnownStepSnapshot {
   int stepCount = 0;
+  bool authoritativeEmpty = false;
   final Map<int, String> userInputs = {};
 }
 
@@ -352,9 +353,19 @@ class MessageQueue {
     agentStateEpochs[cascadeId] = (agentStateEpochs[cascadeId] ?? 0) + 1;
   }
 
+  void markAuthoritativeEmpty(String cascadeId) {
+    final snap = knownSteps[cascadeId] ??= KnownStepSnapshot();
+    snap.stepCount = 0;
+    snap.authoritativeEmpty = true;
+    snap.userInputs.clear();
+  }
+
   void recordKnownSteps(String cascadeId, SplayTreeMap<int, ChatStep> steps) {
     final snap = knownSteps[cascadeId] ??= KnownStepSnapshot();
     snap.stepCount = steps.isEmpty ? 0 : steps.keys.last + 1;
+    if (steps.isNotEmpty) {
+      snap.authoritativeEmpty = false;
+    }
     snap.userInputs
       ..clear()
       ..addEntries([
@@ -366,6 +377,7 @@ class MessageQueue {
 
   void recordKnownStepUpdate(String cascadeId, int stepIdx, ChatStep step) {
     final snap = knownSteps[cascadeId] ??= KnownStepSnapshot();
+    snap.authoritativeEmpty = false;
     if (stepIdx + 1 > snap.stepCount) {
       snap.stepCount = stepIdx + 1;
     }
@@ -430,8 +442,14 @@ class MessageQueue {
       }
     }
 
+    final snap = knownSteps[cascadeId];
+    final hasAuthoritativeLoadedSteps =
+        steps != null &&
+        !_state.failedHistoryLoads.contains(cascadeId) &&
+        (steps.isNotEmpty ||
+            (snap != null && snap.authoritativeEmpty && snap.stepCount == 0));
     final summaryStepCount = _state.summaryFor(cascadeId)?.stepCount ?? 0;
-    final baselineSummaryStepCount = (steps != null && steps.isNotEmpty)
+    final baselineSummaryStepCount = hasAuthoritativeLoadedSteps
         ? knownStepCount
         : (summaryStepCount > knownStepCount
               ? summaryStepCount
@@ -985,17 +1003,21 @@ class MessageQueue {
         'The conversation is still active. Check the previous send again when it is idle.',
       );
     }
+    final hasFreshEpoch =
+        agentStateEpochFor(cascadeId) > turn.createdAgentStateEpoch;
     final knownIdle =
         (responseStatus != null && runStatusIsIdle(responseStatus)) ||
-        (runState != null &&
-            runState.idle &&
-            runStatusIsIdle(runState.status)) ||
-        (runState == null &&
-            summary != null &&
-            !summaryActive &&
-            runStatusIsIdle(summary.status));
+        (hasFreshEpoch &&
+            ((runState != null &&
+                    runState.idle &&
+                    runStatusIsIdle(runState.status)) ||
+                (runState == null &&
+                    summary != null &&
+                    !summaryActive &&
+                    runStatusIsIdle(summary.status))));
     if (!knownIdle) {
       String? trajStatus;
+      var staleContext = false;
       try {
         final trajResp = await _rpc(
           'GetCascadeTrajectory',
@@ -1004,17 +1026,22 @@ class MessageQueue {
           const Duration(seconds: 5),
         );
         if (!current()) {
-          throw StateError('Account changed while checking the previous send.');
+          staleContext = true;
+        } else {
+          _state.recordTrajectoryId(cascadeId, extractTrajectoryId(trajResp));
+          final nested = trajResp['trajectory'];
+          trajStatus =
+              (trajResp['status'] ?? (nested is Map ? nested['status'] : null))
+                  ?.toString();
         }
-        _state.recordTrajectoryId(cascadeId, extractTrajectoryId(trajResp));
-        final nested = trajResp['trajectory'];
-        trajStatus =
-            (trajResp['status'] ?? (nested is Map ? nested['status'] : null))
-                ?.toString();
       } catch (e) {
-        _reportCaught('RECONCILE_SEND', e, null, 'DEBUG');
+        if (!current()) {
+          staleContext = true;
+        } else {
+          _reportCaught('RECONCILE_SEND', e, null, 'DEBUG');
+        }
       }
-      if (!current()) {
+      if (staleContext || !current()) {
         throw StateError('Account changed while checking the previous send.');
       }
       if (trajStatus != null && runStatusIsActive(trajStatus)) {
