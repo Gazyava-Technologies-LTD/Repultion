@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:agy_client/core/account_harness.dart';
 import 'package:agy_client/core/agy_ffi.dart' show kLanguageServerService;
 import 'package:agy_client/core/cluster/history.dart';
+import 'package:agy_client/core/cluster/run_worktrees.dart';
+import 'package:agy_client/core/diag_reporter.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/widgets/account_harness_panel.dart';
@@ -52,6 +54,8 @@ class _ClusterWorktreeController extends HermeticTestController {
     required this.gitRunner,
     this.logPath,
     this.historyFile,
+    this.onStopPoolWorker,
+    this.onStartPoolStream,
     this.workerAccounts = const [
       AccountProfile(
         id: 'a',
@@ -65,6 +69,10 @@ class _ClusterWorktreeController extends HermeticTestController {
   final GitCommandRunner gitRunner;
   final String? logPath;
   final File? historyFile;
+  final void Function(String profileId)? onStopPoolWorker;
+  final void Function(
+    void Function(Map<String, dynamic>) onMessage,
+  )? onStartPoolStream;
   final List<AccountProfile> workerAccounts;
   final List<String> stoppedWorkers = [];
   final Map<String, ServerStatus> _statuses = {};
@@ -114,6 +122,7 @@ class _ClusterWorktreeController extends HermeticTestController {
   @override
   void stopPoolWorker(String profileId) {
     stoppedWorkers.add(profileId);
+    onStopPoolWorker?.call(profileId);
     _statuses[profileId] = const ServerStatus(state: 'stopped');
   }
 
@@ -149,6 +158,10 @@ class _ClusterWorktreeController extends HermeticTestController {
     void Function(Map<String, dynamic>) onMessage, {
     void Function(String? error)? onClose,
   }) {
+    if (onStartPoolStream != null) {
+      onStartPoolStream!(onMessage);
+      return;
+    }
     Future<void>.microtask(() {
       onMessage({
         'mainTrajectoryUpdate': {
@@ -470,6 +483,7 @@ void main() {
       final events = <String>[];
       late _ClusterWorktreeController controller;
       controller = _ClusterWorktreeController(
+        onStopPoolWorker: (profileId) => events.add('stop:$profileId'),
         workerAccounts: const [
           AccountProfile(
             id: 'a',
@@ -514,6 +528,7 @@ void main() {
 
       expect(controller.stoppedWorkers, contains('b'));
       expect(removeAttempts, 2);
+      expect(events, ['stop:b', 'remove:1', 'remove:2']);
       expect(harness.hasActiveWorktrees, isFalse);
     },
   );
@@ -802,6 +817,494 @@ void main() {
       expect(find.text('Unmerged worktrees exist'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
+    },
+  );
+
+  test(
+    'corrupt cluster_worktrees.json creates .bak backup and malformed items log WARN',
+    () async {
+      final tmp = Directory.systemTemp.createTempSync('repultion_wt_corrupt_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final logPath = p.join(tmp.path, 'logs', 'app.log');
+      final registryFile = File(p.join(tmp.path, 'cluster_worktrees.json'));
+      await registryFile.writeAsString('{broken json');
+
+      final controller = _ClusterWorktreeController(
+        logPath: logPath,
+        gitRunner: (args) => _basicGitHandler(args),
+      );
+      addTearDown(controller.dispose);
+
+      expect(controller.harness.knownWorktrees, isEmpty);
+      final bakFile = File('${registryFile.path}.bak');
+      expect(bakFile.existsSync(), isTrue);
+      expect(await bakFile.readAsString(), '{broken json');
+
+      // Malformed array items and non-cluster branch prefix must be skipped with WARN.
+      final logs = <(String, String, String)>[];
+      void sink(String level, String tag, String msg) {
+        logs.add((level, tag, msg));
+      }
+
+      registerDiagLogSink(sink);
+      addTearDown(() => unregisterDiagLogSink(sink));
+      logs.clear();
+
+      await registryFile.writeAsString(
+        jsonEncode([
+          'not-an-object',
+          {
+            'runId': 4,
+            'profileId': 'a',
+            'repoRoot': _repo,
+            'path': '/tmp/repultion_wt_bad/r4',
+            'branch': 'feature/unrelated-branch',
+          },
+          {
+            'runId': 5,
+            'profileId': 'a',
+            'repoRoot': _repo,
+            'path': '/tmp/repultion_wt_good/r5',
+            'branch': 'repultion/cluster-5-1-1234',
+            'baseCommit': _baseCommit,
+            'baseBranch': 'main',
+          },
+        ]),
+      );
+
+      final parsedForeign = HarnessWorktree.fromRegistryJson({
+        'runId': 4,
+        'profileId': 'a',
+        'repoRoot': _repo,
+        'path': '/tmp/repultion_wt_bad/r4',
+        'branch': 'feature/unrelated-branch',
+      });
+      expect(parsedForeign, isNull);
+
+      final rw = RunWorktrees(
+        (args) => _basicGitHandler(args),
+        updateSlice: (_, _) {},
+        isDisposed: () => false,
+        notify: () {},
+        refreshActiveDiffs: () async {},
+        logFilePath: () => logPath,
+      );
+      rw.loadRegistry();
+
+      expect(rw.knownWorktrees, hasLength(1));
+      expect(rw.knownWorktrees.single.runId, 5);
+      expect(
+        logs.where(
+          (e) =>
+              e.$1 == 'WARN' && e.$2 == 'HARNESS_WORKTREE_REGISTRY_LOAD',
+        ),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'reconcile racing with concurrent prepare keeps the new worktree',
+    () async {
+      final tmp = Directory.systemTemp.createTempSync('repultion_wt_race_p_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final logPath = p.join(tmp.path, 'logs', 'app.log');
+      final listStarted = Completer<void>();
+      final listRelease = Completer<void>();
+      var listCalls = 0;
+
+      final controller = _ClusterWorktreeController(
+        logPath: logPath,
+        gitRunner: (args) async {
+          if (args.contains('worktree') && args.contains('list')) {
+            listCalls++;
+            if (listCalls == 1) {
+              if (!listStarted.isCompleted) listStarted.complete();
+              await listRelease.future;
+              // Stale snapshot taken before prepare created the new worktree.
+              return _basicGitHandler(args, porcelain: const []);
+            }
+          }
+          return _basicGitHandler(args);
+        },
+      );
+      addTearDown(controller.dispose);
+      final harness = controller.harness;
+      harness.setMode(HarnessMode.broadcast);
+      harness.setWorkspaceMode(HarnessWorkspaceMode.gitWorktree);
+      harness.setAutoSleepMinutes(0);
+
+      final reconcileFuture = harness.reconcileWorktrees();
+      await listStarted.future;
+
+      // Prepare and finish a run while reconcile's listWorktrees is in flight.
+      await harness.startRun('Concurrent prepare run');
+      expect(harness.knownWorktrees, hasLength(1));
+      final createdPath = harness.knownWorktrees.single.worktree.path;
+
+      listRelease.complete();
+      await reconcileFuture;
+
+      expect(
+        harness.knownWorktrees.any((e) => e.worktree.path == createdPath),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'reconcile racing with concurrent discard does not re-add removed worktree',
+    () async {
+      final tmp = Directory.systemTemp.createTempSync('repultion_wt_race_d_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final logPath = p.join(tmp.path, 'logs', 'app.log');
+      final registryFile = File(p.join(tmp.path, 'cluster_worktrees.json'));
+      const wtPath = '/tmp/repultion_wt_race_discard/r5_n1_a';
+      const wtBranch = 'repultion/cluster-5-1-5555';
+      await registryFile.writeAsString(
+        jsonEncode([
+          {
+            'runId': 5,
+            'profileId': 'a',
+            'repoRoot': _repo,
+            'path': wtPath,
+            'branch': wtBranch,
+            'baseCommit': _baseCommit,
+            'baseBranch': 'main',
+          },
+        ]),
+      );
+
+      final listStarted = Completer<void>();
+      final listRelease = Completer<void>();
+      var listCalls = 0;
+
+      final controller = _ClusterWorktreeController(
+        logPath: logPath,
+        gitRunner: (args) async {
+          if (args.contains('worktree') && args.contains('list')) {
+            listCalls++;
+            if (listCalls == 1) {
+              if (!listStarted.isCompleted) listStarted.complete();
+              await listRelease.future;
+            }
+            // Stale porcelain still lists the discarded worktree.
+            return _basicGitHandler(
+              args,
+              porcelain: const [
+                (path: wtPath, branch: wtBranch, detached: false),
+              ],
+            );
+          }
+          return _basicGitHandler(args);
+        },
+      );
+      addTearDown(controller.dispose);
+      final harness = controller.harness;
+
+      // Wait for initial constructor reconcile to start its listWorktrees call.
+      await listStarted.future;
+
+      // Discard finishes completely while reconcile is still awaiting listWorktrees.
+      final res = await harness.discardWorktree('a', runId: 5, force: true);
+      expect(res.removed, 1);
+      expect(harness.knownWorktrees, isEmpty);
+
+      listRelease.complete();
+      await harness.reconcileWorktrees();
+
+      expect(harness.knownWorktrees, isEmpty);
+    },
+  );
+
+  test(
+    'reconcile never flips detached: true to false when porcelain reports non-detached',
+    () async {
+      final tmp = Directory.systemTemp.createTempSync('repultion_wt_det_flip_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final logPath = p.join(tmp.path, 'logs', 'app.log');
+      final registryFile = File(p.join(tmp.path, 'cluster_worktrees.json'));
+      const detachedPath = '/tmp/repultion_wt_det_flip/r3_n1_a';
+      await registryFile.writeAsString(
+        jsonEncode([
+          {
+            'runId': 3,
+            'profileId': 'a',
+            'repoRoot': _repo,
+            'path': detachedPath,
+            'branch': '',
+            'baseCommit': _baseCommit,
+            'detached': true,
+          },
+        ]),
+      );
+
+      final controller = _ClusterWorktreeController(
+        logPath: logPath,
+        gitRunner: (args) => _basicGitHandler(
+          args,
+          porcelain: const [
+            (path: detachedPath, branch: null, detached: false),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+      final harness = controller.harness;
+      await harness.reconcileWorktrees();
+
+      final entry = harness.knownWorktrees.singleWhere((e) => e.runId == 3);
+      expect(entry.worktree.detached, isTrue);
+      expect(harness.unmergedWorktrees, isEmpty);
+      final mergeRes = await harness.mergeWorktreeSlice('a', runId: 3);
+      expect(mergeRes.ok, isFalse);
+      expect(mergeRes.message.toLowerCase(), contains('detached'));
+    },
+  );
+
+  test(
+    'reconcile matches symlinked paths, Windows drive casing, and branch name without losing metadata',
+    () async {
+      final tmp = Directory.systemTemp.createTempSync('repultion_wt_canon_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final realDir = Directory(p.join(tmp.path, 'real'))..createSync();
+      final linkPath = p.join(tmp.path, 'link');
+      Link(linkPath).createSync(realDir.path);
+      final realWt = Directory(p.join(realDir.path, 'r1_n1_a'))..createSync();
+      final realDet = Directory(p.join(realDir.path, 'r2_n1_a'))..createSync();
+      final linkWtPath = p.join(linkPath, 'r1_n1_a');
+      final linkDetPath = p.join(linkPath, 'r2_n1_a');
+      const branch1 = 'repultion/cluster-1-1-1111';
+      const winBranch = 'repultion/cluster-8-1-8888';
+      const winStoredPath = r'C:\work\wt\r8_n1_a';
+      const winLivePath = r'c:\work\wt\r8_n1_a';
+
+      final logPath = p.join(tmp.path, 'logs', 'app.log');
+      final registryFile = File(p.join(tmp.path, 'cluster_worktrees.json'));
+      await registryFile.writeAsString(
+        jsonEncode([
+          {
+            'runId': 1,
+            'profileId': 'a',
+            'repoRoot': _repo,
+            'path': linkWtPath,
+            'branch': branch1,
+            'baseCommit': _baseCommit,
+            'baseBranch': 'main',
+            'merged': true,
+          },
+          {
+            'runId': 2,
+            'profileId': 'a',
+            'repoRoot': _repo,
+            'path': linkDetPath,
+            'branch': '',
+            'baseCommit': _baseCommit,
+            'detached': true,
+          },
+          {
+            'runId': 8,
+            'profileId': 'a',
+            'repoRoot': _repo,
+            'path': winStoredPath,
+            'branch': winBranch,
+            'baseCommit': _baseCommit,
+            'baseBranch': 'release',
+            'merged': true,
+          },
+        ]),
+      );
+
+      final controller = _ClusterWorktreeController(
+        logPath: logPath,
+        gitRunner: (args) => _basicGitHandler(
+          args,
+          porcelain: [
+            (path: realWt.path, branch: branch1, detached: false),
+            (path: realDet.path, branch: null, detached: true),
+            (path: winLivePath, branch: winBranch, detached: false),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+      final harness = controller.harness;
+      await harness.reconcileWorktrees();
+
+      expect(harness.knownWorktrees, hasLength(3));
+      final wt1 = harness.knownWorktrees.singleWhere((e) => e.runId == 1);
+      expect(wt1.worktree.baseBranch, 'main');
+      expect(wt1.worktree.baseCommit, _baseCommit);
+      expect(wt1.worktree.merged, isTrue);
+
+      final wt2 = harness.knownWorktrees.singleWhere((e) => e.runId == 2);
+      expect(wt2.worktree.detached, isTrue);
+
+      final wt8 = harness.knownWorktrees.singleWhere((e) => e.runId == 8);
+      expect(wt8.worktree.baseBranch, 'release');
+      expect(wt8.worktree.merged, isTrue);
+    },
+  );
+
+  test(
+    'discardWorktree refuses while isRunning, awaitingPlanApproval, or preparing',
+    () async {
+      // 1. Refuse while isRunning.
+      void Function(Map<String, dynamic>)? pendingOnMessage;
+      final streamStarted = Completer<void>();
+      final runningController = _ClusterWorktreeController(
+        onStartPoolStream: (onMessage) {
+          pendingOnMessage = onMessage;
+          if (!streamStarted.isCompleted) streamStarted.complete();
+        },
+        gitRunner: (args) => _basicGitHandler(args),
+      );
+      addTearDown(runningController.dispose);
+      final runningHarness = runningController.harness;
+      runningHarness.setMode(HarnessMode.broadcast);
+      runningHarness.setWorkspaceMode(HarnessWorkspaceMode.gitWorktree);
+      runningHarness.setAutoSleepMinutes(0);
+
+      final runFuture = runningHarness.startRun('Active run');
+      await streamStarted.future;
+      expect(runningHarness.isRunning, isTrue);
+      expect(runningHarness.knownWorktrees, hasLength(1));
+
+      final blockedRunning = await runningHarness.discardWorktree(
+        'a',
+        force: true,
+      );
+      expect(blockedRunning.failed, isNotEmpty);
+      expect(runningHarness.knownWorktrees, hasLength(1));
+
+      pendingOnMessage!({
+        'mainTrajectoryUpdate': {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'stepsUpdate': {
+            'indices': [0],
+            'steps': [
+              {
+                'plannerResponse': {'response': 'done'},
+              },
+            ],
+          },
+        },
+      });
+      await runFuture;
+
+      // 2. Refuse while awaitingPlanApproval.
+      final planController = _ClusterWorktreeController(
+        workerAccounts: const [
+          AccountProfile(
+            id: 'a',
+            appDataDir: 'a',
+            label: 'Worker A',
+            email: 'a@example.com',
+          ),
+          AccountProfile(
+            id: 'b',
+            appDataDir: 'b',
+            label: 'Worker B',
+            email: 'b@example.com',
+            isolated: true,
+          ),
+        ],
+        gitRunner: (args) => _basicGitHandler(args),
+      );
+      addTearDown(planController.dispose);
+      final planHarness = planController.harness;
+      planHarness.setMode(HarnessMode.autoSplit);
+      planHarness.setWorkspaceMode(HarnessWorkspaceMode.gitWorktree);
+      planHarness.setReviewPlanBeforeRun(true);
+      planHarness.setAutoSleepMinutes(0);
+
+      await planHarness.startRun('Plan run');
+      expect(planHarness.phase, HarnessPhase.awaitingPlanApproval);
+      final blockedPlan = await planHarness.discardWorktree('a', force: true);
+      expect(blockedPlan.failed, isNotEmpty);
+
+      // 3. Refuse while preparing (even with protectActiveRun: false).
+      final prepStarted = Completer<void>();
+      final prepRelease = Completer<void>();
+      final rw = RunWorktrees(
+        (args) async {
+          if (args.contains('worktree') && args.contains('add')) {
+            if (!prepStarted.isCompleted) prepStarted.complete();
+            await prepRelease.future;
+          }
+          return _basicGitHandler(args);
+        },
+        updateSlice: (_, _) {},
+        isDisposed: () => false,
+        notify: () {},
+        refreshActiveDiffs: () async {},
+      );
+      final prepFuture = rw.prepare(
+        10,
+        const [
+          HarnessSlice(
+            profileId: 'a',
+            accountLabel: 'Worker A',
+            title: 'Slice',
+            prompt: 'Do',
+            status: HarnessNodeRunStatus.queued,
+          ),
+        ],
+        () => false,
+        workspaceUri: pathToFileUri(_repo),
+        reportFailure: (_) {},
+      );
+      await prepStarted.future;
+      final blockedPrep = await rw.discardWorktree(10, 'a');
+      expect(blockedPrep.failed, isNotEmpty);
+      prepRelease.complete();
+      await prepFuture;
+    },
+  );
+
+  test(
+    '_removeWorktreeWithRetry does not retry deterministic errors even after sleeping worker',
+    () async {
+      var removeAttempts = 0;
+      final controller = _ClusterWorktreeController(
+        workerAccounts: const [
+          AccountProfile(
+            id: 'a',
+            appDataDir: 'a',
+            label: 'Primary A',
+            email: 'a@example.com',
+          ),
+          AccountProfile(
+            id: 'b',
+            appDataDir: 'b',
+            label: 'Worker B',
+            email: 'b@example.com',
+            isolated: true,
+          ),
+        ],
+        gitRunner: (args) async {
+          if (args.contains('worktree') && args.contains('remove')) {
+            removeAttempts++;
+            return (
+              exitCode: 128,
+              stdout: '',
+              stderr: "fatal: '/tmp/foo' is not a working tree",
+            );
+          }
+          return _basicGitHandler(args);
+        },
+      );
+      addTearDown(controller.dispose);
+      final harness = controller.harness;
+      harness.setMode(HarnessMode.broadcast);
+      harness.setWorkspaceMode(HarnessWorkspaceMode.gitWorktree);
+      harness.setAutoSleepMinutes(0);
+      harness.toggleProfileSelected('a');
+
+      await harness.startRun('Run on worker B');
+      final res = await harness.cleanupWorktrees(force: true);
+
+      expect(controller.stoppedWorkers, contains('b'));
+      expect(res.failed, isNotEmpty);
+      expect(removeAttempts, 1);
     },
   );
 }

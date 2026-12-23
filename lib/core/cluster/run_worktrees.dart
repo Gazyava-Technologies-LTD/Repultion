@@ -44,6 +44,21 @@ class RunWorktrees {
     caseSensitive: false,
   );
   static final _clusterBranchRunIdRe = RegExp(r'^repultion/cluster-(\d+)-');
+  static final _windowsDrivePrefixRe = RegExp(r'^[A-Za-z]:');
+
+  static String _canonicalPath(String rawPath) {
+    String path;
+    try {
+      path = File(rawPath).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      path = p.normalize(rawPath);
+    }
+    path = p.normalize(path);
+    if (_windowsDrivePrefixRe.hasMatch(path)) {
+      path = '${path[0].toLowerCase()}${path.substring(1)}';
+    }
+    return path;
+  }
 
   final GitCommandRunner _gitRunner;
   final void Function(String, HarnessSlice Function(HarnessSlice)) updateSlice;
@@ -56,6 +71,7 @@ class RunWorktrees {
   final void Function(int runId)? onRunIdRestored;
 
   int? currentRunId;
+  int _mutationEpoch = 0;
   final _worktrees = <int, Map<String, HarnessWorktree>>{};
   final _worktreePreparations = <int, Future<void>>{};
   final _cleaningWorktreeRuns = <int>{};
@@ -70,7 +86,9 @@ class RunWorktrees {
       _worktrees.isNotEmpty || _worktreePreparations.isNotEmpty;
 
   bool get merging => _mergingWorktreeRuns.isNotEmpty;
-  bool get cleaning => _cleaningWorktreeRuns.contains(currentRunId);
+  bool get cleaning => _cleaningWorktreeRuns.isNotEmpty;
+  bool isCleaningRun(int? runId) =>
+      runId != null && _cleaningWorktreeRuns.contains(runId);
   bool get preparing => _worktreePreparations.containsKey(currentRunId);
 
   List<TrackedWorktree> get knownWorktrees {
@@ -132,9 +150,27 @@ class RunWorktrees {
         return;
       }
       var maxRunId = 0;
-      for (final item in decoded.whereType<Map<String, dynamic>>()) {
+      for (var i = 0; i < decoded.length; i++) {
+        final item = decoded[i];
+        if (item is! Map<String, dynamic>) {
+          reportCaughtError(
+            'HARNESS_WORKTREE_REGISTRY_LOAD',
+            FormatException(
+              'Skipping non-object worktree entry at index $i in ${file.path}',
+            ),
+          );
+          continue;
+        }
         final parsed = HarnessWorktree.fromRegistryJson(item);
-        if (parsed == null) continue;
+        if (parsed == null) {
+          reportCaughtError(
+            'HARNESS_WORKTREE_REGISTRY_LOAD',
+            FormatException(
+              'Skipping malformed worktree entry at index $i in ${file.path}',
+            ),
+          );
+          continue;
+        }
         final map = _worktrees[parsed.runId] ??= {};
         map.putIfAbsent(parsed.profileId, () => parsed.worktree);
         if (parsed.runId > maxRunId) maxRunId = parsed.runId;
@@ -191,19 +227,26 @@ class RunWorktrees {
 
   Future<void> _reconcileImpl({String? workspaceUri}) async {
     if (isDisposed()) return;
-    final repos = <String>{
-      for (final map in _worktrees.values)
-        for (final wt in map.values) wt.repo,
-    };
+    final reposByCanonical = <String, String>{};
+    void addRepo(String repo) {
+      if (repo.isEmpty) return;
+      reposByCanonical.putIfAbsent(_canonicalPath(repo), () => repo);
+    }
+
+    for (final map in _worktrees.values) {
+      for (final wt in map.values) {
+        addRepo(wt.repo);
+      }
+    }
     if (workspaceUri != null && workspaceUri.isNotEmpty) {
       try {
         final top = await _git.resolveGitTopLevel(workspaceUri);
-        if (top.isNotEmpty) repos.add(top);
+        addRepo(top);
       } catch (e) {
         reportCaughtError('HARNESS_WORKTREE_RECONCILE_REPO', e, null, 'DEBUG');
       }
     }
-    if (repos.isEmpty) return;
+    if (reposByCanonical.isEmpty) return;
 
     var changed = false;
     var maxRunId = _worktrees.keys.fold<int>(
@@ -211,10 +254,19 @@ class RunWorktrees {
       (maxId, id) => id > maxId ? id : maxId,
     );
 
-    for (final repoRoot in repos) {
+    for (final repoEntry in reposByCanonical.entries) {
       if (isDisposed()) return;
+      final canonRepoRoot = repoEntry.key;
+      final repoRoot = repoEntry.value;
+      final epoch = _mutationEpoch;
       try {
         final listRes = await _git.listWorktrees(repoRoot);
+        if (isDisposed()) return;
+        if (_mutationEpoch != epoch) {
+          // A concurrent prepare/discard/cleanup/merge mutated _worktrees while
+          // awaiting listWorktrees; skip applying this stale snapshot.
+          continue;
+        }
         if (listRes.exitCode != 0) {
           reportCaughtError(
             'HARNESS_WORKTREE_RECONCILE',
@@ -226,7 +278,14 @@ class RunWorktrees {
           final parsed = parseWorktreeListPorcelain(listRes.stdout);
           if (parsed.isNotEmpty) {
             final liveByPath = {
-              for (final entry in parsed) p.normalize(entry.path): entry,
+              for (final entry in parsed) _canonicalPath(entry.path): entry,
+            };
+            final liveByBranch = {
+              for (final entry in parsed)
+                if (!entry.detached &&
+                    entry.branch != null &&
+                    entry.branch!.isNotEmpty)
+                  entry.branch!: entry,
             };
             final trackedPaths = <String>{};
             final trackedBranches = <String>{};
@@ -240,27 +299,40 @@ class RunWorktrees {
                   _cleaningWorktreeRuns.contains(runId);
               for (final profileId in entries.keys.toList()) {
                 final wt = entries[profileId]!;
-                if (wt.repo != repoRoot) continue;
-                final normPath = p.normalize(wt.path);
+                if (_canonicalPath(wt.repo) != canonRepoRoot) continue;
+                final normPath = _canonicalPath(wt.path);
                 if (busy || wt.removed) {
                   trackedPaths.add(normPath);
                   if (wt.branch.isNotEmpty) trackedBranches.add(wt.branch);
                   continue;
                 }
-                final live = liveByPath[normPath];
+                final live =
+                    liveByPath[normPath] ??
+                    (!wt.detached && wt.branch.isNotEmpty
+                        ? liveByBranch[wt.branch]
+                        : null);
                 if (live == null || live.prunable) {
                   entries.remove(profileId);
                   changed = true;
+                  _mutationEpoch++;
                   continue;
                 }
                 trackedPaths.add(normPath);
+                trackedPaths.add(_canonicalPath(live.path));
                 if (wt.branch.isNotEmpty) trackedBranches.add(wt.branch);
-                if (live.detached != wt.detached) {
-                  entries[profileId] = wt.copyWith(detached: live.detached);
+                if (live.branch != null && live.branch!.isNotEmpty) {
+                  trackedBranches.add(live.branch!);
+                }
+                if (!wt.detached && live.detached) {
+                  entries[profileId] = wt.copyWith(detached: true);
                   changed = true;
+                  _mutationEpoch++;
                 }
               }
-              if (entries.isEmpty) _worktrees.remove(runId);
+              if (entries.isEmpty) {
+                _worktrees.remove(runId);
+                _mutationEpoch++;
+              }
             }
 
             for (final block in parsed) {
@@ -271,13 +343,20 @@ class RunWorktrees {
                   !branch.startsWith(kClusterWorktreeBranchPrefix)) {
                 continue;
               }
-              final normPath = p.normalize(block.path);
+              final normPath = _canonicalPath(block.path);
               if (trackedPaths.contains(normPath) ||
                   trackedBranches.contains(branch)) {
                 continue;
               }
               final match = _clusterBranchRunIdRe.firstMatch(branch);
-              var runId = int.tryParse(match?.group(1) ?? '') ?? 0;
+              final parsedRunId = int.tryParse(match?.group(1) ?? '');
+              if (parsedRunId != null &&
+                  (_worktreePreparations.containsKey(parsedRunId) ||
+                      _mergingWorktreeRuns.contains(parsedRunId) ||
+                      _cleaningWorktreeRuns.contains(parsedRunId))) {
+                continue;
+              }
+              var runId = parsedRunId ?? 0;
               if (runId <= 0) {
                 runId = ++maxRunId;
               } else if (runId > maxRunId) {
@@ -303,6 +382,7 @@ class RunWorktrees {
               trackedPaths.add(normPath);
               trackedBranches.add(branch);
               changed = true;
+              _mutationEpoch++;
             }
           }
         }
@@ -341,6 +421,7 @@ class RunWorktrees {
       final entries = _worktrees.remove(oldRunId);
       if (entries != null) {
         _worktrees[newRunId] = entries;
+        _mutationEpoch++;
         unawaited(saveRegistry());
       }
     }
@@ -436,6 +517,7 @@ class RunWorktrees {
           baseBranch: wt.baseBranch,
           detached: detached,
         );
+        _mutationEpoch++;
         added = true;
         if (stale()) {
           await saveRegistry();
@@ -692,6 +774,7 @@ class RunWorktrees {
         );
       }
       entries[profileId] = worktree.copyWith(merged: true);
+      _mutationEpoch++;
       await saveRegistry();
       if (!isDisposed()) {
         if (targetRunId == currentRunId && slice != null) {
@@ -736,8 +819,19 @@ class RunWorktrees {
     int runId,
     String profileId, {
     bool force = true,
+    bool protectActiveRun = false,
   }) async {
     if (isDisposed()) return const WorktreeCleanupResult();
+    if (protectActiveRun && runId == currentRunId) {
+      return const WorktreeCleanupResult(
+        failed: ['Cannot discard worktree while the run is active'],
+      );
+    }
+    if (_worktreePreparations.containsKey(runId)) {
+      return const WorktreeCleanupResult(
+        failed: ['Cannot discard worktree while worktrees are being prepared'],
+      );
+    }
     if (_mergingWorktreeRuns.contains(runId)) {
       return const WorktreeCleanupResult(
         failed: ['Cannot discard worktree while merge is in progress'],
@@ -761,7 +855,10 @@ class RunWorktrees {
         wt,
         force: force,
       );
-      if (entries.isEmpty) _worktrees.remove(runId);
+      if (entries.isEmpty) {
+        _worktrees.remove(runId);
+        _mutationEpoch++;
+      }
       await saveRegistry();
       return res;
     } finally {
@@ -798,7 +895,10 @@ class RunWorktrees {
         kept += res.kept;
         failed.addAll(res.failed);
       }
-      if (entries.isEmpty) _worktrees.remove(runId);
+      if (entries.isEmpty) {
+        _worktrees.remove(runId);
+        _mutationEpoch++;
+      }
       await saveRegistry();
       return WorktreeCleanupResult(
         removed: removed,
@@ -865,11 +965,10 @@ class RunWorktrees {
         }
       }
       if (!wt.removed) {
-        final sleptWorker = (await releaseWorker?.call(profileId)) ?? false;
+        await releaseWorker?.call(profileId);
         final result = await _removeWorktreeWithRetry(
           wt,
           force: force,
-          sleptWorker: sleptWorker,
         );
         if (result.exitCode != 0) {
           throw StateError(
@@ -877,6 +976,7 @@ class RunWorktrees {
           );
         }
         entries[profileId] = wt.copyWith(removed: true);
+        _mutationEpoch++;
         unawaited(saveRegistry());
         if (runId == currentRunId) {
           updateSlice(
@@ -902,6 +1002,7 @@ class RunWorktrees {
           }
         }
         entries.remove(profileId);
+        _mutationEpoch++;
         if (runId == currentRunId && !wt.detached) {
           updateSlice(
             profileId,
@@ -925,7 +1026,6 @@ class RunWorktrees {
   _removeWorktreeWithRetry(
     HarnessWorktree wt, {
     required bool force,
-    required bool sleptWorker,
   }) async {
     final args = [
       '-C',
@@ -938,9 +1038,7 @@ class RunWorktrees {
     var result = await _gitRunner(args);
     if (result.exitCode == 0) return result;
     for (final delay in cleanupRetryDelays) {
-      final shouldRetry =
-          sleptWorker || _transientLockError.hasMatch(result.stderr);
-      if (!shouldRetry || isDisposed()) break;
+      if (!_transientLockError.hasMatch(result.stderr) || isDisposed()) break;
       await Future<void>.delayed(delay);
       if (isDisposed()) break;
       result = await _gitRunner(args);

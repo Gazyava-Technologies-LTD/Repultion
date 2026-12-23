@@ -131,7 +131,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   );
 
   bool _releaseWorkerForCleanup(String profileId) {
-    if (_disposed || isRunning || profileId == _controller.activeAccount.id) {
+    if (_disposed ||
+        isRunning ||
+        _phase == HarnessPhase.awaitingPlanApproval ||
+        profileId == _controller.activeAccount.id) {
       return false;
     }
     final status = _controller.poolWorkerStatusFor(profileId);
@@ -368,6 +371,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     runId ?? _worktrees.currentRunId ?? -1,
     profileId,
     force: force,
+    protectActiveRun:
+        isRunning || _phase == HarnessPhase.awaitingPlanApproval,
   );
 
   Future<void> reconcileWorktrees() => _worktrees.reconcile(
@@ -790,7 +795,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (slice == null) return;
     final wtPath = slice.worktreePath;
     if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
-        (wtPath == null || _worktrees.cleaning)) {
+        (wtPath == null || _worktrees.isCleaningRun(runId))) {
       _updateSliceByProfile(
         sliceProfileId,
         (s) => s.copyWith(

@@ -81,7 +81,7 @@ class HarnessWorktree {
         profileId.isEmpty ||
         repo.isEmpty ||
         path.isEmpty ||
-        (!detached && branch.isEmpty)) {
+        (!detached && !branch.startsWith(kClusterWorktreeBranchPrefix))) {
       return null;
     }
     return (
