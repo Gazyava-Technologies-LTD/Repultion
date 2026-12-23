@@ -27,7 +27,7 @@
 | 1.12 | UC-1, UC-2, UC-6, CH-12 | queued | high | `fix/1.12` | | 0 | |
 | 1.13 | CH-1, CH-10, CH-6, CH-7, CH-23 | queued | high | `fix/1.13` | | 0 | |
 | 1.14 | X-1, PL-2, PL-1, PL-28 | merged | high | `fix/1.14` | `994688c` | 2 | Классификация MCP переведена на `McpServerItem` по явному `pluginName` (без префиксов и голого `originalServerName`, фолбэк только на квалифицированное имя). В `PluginDetailView` добавлены глубокое слияние `mcp`/`variables`, проверка карты `variables`, блокировка Save во время загрузки, `mergeMap: true` и `_savedOverrides` для цикла отката. `plugins_manager_ui_test.dart` переведён на реальный `PluginController`. Ревью подтвердило RED на базе и на цикле 1, итог 58 тестов и analyze чист; интеграция 52 теста и analyze чист. |
-| 1.15 | CL-1, CL-4, CL-24, CL-18 | queued | high | `fix/1.15` | | 0 | |
+| 1.15 | CL-1, CL-4, CL-24, CL-18 | merged | high | `fix/1.15` | `d3f41a5` | 2 | Ошибки шагов, таймауты и `IDLE` после `WAITING` корректно завершают/переводят срез с failover и `Retry`. Во 2-м цикле закрыта гонка `pollTimer` с `WAITING` во время `await GetAllCascadeTrajectories`, вынесен `stepChanged`, добавлены ветки `IDLE` после `WAITING` и защита голых числовых кодов при очистке `cascadeId`. Ревью: 4/4 RED на 1-м цикле, 51/51 GREEN и чистый analyze. Интеграция: 51 тест и analyze чист. |
 | 1.16 | CL-2, CL-5, CL-27, CL-14 | queued | high | `fix/1.16` | | 0 | |
 | 1.17 | US-1, US-4, AC-14, US-27 | merged | high | `fix/1.17` | `51a160f` | 3 | CR, ввод по порядку, Ctrl/Alt/F и полный перенос прежних сценариев TerminalPage в инспектор. Сохранены принятые клавиши после отказа CloseTerminal. Третий цикл изолировал Git worktree list после 1.10. Ревью подтвердило 9 исходных сбоев, потерю клавиши и таймер. Интеграция 81 + 2 пробы нового хоста и сеанса, analyze чист. |
 | 1.18 | AC-5, US-16, US-14, US-15, AC-23, US-13 | merged | high | `fix/1.18` | `90d0af1` | 3 | Потоковый UTF-8, ограничение вывода и обработка CSI, OSC и SGR. Повтор после обрыва восстанавливает историю. Ревью воспроизвело 16, 6 и 2 сбоя, прошли 77 проверок и 14 дополнительных. Интеграция 64 теста, analyze чист. Без реального LS. |
@@ -227,6 +227,8 @@
 - N-17, low, CL-4 (из 1.15 ц.2). При status-only `WAITING` (`waitingStep == null`) очередной тик `pollTimer` зовёт `onProgress(..., waitingStep: null)`, из-за чего `orchestration.dart:679-683` визуально сбрасывает статус среза с `waiting` на `running`, даже пока `ClusterTurns.isWaiting == true`. Проверить в раунде 1, срез 4.
 
 - N-18, nit, UR-5 / CH-5 (ревью 1.7b ц.2). В `lib/core/controllers/chat.dart:933,976` токен `pendingInteractions` не перепроверяется перед `_rpc` (если `revertToStep` сбросил его во время `await _resolveTrajectoryId`) и перед записью `_session.lastError`; в `lib/core/chat/history.dart:476-478` fallback-материализация при живом стриме впереди снимка может показать старый явный `WAITING`. Проверить в раунде 1, срез 2.
+
+- N-19, nit, CL-4 (ревью 1.15 ц.2). В `lib/core/cluster/turns.dart:445-456` если во время `await GetAllCascadeTrajectories` стрим получил status-only `WAITING` (без waiting-шага в `steps`), устаревший `RUNNING` summary сбросит `isWaiting = false`. Проверить в раунде 1, срез 4.
 
 ## Раунд 1
 
