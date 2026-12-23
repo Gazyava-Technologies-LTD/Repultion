@@ -73,6 +73,7 @@ class ChatComposerState extends State<ChatComposer> {
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
+  bool _pasteInFlight = false;
   VoidCallback? _unregisterVoiceHandler;
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
   static const MethodChannel _linuxFilePickerChannel = MethodChannel(
@@ -309,79 +310,109 @@ class ChatComposerState extends State<ChatComposer> {
   }
 
   Future<void> _handlePasteShortcut() async {
-    final cascadeId = widget.controller.activeCascadeId;
-    final Map<String, dynamic> clip;
+    if (_pasteInFlight) return;
+    _pasteInFlight = true;
     try {
-      clip = await widget.controller.readClipboardMedia();
-    } catch (e, st) {
-      reportCaughtError('CLIPBOARD_PASTE', e, st);
-      return;
-    }
-    if (!mounted || widget.controller.activeCascadeId != cascadeId) return;
+      final ctrl = widget.controller;
+      final target = ctrl.captureChatDraft();
+      final cascadeId = target.cascadeId;
+      final serverContext = ctrl.serverContext;
+      bool isSameContext() {
+        if (!mounted ||
+            !identical(widget.controller, ctrl) ||
+            !_inputFocusNode.hasFocus ||
+            !ctrl.serverStatus.isRunning) {
+          return false;
+        }
+        final live = ctrl.captureChatDraft();
+        return ctrl.serverContext == serverContext &&
+            live.cascadeId == cascadeId &&
+            live.key == target.key &&
+            live.accountRevision == target.accountRevision &&
+            live.newDraftRevision == target.newDraftRevision;
+      }
 
-    final kind = clip['kind']?.toString() ?? 'none';
-    if (kind == 'image') {
-      final b64 = clip['base64Data']?.toString() ?? '';
-      final mime = clip['mimeType']?.toString() ?? 'image/png';
-      if (b64.isNotEmpty) {
-        final byteLen = estimateBase64DecodedBytes(b64);
-        final existingBytes = _attachments.fold<int>(
-          0,
-          (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
-        );
-        if (byteLen > kMaxAttachmentBytes) {
-          final sizeMb = (byteLen / (1024 * 1024)).toStringAsFixed(1);
-          widget.controller.setInAppNotice('Attachment exceeds 15 MB limit');
-          widget.controller.setLastError(
-            'Pasted image is $sizeMb MB, which exceeds the 15 MB attachment limit.',
-          );
-          return;
-        }
-        if (_attachments.any((att) => att.base64Data == b64)) {
-          widget.controller.setInAppNotice('Skipped duplicate attachment');
-          return;
-        }
-        if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
-          final totalMb = ((existingBytes + byteLen) / (1024 * 1024))
-              .toStringAsFixed(1);
-          widget.controller.setInAppNotice(
-            'Total attachments exceed 30 MB limit',
-          );
-          widget.controller.setLastError(
-            'Total attachments ($totalMb MB) exceed the 30 MB limit.',
-          );
-          return;
-        }
-        final ts = DateTime.now().millisecondsSinceEpoch;
-        final ext = extensionForImageMime(mime);
-        setState(() {
-          _attachments.add(
-            PendingAttachment(
-              name: 'pasted_image_$ts$ext',
-              mimeType: mime,
-              base64Data: b64,
-            ),
-          );
-        });
-        widget.controller.setDraftAttachments(cascadeId, _attachments);
+      final Map<String, dynamic> clip;
+      try {
+        clip = await ctrl.readClipboardMedia();
+      } catch (e, st) {
+        reportCaughtError('CLIPBOARD_PASTE', e, st);
         return;
       }
-    } else if (kind == 'files') {
-      final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
-      final paths = rawPaths
-          .map((e) => e.toString())
-          .where((s) => s.trim().isNotEmpty)
-          .toList();
-      if (paths.isNotEmpty) {
-        _attachDroppedOrPastedPaths(paths);
-        return;
+      if (!isSameContext()) return;
+
+      final kind = clip['kind']?.toString() ?? 'none';
+      if (kind == 'image') {
+        final b64 = clip['base64Data']?.toString() ?? '';
+        final mime = clip['mimeType']?.toString() ?? 'image/png';
+        if (b64.isNotEmpty) {
+          final byteLen = estimateBase64DecodedBytes(b64);
+          final existingBytes = _attachments.fold<int>(
+            0,
+            (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+          );
+          if (byteLen > kMaxAttachmentBytes) {
+            final sizeMb = (byteLen / (1024 * 1024)).toStringAsFixed(1);
+            ctrl.setInAppNotice('Attachment exceeds 15 MB limit');
+            ctrl.setLastError(
+              'Pasted image is $sizeMb MB, which exceeds the 15 MB attachment limit.',
+            );
+            return;
+          }
+          if (_attachments.any((att) => att.base64Data == b64)) {
+            ctrl.setInAppNotice('Skipped duplicate attachment');
+            return;
+          }
+          if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
+            final totalMb = ((existingBytes + byteLen) / (1024 * 1024))
+                .toStringAsFixed(1);
+            ctrl.setInAppNotice('Total attachments exceed 30 MB limit');
+            ctrl.setLastError(
+              'Total attachments ($totalMb MB) exceed the 30 MB limit.',
+            );
+            return;
+          }
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          final ext = extensionForImageMime(mime);
+          setState(() {
+            _attachments.add(
+              PendingAttachment(
+                name: 'pasted_image_$ts$ext',
+                mimeType: mime,
+                base64Data: b64,
+              ),
+            );
+          });
+          ctrl.setDraftAttachments(cascadeId, _attachments);
+          return;
+        }
+      } else if (kind == 'files') {
+        final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
+        final paths = rawPaths
+            .map((e) => e.toString())
+            .where((s) => s.trim().isNotEmpty)
+            .toList();
+        if (paths.isNotEmpty) {
+          await _attachDroppedOrPastedPaths(
+            paths,
+            target: target,
+            controller: ctrl,
+          );
+          return;
+        }
       }
+      await _pastePlainText();
+    } finally {
+      _pasteInFlight = false;
     }
-    await _pastePlainText();
   }
 
   Future<void> _pastePlainText() async {
-    if (!mounted || !widget.controller.serverStatus.isRunning) return;
+    if (!mounted ||
+        !_inputFocusNode.hasFocus ||
+        !widget.controller.serverStatus.isRunning) {
+      return;
+    }
     EditableTextState? editableState;
     void findEditable(Element element) {
       if (editableState != null) return;

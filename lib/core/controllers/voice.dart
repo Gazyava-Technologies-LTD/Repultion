@@ -45,6 +45,8 @@ class VoiceController {
   String? _activeTargetKey;
   int? _capturedTargetGeneration;
   int _currentGeneration = 0;
+  int _startCancelEpoch = 0;
+  Future<void>? _refreshStatusFuture;
   bool _droppedAfterCancel = false;
   bool _startingRecording = false;
 
@@ -73,8 +75,16 @@ class VoiceController {
     _notify({ChangeSlice.voice});
   }
 
-  Future<void> refreshVoiceStatus() async {
-    if (_session.disposed || loadingStatus) return;
+  Future<void> refreshVoiceStatus() {
+    if (_session.disposed) return Future<void>.value();
+    final inFlight = _refreshStatusFuture;
+    if (inFlight != null) return inFlight;
+    final future = _refreshVoiceStatusImpl();
+    _refreshStatusFuture = future;
+    return future;
+  }
+
+  Future<void> _refreshVoiceStatusImpl() async {
     loadingStatus = true;
     try {
       final fetched = await _backend.getVoiceStatusAsync();
@@ -105,6 +115,7 @@ class VoiceController {
       _reportCaught('VOICE_STATUS', e, st);
     } finally {
       loadingStatus = false;
+      _refreshStatusFuture = null;
     }
   }
 
@@ -147,6 +158,14 @@ class VoiceController {
       if (_session.disposed) return;
     }
 
+    if (state.isRecording ||
+        state.isTranscribing ||
+        state.isInstalling ||
+        state.isCancelling ||
+        _startingRecording) {
+      return;
+    }
+
     if (_session.settings.voiceEngine == 'local' && !status.localReady) {
       needsLocalSetupPrompt = true;
       setupPromptTargetKey = targetKey;
@@ -154,8 +173,8 @@ class VoiceController {
       return;
     }
 
-    if (_startingRecording) return;
     _startingRecording = true;
+    final cancelEpoch = _startCancelEpoch;
     needsLocalSetupPrompt = false;
     setupPromptTargetKey = null;
     _activeTargetKey = targetKey;
@@ -171,7 +190,46 @@ class VoiceController {
       final started = await _backend.startVoiceRecordingAsync(
         targetKey: targetKey,
       );
-      if (_session.disposed) return;
+      if (_session.disposed) {
+        if (started.isRecording || started.isTranscribing) {
+          try {
+            _backend.cancelVoiceInput();
+          } catch (e, st) {
+            _reportCaught('VOICE_CANCEL', e, st);
+          }
+        }
+        return;
+      }
+      if (_startCancelEpoch != cancelEpoch) {
+        _clearCapturedTarget();
+        if (started.isRecording || started.isTranscribing) {
+          try {
+            final cancelled = _backend.cancelVoiceInput();
+            if (cancelled.generation > _currentGeneration) {
+              _currentGeneration = cancelled.generation;
+            }
+            if (started.generation > _currentGeneration) {
+              _currentGeneration = started.generation;
+            }
+            state = cancelled.generation < _currentGeneration
+                ? VoiceState(
+                    phase: cancelled.phase,
+                    targetKey: cancelled.targetKey,
+                    level: cancelled.level,
+                    elapsedMs: cancelled.elapsedMs,
+                    progress: cancelled.progress,
+                    statusMessage: cancelled.statusMessage,
+                    error: cancelled.error,
+                    generation: _currentGeneration,
+                  )
+                : cancelled;
+          } catch (e, st) {
+            _reportCaught('VOICE_CANCEL', e, st);
+          }
+          _emit();
+        }
+        return;
+      }
       if (started.generation < _currentGeneration) {
         _clearCapturedTarget();
         return;
@@ -194,6 +252,7 @@ class VoiceController {
       _emit();
     } catch (e, st) {
       _clearCapturedTarget();
+      if (_startCancelEpoch != cancelEpoch) return;
       final msg = e is StateError ? e.message : e.toString();
       transientError = msg;
       _reportCaught('VOICE_START', e, st);
@@ -227,6 +286,7 @@ class VoiceController {
 
   void cancelVoiceInput() {
     if (_session.disposed) return;
+    _startCancelEpoch++;
     _droppedAfterCancel = true;
     _clearCapturedTarget();
     transientError = null;

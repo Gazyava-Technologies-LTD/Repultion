@@ -230,6 +230,14 @@ pub fn dib_to_png(dib: &[u8]) -> Result<Vec<u8>, DibError> {
         } else {
             None
         };
+        let rgb_overlap = (r_mask.mask & g_mask.mask) != 0
+            || (r_mask.mask & b_mask.mask) != 0
+            || (g_mask.mask & b_mask.mask) != 0;
+        let alpha_overlap =
+            a_mask.is_some_and(|a| (a.mask & (r_mask.mask | g_mask.mask | b_mask.mask)) != 0);
+        if rgb_overlap || alpha_overlap {
+            return Err(DibError::InvalidHeader);
+        }
         Some((r_mask, g_mask, b_mask, a_mask))
     } else if bpp == 32 {
         Some((
@@ -1126,6 +1134,23 @@ mod tests {
             miniz_oxide::inflate::decompress_to_vec_zlib(&extract_idat_payload(&png_10bit))
                 .unwrap();
         assert_eq!(raw_10bit, vec![0, 255, 128, 0, 170]);
+
+        // Overlapping RGB masks are invalid.
+        let mut overlap_rgb = dib_header(1, -1, 32, 40, 3);
+        overlap_rgb.extend_from_slice(&0x00FF_0000u32.to_le_bytes());
+        overlap_rgb.extend_from_slice(&0x000F_F000u32.to_le_bytes());
+        overlap_rgb.extend_from_slice(&0x0000_00FFu32.to_le_bytes());
+        overlap_rgb.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(dib_to_png(&overlap_rgb), Err(DibError::InvalidHeader));
+
+        // Overlapping alpha and color masks are invalid.
+        let mut overlap_alpha = dib_header(1, -1, 32, 56, 3);
+        overlap_alpha[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        overlap_alpha[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        overlap_alpha[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
+        overlap_alpha[52..56].copy_from_slice(&0xFF80_0000u32.to_le_bytes());
+        overlap_alpha.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(dib_to_png(&overlap_alpha), Err(DibError::InvalidHeader));
     }
 
     #[test]
