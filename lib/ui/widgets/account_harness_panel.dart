@@ -505,6 +505,59 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 ),
               ],
 
+              if (_harness.dirtyWorktreeWarning != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.tertiaryContainer.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 16,
+                            color: scheme.onTertiaryContainer,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _harness.dirtyWorktreeWarning!,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onTertiaryContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      OverflowBar(
+                        alignment: MainAxisAlignment.end,
+                        spacing: 6,
+                        children: [
+                          TextButton(
+                            onPressed: _harness.clearDirtyWorktreeWarning,
+                            child: const Text('Cancel'),
+                          ),
+                          FilledButton.tonal(
+                            onPressed: () => _harness.startRun(
+                              _promptCtrl.text,
+                              allowDirtyWorktree: true,
+                            ),
+                            child: const Text('Run anyway'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               if (_harness.runError != null) ...[
                 const SizedBox(height: 8),
                 Container(
@@ -1207,7 +1260,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     )
                   else if (slice.status == HarnessNodeRunStatus.completed &&
                       slice.worktreeDiffStat != null &&
-                      slice.worktreeDiffStat!.isNotEmpty)
+                      slice.worktreeDiffStat!.trim().isNotEmpty)
                     FilledButton.tonal(
                       onPressed: () => _mergeWorktree(context, slice.profileId),
                       child: const Text('Merge'),

@@ -22,11 +22,7 @@ class RunWorktrees {
   final VoidCallback notify;
   final Future<void> Function() refreshActiveDiffs;
   int? currentRunId;
-  final _worktrees =
-      <
-        int,
-        Map<String, ({String repo, String path, String branch, bool removed})>
-      >{};
+  final _worktrees = <int, Map<String, HarnessWorktree>>{};
   final _worktreePreparations = <int, Future<void>>{};
   final _cleaningWorktreeRuns = <int>{};
   final _mergingWorktreeRuns = <int>{};
@@ -37,6 +33,12 @@ class RunWorktrees {
   bool get merging => _mergingWorktreeRuns.contains(currentRunId);
   bool get cleaning => _cleaningWorktreeRuns.contains(currentRunId);
   bool get preparing => _worktreePreparations.containsKey(currentRunId);
+
+  HarnessWorktree? worktreeFor(String profileId, {int? runId}) =>
+      _worktrees[runId ?? currentRunId]?[profileId];
+
+  Future<String?> dirtyMainRepoWarning(String? workspaceUri) =>
+      _git.dirtyMainRepoWarning(workspaceUri);
 
   void reset() {
     final runId = currentRunId;
@@ -109,11 +111,12 @@ class RunWorktrees {
       final path = wt.path;
       final branch = wt.branch;
       if (path != null && branch != null) {
-        (_worktrees[runId] ??= {})[slice.profileId] = (
+        (_worktrees[runId] ??= {})[slice.profileId] = HarnessWorktree(
           repo: repo,
           path: path,
           branch: branch,
-          removed: false,
+          baseCommit: wt.baseCommit ?? '',
+          baseBranch: wt.baseBranch,
         );
         if (stale()) {
           if (!isDisposed()) notify();
@@ -129,8 +132,27 @@ class RunWorktrees {
     }
   }
 
-  Future<String?> collectDiffStat(String path) =>
-      _git.collectWorktreeDiffStat(path);
+  Future<String?> collectDiffStat(
+    String path, {
+    int? runId,
+    String? profileId,
+  }) {
+    final entries = _worktrees[runId ?? currentRunId];
+    String? baseCommit;
+    if (entries != null) {
+      if (profileId != null) {
+        baseCommit = entries[profileId]?.baseCommit;
+      } else {
+        for (final wt in entries.values) {
+          if (wt.path == path) {
+            baseCommit = wt.baseCommit;
+            break;
+          }
+        }
+      }
+    }
+    return _git.collectWorktreeDiffStat(path, baseCommit);
+  }
 
   Future<({bool ok, String message})> mergeWorktreeSlice(
     String profileId,
@@ -155,9 +177,85 @@ class RunWorktrees {
     }
     final repoRoot = worktree.repo;
     try {
+      final mergeHead = await _gitRunner([
+        '-C',
+        repoRoot,
+        'rev-parse',
+        '-q',
+        '--verify',
+        'MERGE_HEAD',
+      ]);
+      if (mergeHead.exitCode == 0) {
+        return (
+          ok: false,
+          message:
+              'Merge refused: repository already has an unfinished merge (MERGE_HEAD). Resolve or abort it first.',
+        );
+      }
+      if (mergeHead.exitCode != 1) {
+        final err = mergeHead.stderr.trim();
+        return (
+          ok: false,
+          message:
+              'Merge refused: failed to check MERGE_HEAD${err.isNotEmpty ? ': $err' : '.'}',
+        );
+      }
+      final currentBranch = await _git.readCurrentBranch(repoRoot);
+      if (currentBranch.exitCode != 0 && currentBranch.exitCode != 1) {
+        return (
+          ok: false,
+          message:
+              'Merge refused: could not determine current branch: ${currentBranch.stderr.trim()}',
+        );
+      }
+      final trimmedCurrent = currentBranch.stdout.trim();
+      final branchNow = currentBranch.exitCode == 0 && trimmedCurrent.isNotEmpty
+          ? trimmedCurrent
+          : null;
+      if (branchNow != worktree.baseBranch) {
+        final expected = worktree.baseBranch ?? 'detached HEAD';
+        final actual = branchNow ?? 'detached HEAD';
+        return (
+          ok: false,
+          message:
+              'Merge refused: repository is on "$actual", expected original branch "$expected".',
+        );
+      }
+      final mainStatus = await _gitRunner([
+        '-C',
+        repoRoot,
+        'status',
+        '--porcelain',
+      ]);
+      if (mainStatus.exitCode != 0) {
+        return (
+          ok: false,
+          message:
+              'Merge refused: git status failed in repository: ${mainStatus.stderr.trim()}',
+        );
+      }
+      if (mainStatus.stdout.trim().isNotEmpty) {
+        return (
+          ok: false,
+          message:
+              'Merge refused: main repository has uncommitted changes. Commit or stash them before merging.',
+        );
+      }
       final st = await _gitRunner(['-C', wtPath, 'status', '--porcelain']);
-      if (st.exitCode == 0 && st.stdout.trim().isNotEmpty) {
-        await _gitRunner(['-C', wtPath, 'add', '-A']);
+      if (st.exitCode != 0) {
+        return (
+          ok: false,
+          message: 'git status failed in worktree: ${st.stderr.trim()}',
+        );
+      }
+      if (st.stdout.trim().isNotEmpty) {
+        final add = await _gitRunner(['-C', wtPath, 'add', '-A']);
+        if (add.exitCode != 0) {
+          return (
+            ok: false,
+            message: 'git add in worktree failed: ${add.stderr.trim()}',
+          );
+        }
         final commit = await _gitRunner([
           '-C',
           wtPath,
@@ -180,10 +278,26 @@ class RunWorktrees {
         branch,
       ]);
       if (merge.exitCode != 0) {
+        final rawReason = merge.stderr.trim().isNotEmpty
+            ? merge.stderr.trim()
+            : merge.stdout.trim();
+        var rollbackNote = 'Merge aborted and repository restored.';
+        final abort = await _gitRunner(['-C', repoRoot, 'merge', '--abort']);
+        if (abort.exitCode != 0) {
+          final reset = await _gitRunner(['-C', repoRoot, 'reset', '--merge']);
+          if (reset.exitCode != 0) {
+            final abortErr = abort.stderr.trim();
+            final resetErr = reset.stderr.trim();
+            rollbackNote =
+                'Failed to automatically abort merge (merge --abort: $abortErr; reset --merge: $resetErr). Clean up manually.';
+          } else {
+            rollbackNote =
+                'Merge aborted via git reset --merge and repository restored.';
+          }
+        }
         return (
           ok: false,
-          message:
-              'Merge failed: ${merge.stderr.trim().isNotEmpty ? merge.stderr.trim() : merge.stdout.trim()}',
+          message: 'Merge failed: $rawReason. $rollbackNote',
         );
       }
       if (!isDisposed() && runId == currentRunId) {
@@ -283,12 +397,7 @@ class RunWorktrees {
                 'git worktree remove failed for ${wt.path}: ${result.stderr.trim()}',
               );
             }
-            entries[profileId] = (
-              repo: wt.repo,
-              path: wt.path,
-              branch: wt.branch,
-              removed: true,
-            );
+            entries[profileId] = wt.copyWith(removed: true);
             if (runId == currentRunId) {
               updateSlice(
                 profileId,
@@ -296,25 +405,29 @@ class RunWorktrees {
               );
             }
           }
-          final deleteFlag = force ? '-D' : '-d';
-          final result = await _gitRunner([
-            '-C',
-            wt.repo,
-            'branch',
-            deleteFlag,
-            wt.branch,
-          ]);
-          if (result.exitCode != 0) {
-            throw StateError(
-              'git branch $deleteFlag failed for ${wt.branch}: ${result.stderr.trim()}',
-            );
-          }
-          entries.remove(profileId);
-          if (runId == currentRunId) {
-            updateSlice(
-              profileId,
-              (s) => s.copyWith(clearWorktreeBranch: true),
-            );
+          try {
+            final deleteFlag = force ? '-D' : '-d';
+            final result = await _gitRunner([
+              '-C',
+              wt.repo,
+              'branch',
+              deleteFlag,
+              wt.branch,
+            ]);
+            if (result.exitCode != 0) {
+              throw StateError(
+                'git branch $deleteFlag failed for ${wt.branch}: ${result.stderr.trim()}',
+              );
+            }
+            entries.remove(profileId);
+            if (runId == currentRunId) {
+              updateSlice(
+                profileId,
+                (s) => s.copyWith(clearWorktreeBranch: true),
+              );
+            }
+          } finally {
+            _git.removeEmptyTempRoot(wt.path);
           }
         } catch (e) {
           reportCaughtError('HARNESS_WORKTREE_CLEANUP', e);

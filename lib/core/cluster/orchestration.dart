@@ -55,6 +55,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   List<String> _preflightNotes = const [];
   String _synthesizedOutput = '';
   String? _runError;
+  String? _dirtyWorktreeWarning;
+  bool _checkingDirtyWorktree = false;
   DateTime? _runStartedAt;
   DateTime? _runFinishedAt;
   int _runSeq = 0;
@@ -101,6 +103,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   List<String> get preflightNotes => List.unmodifiable(_preflightNotes);
   String get synthesizedOutput => _synthesizedOutput;
   String? get runError => _runError;
+  String? get dirtyWorktreeWarning => _dirtyWorktreeWarning;
   DateTime? get runStartedAt => _runStartedAt;
   DateTime? get runFinishedAt => _runFinishedAt;
   List<HarnessRunRecord> get runHistory => List.unmodifiable(_history.records);
@@ -114,6 +117,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       _phase == HarnessPhase.synthesizing;
 
   bool get hasActiveWorktrees => _worktrees.hasActiveWorktrees;
+
+  void clearDirtyWorktreeWarning() {
+    if (_dirtyWorktreeWarning == null) return;
+    _dirtyWorktreeWarning = null;
+    notifyListeners();
+  }
 
   List<AccountProfile> get availableAccounts => _controller.accounts;
 
@@ -158,6 +167,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   void setWorkspaceMode(HarnessWorkspaceMode next) {
     if (_workspaceMode == next) return;
     _workspaceMode = next;
+    _dirtyWorktreeWarning = null;
     notifyListeners();
   }
 
@@ -287,8 +297,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     );
   }
 
-  Future<void> startRun(String prompt) async {
+  Future<void> startRun(
+    String prompt, {
+    bool allowDirtyWorktree = false,
+  }) async {
     if (_disposed ||
+        _checkingDirtyWorktree ||
         isRunning ||
         _phase == HarnessPhase.awaitingPlanApproval ||
         _worktrees.merging) {
@@ -311,6 +325,26 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (_workspaceMode == HarnessWorkspaceMode.gitWorktree &&
+        !allowDirtyWorktree) {
+      final seqBefore = _runSeq;
+      _checkingDirtyWorktree = true;
+      String? warning;
+      try {
+        warning = await _worktrees.dirtyMainRepoWarning(
+          _controller.settings.activeWorkspaceUri,
+        );
+      } finally {
+        _checkingDirtyWorktree = false;
+      }
+      if (_disposed || seqBefore != _runSeq) return;
+      if (warning != null) {
+        _dirtyWorktreeWarning = warning;
+        notifyListeners();
+        return;
+      }
+    }
+    _dirtyWorktreeWarning = null;
 
     final runId = ++_runSeq;
     _worktrees.currentRunId = runId;
@@ -708,7 +742,11 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
       String? diffStat;
       if (slice.worktreePath != null && slice.worktreePath!.isNotEmpty) {
-        diffStat = await _worktrees.collectDiffStat(slice.worktreePath!);
+        diffStat = await _worktrees.collectDiffStat(
+          slice.worktreePath!,
+          runId: runId,
+          profileId: sliceProfileId,
+        );
       }
       if (stale()) return;
       _updateSliceByProfile(
@@ -1120,6 +1158,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _preflightNotes = const [];
     _synthesizedOutput = '';
     _runError = null;
+    _dirtyWorktreeWarning = null;
     _runStartedAt = null;
     _runFinishedAt = null;
     notifyListeners();
@@ -1131,6 +1170,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _cancelRequested = false;
     _worktrees.currentRunId = null;
     _decompositionError = null;
+    _dirtyWorktreeWarning = null;
     _currentPrompt = record.prompt;
     _mode = record.mode;
     _workspaceMode = record.workspaceMode;

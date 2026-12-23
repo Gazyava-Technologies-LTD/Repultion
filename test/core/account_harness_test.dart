@@ -587,6 +587,15 @@ void main() {
         if (args.contains('--show-toplevel')) {
           return (exitCode: 0, stdout: 'D:/Repo/Repultion\n', stderr: '');
         }
+        if (args.contains('MERGE_HEAD')) {
+          return (exitCode: 1, stdout: '', stderr: '');
+        }
+        if (args.contains('symbolic-ref')) {
+          return (exitCode: 0, stdout: 'main\n', stderr: '');
+        }
+        if (args.contains('status') && args.contains('D:/Repo/Repultion')) {
+          return (exitCode: 0, stdout: '', stderr: '');
+        }
         if (args.contains('--short') || args.contains('--porcelain')) {
           return (exitCode: 0, stdout: ' M lib/main.dart\n', stderr: '');
         }
