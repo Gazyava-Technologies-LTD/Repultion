@@ -178,7 +178,8 @@ class AppUpdateLastResult {
 
   static AppUpdateLastResult? fromJson(Object? decoded) {
     if (decoded is! Map<String, dynamic>) return null;
-    final ok = decoded['ok'] == true;
+    final ok = decoded['ok'];
+    if (ok is! bool) return null;
     final rawCode = decoded['code'];
     final code = rawCode is num ? rawCode.toInt() : (ok ? 0 : -1);
     final message = decoded['message']?.toString().trim() ?? '';
@@ -241,8 +242,11 @@ Future<AppInstallKind> detectLinuxInstallKind({
   }
 
   final checkWritable = isWritableDir ?? probeWritableDir;
-  final dir = p.posix.dirname(exe);
-  return await checkWritable(dir)
+  final dir = p.posix.normalize(p.posix.dirname(exe));
+  if (dir == '/' || !await checkWritable(dir)) {
+    return AppInstallKind.linuxReadOnly;
+  }
+  return await checkWritable(p.posix.dirname(dir))
       ? AppInstallKind.linuxPortable
       : AppInstallKind.linuxReadOnly;
 }
@@ -333,21 +337,20 @@ Get-Process -Name 'repultion' -ErrorAction SilentlyContinue | Where-Object {
 Start-Sleep -Milliseconds 500
 
 $innoLog = Join-Path $env:TEMP 'repultion_setup_install.log'
-$LASTEXITCODE = -1
+$exitCode = -1
 $installError = ''
 try {
   $proc = Start-Process -FilePath $InstallerPath -PassThru -Wait -ArgumentList @(
     '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$innoLog`""
   )
   if ($null -ne $proc -and $null -ne $proc.ExitCode) {
-    $LASTEXITCODE = [int]$proc.ExitCode
+    $exitCode = [int]$proc.ExitCode
   }
 } catch {
   $installError = "$_"
-  $LASTEXITCODE = -1
+  $exitCode = -1
   Write-Log "Installer invocation failed: $_"
 }
-$exitCode = [int]$LASTEXITCODE
 Write-Log "Installer exit code: $exitCode"
 $installOk = ($exitCode -eq 0)
 $installMessage = if ($installOk) {
@@ -357,7 +360,7 @@ $installMessage = if ($installOk) {
 } else {
   "Installer exited with code $exitCode."
 }
-Write-UpdateResult -ok $installOk -code $LASTEXITCODE -message $installMessage -version $Version
+Write-UpdateResult -ok $installOk -code $exitCode -message $installMessage -version $Version
 
 try {
   Start-Process -FilePath $AppExecutable -WorkingDirectory $InstallDir
@@ -437,22 +440,23 @@ if (-not $ElevatedCopyOnly) {
   Start-Sleep -Seconds 1
 }
 
+$cleanInstallProbeDir = Trim-TrailingSep $InstallDir
+$parentProbeDir = Split-Path -Parent $cleanInstallProbeDir
+$hasValidParent = -not [string]::IsNullOrWhiteSpace($parentProbeDir)
+
 $canWrite = $false
-try {
-  $cleanInstallProbeDir = Trim-TrailingSep $InstallDir
-  $parentProbeDir = Split-Path -Parent $cleanInstallProbeDir
-  if ([string]::IsNullOrWhiteSpace($parentProbeDir)) {
-    throw 'Cannot determine parent directory for install path.'
+if ($hasValidParent) {
+  try {
+    $probePath = Join-Path $InstallDir ('.repultion_ota_' + [System.Guid]::NewGuid().ToString('N'))
+    [System.IO.File]::WriteAllText($probePath, 'ok')
+    Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
+    $parentProbePath = Join-Path $parentProbeDir ('.repultion_ota_' + [System.Guid]::NewGuid().ToString('N'))
+    [System.IO.File]::WriteAllText($parentProbePath, 'ok')
+    Remove-Item -LiteralPath $parentProbePath -Force -ErrorAction SilentlyContinue
+    $canWrite = $true
+  } catch {
+    $canWrite = $false
   }
-  $probePath = Join-Path $InstallDir ('.repultion_ota_' + [System.Guid]::NewGuid().ToString('N'))
-  [System.IO.File]::WriteAllText($probePath, 'ok')
-  Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
-  $parentProbePath = Join-Path $parentProbeDir ('.repultion_ota_' + [System.Guid]::NewGuid().ToString('N'))
-  [System.IO.File]::WriteAllText($parentProbePath, 'ok')
-  Remove-Item -LiteralPath $parentProbePath -Force -ErrorAction SilentlyContinue
-  $canWrite = $true
-} catch {
-  $canWrite = $false
 }
 
 $elevated = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -464,7 +468,12 @@ $delegatedToElevated = $false
 $success = $false
 $resultCode = -1
 $resultMessage = 'Portable update did not complete.'
-if (-not $canWrite -and -not $ElevatedCopyOnly -and -not $elevated) {
+if (-not $hasValidParent) {
+  $skipCopy = $true
+  $resultCode = 1
+  $resultMessage = "Cannot determine parent directory for $InstallDir."
+  Write-Log $resultMessage
+} elseif (-not $canWrite -and -not $ElevatedCopyOnly -and -not $elevated) {
   Write-Log "Install directory is not writable; requesting UAC elevation."
   try {
     if (-not [string]::IsNullOrWhiteSpace($ResultFile)) {
@@ -644,28 +653,32 @@ Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
 const String _kPosixWaitPreamble = r'''
 #!/bin/sh
 SCRIPT_SELF="$0"
-trap 'rm -f "$SCRIPT_SELF" 2>/dev/null; rmdir "$(dirname "$SCRIPT_SELF")" 2>/dev/null' EXIT
+trap 'rm -f -- "$SCRIPT_SELF" 2>/dev/null; rmdir -- "$(dirname -- "$SCRIPT_SELF")" 2>/dev/null' EXIT
 PARENT_PID="$1"
 shift
 LOG_DIR=""
 case "${XDG_STATE_HOME:-}" in
   /*) LOG_DIR="${XDG_STATE_HOME}/repultion" ;;
   *)
-    if [ -n "${HOME:-}" ]; then
-      LOG_DIR="${HOME}/.local/state/repultion"
-    fi
+    case "${HOME:-}" in
+      /*) LOG_DIR="${HOME}/.local/state/repultion" ;;
+    esac
     ;;
 esac
 LOG_FILE=""
 if [ -n "$LOG_DIR" ]; then
-  mkdir -p "$LOG_DIR" 2>/dev/null || true
-  LOG_FILE="$LOG_DIR/repultion_ota_update.log"
-  if [ ! -L "$LOG_FILE" ] && ( : >>"$LOG_FILE" ) 2>/dev/null; then
-    exec 2>>"$LOG_FILE"
+  if [ ! -L "$LOG_DIR" ]; then
+    mkdir -p -- "$LOG_DIR" 2>/dev/null || true
+  fi
+  if [ -d "$LOG_DIR" ] && [ ! -L "$LOG_DIR" ]; then
+    LOG_FILE="$LOG_DIR/repultion_ota_update.log"
+    if [ ! -L "$LOG_FILE" ] && ( : >>"$LOG_FILE" ) 2>/dev/null; then
+      exec 2>>"$LOG_FILE"
+    fi
   fi
 fi
 log_msg() {
-  if [ -n "$LOG_FILE" ] && [ ! -L "$LOG_FILE" ] && ( : >>"$LOG_FILE" ) 2>/dev/null; then
+  if [ -n "$LOG_DIR" ] && [ -n "$LOG_FILE" ] && [ ! -L "$LOG_DIR" ] && [ ! -L "$LOG_FILE" ] && ( : >>"$LOG_FILE" ) 2>/dev/null; then
     printf '%s %s\n' "$(date -Is 2>/dev/null || echo now)" "$1" >>"$LOG_FILE" 2>/dev/null || true
   fi
 }
@@ -701,13 +714,13 @@ write_result() {
   wr_code="$2"
   wr_msg="$(printf '%s' "$3" | json_escape)"
   wr_ver="$(printf '%s' "$4" | json_escape)"
-  wr_dir="$(dirname "$RESULT_FILE")"
-  mkdir -p "$wr_dir" 2>/dev/null || true
+  wr_dir="$(dirname -- "$RESULT_FILE")"
+  mkdir -p -- "$wr_dir" 2>/dev/null || true
   wr_tmp="$RESULT_FILE.tmp.$$"
   if printf '{"ok":%s,"code":%s,"message":"%s","version":"%s"}\n' "$wr_ok" "$wr_code" "$wr_msg" "$wr_ver" >"$wr_tmp" 2>/dev/null; then
-    mv -f "$wr_tmp" "$RESULT_FILE" 2>/dev/null || rm -f "$wr_tmp" 2>/dev/null || true
+    mv -f -- "$wr_tmp" "$RESULT_FILE" 2>/dev/null || rm -f -- "$wr_tmp" 2>/dev/null || true
   else
-    rm -f "$wr_tmp" 2>/dev/null || true
+    rm -f -- "$wr_tmp" 2>/dev/null || true
   fi
 }
 relaunch_detached() {
@@ -731,7 +744,10 @@ String buildLinuxPortableUpdaterScript() =>
     '$_kPosixWaitPreamble'
     r'''
 SRC_DIR="$1"
-DST_DIR="${2%/}"
+DST_DIR="$2"
+while [ "${DST_DIR%/}" != "$DST_DIR" ]; do
+  DST_DIR="${DST_DIR%/}"
+done
 APP_EXE="$3"
 STAGING_DIR="$4"
 DOWNLOAD_DIR="$5"
@@ -743,80 +759,85 @@ RESULT_CODE=1
 RESULT_MSG="Bundle copy failed"
 KEEP_TXN=false
 TXN_DIR=""
-if [ -z "$DST_DIR" ]; then
-  RESULT_MSG="Refusing to replace root directory"
-  log_msg "$RESULT_MSG"
-elif [ ! -d "$SRC_DIR" ]; then
-  RESULT_MSG="Source bundle directory does not exist: $SRC_DIR"
-  log_msg "$RESULT_MSG"
-else
-  PARENT_DIR="$(dirname "$DST_DIR")"
-  if TXN_DIR="$(mktemp -d "${PARENT_DIR}/.repultion_ota.XXXXXX")"; then
-    STAGE_DST="$TXN_DIR/new"
-    BACKUP_DIR="$TXN_DIR/old"
-    if mkdir "$STAGE_DST"; then
-      if cp -a --remove-destination "$SRC_DIR/." "$STAGE_DST/"; then
-        if [ -e "$DST_DIR" ] || [ -L "$DST_DIR" ]; then
-          if mv "$DST_DIR" "$BACKUP_DIR"; then
-            if mv "$STAGE_DST" "$DST_DIR"; then
-              RESULT_OK=true
-              RESULT_CODE=0
-              RESULT_MSG="Bundle replaced successfully"
-              log_msg "$RESULT_MSG"
-            else
-              mv_rc=$?
-              RESULT_CODE=$mv_rc
-              log_msg "Promoting staged bundle failed (exit $mv_rc); rolling back"
-              if mv "$BACKUP_DIR" "$DST_DIR"; then
-                RESULT_MSG="Bundle swap failed (exit $mv_rc); rolled back previous bundle"
+case "$DST_DIR" in
+  ""|/)
+    RESULT_MSG="Refusing to replace root directory"
+    log_msg "$RESULT_MSG"
+    ;;
+  *)
+    if [ ! -d "$SRC_DIR" ]; then
+      RESULT_MSG="Source bundle directory does not exist: $SRC_DIR"
+      log_msg "$RESULT_MSG"
+    else
+      PARENT_DIR="$(dirname -- "$DST_DIR")"
+      if TXN_DIR="$(mktemp -d "${PARENT_DIR}/.repultion_ota.XXXXXX")"; then
+        STAGE_DST="$TXN_DIR/new"
+        BACKUP_DIR="$TXN_DIR/old"
+        if mkdir -- "$STAGE_DST"; then
+          if cp -a --remove-destination -- "$SRC_DIR/." "$STAGE_DST/"; then
+            if [ -e "$DST_DIR" ] || [ -L "$DST_DIR" ]; then
+              if mv -- "$DST_DIR" "$BACKUP_DIR"; then
+                if mv -- "$STAGE_DST" "$DST_DIR"; then
+                  RESULT_OK=true
+                  RESULT_CODE=0
+                  RESULT_MSG="Bundle replaced successfully"
+                  log_msg "$RESULT_MSG"
+                else
+                  mv_rc=$?
+                  RESULT_CODE=$mv_rc
+                  log_msg "Promoting staged bundle failed (exit $mv_rc); rolling back"
+                  if mv -- "$BACKUP_DIR" "$DST_DIR"; then
+                    RESULT_MSG="Bundle swap failed (exit $mv_rc); rolled back previous bundle"
+                  else
+                    KEEP_TXN=true
+                    RESULT_MSG="Bundle swap failed (exit $mv_rc); rollback failed (backup at $BACKUP_DIR)"
+                  fi
+                  log_msg "$RESULT_MSG"
+                fi
               else
-                KEEP_TXN=true
-                RESULT_MSG="Bundle swap failed (exit $mv_rc); rollback failed (backup at $BACKUP_DIR)"
+                mv_rc=$?
+                RESULT_CODE=$mv_rc
+                RESULT_MSG="Failed to move existing bundle aside (exit $mv_rc)"
+                log_msg "$RESULT_MSG"
               fi
-              log_msg "$RESULT_MSG"
+            else
+              if mv -- "$STAGE_DST" "$DST_DIR"; then
+                RESULT_OK=true
+                RESULT_CODE=0
+                RESULT_MSG="Bundle installed successfully"
+                log_msg "$RESULT_MSG"
+              else
+                mv_rc=$?
+                RESULT_CODE=$mv_rc
+                RESULT_MSG="Failed to place new bundle (exit $mv_rc)"
+                log_msg "$RESULT_MSG"
+              fi
             fi
           else
-            mv_rc=$?
-            RESULT_CODE=$mv_rc
-            RESULT_MSG="Failed to move existing bundle aside (exit $mv_rc)"
+            cp_rc=$?
+            RESULT_CODE=$cp_rc
+            RESULT_MSG="Bundle copy failed (exit $cp_rc)"
             log_msg "$RESULT_MSG"
           fi
         else
-          if mv "$STAGE_DST" "$DST_DIR"; then
-            RESULT_OK=true
-            RESULT_CODE=0
-            RESULT_MSG="Bundle installed successfully"
-            log_msg "$RESULT_MSG"
-          else
-            mv_rc=$?
-            RESULT_CODE=$mv_rc
-            RESULT_MSG="Failed to place new bundle (exit $mv_rc)"
-            log_msg "$RESULT_MSG"
-          fi
+          mk_rc=$?
+          RESULT_CODE=$mk_rc
+          RESULT_MSG="Failed to prepare staging directory (exit $mk_rc)"
+          log_msg "$RESULT_MSG"
+        fi
+        if [ "$KEEP_TXN" != "true" ] && [ -n "$TXN_DIR" ]; then
+          rm -rf -- "$TXN_DIR" 2>/dev/null || true
         fi
       else
-        cp_rc=$?
-        RESULT_CODE=$cp_rc
-        RESULT_MSG="Bundle copy failed (exit $cp_rc)"
+        mk_rc=$?
+        RESULT_CODE=$mk_rc
+        RESULT_MSG="Failed to create staging directory next to $DST_DIR (exit $mk_rc)"
         log_msg "$RESULT_MSG"
       fi
-    else
-      mk_rc=$?
-      RESULT_CODE=$mk_rc
-      RESULT_MSG="Failed to prepare staging directory (exit $mk_rc)"
-      log_msg "$RESULT_MSG"
     fi
-    if [ "$KEEP_TXN" != "true" ] && [ -n "$TXN_DIR" ]; then
-      rm -rf "$TXN_DIR" 2>/dev/null || true
-    fi
-  else
-    mk_rc=$?
-    RESULT_CODE=$mk_rc
-    RESULT_MSG="Failed to create staging directory next to $DST_DIR (exit $mk_rc)"
-    log_msg "$RESULT_MSG"
-  fi
-fi
-rm -rf "$STAGING_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
+    ;;
+esac
+rm -rf -- "$STAGING_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
 write_result "$RESULT_OK" "$RESULT_CODE" "$RESULT_MSG" "$TARGET_VERSION"
 relaunch_detached "$APP_EXE"
 ''';
@@ -834,37 +855,45 @@ log_msg "Applying Linux AppImage update: $NEW_IMAGE -> $TARGET_IMAGE"
 RESULT_OK=false
 RESULT_CODE=1
 RESULT_MSG="AppImage replace failed"
-TARGET_DIR="$(dirname "$TARGET_IMAGE")"
-STAGE_IMAGE=""
-if STAGE_IMAGE="$(mktemp "$TARGET_DIR/.repultion_ota_appimage.XXXXXX")"; then
-  if cp -f "$NEW_IMAGE" "$STAGE_IMAGE"; then
-    if (chmod 755 "$STAGE_IMAGE" 2>/dev/null || chmod +x "$STAGE_IMAGE") && mv -f "$STAGE_IMAGE" "$TARGET_IMAGE"; then
-      STAGE_IMAGE=""
-      RESULT_OK=true
-      RESULT_CODE=0
-      RESULT_MSG="AppImage replaced successfully"
-      log_msg "$RESULT_MSG"
+case "$TARGET_IMAGE" in
+  ""|*/)
+    RESULT_MSG="Invalid target AppImage path"
+    log_msg "$RESULT_MSG"
+    ;;
+  *)
+    TARGET_DIR="$(dirname -- "$TARGET_IMAGE")"
+    STAGE_IMAGE=""
+    if STAGE_IMAGE="$(mktemp "$TARGET_DIR/.repultion_ota_appimage.XXXXXX")"; then
+      if cp -f -- "$NEW_IMAGE" "$STAGE_IMAGE"; then
+        if (chmod 755 -- "$STAGE_IMAGE" 2>/dev/null || chmod +x -- "$STAGE_IMAGE") && mv -f -- "$STAGE_IMAGE" "$TARGET_IMAGE"; then
+          STAGE_IMAGE=""
+          RESULT_OK=true
+          RESULT_CODE=0
+          RESULT_MSG="AppImage replaced successfully"
+          log_msg "$RESULT_MSG"
+        else
+          rc=$?
+          RESULT_CODE=$rc
+          RESULT_MSG="AppImage swap failed (exit $rc)"
+          log_msg "$RESULT_MSG"
+        fi
+      else
+        rc=$?
+        RESULT_CODE=$rc
+        RESULT_MSG="AppImage copy failed (exit $rc)"
+        log_msg "$RESULT_MSG"
+      fi
+      [ -n "$STAGE_IMAGE" ] && rm -f -- "$STAGE_IMAGE" 2>/dev/null || true
     else
       rc=$?
       RESULT_CODE=$rc
-      RESULT_MSG="AppImage swap failed (exit $rc)"
+      RESULT_MSG="Failed to create temporary AppImage in $TARGET_DIR (exit $rc)"
       log_msg "$RESULT_MSG"
     fi
-  else
-    rc=$?
-    RESULT_CODE=$rc
-    RESULT_MSG="AppImage copy failed (exit $rc)"
-    log_msg "$RESULT_MSG"
-  fi
-  [ -n "$STAGE_IMAGE" ] && rm -f "$STAGE_IMAGE" 2>/dev/null || true
-else
-  rc=$?
-  RESULT_CODE=$rc
-  RESULT_MSG="Failed to create temporary AppImage in $TARGET_DIR (exit $rc)"
-  log_msg "$RESULT_MSG"
-fi
-rm -f "$NEW_IMAGE" 2>/dev/null || true
-rm -rf "$DOWNLOAD_DIR" 2>/dev/null || true
+    ;;
+esac
+rm -f -- "$NEW_IMAGE" 2>/dev/null || true
+rm -rf -- "$DOWNLOAD_DIR" 2>/dev/null || true
 write_result "$RESULT_OK" "$RESULT_CODE" "$RESULT_MSG" "$TARGET_VERSION"
 relaunch_detached "$TARGET_IMAGE"
 ''';

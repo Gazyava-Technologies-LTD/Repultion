@@ -313,8 +313,12 @@ class AppUpdateHandoff {
   }) async {
     final target = (_effectiveEnvironment['APPIMAGE'] ?? '').trim();
     final appDir = (_effectiveEnvironment['APPDIR'] ?? '').trim();
+    final insideAppDir = isExecutableInsideAppDir(
+      _effectiveExecutablePath,
+      appDir,
+    );
     if (target.isNotEmpty &&
-        isExecutableInsideAppDir(_effectiveExecutablePath, appDir) &&
+        insideAppDir &&
         await File(target).exists() &&
         await probeWritableDir(p.posix.dirname(target))) {
       File? scriptFile;
@@ -344,6 +348,12 @@ class AppUpdateHandoff {
       assetName,
       executable: true,
     );
+    if (!insideAppDir) {
+      throw StateError(
+        'Running executable is outside APPDIR; refusing to overwrite AppImage. '
+        'Saved new AppImage to $saved.',
+      );
+    }
     throw StateError(
       'Current AppImage path is not writable. Saved new AppImage to $saved.',
     );
