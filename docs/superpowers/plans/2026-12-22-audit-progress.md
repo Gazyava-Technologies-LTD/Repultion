@@ -45,7 +45,7 @@
 | 2.9 | AC-7, AC-8, AC-20, AC-22 | queued | high | `fix/2.9` | | 0 | |
 | 2.10 | AC-6, AC-18, UC-21 | queued | medium | `fix/2.10` | | 0 | |
 | 2.11 | AC-9, AC-13, AC-12, AC-19, UC-17 | queued | medium | `fix/2.11` | | 0 | |
-| 2.12 | PL-3, PL-5, PL-6, PL-14, PL-7, PL-9, PL-11, PL-17 | queued | medium | `fix/2.12` | | 0 | |
+| 2.12 | PL-3, PL-5, PL-6, PL-14, PL-7, PL-9, PL-11, PL-17 | merged | medium | `fix/2.12` | `65dfb9d` | 2 | Введён `PluginKey(scope, dirName)` во всех действиях, кэшах auth/grants и переходах из чата (`plugin_chat_widgets.dart`), `_mcpRefreshSeq` для MCP, `matchSidecars` без конфликта путей, пустой `JetboxReadUserConfig` как `{}`, санитизация `lastError`/`sidecarLogsErrorFor` (в т.ч. `sidecar_panel.dart`, закрыта `N-20`), сброс и перезагрузка вкладок/деталей при рестарте сервера, подтверждение `Revoke permission?` с веткой Cancel. Ревью: 2/2 RED на 1-м цикле, 68/68 GREEN, analyze чист; интеграция 68/68 и analyze чист. (Вне скоупа: `clearPluginSession` не чистит `_skills`/`_rules`/`_workflows`/`_triggers`, `pluginUpdateFor` матчит голые имена, `config.json` ключуется по `dirName`.) |
 | 2.13 | PL-4, PL-8, PL-10, PL-15, PL-16, PL-23, PL-26 | queued | medium | `fix/2.13` | | 0 | |
 | 2.14 | CL-3, CL-7, CL-9, CL-10, CL-11, CL-12, CL-13 | queued | high | `fix/2.14` | | 0 | |
 | 2.15 | CL-6, CL-29, CL-15, CL-17 | queued | high | `fix/2.15` | | 0 | |
@@ -230,7 +230,7 @@
 
 - N-19, nit, CL-4 (ревью 1.15 ц.2). В `lib/core/cluster/turns.dart:445-456` если во время `await GetAllCascadeTrajectories` стрим получил status-only `WAITING` (без waiting-шага в `steps`), устаревший `RUNNING` summary сбросит `isWaiting = false`. Проверить в раунде 1, срез 4.
 
-- N-20, low, PL-9 (из 2.12). `lib/ui/widgets/sidecar_panel.dart:472` вызывает `fetchSidecarLogs`, но не проверяет `sidecarLogsErrorFor(sidecar.sidecarId)`. Проверить в раунде 1, срез 3.
+- N-20, low, PL-9 (из 2.12). `lib/ui/widgets/sidecar_panel.dart:472` вызывает `fetchSidecarLogs`, но не проверяет `sidecarLogsErrorFor(sidecar.sidecarId)`. ЗАКРЫТО в цикле 2 `2.12` (`65dfb9d`). Проверить в раунде 1, срез 3.
 
 - N-21, low, UR-6 (из 1.9). `lib/core/models/chat.dart:875-892`: ветка парсинга `writeToFile` создаёт `ChatStepKind.codeAction` без `codeOrOutput` — если такой шаг будет ждать одобрения, в раскрытой карточке не будет текста/диффа. Проверить в раунде 1, срез 2.
 
