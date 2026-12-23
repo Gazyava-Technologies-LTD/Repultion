@@ -331,6 +331,8 @@ class WorkspaceController {
     gitWorkingTreeOp++;
   }
 
+  bool get hasVcsWatch => _vcsStreamId != null;
+
   void resetWorkspaceWatch() {
     workspaceGeneration++;
     gitRoots.clear();
@@ -341,6 +343,34 @@ class WorkspaceController {
     _vcsState = const VcsState();
     if (stream != null) _stopWatch(stream);
     _releaseInactiveCaches();
+  }
+
+  void restoreWatch() {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final targetUri = currentDirUri;
+    if (targetUri == null || targetUri.isEmpty) return;
+    final context = _session.serverContext;
+    final generation = workspaceGeneration;
+    unawaited(
+      _rpc('AddTrackedWorkspace', {'workspace': targetUri}).catchError((
+        Object e,
+      ) {
+        if (!_session.disposed &&
+            context == _session.serverContext &&
+            generation == workspaceGeneration) {
+          _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
+        }
+        return <String, dynamic>{};
+      }),
+    );
+    if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
+      final stream = 'vcs_state_$generation';
+      _vcsStreamId = stream;
+      _vcsWorkspaceUri = targetUri;
+      _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
+        'workspaceUri': targetUri,
+      });
+    }
   }
 
   Future<void> openWorkspace(String fsPathOrUri) async {

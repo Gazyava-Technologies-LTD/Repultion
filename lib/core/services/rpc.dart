@@ -11,6 +11,7 @@ class RpcDispatcher {
     required this._backend,
     required this._scheduleNextPoll,
     required this._reportCaught,
+    required this._readWakeupRegistered,
     this._onQuotaConsumingRpc,
   });
 
@@ -25,6 +26,7 @@ class RpcDispatcher {
   final AgyCoreBackend _backend;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final ReportCaught _reportCaught;
+  final bool Function() _readWakeupRegistered;
   final void Function(String profileId)? _onQuotaConsumingRpc;
   int _rpcSeq = 0;
 
@@ -138,7 +140,7 @@ class RpcDispatcher {
       if (_quotaConsumingMethods.contains(method)) {
         _onQuotaConsumingRpc?.call(ownerProfileId);
       }
-      if (pendingRpcs.length == 1 && !_backend.supportsEventWakeup) {
+      if (pendingRpcs.length == 1 && !_readWakeupRegistered()) {
         _scheduleNextPoll(onlyIfFaster: true);
       }
     } catch (e) {

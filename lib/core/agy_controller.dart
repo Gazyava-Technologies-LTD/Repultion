@@ -148,13 +148,13 @@ class AgyController extends ControllerNotifications
       setInTray,
       onOpenWorkspace: (uri) => unawaited(openWorkspace(uri)),
     );
+    var initSucceeded = false;
     try {
       _session.settings = _backend.init(dataDir: dataDir);
+      initSucceeded = true;
       quotaService.loadPersistedQuotas();
       _tray.markReady();
-      if (_backend.supportsEventWakeup) {
-        _backend.setEventWakeup(_events.onBackendEventWakeup);
-      }
+      _events.registerWakeup();
       _session.discoveredBinaryPath = _backend.discoverBinary();
       _session.serverStatus = _backend.getServerStatus();
       if (_session.serverStatus.isRunning) {
@@ -168,10 +168,12 @@ class AgyController extends ControllerNotifications
       final localBackends = backendUpdates.refreshLocalBackendsState();
       await Future.wait([localBackends, refreshAlphaGateState()]);
     } catch (e, stack) {
+      initSucceeded = false;
       _session.lastError = e.toString();
       reportCaughtError('CORE_INIT', e, stack, 'ERROR');
     }
     if (_session.disposed) return;
+    _events.registerWakeup();
     registerDiagLogSink(_diagSink);
 
     unawaited(loadGeminiUserSettings());
@@ -187,7 +189,8 @@ class AgyController extends ControllerNotifications
     }
     _notify({ChangeSlice.server, ChangeSlice.settings});
 
-    if (_backend.isNativeLoaded &&
+    if (initSucceeded &&
+        _backend.isNativeLoaded &&
         _session.settings.autoStartServer &&
         !_session.serverStatus.isRunning) {
       final binary = activeBackendBinaryPath;
@@ -209,7 +212,7 @@ class AgyController extends ControllerNotifications
     if (_session.disposed) return;
     _session.disposed = true;
     _tray.dispose();
-    if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
+    _events.unregisterWakeup();
     _streams.clearWatches();
     _events.cancelPoll();
     pluginController.access.cancelAuthPollTimers();
@@ -320,6 +323,7 @@ class AgyController extends ControllerNotifications
 
   bool get isNativeLoaded => _backend.isNativeLoaded;
   String? get nativeLoadError => _backend.loadError;
+  bool get wakeupRegistered => _events.wakeupRegistered;
   ServerStatus get serverStatus => _session.serverStatus;
   int get serverContext => _session.serverContext;
 
@@ -404,6 +408,11 @@ class AgyController extends ControllerNotifications
 
   Future<void> _refreshOnConnect() {
     unawaited(refreshPluginUpdates());
+    unawaited(
+      Future.sync(refreshRemotes).catchError((Object e, StackTrace st) {
+        _reportCaught('REMOTES', e, st);
+      }),
+    );
     return Future.wait([
       refreshAuthAndProfile(),
       refreshModels(),
@@ -415,7 +424,6 @@ class AgyController extends ControllerNotifications
       refreshTerminals(),
       refreshTriggersAndSidecars(),
       refreshServerSettings(),
-      refreshRemotes(),
     ]);
   }
 
@@ -670,6 +678,7 @@ class AgyController extends ControllerNotifications
     backend: _backend,
     scheduleNextPoll: _scheduleNextPoll,
     reportCaught: _reportCaught,
+    readWakeupRegistered: () => _events.wakeupRegistered,
     onQuotaConsumingRpc: _markAccountQuotaDirtyById,
   );
 

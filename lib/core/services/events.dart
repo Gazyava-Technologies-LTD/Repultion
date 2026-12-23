@@ -61,6 +61,27 @@ class EventPoller {
   Timer? _pollTimer;
   bool _pollInFlight = false;
   bool _pollQueued = false;
+  bool _wakeupRegistered = false;
+
+  bool get wakeupRegistered => _wakeupRegistered;
+
+  void registerWakeup() {
+    if (_session.disposed || _wakeupRegistered || !_backend.supportsEventWakeup) {
+      return;
+    }
+    try {
+      _backend.setEventWakeup(onBackendEventWakeup);
+      _wakeupRegistered = true;
+    } catch (e, stack) {
+      _wakeupRegistered = false;
+      _reportCaught('EVENT_WAKEUP', e, stack);
+    }
+  }
+
+  void unregisterWakeup() {
+    _wakeupRegistered = false;
+    if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
+  }
 
   /// Computes the adaptive FFI event-poll interval (slowed down dramatically
   /// when hidden in the Windows system tray to keep idle CPU near 0%).
@@ -96,8 +117,8 @@ class EventPoller {
 
   void scheduleNextPoll({bool onlyIfFaster = false}) {
     if (_session.disposed || _pollInFlight || _pollQueued) return;
-    final supportsEventWakeup = _backend.supportsEventWakeup;
-    if (supportsEventWakeup && _pollTimer?.isActive == true) return;
+    final useWakeup = _wakeupRegistered;
+    if (useWakeup && _pollTimer?.isActive == true) return;
     final interval = computePollInterval(
       inTray: _readInTray(),
       activeIsRunning: _readActiveIsRunning() || harness.isRunning,
@@ -109,7 +130,7 @@ class EventPoller {
       hasTerminals: _terminal.sessionsById.isNotEmpty,
       hasTerminalOutput: _session.receivedTerminalOutput,
       hasActiveVoice: _readHasActiveVoice?.call() ?? false,
-      supportsEventWakeup: supportsEventWakeup,
+      supportsEventWakeup: useWakeup,
     );
     if (onlyIfFaster &&
         _pollTimer?.isActive == true &&
@@ -155,7 +176,7 @@ class EventPoller {
           _applyPolledEvents(ownerEvents.toList(), streamGenerations);
         }
         if (_session.disposed ||
-            !_backend.supportsEventWakeup ||
+            !_wakeupRegistered ||
             !_backend.hasPendingEvents()) {
           break;
         }

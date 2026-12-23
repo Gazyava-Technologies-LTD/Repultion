@@ -87,7 +87,6 @@ class ServerController {
     _state.busy = true;
     _notify({ChangeSlice.server});
     try {
-      await _refreshOnConnect();
       if (_session.disposed ||
           context != _session.serverContext ||
           !_session.serverStatus.isRunning) {
@@ -99,7 +98,6 @@ class ServerController {
         watchPlugins: _watchPlugins,
       );
 
-      if (_session.disposed) return;
       // Follow-up refresh after cold-start background hydration in language_server.
       _followupTimer?.cancel();
       _followupTimer = Timer(const Duration(seconds: 3), () {
@@ -110,7 +108,31 @@ class ServerController {
         }
       });
 
-      // Open active workspace if available.
+      final refreshFuture = _refreshOnConnect();
+
+      if (workspaceGeneration == _workspace.workspaceGeneration &&
+          !_workspace.hasVcsWatch &&
+          _workspace.currentDirUri != null &&
+          _workspace.currentDirUri!.isNotEmpty) {
+        final activeUri = _session.settings.activeWorkspaceUri;
+        final matchesActive =
+            activeUri == null ||
+            activeUri.isEmpty ||
+            WorkspaceController.fileKey(_workspace.currentDirUri!) ==
+                WorkspaceController.fileKey(pathToFileUri(activeUri));
+        if (matchesActive) {
+          _workspace.restoreWatch();
+        }
+      }
+
+      await refreshFuture;
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          !_session.serverStatus.isRunning) {
+        return;
+      }
+
+      // Open active workspace if available (or restore watch if still missing).
       final ws =
           _session.settings.activeWorkspaceUri ??
           (_workspace.trackedWorkspaces.isNotEmpty
@@ -118,11 +140,14 @@ class ServerController {
               : null);
       if (workspaceGeneration == _workspace.workspaceGeneration &&
           ws != null &&
-          ws.isNotEmpty &&
-          (_workspace.currentDirUri == null ||
-              WorkspaceController.fileKey(_workspace.currentDirUri!) !=
-                  WorkspaceController.fileKey(pathToFileUri(ws)))) {
-        unawaited(_openWorkspace(ws));
+          ws.isNotEmpty) {
+        if (_workspace.currentDirUri == null ||
+            WorkspaceController.fileKey(_workspace.currentDirUri!) !=
+                WorkspaceController.fileKey(pathToFileUri(ws))) {
+          unawaited(_openWorkspace(ws));
+        } else if (!_workspace.hasVcsWatch) {
+          _workspace.restoreWatch();
+        }
       }
     } catch (e) {
       _reportCaught('BOOTSTRAP', e);

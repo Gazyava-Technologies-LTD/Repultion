@@ -218,6 +218,7 @@ void main() {
     backend.reply(oldRpc);
     await stale;
     await ctrl.rpc('EventBarrier');
+    await pumpUntil(() => ctrl.connectedRemotes.containsKey('rem-2'));
     expect(
       backend.rpcs.where((rpc) => rpc.method == 'ListConnectedRemotes'),
       hasLength(1),
@@ -287,6 +288,7 @@ Future<_RemoteController> _initialize(_RemoteBackend backend) async {
   final restored = backend.nextSubscription();
   await ctrl.initialize();
   await restored;
+  await pumpUntil(() => ctrl.connectedRemotes.containsKey('rem-1'));
   return ctrl;
 }
 

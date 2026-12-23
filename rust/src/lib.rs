@@ -388,8 +388,12 @@ pub extern "C" fn agy_core_has_pending_events() -> u8 {
 #[no_mangle]
 pub extern "C" fn agy_core_set_event_wakeup(callback: Option<extern "C" fn()>) {
     if let Err(payload) = catch_unwind(|| {
-        if let Some(service) = existing_service() {
-            service.set_event_wakeup(callback);
+        if callback.is_some() {
+            if let Ok(service) = get_service() {
+                service.set_event_wakeup(callback);
+            }
+        } else if let Some(service) = existing_service() {
+            service.set_event_wakeup(None);
         }
     }) {
         std::mem::forget(payload);
@@ -908,5 +912,37 @@ mod tests {
         let val: Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(val, json!({"ok": true, "data": true}));
         assert!(!profile_dir.exists());
+    }
+
+    #[test]
+    fn ffi_set_event_wakeup_registers_before_init_and_none_skips_service_init() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static WAKEUPS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn wakeup() {
+            WAKEUPS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        std::thread::spawn(|| {
+            assert!(existing_service().is_none());
+            agy_core_set_event_wakeup(None);
+            assert!(existing_service().is_none());
+
+            agy_core_set_event_wakeup(Some(wakeup));
+            assert!(existing_service().is_some());
+
+            let ptr = agy_core_stop_server_async();
+            unsafe { agy_core_free_string(ptr) };
+            assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+
+            agy_core_set_event_wakeup(None);
+            let ptr = agy_core_poll_events();
+            unsafe { agy_core_free_string(ptr) };
+            let ptr = agy_core_stop_server_async();
+            unsafe { agy_core_free_string(ptr) };
+            assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+        })
+        .join()
+        .unwrap();
     }
 }
