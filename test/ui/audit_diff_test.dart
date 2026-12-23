@@ -521,8 +521,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Revert'));
     await tester.pumpAndSettle();
     final sw = Stopwatch()..start();
-    while ((file.readAsStringSync() != 'old-0\nkeep\n' ||
-            find.textContaining('Reverted hunk 1').evaluate().isEmpty) &&
+    while (find.textContaining('Reverted hunk 1').evaluate().isEmpty &&
         sw.elapsed < const Duration(seconds: 10)) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
