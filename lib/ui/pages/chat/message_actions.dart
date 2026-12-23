@@ -7,6 +7,8 @@ import '../../../core/chat/interaction_decision.dart';
 import '../../../core/models.dart';
 import '../../theme.dart' show agyFieldDecoration;
 
+enum _RevertChoice { conversationOnly, conversationAndFiles }
+
 Future<void> editPastUserMessage(
   BuildContext context,
   AgyController ctrl,
@@ -17,44 +19,67 @@ Future<void> editPastUserMessage(
   var text = step.text;
   final updated = await showDialog<String>(
     context: context,
+    barrierDismissible: false,
     animationStyle: MediaQuery.disableAnimationsOf(context)
         ? AnimationStyle.noAnimation
         : null,
-    builder: (dCtx) => AlertDialog(
-      title: const Text('Edit & Resend Message'),
-      content: SizedBox(
-        width: 460,
-        child: TextFormField(
-          initialValue: text,
-          onChanged: (value) => text = value,
-          autofocus: true,
-          minLines: 2,
-          maxLines: 8,
-          decoration: agyFieldDecoration(dCtx, hintText: 'Edit your message…'),
+    builder: (dCtx) {
+      final scheme = Theme.of(dCtx).colorScheme;
+      final textTheme = Theme.of(dCtx).textTheme;
+      return AlertDialog(
+        title: const Text('Edit & Resend Message'),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Resending replaces this message and removes all later turns in the conversation.',
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: text,
+                onChanged: (value) => text = value,
+                autofocus: true,
+                minLines: 2,
+                maxLines: 8,
+                decoration: agyFieldDecoration(
+                  dCtx,
+                  hintText: 'Edit your message…',
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dCtx).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(dCtx).pop(text.trim()),
-          child: const Text('Resend'),
-        ),
-      ],
-    ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(text.trim()),
+            child: const Text('Resend'),
+          ),
+        ],
+      );
+    },
   );
-  if (!isMounted() ||
+  if (conversation == null ||
       ctrl.activeCascadeId != conversation ||
       updated == null ||
       (updated.isEmpty && step.mediaBase64.isEmpty)) {
     return;
   }
-  final reverted = await ctrl.revertToStep(step.index, conversationOnly: true);
-  if (reverted && isMounted() && ctrl.activeCascadeId == conversation) {
-    await ctrl.sendMessage(updated, attachments: step.mediaBase64);
-  }
+  await ctrl.editAndResendMessage(
+    cascadeId: conversation,
+    stepIndex: step.index,
+    text: updated,
+    attachments: step.mediaBase64,
+  );
 }
 
 Future<void> editQueuedMessageDialog(
@@ -111,7 +136,7 @@ Future<void> confirmRevert(
   bool Function() isMounted,
 ) async {
   final conversation = ctrl.activeCascadeId;
-  final confirmed = await showDialog<bool>(
+  final choice = await showDialog<_RevertChoice>(
     context: context,
     animationStyle: MediaQuery.disableAnimationsOf(context)
         ? AnimationStyle.noAnimation
@@ -119,24 +144,32 @@ Future<void> confirmRevert(
     builder: (ctx) => AlertDialog(
       title: const Text('Revert conversation?'),
       content: const Text(
-        'This reverts the conversation back to this message.',
+        'This reverts the conversation back to this message and also reverts file changes made after this step. Choose "Conversation only" to keep file changes.',
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
+          onPressed: () => Navigator.of(ctx).pop(),
           child: const Text('Cancel'),
         ),
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(_RevertChoice.conversationOnly),
+          child: const Text('Conversation only'),
+        ),
         FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(true),
+          onPressed: () =>
+              Navigator.of(ctx).pop(_RevertChoice.conversationAndFiles),
           child: const Text('Revert'),
         ),
       ],
     ),
   );
-  if (confirmed == true &&
+  if (choice != null &&
       isMounted() &&
       ctrl.activeCascadeId == conversation) {
-    await ctrl.revertToStep(stepIndex);
+    await ctrl.revertToStep(
+      stepIndex,
+      conversationOnly: choice == _RevertChoice.conversationOnly,
+    );
   }
 }
 

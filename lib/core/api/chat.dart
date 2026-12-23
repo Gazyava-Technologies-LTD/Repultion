@@ -213,6 +213,18 @@ mixin ChatApi {
         conversationOnly: conversationOnly,
       );
 
+  Future<bool> editAndResendMessage({
+    required String cascadeId,
+    required int stepIndex,
+    required String text,
+    List<PendingAttachment> attachments = const [],
+  }) => chatController.editAndResendMessage(
+    cascadeId: cascadeId,
+    stepIndex: stepIndex,
+    text: text,
+    attachments: attachments,
+  );
+
   Future<void> sendFeedback(String messageId, {required bool positive}) =>
       chatController.sendFeedback(messageId, positive: positive);
 

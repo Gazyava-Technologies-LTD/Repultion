@@ -14,6 +14,7 @@ class ChatDraftTarget {
   );
 
   final String? _cascadeId;
+  String? get cascadeId => _cascadeId;
   final (String profileId, String name) key;
   final int revision;
   final int accountRevision;
@@ -206,7 +207,30 @@ class ChatDrafts extends ChangeNotifier {
     List<PendingAttachment> items,
   ) {
     if (items.isEmpty || !isCurrentDraft(target)) return;
-    final combined = [...?draftAttachments[target.key], ...items];
+    final existing = draftAttachments[target.key] ?? const <PendingAttachment>[];
+    final combined = <PendingAttachment>[...existing];
+    final seenPaths = <String>{
+      for (final item in existing)
+        if (item.filePath != null && item.filePath!.isNotEmpty) item.filePath!,
+    };
+    final seenData = <String>{
+      for (final item in existing)
+        if (item.base64Data.isNotEmpty) item.base64Data,
+    };
+    var addedAny = false;
+    for (final item in items) {
+      final path = item.filePath;
+      final dupPath =
+          path != null && path.isNotEmpty && seenPaths.contains(path);
+      final dupData =
+          item.base64Data.isNotEmpty && seenData.contains(item.base64Data);
+      if (dupPath || dupData) continue;
+      if (path != null && path.isNotEmpty) seenPaths.add(path);
+      if (item.base64Data.isNotEmpty) seenData.add(item.base64Data);
+      combined.add(item);
+      addedAny = true;
+    }
+    if (!addedAny) return;
     if (target.key == draftKey(target._cascadeId)) {
       _callSetDraftAttachments(target._cascadeId, combined);
     } else {

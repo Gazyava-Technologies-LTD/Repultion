@@ -122,8 +122,92 @@ const List<SlashCommandItem> _builtinSlashCommands = [
     category: 'builtin',
   ),
 ];
-List<MentionCandidate> matchingMentions(AgyController ctrl, String? q) {
+String formatMentionPath(String fsPath) {
+  if (fsPath.contains(RegExp(r'\s'))) {
+    return '@"$fsPath"';
+  }
+  return '@$fsPath';
+}
+
+int? _mentionMatchRank(MentionCandidate item, String query) {
+  final label = item.label.toLowerCase();
+  if (label == query) return 0;
+  if (label.startsWith(query)) return 1;
+  if (label.contains(query)) return 2;
+  if (item.subtitle.toLowerCase().contains(query)) return 3;
+  if (item.category.toLowerCase().contains(query)) return 4;
+  return null;
+}
+
+List<MentionCandidate> _rankMentions(
+  List<MentionCandidate> items,
+  String query, {
+  int limit = 12,
+}) {
+  if (query.isEmpty) return items.take(limit).toList();
+  final ranked = <({MentionCandidate item, int rank, int order})>[];
+  for (var i = 0; i < items.length; i++) {
+    final item = items[i];
+    final rank = _mentionMatchRank(item, query);
+    if (rank != null) {
+      ranked.add((item: item, rank: rank, order: i));
+    }
+  }
+  ranked.sort((a, b) {
+    final rankCmp = a.rank.compareTo(b.rank);
+    if (rankCmp != 0) return rankCmp;
+    if (a.rank <= 2) {
+      final lenCmp = a.item.label.length.compareTo(b.item.label.length);
+      if (lenCmp != 0) return lenCmp;
+    }
+    return a.order.compareTo(b.order);
+  });
+  return ranked.take(limit).map((e) => e.item).toList();
+}
+
+List<MentionCandidate> matchingMentions(
+  AgyController ctrl,
+  String? q, {
+  List<String> workspaceFiles = const [],
+}) {
   if (q == null) return const [];
+  final query = q.toLowerCase();
+  final isSymbolPrefix = query.startsWith('symbol:');
+  final symbolItems = <MentionCandidate>[];
+
+  // Surface symbols from the currently opened file. When filtering with @symbol:,
+  // scan the whole file so matches after the first 12 declarations are reachable.
+  if (ctrl.openedFileUri != null && ctrl.openedFileContent.isNotEmpty) {
+    final symRe = RegExp(
+      r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
+      multiLine: true,
+    );
+    final fsPath = fileUriToPath(ctrl.openedFileUri!);
+    final mentionPath = formatMentionPath(fsPath);
+    final lines = ctrl.openedFileContent.split('\n');
+    for (var li = 0; li < lines.length; li++) {
+      if (!isSymbolPrefix && symbolItems.length >= 12) break;
+      final m = symRe.firstMatch(lines[li]);
+      if (m != null) {
+        final symName = m.group(1)!;
+        symbolItems.add(
+          MentionCandidate(
+            category: 'Symbol',
+            label: symName,
+            subtitle: '${p.basename(fsPath)}:${li + 1}',
+            insertText: '$mentionPath#L${li + 1} $symName',
+            icon: Icons.data_object_rounded,
+          ),
+        );
+      }
+    }
+  }
+
+  if (isSymbolPrefix) {
+    final symQuery = query.substring('symbol:'.length);
+    return _rankMentions(symbolItems, symQuery);
+  }
+
   final items = <MentionCandidate>[];
 
   // Context providers: @terminal, @git, @symbol
@@ -170,47 +254,24 @@ List<MentionCandidate> matchingMentions(AgyController ctrl, String? q) {
     MentionCandidate(
       category: 'Context',
       label: 'symbol',
-      subtitle: 'Reference a class/function symbol in workspace',
+      subtitle: 'Symbols in open file',
       insertText: '@symbol:',
       icon: Icons.data_object_rounded,
     ),
   );
-  // Surface matching symbols from currently opened file when typing @symbol or any identifier.
-  if (ctrl.openedFileUri != null && ctrl.openedFileContent.isNotEmpty) {
-    final symRe = RegExp(
-      r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
-      multiLine: true,
-    );
-    final fsPath = fileUriToPath(ctrl.openedFileUri!);
-    final lines = ctrl.openedFileContent.split('\n');
-    var addedSyms = 0;
-    for (var li = 0; li < lines.length && addedSyms < 12; li++) {
-      final m = symRe.firstMatch(lines[li]);
-      if (m != null) {
-        final symName = m.group(1)!;
-        items.add(
-          MentionCandidate(
-            category: 'Symbol',
-            label: symName,
-            subtitle: '${p.basename(fsPath)}:${li + 1}',
-            insertText: '@$fsPath#L${li + 1} $symName',
-            icon: Icons.data_object_rounded,
-          ),
-        );
-        addedSyms++;
-      }
-    }
-  }
+  items.addAll(symbolItems);
 
-  // Workspace files & directories
+  // Workspace files & directories from current folder
+  final seenPaths = <String>{};
   for (final entry in ctrl.dirEntries) {
     final fsPath = fileUriToPath(entry.uri);
+    seenPaths.add(fsPath.toLowerCase());
     items.add(
       MentionCandidate(
         category: entry.isDirectory ? 'Folder' : 'File',
         label: entry.name,
         subtitle: fsPath,
-        insertText: '@$fsPath',
+        insertText: formatMentionPath(fsPath),
         icon: entry.isDirectory
             ? Icons.folder_outlined
             : Icons.description_outlined,
@@ -219,10 +280,22 @@ List<MentionCandidate> matchingMentions(AgyController ctrl, String? q) {
       ),
     );
   }
+  // Workspace index results from read-only queryWorkspaceFiles
+  for (final raw in workspaceFiles) {
+    final fsPath = fileUriToPath(raw);
+    if (fsPath.isEmpty || !seenPaths.add(fsPath.toLowerCase())) continue;
+    items.add(
+      MentionCandidate(
+        category: 'File',
+        label: p.basename(fsPath),
+        subtitle: fsPath,
+        insertText: formatMentionPath(fsPath),
+        icon: Icons.description_outlined,
+        filePath: fsPath,
+      ),
+    );
+  }
   // Active diffs (modified files)
-  final seenPaths = <String>{
-    for (final e in ctrl.dirEntries) fileUriToPath(e.uri).toLowerCase(),
-  };
   for (final diff in ctrl.activeDiffs) {
     final fsPath = fileUriToPath(diff.uri);
     if (seenPaths.add(fsPath.toLowerCase())) {
@@ -231,7 +304,7 @@ List<MentionCandidate> matchingMentions(AgyController ctrl, String? q) {
           category: 'Modified',
           label: diff.displayName,
           subtitle: fsPath,
-          insertText: '@$fsPath',
+          insertText: formatMentionPath(fsPath),
           icon: Icons.edit_note_rounded,
           filePath: fsPath,
         ),
@@ -288,16 +361,7 @@ List<MentionCandidate> matchingMentions(AgyController ctrl, String? q) {
     );
   }
 
-  if (q.isEmpty) return items.take(12).toList();
-  return items
-      .where(
-        (it) =>
-            it.label.toLowerCase().contains(q) ||
-            it.subtitle.toLowerCase().contains(q) ||
-            it.category.toLowerCase().contains(q),
-      )
-      .take(12)
-      .toList();
+  return _rankMentions(items, query);
 }
 
 Map<String, SlashCommandItem> allSlashCommands(AgyController ctrl) {

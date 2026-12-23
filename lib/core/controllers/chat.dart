@@ -391,6 +391,9 @@ class ChatController {
     final revision = ++_state.activeSelectionRevision;
     final switching = _state.activeCascadeId != cascadeId;
     _state.activeCascadeId = cascadeId;
+    if (switching) {
+      _state.localPermissionPreset = null;
+    }
     _state.loadingConversation = true;
     _state.activeStepsByIndex.clear();
     _state.invalidateSteps(split: false);
@@ -702,6 +705,83 @@ class ChatController {
       _notify({});
       return false;
     }
+  }
+
+  Future<bool> editAndResendMessage({
+    required String cascadeId,
+    required int stepIndex,
+    required String text,
+    List<PendingAttachment> attachments = const [],
+  }) async {
+    final trimmed = text.trim();
+    if (_session.disposed ||
+        cascadeId.isEmpty ||
+        stepIndex < 0 ||
+        (trimmed.isEmpty && attachments.isEmpty)) {
+      return false;
+    }
+    final staged = List<PendingAttachment>.unmodifiable(attachments);
+    void saveRecoveryDraft() {
+      if (_session.disposed) return;
+      final key = _drafts.draftKey(cascadeId);
+      final existing = _drafts.draftTexts[key] ?? '';
+      if (trimmed.isNotEmpty && existing != trimmed) {
+        _drafts.writeDraftText(
+          key,
+          existing.isEmpty ? trimmed : '$trimmed\n$existing',
+        );
+      }
+      if (staged.isNotEmpty) {
+        final existingAtts = _drafts.draftAttachments[key] ?? const [];
+        final merged = List<PendingAttachment>.from(existingAtts);
+        final seenData = <String>{
+          for (final att in existingAtts)
+            if (att.base64Data.isNotEmpty) att.base64Data,
+        };
+        var changed = false;
+        for (final att in staged) {
+          if (att.base64Data.isNotEmpty && !seenData.add(att.base64Data)) {
+            continue;
+          }
+          merged.add(att);
+          changed = true;
+        }
+        if (changed) {
+          _drafts.writeDraftAttachments(key, merged);
+        }
+      }
+    }
+
+    if (!_session.serverStatus.isRunning || _state.activeCascadeId != cascadeId) {
+      saveRecoveryDraft();
+      return false;
+    }
+    final reverted = await revertToStep(stepIndex, conversationOnly: true);
+    if (!reverted ||
+        _session.disposed ||
+        !_session.serverStatus.isRunning ||
+        _session.switchingProfile ||
+        _state.activeCascadeId != cascadeId) {
+      saveRecoveryDraft();
+      return false;
+    }
+    try {
+      await _queue.sendMessage(trimmed, attachments: staged);
+    } catch (e, st) {
+      _reportCaught('EDIT_RESEND', e, st);
+      saveRecoveryDraft();
+      return false;
+    }
+    if (_session.disposed) return false;
+    if (trimmed.isNotEmpty && _drafts.getDraftText(cascadeId) == trimmed) {
+      return false;
+    }
+    final failedInQueue =
+        _queue.messageQueues[cascadeId]?.messages.any(
+          (m) => m.text == trimmed && m.error != null,
+        ) ==
+        true;
+    return !failedInQueue;
   }
 
   Future<void> sendFeedback(String messageId, {required bool positive}) async {

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,39 @@ import '../../../core/models.dart';
 import '../../widgets/file_icon.dart';
 
 const int kMaxAttachmentBytes = 15 * 1024 * 1024;
+const int kMaxTotalAttachmentBytes = 30 * 1024 * 1024;
+
+@visibleForTesting
+SendPort? debugLastEncodeControlPort;
+
+int estimateBase64DecodedBytes(String b64) {
+  final len = b64.length;
+  if (len == 0) return 0;
+  var padding = 0;
+  if (b64.endsWith('==')) {
+    padding = 2;
+  } else if (b64.endsWith('=')) {
+    padding = 1;
+  }
+  final est = (len * 3) ~/ 4 - padding;
+  return est < 0 ? 0 : est;
+}
+
+Future<String> encodeAttachmentBase64(Uint8List bytes) async {
+  final res = await Isolate.run(
+    () => (
+      encoded: base64Encode(bytes),
+      controlPort: Isolate.current.controlPort,
+    ),
+  );
+  debugLastEncodeControlPort = res.controlPort;
+  return res.encoded;
+}
+
+String _attachmentPathKey(String path) {
+  final normalized = p.normalize(p.absolute(path));
+  return Platform.isWindows ? normalized.toLowerCase() : normalized;
+}
 
 String _guessAttachmentMime(String path) {
   final ext = p.extension(path).toLowerCase();
@@ -18,10 +52,37 @@ String _guessAttachmentMime(String path) {
     '.jpg' || '.jpeg' => 'image/jpeg',
     '.webp' => 'image/webp',
     '.gif' => 'image/gif',
+    '.bmp' => 'image/bmp',
+    '.svg' => 'image/svg+xml',
+    '.heic' || '.heif' => 'image/heic',
     '.pdf' => 'application/pdf',
     '.json' => 'application/json',
-    '.md' => 'text/markdown',
-    _ => 'text/plain',
+    '.md' || '.markdown' => 'text/markdown',
+    '.txt' || '.log' => 'text/plain',
+    '.csv' => 'text/csv',
+    '.html' || '.htm' => 'text/html',
+    '.css' => 'text/css',
+    '.xml' => 'application/xml',
+    '.yaml' || '.yml' => 'application/yaml',
+    '.toml' => 'application/toml',
+    '.js' || '.mjs' => 'text/javascript',
+    '.ts' ||
+        '.tsx' ||
+        '.jsx' ||
+        '.dart' ||
+        '.py' ||
+        '.rs' ||
+        '.go' ||
+        '.c' ||
+        '.cc' ||
+        '.cpp' ||
+        '.h' ||
+        '.hpp' ||
+        '.java' ||
+        '.kt' ||
+        '.sh' ||
+        '.sql' => 'text/plain',
+    _ => 'application/octet-stream',
   };
 }
 
@@ -56,9 +117,32 @@ PendingAttachment? pendingAttachmentFromBytes({
   );
 }
 
+Future<PendingAttachment?> pendingAttachmentFromBytesAsync({
+  required String name,
+  required Uint8List bytes,
+  String? filePath,
+  int maxBytes = kMaxAttachmentBytes,
+}) async {
+  if (bytes.length > maxBytes) return null;
+  final trimmedName = name.trim();
+  final resolvedName = trimmedName.isNotEmpty
+      ? trimmedName
+      : (filePath != null && filePath.isNotEmpty
+            ? p.basename(filePath)
+            : 'attachment');
+  return PendingAttachment(
+    name: resolvedName,
+    mimeType: _guessAttachmentMime(resolvedName),
+    base64Data: await encodeAttachmentBase64(bytes),
+    filePath: filePath,
+  );
+}
+
 typedef AttachmentReadResult = ({
   List<PendingAttachment> added,
   int skippedTooLarge,
+  int skippedTotalLimit,
+  int skippedDuplicate,
   int skippedUnreadable,
 });
 
@@ -66,10 +150,27 @@ Future<AttachmentReadResult> readPendingAttachmentsDetailed(
   List<String> paths, {
   File Function(String path)? fileFactory,
   int maxBytes = kMaxAttachmentBytes,
+  int maxTotalBytes = kMaxTotalAttachmentBytes,
+  List<PendingAttachment> existing = const [],
 }) async {
   final openFile = fileFactory ?? File.new;
   final added = <PendingAttachment>[];
+  final seenPaths = <String>{
+    for (final item in existing)
+      if (item.filePath != null && item.filePath!.isNotEmpty)
+        _attachmentPathKey(item.filePath!),
+  };
+  final seenData = <String>{
+    for (final item in existing)
+      if (item.base64Data.isNotEmpty) item.base64Data,
+  };
+  var totalBytes = 0;
+  for (final item in existing) {
+    totalBytes += estimateBase64DecodedBytes(item.base64Data);
+  }
   var skippedTooLarge = 0;
+  var skippedTotalLimit = 0;
+  var skippedDuplicate = 0;
   var skippedUnreadable = 0;
   for (final rawPath in paths) {
     final trimmed = rawPath.trim();
@@ -79,14 +180,24 @@ Future<AttachmentReadResult> readPendingAttachmentsDetailed(
       skippedUnreadable++;
       continue;
     }
+    final pathKey = _attachmentPathKey(path);
+    if (seenPaths.contains(pathKey)) {
+      skippedDuplicate++;
+      continue;
+    }
     try {
       final f = openFile(path);
       if (!await f.exists()) {
         skippedUnreadable++;
         continue;
       }
-      if (await f.length() > maxBytes) {
+      final fileLength = await f.length();
+      if (fileLength > maxBytes) {
         skippedTooLarge++;
+        continue;
+      }
+      if (totalBytes + fileLength > maxTotalBytes) {
+        skippedTotalLimit++;
         continue;
       }
       final bytes = await f.readAsBytes();
@@ -94,10 +205,21 @@ Future<AttachmentReadResult> readPendingAttachmentsDetailed(
         skippedTooLarge++;
         continue;
       }
+      if (totalBytes + bytes.length > maxTotalBytes) {
+        skippedTotalLimit++;
+        continue;
+      }
+      final encoded = await encodeAttachmentBase64(bytes);
+      if (!seenData.add(encoded)) {
+        skippedDuplicate++;
+        continue;
+      }
+      seenPaths.add(pathKey);
+      totalBytes += bytes.length;
       added.add(PendingAttachment(
         name: p.basename(path),
         mimeType: _guessAttachmentMime(path),
-        base64Data: base64Encode(bytes),
+        base64Data: encoded,
         filePath: path,
       ));
     } catch (e) {
@@ -108,6 +230,8 @@ Future<AttachmentReadResult> readPendingAttachmentsDetailed(
   return (
     added: added,
     skippedTooLarge: skippedTooLarge,
+    skippedTotalLimit: skippedTotalLimit,
+    skippedDuplicate: skippedDuplicate,
     skippedUnreadable: skippedUnreadable,
   );
 }
@@ -116,11 +240,15 @@ Future<List<PendingAttachment>> readPendingAttachmentsFromPaths(
   List<String> paths, {
   File Function(String path)? fileFactory,
   int maxBytes = kMaxAttachmentBytes,
+  int maxTotalBytes = kMaxTotalAttachmentBytes,
+  List<PendingAttachment> existing = const [],
 }) async {
   final result = await readPendingAttachmentsDetailed(
     paths,
     fileFactory: fileFactory,
     maxBytes: maxBytes,
+    maxTotalBytes: maxTotalBytes,
+    existing: existing,
   );
   return result.added;
 }

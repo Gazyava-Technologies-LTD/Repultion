@@ -63,6 +63,11 @@ class ChatComposerState extends State<ChatComposer> {
   int _mentionStartOffset = -1;
   int _mentionSelectedIndex = 0;
   bool _mentionDismissed = false;
+  Timer? _mentionSearchTimer;
+  int _mentionSearchRequestId = 0;
+  String? _mentionSearchWorkspaceUri;
+  List<String> _mentionWorkspaceFiles = const [];
+  final Map<String, List<String>> _mentionSearchCache = {};
   bool _hasInput = false;
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
@@ -194,7 +199,7 @@ class ChatComposerState extends State<ChatComposer> {
       final type = await FileSystemEntity.type(path);
       if (!mounted || !identical(widget.controller, ctrl)) return;
       if (type == FileSystemEntityType.directory) {
-        folderMentions.write('@$path ');
+        folderMentions.write('${formatMentionPath(path)} ');
       } else if (type == FileSystemEntityType.file) {
         filePaths.add(path);
       } else {
@@ -207,6 +212,8 @@ class ChatComposerState extends State<ChatComposer> {
       _inputFocusNode.requestFocus();
     }
     var skippedTooLarge = 0;
+    var skippedTotalLimit = 0;
+    var skippedDuplicate = 0;
     if (filePaths.isNotEmpty) {
       final result = await _attachFilePaths(
         filePaths,
@@ -215,12 +222,16 @@ class ChatComposerState extends State<ChatComposer> {
         reportSkipped: false,
       );
       skippedTooLarge += result.skippedTooLarge;
+      skippedTotalLimit += result.skippedTotalLimit;
+      skippedDuplicate += result.skippedDuplicate;
       skippedUnreadable += result.skippedUnreadable;
     }
     if (mounted && identical(widget.controller, ctrl)) {
       _reportSkippedAttachments(
         ctrl,
         skippedTooLarge: skippedTooLarge,
+        skippedTotalLimit: skippedTotalLimit,
+        skippedDuplicate: skippedDuplicate,
         skippedUnreadable: skippedUnreadable,
       );
     }
@@ -237,26 +248,63 @@ class ChatComposerState extends State<ChatComposer> {
   void _reportSkippedAttachments(
     AgyController ctrl, {
     required int skippedTooLarge,
+    int skippedTotalLimit = 0,
+    int skippedDuplicate = 0,
     required int skippedUnreadable,
   }) {
-    if (skippedTooLarge == 0 && skippedUnreadable == 0) return;
-    if (skippedTooLarge > 0 && skippedUnreadable == 0) {
+    if (skippedTooLarge == 0 &&
+        skippedTotalLimit == 0 &&
+        skippedDuplicate == 0 &&
+        skippedUnreadable == 0) {
+      return;
+    }
+    if (skippedTooLarge > 0 &&
+        skippedTotalLimit == 0 &&
+        skippedDuplicate == 0 &&
+        skippedUnreadable == 0) {
       ctrl.setInAppNotice(
         skippedTooLarge == 1
             ? 'Attachment exceeds 15 MB limit'
             : '$skippedTooLarge attachments exceed 15 MB limit',
       );
-    } else if (skippedUnreadable > 0 && skippedTooLarge == 0) {
+      return;
+    }
+    if (skippedTotalLimit > 0 &&
+        skippedTooLarge == 0 &&
+        skippedDuplicate == 0 &&
+        skippedUnreadable == 0) {
+      ctrl.setInAppNotice('Total attachments exceed 30 MB limit');
+      return;
+    }
+    if (skippedDuplicate > 0 &&
+        skippedTooLarge == 0 &&
+        skippedTotalLimit == 0 &&
+        skippedUnreadable == 0) {
+      ctrl.setInAppNotice(
+        skippedDuplicate == 1
+            ? 'Skipped duplicate attachment'
+            : 'Skipped $skippedDuplicate duplicate attachments',
+      );
+      return;
+    }
+    if (skippedUnreadable > 0 &&
+        skippedTooLarge == 0 &&
+        skippedTotalLimit == 0 &&
+        skippedDuplicate == 0) {
       ctrl.setInAppNotice(
         skippedUnreadable == 1
             ? 'Could not read selected file'
             : 'Could not read $skippedUnreadable selected files',
       );
-    } else {
-      ctrl.setInAppNotice(
-        'Skipped $skippedTooLarge oversized and $skippedUnreadable unreadable attachments',
-      );
+      return;
     }
+    final reasons = <String>[
+      if (skippedTooLarge > 0) '$skippedTooLarge oversized',
+      if (skippedTotalLimit > 0) '$skippedTotalLimit over 30 MB total limit',
+      if (skippedDuplicate > 0) '$skippedDuplicate duplicate',
+      if (skippedUnreadable > 0) '$skippedUnreadable unreadable',
+    ];
+    ctrl.setInAppNotice('Skipped ${reasons.join(', ')} attachments');
   }
 
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
@@ -295,6 +343,25 @@ class ChatComposerState extends State<ChatComposer> {
         final b64 = clip['base64Data']?.toString() ?? '';
         final mime = clip['mimeType']?.toString() ?? 'image/png';
         if (b64.isNotEmpty) {
+          final byteLen = estimateBase64DecodedBytes(b64);
+          final existingBytes = _attachments.fold<int>(
+            0,
+            (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+          );
+          if (byteLen > kMaxAttachmentBytes) {
+            widget.controller.setInAppNotice('Attachment exceeds 15 MB limit');
+            return KeyEventResult.handled;
+          }
+          if (_attachments.any((att) => att.base64Data == b64)) {
+            widget.controller.setInAppNotice('Skipped duplicate attachment');
+            return KeyEventResult.handled;
+          }
+          if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
+            widget.controller.setInAppNotice(
+              'Total attachments exceed 30 MB limit',
+            );
+            return KeyEventResult.handled;
+          }
           final ts = DateTime.now().millisecondsSinceEpoch;
           final ext = extensionForImageMime(mime);
           setState(() {
@@ -334,6 +401,7 @@ class ChatComposerState extends State<ChatComposer> {
     final mentionMatches = matchingMentions(
       widget.controller,
       _mentionDismissed ? null : _mentionQuery,
+      workspaceFiles: _mentionWorkspaceFiles,
     );
     if (mentionMatches.isNotEmpty) {
       if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
@@ -349,6 +417,7 @@ class ChatComposerState extends State<ChatComposer> {
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+        _mentionSearchTimer?.cancel();
         setState(() => _mentionDismissed = true);
         return KeyEventResult.handled;
       }
@@ -468,7 +537,10 @@ class ChatComposerState extends State<ChatComposer> {
   }) async {
     final ctrl = controller ?? widget.controller;
     final draft = target ?? ctrl.captureChatDraft();
-    final result = await readPendingAttachmentsDetailed(paths);
+    final result = await readPendingAttachmentsDetailed(
+      paths,
+      existing: ctrl.getDraftAttachments(draft.cascadeId),
+    );
     if (result.added.isNotEmpty) {
       ctrl.addChatDraftAttachments(draft, result.added);
     }
@@ -476,6 +548,8 @@ class ChatComposerState extends State<ChatComposer> {
       _reportSkippedAttachments(
         ctrl,
         skippedTooLarge: result.skippedTooLarge,
+        skippedTotalLimit: result.skippedTotalLimit,
+        skippedDuplicate: result.skippedDuplicate,
         skippedUnreadable: result.skippedUnreadable,
       );
     }
@@ -509,19 +583,84 @@ class ChatComposerState extends State<ChatComposer> {
     final start = _mentionStartOffset >= 0 && _mentionStartOffset <= cursor
         ? _mentionStartOffset
         : cursor;
-    final replacement = '${item.insertText} ';
+    final keepOpen = item.insertText.endsWith(':');
+    final replacement = keepOpen ? item.insertText : '${item.insertText} ';
     final next = text.replaceRange(start, cursor, replacement);
-    _inputCtrl.text = next;
-    _inputCtrl.selection = TextSelection.collapsed(
-      offset: start + replacement.length,
-    );
+    final nextQuery = keepOpen
+        ? item.insertText.replaceFirst('@', '').toLowerCase()
+        : null;
+    if (!keepOpen) {
+      _mentionSearchTimer?.cancel();
+      _mentionSearchRequestId++;
+    }
     setState(() {
-      _mentionQuery = null;
-      _mentionStartOffset = -1;
+      _mentionQuery = nextQuery;
+      _mentionStartOffset = keepOpen ? start : -1;
       _mentionSelectedIndex = 0;
       _mentionDismissed = false;
+      if (!keepOpen) _mentionWorkspaceFiles = const [];
     });
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + replacement.length),
+    );
     _inputFocusNode.requestFocus();
+  }
+
+  void _scheduleWorkspaceMentionSearch(String? query) {
+    _mentionSearchTimer?.cancel();
+    final ctrl = widget.controller;
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    if (wsUri != _mentionSearchWorkspaceUri) {
+      _mentionSearchCache.clear();
+      _mentionSearchWorkspaceUri = wsUri;
+      _mentionWorkspaceFiles = const [];
+    }
+    final requestId = ++_mentionSearchRequestId;
+    if (query == null ||
+        query.isEmpty ||
+        query.startsWith('symbol:') ||
+        wsUri == null ||
+        !ctrl.serverStatus.isRunning) {
+      if (_mentionWorkspaceFiles.isNotEmpty) {
+        setState(() => _mentionWorkspaceFiles = const []);
+      }
+      return;
+    }
+    final cached = _mentionSearchCache[query];
+    if (cached != null) {
+      if (!listEquals(_mentionWorkspaceFiles, cached)) {
+        setState(() => _mentionWorkspaceFiles = cached);
+      }
+      return;
+    }
+    _mentionSearchTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted ||
+          !identical(widget.controller, ctrl) ||
+          requestId != _mentionSearchRequestId ||
+          _mentionDismissed ||
+          ctrl.settings.activeWorkspaceUri != wsUri ||
+          !ctrl.serverStatus.isRunning) {
+        return;
+      }
+      unawaited(
+        ctrl.queryWorkspaceFiles(query).then((results) {
+          if (!mounted ||
+              !identical(widget.controller, ctrl) ||
+              requestId != _mentionSearchRequestId ||
+              ctrl.settings.activeWorkspaceUri != wsUri) {
+            return;
+          }
+          if (_mentionSearchCache.length >= 32) {
+            _mentionSearchCache.remove(_mentionSearchCache.keys.first);
+          }
+          _mentionSearchCache[query] = results;
+          if (!listEquals(_mentionWorkspaceFiles, results)) {
+            setState(() => _mentionWorkspaceFiles = results);
+          }
+        }),
+      );
+    });
   }
 
   void _onInputChanged() {
@@ -558,15 +697,16 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
 
+    final mentionChanged =
+        nextMention != _mentionQuery ||
+        nextMentionStart != _mentionStartOffset;
     if (next != _slashQuery ||
         nextSlashStart != _slashStartOffset ||
-        nextMention != _mentionQuery ||
-        nextMentionStart != _mentionStartOffset ||
+        mentionChanged ||
         nextHasInput != _hasInput) {
       if (next != _slashQuery ||
           nextSlashStart != _slashStartOffset ||
-          nextMention != _mentionQuery ||
-          nextMentionStart != _mentionStartOffset) {
+          mentionChanged) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _scrollToComposerSuggestions();
         });
@@ -578,8 +718,7 @@ class ChatComposerState extends State<ChatComposer> {
           _slashSelectedIndex = 0;
           _slashDismissed = false;
         }
-        if (nextMention != _mentionQuery ||
-            nextMentionStart != _mentionStartOffset) {
+        if (mentionChanged) {
           _mentionQuery = nextMention;
           _mentionStartOffset = nextMentionStart;
           _mentionSelectedIndex = 0;
@@ -587,11 +726,15 @@ class ChatComposerState extends State<ChatComposer> {
         }
         _hasInput = nextHasInput;
       });
+      if (mentionChanged) {
+        _scheduleWorkspaceMentionSearch(nextMention);
+      }
     }
   }
 
   @override
   void dispose() {
+    _mentionSearchTimer?.cancel();
     _unregisterVoiceHandler?.call();
     _unregisterVoiceHandler = null;
     _dropChannel.setMethodCallHandler(null);
@@ -671,7 +814,10 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
     if (folderPath != null && folderPath.isNotEmpty) {
-      ctrl.appendToChatDraft('@${fileUriToPath(folderPath)} ', target: target);
+      ctrl.appendToChatDraft(
+        '${formatMentionPath(fileUriToPath(folderPath))} ',
+        target: target,
+      );
     }
   }
 
@@ -688,9 +834,20 @@ class ChatComposerState extends State<ChatComposer> {
   Future<void> _pickAttachment() async {
     final ctrl = widget.controller;
     final target = ctrl.captureChatDraft();
+    final existing = ctrl.getDraftAttachments(target.cascadeId);
+    final seenData = <String>{
+      for (final item in existing)
+        if (item.base64Data.isNotEmpty) item.base64Data,
+    };
+    var totalBytes = existing.fold<int>(
+      0,
+      (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+    );
     final paths = <String>[];
     final virtualAttachments = <PendingAttachment>[];
     var skippedTooLarge = 0;
+    var skippedTotalLimit = 0;
+    var skippedDuplicate = 0;
     var skippedUnreadable = 0;
     try {
       final files = await FilePicker.pickFiles(
@@ -713,15 +870,31 @@ class ChatComposerState extends State<ChatComposer> {
             skippedTooLarge++;
             continue;
           }
+          if (reportedLength != null &&
+              totalBytes + reportedLength > kMaxTotalAttachmentBytes) {
+            skippedTotalLimit++;
+            continue;
+          }
           final bytes = await file.readAsBytes();
-          final att = pendingAttachmentFromBytes(
+          if (bytes.length > kMaxAttachmentBytes) {
+            skippedTooLarge++;
+            continue;
+          }
+          if (totalBytes + bytes.length > kMaxTotalAttachmentBytes) {
+            skippedTotalLimit++;
+            continue;
+          }
+          final att = await pendingAttachmentFromBytesAsync(
             name: file.name,
             bytes: bytes,
           );
-          if (att != null) {
-            virtualAttachments.add(att);
-          } else {
+          if (att == null) {
             skippedTooLarge++;
+          } else if (!seenData.add(att.base64Data)) {
+            skippedDuplicate++;
+          } else {
+            totalBytes += bytes.length;
+            virtualAttachments.add(att);
           }
         } catch (e, st) {
           skippedUnreadable++;
@@ -765,12 +938,16 @@ class ChatComposerState extends State<ChatComposer> {
         reportSkipped: false,
       );
       skippedTooLarge += result.skippedTooLarge;
+      skippedTotalLimit += result.skippedTotalLimit;
+      skippedDuplicate += result.skippedDuplicate;
       skippedUnreadable += result.skippedUnreadable;
     }
     if (mounted && identical(widget.controller, ctrl)) {
       _reportSkippedAttachments(
         ctrl,
         skippedTooLarge: skippedTooLarge,
+        skippedTotalLimit: skippedTotalLimit,
+        skippedDuplicate: skippedDuplicate,
         skippedUnreadable: skippedUnreadable,
       );
     }
@@ -804,6 +981,7 @@ class ChatComposerState extends State<ChatComposer> {
     final mentionMatches = matchingMentions(
       ctrl,
       _mentionDismissed ? null : _mentionQuery,
+      workspaceFiles: _mentionWorkspaceFiles,
     );
     final hasSuggestions = slashMatches.isNotEmpty || mentionMatches.isNotEmpty;
     final hasStatus =
@@ -1195,6 +1373,10 @@ class ChatComposerState extends State<ChatComposer> {
                       sendImmediately:
                           ctrl.settings.queuedMessageDelivery == 'immediate',
                       useCtrlEnter: ctrl.settings.sendKeyMode == 'ctrl_enter',
+                      queuedCount: ctrl.queuedMessages.length,
+                      blockedByFailedMessage: ctrl.queuedMessages.any(
+                        (m) => m.error != null,
+                      ),
                       onCancel: ctrl.cancelActiveCascade,
                       onSubmit:
                           ctrl.serverStatus.isRunning &&
@@ -1224,7 +1406,8 @@ class ChatComposerState extends State<ChatComposer> {
       children: [
         EnvironmentPickerButton(
           isCloud: ctrl.isCloudMode,
-          cloudAvailable: ctrl.cloudAvailable,
+          cloudAvailable:
+              ctrl.cloudAvailable && ctrl.cloudUnavailableReason == null,
           cloudUnavailableReason: ctrl.cloudUnavailableReason,
           activeSshRemote: ctrl.activeRemote,
           connectedSshRemotes: ctrl.connectedRemotes,
