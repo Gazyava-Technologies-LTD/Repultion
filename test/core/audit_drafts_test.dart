@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -65,6 +66,24 @@ class _DraftAuditController extends HermeticTestController {
   Map<(String, String), List<PendingAttachment>> get rawDraftAttachments =>
       chatDrafts.draftAttachments;
 
+  Map<
+    (String, String),
+    ({String cascadeId, int accountRevision, int newDraftRevision})
+  >
+  get rawCreatedConversations => chatDrafts.createdConversations;
+
+  void recordCreated(ChatDraftTarget source, String cascadeId) {
+    chatDrafts.recordCreatedConversation(source, cascadeId);
+  }
+
+  void removeProfileDrafts(String accountId) {
+    chatDrafts.removeProfile(accountId);
+  }
+
+  void resetChatState() {
+    chatController.resetConversationState();
+  }
+
   void emitVoiceTranscript(String text, {String targetKey = 'main'}) {
     voiceController.handleVoiceTranscriptEvent({
       'targetKey': targetKey,
@@ -105,10 +124,12 @@ class _DraftAuditBackend extends FakeNativeBackend {
   Completer<void>? startCascadeGate;
   final Completer<void> startCascadeRequested = Completer<void>();
   String nextCascadeId = 'new-1';
+  bool failStartCascade = false;
   int startCascadeCount = 0;
 
-  void releaseStartCascade({String? cascadeId}) {
+  void releaseStartCascade({String? cascadeId, bool fail = false}) {
     if (cascadeId != null) nextCascadeId = cascadeId;
+    if (fail) failStartCascade = true;
     final gate = startCascadeGate;
     if (gate != null && !gate.isCompleted) {
       gate.complete();
@@ -126,36 +147,34 @@ class _DraftAuditBackend extends FakeNativeBackend {
       startCascadeCount++;
       final gate = startCascadeGate;
       final id = nextCascadeId;
+      void emitResult() {
+        _events.add(
+          CoreEvent(
+            type: 'rpcResult',
+            raw: failStartCascade
+                ? {
+                    'requestId': requestId,
+                    'ok': false,
+                    'error': 'start failed',
+                    'data': <String, dynamic>{},
+                  }
+                : {
+                    'requestId': requestId,
+                    'ok': true,
+                    'data': {'cascadeId': id},
+                  },
+          ),
+        );
+      }
+
       if (!startCascadeRequested.isCompleted) {
         startCascadeRequested.complete();
       }
       if (gate != null && !gate.isCompleted) {
-        unawaited(
-          gate.future.then((_) {
-            _events.add(
-              CoreEvent(
-                type: 'rpcResult',
-                raw: {
-                  'requestId': requestId,
-                  'ok': true,
-                  'data': {'cascadeId': id},
-                },
-              ),
-            );
-          }),
-        );
+        unawaited(gate.future.then((_) => emitResult()));
         return;
       }
-      _events.add(
-        CoreEvent(
-          type: 'rpcResult',
-          raw: {
-            'requestId': requestId,
-            'ok': true,
-            'data': {'cascadeId': id},
-          },
-        ),
-      );
+      emitResult();
       return;
     }
     _events.add(
@@ -403,4 +422,144 @@ void main() {
     expect(shellTicks, 0);
     expect(rootTicks, 0);
   });
+
+  test(
+    'voice transcript after switching project from empty new draft goes to current draft with notice',
+    () async {
+      final backend = _DraftAuditBackend(
+        supportsVoiceInput: true,
+        initialVoiceStatus: _readyVoiceStatus(),
+      );
+      final ctrl = _DraftAuditController(backend);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.initialize();
+      ctrl.setDraftProject(_projectA);
+      await ctrl.toggleVoiceInput(targetKey: 'main');
+      ctrl.setDraftProject(_projectB);
+      ctrl.emitVoiceTranscript('late voice');
+      ctrl.emitVoiceIdle();
+
+      expect(ctrl.rawDraftTexts[('default', 'new/project-a')], isNull);
+      expect(ctrl.getDraftText(null), 'late voice');
+      expect(ctrl.rawDraftTexts[('default', 'new/project-b')], 'late voice');
+      expect(ctrl.inAppNotice, 'Voice text added to the current draft');
+    },
+  );
+
+  test(
+    'voice transcript after startNewDraft(preserveDraft: false) from non-empty draft goes to current draft with notice',
+    () async {
+      final backend = _DraftAuditBackend(
+        supportsVoiceInput: true,
+        initialVoiceStatus: _readyVoiceStatus(),
+      );
+      final ctrl = _DraftAuditController(backend);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.initialize();
+      ctrl.setDraftProject(_projectA);
+      ctrl.setDraftText(null, 'kept in a');
+      await ctrl.toggleVoiceInput(targetKey: 'main');
+      ctrl.startNewDraft(project: _projectB, preserveDraft: false);
+      ctrl.emitVoiceTranscript('dictated for b');
+      ctrl.emitVoiceIdle();
+
+      expect(ctrl.rawDraftTexts[('default', 'new/project-a')], 'kept in a');
+      expect(ctrl.getDraftText(null), 'dictated for b');
+      expect(ctrl.rawDraftTexts[('default', 'new/project-b')], 'dictated for b');
+      expect(ctrl.inAppNotice, 'Voice text added to the current draft');
+    },
+  );
+
+  testWidgets(
+    'StartCascade failure preserves text and attachments typed during creation alongside restored message',
+    (tester) async {
+      final backend = _DraftAuditBackend()
+        ..startCascadeGate = Completer<void>();
+      final ctrl = _DraftAuditController(backend);
+      try {
+        await ctrl.initialize();
+        ctrl.setDraftProject(_projectA);
+        final sendFuture = ctrl.sendMessage(
+          'first message',
+          attachments: [_attachmentOne],
+        );
+        await _pumpEvents(tester, ticks: 4);
+        await backend.startCascadeRequested.future.timeout(
+          const Duration(seconds: 10),
+        );
+
+        ctrl.setDraftText(null, 'second thought');
+        ctrl.setDraftAttachments(null, [_attachmentTwo]);
+        backend.releaseStartCascade(fail: true);
+        await _pumpEvents(tester, ticks: 12);
+        await sendFuture;
+
+        expect(ctrl.activeCascadeId, isNull);
+        expect(ctrl.getDraftText(null), 'first message\nsecond thought');
+        expect(ctrl.getDraftAttachments(null), [
+          _attachmentTwo,
+          _attachmentOne,
+        ]);
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'setDraftProject during StartCascade does not move draft into created conversation or switch active chat',
+    (tester) async {
+      final backend = _DraftAuditBackend()
+        ..startCascadeGate = Completer<void>();
+      final ctrl = _DraftAuditController(backend);
+      try {
+        await ctrl.initialize();
+        ctrl.setDraftProject(_projectA);
+        final sendFuture = ctrl.sendMessage('first message');
+        await _pumpEvents(tester, ticks: 4);
+        await backend.startCascadeRequested.future.timeout(
+          const Duration(seconds: 10),
+        );
+
+        ctrl.setDraftText(null, 'second thought');
+        ctrl.setDraftProject(_projectB);
+        backend.releaseStartCascade(cascadeId: 'new-1');
+        await _pumpEvents(tester, ticks: 12);
+        await sendFuture;
+
+        expect(ctrl.activeCascadeId, isNull);
+        expect(ctrl.draftProject?.id, _projectB.id);
+        expect(ctrl.getDraftText('new-1'), isEmpty);
+        expect(ctrl.getDraftText(null), 'second thought');
+        expect(ctrl.rawDraftTexts[('default', 'new/project-a')], isNull);
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'createdConversations entries are cleared by removeProfile and resetConversationState',
+    () {
+      final ctrl = _DraftAuditController(_DraftAuditBackend());
+      addTearDown(ctrl.dispose);
+
+      ctrl.setDraftProject(_projectA);
+      final source = ctrl.captureChatDraft();
+      ctrl.recordCreated(source, 'new-1');
+      ctrl.rawCreatedConversations[('alt', 'new/project-a')] = (
+        cascadeId: 'alt-1',
+        accountRevision: 0,
+        newDraftRevision: 0,
+      );
+
+      ctrl.removeProfileDrafts('alt');
+      expect(ctrl.rawCreatedConversations.keys, [('default', 'new/project-a')]);
+
+      ctrl.resetChatState();
+      expect(ctrl.rawCreatedConversations, isEmpty);
+    },
+  );
 }

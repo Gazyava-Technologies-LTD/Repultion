@@ -185,7 +185,9 @@ class ChatDrafts extends ChangeNotifier {
   bool isCurrentDraft(ChatDraftTarget target) =>
       !_session.disposed &&
       _state.conversationAccountRevision == target.accountRevision &&
-      (draftRevisions[target.key] ?? 0) == target.revision;
+      (draftRevisions[target.key] ?? 0) == target.revision &&
+      (target._cascadeId != null ||
+          newDraftRevision == target.newDraftRevision);
 
   void addChatDraftAttachments(
     ChatDraftTarget target,
