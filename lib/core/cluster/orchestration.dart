@@ -328,16 +328,20 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (_workspaceMode == HarnessWorkspaceMode.gitWorktree &&
         !allowDirtyWorktree) {
       final seqBefore = _runSeq;
+      final workspaceUriBefore = _controller.settings.activeWorkspaceUri;
       _checkingDirtyWorktree = true;
       String? warning;
       try {
-        warning = await _worktrees.dirtyMainRepoWarning(
-          _controller.settings.activeWorkspaceUri,
-        );
+        warning = await _worktrees.dirtyMainRepoWarning(workspaceUriBefore);
       } finally {
         _checkingDirtyWorktree = false;
       }
-      if (_disposed || seqBefore != _runSeq) return;
+      if (_disposed ||
+          seqBefore != _runSeq ||
+          _workspaceMode != HarnessWorkspaceMode.gitWorktree ||
+          _controller.settings.activeWorkspaceUri != workspaceUriBefore) {
+        return;
+      }
       if (warning != null) {
         _dirtyWorktreeWarning = warning;
         notifyListeners();
@@ -900,6 +904,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     final slice = _slices.where((s) => s.profileId == profileId).firstOrNull;
     if (slice == null) return;
     final runId = ++_runSeq;
+    _worktrees.adoptRun(runId);
     _cancelRequested = false;
     _outcome = null;
     _runError = null;

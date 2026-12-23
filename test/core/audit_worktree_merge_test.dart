@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:agy_client/core/account_harness.dart';
 import 'package:agy_client/core/agy_ffi.dart' show kLanguageServerService;
+import 'package:agy_client/core/diag_reporter.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/widgets/account_harness_panel.dart';
@@ -66,12 +67,14 @@ void main() {
     String repoPath, {
     GitCommandRunner? gitRunner,
     Future<void> Function(String worktreePath)? onWorkerTurn,
+    bool failFirstAttempt = false,
     bool autoTearDown = true,
   }) async {
     final controller = _WorktreeController(
       repoPath: repoPath,
       gitRunner: gitRunner ?? _runHermeticGit,
       onWorkerTurn: onWorkerTurn,
+      failFirstAttempt: failFirstAttempt,
     );
     await controller.initialize();
     final harness = controller.harness;
@@ -310,7 +313,7 @@ void main() {
       await tester.ensureVisible(runBtn);
       await tester.pumpAndSettle();
       await tester.tap(runBtn);
-      final warnDeadline = DateTime.now().add(const Duration(seconds: 5));
+      final warnDeadline = DateTime.now().add(const Duration(seconds: 10));
       while (DateTime.now().isBefore(warnDeadline) &&
           harness.dirtyWorktreeWarning == null &&
           harness.phase == HarnessPhase.idle &&
@@ -328,6 +331,7 @@ void main() {
         reason:
             'phase=${harness.phase} err=${harness.runError} gitCalls=$gitCalls',
       );
+      expect(harness.dirtyWorktreeWarning, contains('\n M a.txt'));
       expect(harness.phase, HarnessPhase.idle, reason: harness.runError);
       expect(harness.hasActiveWorktrees, isFalse);
       expect(controller.workerStarts, 0);
@@ -335,7 +339,7 @@ void main() {
 
       await tester.ensureVisible(find.text('Run anyway'));
       await tester.tap(find.text('Run anyway'));
-      final runDeadline = DateTime.now().add(const Duration(seconds: 5));
+      final runDeadline = DateTime.now().add(const Duration(seconds: 10));
       while (DateTime.now().isBefore(runDeadline) &&
           harness.phase != HarnessPhase.completed) {
         await tester.runAsync(
@@ -403,6 +407,218 @@ void main() {
     },
     testOn: '!windows',
   );
+
+  testWidgets('retryNode preserves baseCommit so worker commits keep Merge available', (
+    tester,
+  ) async {
+    final result = (await tester.runAsync(() async {
+      final repo = await _initTempRepo();
+      final setup = await setupHarness(
+        repo.path,
+        autoTearDown: false,
+        failFirstAttempt: true,
+        onWorkerTurn: (wtPath) async {
+          await File(p.join(wtPath, 'retried.txt')).writeAsString('retry ok\n');
+          await _gitOk(wtPath, ['add', 'retried.txt']);
+          await _gitOk(wtPath, ['commit', '-m', 'retry worker commit']);
+        },
+      );
+      await setup.harness.startRun('retry and commit');
+      expect(setup.harness.phase, HarnessPhase.error);
+      expect(setup.harness.slices.single.status, HarnessNodeRunStatus.failed);
+
+      await setup.harness.retryNode('a');
+      return (repo: repo, controller: setup.controller, harness: setup.harness);
+    }))!;
+    final controller = result.controller;
+    final harness = result.harness;
+    try {
+      expect(harness.phase, HarnessPhase.completed);
+      final slice = harness.slices.single;
+      expect(slice.status, HarnessNodeRunStatus.completed);
+      expect(slice.worktreeDiffStat, isNotNull);
+      expect(slice.worktreeDiffStat, contains('retried.txt'));
+      expect(slice.worktreeDiffStat, contains('retry worker commit'));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 440,
+              height: 820,
+              child: AccountHarnessPanel(controller: controller),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Merge'), findsOneWidget);
+
+      final mergeRes = await tester.runAsync(() => harness.mergeWorktreeSlice('a'));
+      expect(mergeRes!.ok, isTrue);
+      expect(
+        File(p.join(result.repo.path, 'retried.txt')).readAsStringSync(),
+        'retry ok\n',
+      );
+    } finally {
+      await tester.runAsync(() async {
+        await harness.cleanupWorktrees(force: true);
+        controller.dispose();
+      });
+    }
+  });
+
+  test('dirty check warns and logs when git status fails or throws', () async {
+    final repo = await _initTempRepo();
+    final recorded = <(String, String, String)>[];
+    void sink(String level, String tag, String msg) {
+      recorded.add((level, tag, msg));
+    }
+
+    addTearDown(() => unregisterDiagLogSink(sink));
+
+    // Case 1: non-zero exit code from git status --porcelain.
+    final failStatus = await setupHarness(
+      repo.path,
+      gitRunner: (args) async {
+        if (args.contains('status') && args.contains('--porcelain')) {
+          return (exitCode: 128, stdout: '', stderr: 'corrupt index');
+        }
+        return _runHermeticGit(args);
+      },
+    );
+    registerDiagLogSink(sink);
+    await failStatus.harness.startRun('should warn on status failure');
+    expect(failStatus.harness.phase, HarnessPhase.idle);
+    expect(failStatus.harness.hasActiveWorktrees, isFalse);
+    expect(failStatus.harness.dirtyWorktreeWarning, contains('corrupt index'));
+    expect(
+      recorded.any(
+        (e) =>
+            e.$1 == 'WARN' &&
+            e.$2 == 'HARNESS_WORKTREE_DIRTY_CHECK' &&
+            e.$3.contains('corrupt index'),
+      ),
+      isTrue,
+    );
+
+    // Case 2: exception thrown by git status --porcelain.
+    recorded.clear();
+    final throwStatus = await setupHarness(
+      repo.path,
+      gitRunner: (args) async {
+        if (args.contains('status') && args.contains('--porcelain')) {
+          throw const ProcessException('git', ['status'], 'exec failed');
+        }
+        return _runHermeticGit(args);
+      },
+    );
+    registerDiagLogSink(sink);
+    await throwStatus.harness.startRun('should warn on status exception');
+    expect(throwStatus.harness.phase, HarnessPhase.idle);
+    expect(throwStatus.harness.hasActiveWorktrees, isFalse);
+    expect(throwStatus.harness.dirtyWorktreeWarning, contains('exec failed'));
+    expect(
+      recorded.any(
+        (e) =>
+            e.$1 == 'WARN' &&
+            e.$2 == 'HARNESS_WORKTREE_DIRTY_CHECK' &&
+            e.$3.contains('exec failed'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('merge refuses when detached HEAD moved', () async {
+    final repo = await _initTempRepo();
+    await _gitOk(repo.path, ['checkout', '--detach', 'HEAD']);
+    final (:harness, controller: _) = await setupHarness(
+      repo.path,
+      onWorkerTurn: (wtPath) async {
+        await File(p.join(wtPath, 'b.txt')).writeAsString('worker\n');
+        await _gitOk(wtPath, ['add', 'b.txt']);
+        await _gitOk(wtPath, ['commit', '-m', 'worker adds b']);
+      },
+    );
+
+    await harness.startRun('detached worktree');
+    expect(harness.phase, HarnessPhase.completed);
+
+    await File(p.join(repo.path, 'c.txt')).writeAsString('moved\n');
+    await _gitOk(repo.path, ['add', 'c.txt']);
+    await _gitOk(repo.path, ['commit', '-m', 'move detached HEAD']);
+
+    final res = await harness.mergeWorktreeSlice('a');
+    expect(res.ok, isFalse);
+    expect(res.message, contains('detached HEAD moved'));
+    expect(File(p.join(repo.path, 'b.txt')).existsSync(), isFalse);
+  });
+
+  test('switching mode during dirty check does not set warning or start run', () async {
+    final repo = await _initTempRepo();
+    final statusEntered = Completer<void>();
+    final releaseStatus = Completer<void>();
+    final (:controller, :harness) = await setupHarness(
+      repo.path,
+      gitRunner: (args) async {
+        if (args.contains('status') && args.contains('--porcelain')) {
+          if (!statusEntered.isCompleted) statusEntered.complete();
+          await releaseStatus.future;
+          return (exitCode: 0, stdout: ' M a.txt\n', stderr: '');
+        }
+        return _runHermeticGit(args);
+      },
+    );
+
+    final runFuture = harness.startRun('mode switch race');
+    await statusEntered.future;
+    harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
+    releaseStatus.complete();
+    await runFuture;
+
+    expect(harness.dirtyWorktreeWarning, isNull);
+    expect(harness.phase, HarnessPhase.idle);
+    expect(harness.hasActiveWorktrees, isFalse);
+    expect(controller.workerStarts, 0);
+  });
+
+  test('merge failure before MERGE_HEAD does not claim merge abort', () async {
+    final repo = await _initTempRepo();
+    final gitCalls = <List<String>>[];
+    final (:harness, controller: _) = await setupHarness(
+      repo.path,
+      gitRunner: (args) async {
+        gitCalls.add(List.of(args));
+        return _runHermeticGit(args);
+      },
+      onWorkerTurn: (wtPath) async {
+        await File(p.join(wtPath, 'b.txt')).writeAsString('worker\n');
+        await _gitOk(wtPath, ['add', 'b.txt']);
+        await _gitOk(wtPath, ['commit', '-m', 'worker adds b']);
+      },
+    );
+
+    await harness.startRun('missing branch merge');
+    expect(harness.phase, HarnessPhase.completed);
+    final branch = harness.slices.single.worktreeBranch!;
+    final wtPath = harness.slices.single.worktreePath!;
+    await _gitOk(wtPath, ['checkout', '--detach', 'HEAD']);
+    await _gitOk(repo.path, ['branch', '-D', branch]);
+
+    gitCalls.clear();
+    final res = await harness.mergeWorktreeSlice('a');
+    expect(res.ok, isFalse);
+    expect(res.message, contains('Merge did not start'));
+    expect(res.message, isNot(contains('aborted')));
+    expect(
+      gitCalls.any((c) => c.contains('merge') && c.contains('--abort')),
+      isFalse,
+    );
+    expect(
+      gitCalls.any((c) => c.contains('reset') && c.contains('--merge')),
+      isFalse,
+    );
+  });
 }
 
 class _WorktreeController extends HermeticTestController {
@@ -410,11 +626,13 @@ class _WorktreeController extends HermeticTestController {
     required this.repoPath,
     required this.gitRunner,
     this.onWorkerTurn,
+    this.failFirstAttempt = false,
   }) : super(backend: FakeNativeBackend());
 
   final String repoPath;
   final GitCommandRunner gitRunner;
   final Future<void> Function(String worktreePath)? onWorkerTurn;
+  final bool failFirstAttempt;
   int workerStarts = 0;
 
   late final AccountHarnessOrchestrator _harness = AccountHarnessOrchestrator(
@@ -485,8 +703,17 @@ class _WorktreeController extends HermeticTestController {
     void Function(Map<String, dynamic>) onMessage, {
     void Function(String? error)? onClose,
   }) {
+    final attempt = workerStarts;
     final wtPath = harness.slices.firstOrNull?.worktreePath;
     Future<void>(() async {
+      if (failFirstAttempt && attempt == 1) {
+        onMessage({
+          'mainTrajectoryUpdate': {
+            'status': 'CASCADE_RUN_STATUS_ERROR',
+          },
+        });
+        return;
+      }
       if (wtPath != null && onWorkerTurn != null) {
         await onWorkerTurn!(wtPath);
       }

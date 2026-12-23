@@ -51,6 +51,10 @@ void main() {
           controller,
           gitRunner: (args) async => args.contains('rev-parse') && !failRoot
               ? _gitRoot
+              : !failRoot && args.contains('status')
+              ? _gitOk
+              : !failRoot && args.contains('symbolic-ref')
+              ? (exitCode: 0, stdout: 'main\n', stderr: '')
               : (exitCode: 128, stdout: '', stderr: 'repository unavailable'),
         );
         addTearDown(harness.dispose);

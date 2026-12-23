@@ -37,6 +37,18 @@ class RunWorktrees {
   HarnessWorktree? worktreeFor(String profileId, {int? runId}) =>
       _worktrees[runId ?? currentRunId]?[profileId];
 
+  void adoptRun(int newRunId) {
+    if (preparing || cleaning || merging) return;
+    final oldRunId = currentRunId;
+    if (oldRunId != null && oldRunId != newRunId) {
+      final entries = _worktrees.remove(oldRunId);
+      if (entries != null) {
+        _worktrees[newRunId] = entries;
+      }
+    }
+    currentRunId = newRunId;
+  }
+
   Future<String?> dirtyMainRepoWarning(String? workspaceUri) =>
       _git.dirtyMainRepoWarning(workspaceUri);
 
@@ -221,6 +233,24 @@ class RunWorktrees {
               'Merge refused: repository is on "$actual", expected original branch "$expected".',
         );
       }
+      if (worktree.baseBranch == null) {
+        final headNow = await _gitRunner(['-C', repoRoot, 'rev-parse', 'HEAD']);
+        if (headNow.exitCode != 0 || headNow.stdout.trim().isEmpty) {
+          return (
+            ok: false,
+            message:
+                'Merge refused: could not determine current HEAD: ${headNow.stderr.trim()}',
+          );
+        }
+        final actualHead = headNow.stdout.trim();
+        if (worktree.baseCommit.isEmpty || actualHead != worktree.baseCommit) {
+          return (
+            ok: false,
+            message:
+                'Merge refused: detached HEAD moved from "${worktree.baseCommit}" to "$actualHead".',
+          );
+        }
+      }
       final mainStatus = await _gitRunner([
         '-C',
         repoRoot,
@@ -281,18 +311,32 @@ class RunWorktrees {
         final rawReason = merge.stderr.trim().isNotEmpty
             ? merge.stderr.trim()
             : merge.stdout.trim();
-        var rollbackNote = 'Merge aborted and repository restored.';
-        final abort = await _gitRunner(['-C', repoRoot, 'merge', '--abort']);
-        if (abort.exitCode != 0) {
-          final reset = await _gitRunner(['-C', repoRoot, 'reset', '--merge']);
-          if (reset.exitCode != 0) {
-            final abortErr = abort.stderr.trim();
-            final resetErr = reset.stderr.trim();
-            rollbackNote =
-                'Failed to automatically abort merge (merge --abort: $abortErr; reset --merge: $resetErr). Clean up manually.';
+        final inMerge = await _gitRunner([
+          '-C',
+          repoRoot,
+          'rev-parse',
+          '-q',
+          '--verify',
+          'MERGE_HEAD',
+        ]);
+        final String rollbackNote;
+        if (inMerge.exitCode == 1) {
+          rollbackNote = 'Merge did not start; repository was not modified.';
+        } else {
+          final abort = await _gitRunner(['-C', repoRoot, 'merge', '--abort']);
+          if (abort.exitCode != 0) {
+            final reset = await _gitRunner(['-C', repoRoot, 'reset', '--merge']);
+            if (reset.exitCode != 0) {
+              final abortErr = abort.stderr.trim();
+              final resetErr = reset.stderr.trim();
+              rollbackNote =
+                  'Failed to automatically abort merge (merge --abort: $abortErr; reset --merge: $resetErr). Clean up manually.';
+            } else {
+              rollbackNote =
+                  'Merge aborted via git reset --merge and repository restored.';
+            }
           } else {
-            rollbackNote =
-                'Merge aborted via git reset --merge and repository restored.';
+            rollbackNote = 'Merge aborted and repository restored.';
           }
         }
         return (

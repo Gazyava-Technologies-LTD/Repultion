@@ -106,16 +106,25 @@ class GitWorktrees {
     }
     try {
       final st = await _gitRunner(['-C', repo, 'status', '--porcelain']);
-      if (st.exitCode != 0) return null;
-      final dirty = st.stdout.trim();
+      if (st.exitCode != 0) {
+        final detail = st.stderr.trim().isNotEmpty
+            ? st.stderr.trim()
+            : 'exit code ${st.exitCode}';
+        reportCaughtError(
+          'HARNESS_WORKTREE_DIRTY_CHECK',
+          StateError('git status --porcelain failed in $repo: $detail'),
+        );
+        return 'Could not verify repository status before creating worktrees ($detail). Worktrees branch from HEAD and may miss uncommitted changes.';
+      }
+      final dirty = st.stdout.trimRight();
       if (dirty.isEmpty) return null;
       final lines = dirty.split('\n');
       final preview = lines.take(5).join('\n');
       final suffix = lines.length > 5 ? '\n…and ${lines.length - 5} more' : '';
       return 'Main repository has uncommitted changes. Worktrees branch from HEAD and will not include them, which can cause merge conflicts.\n$preview$suffix';
     } catch (e) {
-      reportCaughtError('HARNESS_WORKTREE_DIRTY_CHECK', e, null, 'DEBUG');
-      return null;
+      reportCaughtError('HARNESS_WORKTREE_DIRTY_CHECK', e);
+      return 'Could not verify repository status before creating worktrees: $e. Worktrees branch from HEAD and may miss uncommitted changes.';
     }
   }
 
