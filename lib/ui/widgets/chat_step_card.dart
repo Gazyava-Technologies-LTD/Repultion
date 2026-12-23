@@ -74,8 +74,14 @@ class ChatStepCard extends StatefulWidget {
 }
 
 class _ChatStepCardState extends State<ChatStepCard> {
+  static const int _maxMcpArgsPreviewBytes = 4096;
+  static const JsonEncoder _prettyJsonEncoder = JsonEncoder.withIndent('  ');
+
   bool _thinkingExpanded = false;
   bool _detailsExpanded = false;
+  bool _showFullMcpArgs = false;
+  String? _cachedMcpArgsRaw;
+  ({String full, String preview, bool truncated})? _cachedMcpArgs;
   bool _hovered = false;
   bool _actionsFocused = false;
   bool _copied = false;
@@ -84,15 +90,30 @@ class _ChatStepCardState extends State<ChatStepCard> {
   DateTime? _localStart;
   Duration? _localCapturedDuration;
 
+  static bool _defaultDetailsExpanded(ChatStep step) =>
+      step.waitingForInteraction && step.kind != ChatStepKind.error;
+
   @override
   void initState() {
     super.initState();
+    _detailsExpanded = _defaultDetailsExpanded(widget.step);
     _syncThinkingDuration();
   }
 
   @override
   void didUpdateWidget(covariant ChatStepCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.step.index != widget.step.index ||
+        oldWidget.step.waitingForInteraction !=
+            widget.step.waitingForInteraction) {
+      _detailsExpanded = _defaultDetailsExpanded(widget.step);
+    }
+    if (oldWidget.step.index != widget.step.index ||
+        oldWidget.step.mcpToolArgsJson != widget.step.mcpToolArgsJson) {
+      _showFullMcpArgs = false;
+      _cachedMcpArgsRaw = null;
+      _cachedMcpArgs = null;
+    }
     _syncThinkingDuration();
   }
 
@@ -974,8 +995,15 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildToolPill(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
-    final hasBody = step.codeOrOutput.trim().isNotEmpty ||
-        (step.kind == ChatStepKind.runCommand && step.text.isNotEmpty);
+    final hasMcpArgs =
+        step.kind == ChatStepKind.mcpTool &&
+        step.mcpToolArgsJson.trim().isNotEmpty;
+    final hasCommandDetails =
+        step.kind == ChatStepKind.runCommand &&
+        (step.text.isNotEmpty ||
+            (step.waitingForInteraction && step.subtitle.isNotEmpty));
+    final hasBody =
+        step.codeOrOutput.trim().isNotEmpty || hasCommandDetails || hasMcpArgs;
     final owningPlugin = step.kind == ChatStepKind.mcpTool &&
             widget.controller != null &&
             step.mcpServerName.isNotEmpty
@@ -1082,22 +1110,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   ),
                 ),
               if (_detailsExpanded && hasBody)
-                Container(
-                  color: scheme.surfaceContainer,
-                  constraints: const BoxConstraints(maxHeight: 240),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: SelectableText(
-                      step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
-                      style: TextStyle(
-                        fontFamily: kCodeFontFamily,
-                        fontSize: widget.codeFontSize - 0.5,
-                        height: 1.45,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ),
+                _buildToolDetailsBody(context, step),
               if (step.waitingForInteraction)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -1126,6 +1139,158 @@ class _ChatStepCardState extends State<ChatStepCard> {
                     ),
           ),
       ],
+    );
+  }
+
+  ({String full, String preview, bool truncated}) _formattedMcpArgs(
+    String raw,
+  ) {
+    if (_cachedMcpArgsRaw == raw && _cachedMcpArgs != null) {
+      return _cachedMcpArgs!;
+    }
+    String formatted;
+    try {
+      final decoded = jsonDecode(raw.trim());
+      formatted = _prettyJsonEncoder.convert(decoded);
+    } on FormatException catch (e, st) {
+      reportCaughtError('MCP_TOOL_ARGS', e, st, 'DEBUG');
+      formatted = raw;
+    }
+    final (:preview, :truncated) = _truncateUtf8(
+      formatted,
+      _maxMcpArgsPreviewBytes,
+    );
+    final result = (full: formatted, preview: preview, truncated: truncated);
+    _cachedMcpArgsRaw = raw;
+    _cachedMcpArgs = result;
+    return result;
+  }
+
+  static ({String preview, bool truncated}) _truncateUtf8(
+    String text,
+    int maxBytes,
+  ) {
+    var bytes = 0;
+    final buf = StringBuffer();
+    for (final rune in text.runes) {
+      final runeBytes = rune <= 0x7F
+          ? 1
+          : rune <= 0x7FF
+          ? 2
+          : rune <= 0xFFFF
+          ? 3
+          : 4;
+      if (bytes + runeBytes > maxBytes) {
+        return (preview: '${buf.toString()}\n…', truncated: true);
+      }
+      buf.writeCharCode(rune);
+      bytes += runeBytes;
+    }
+    return (preview: text, truncated: false);
+  }
+
+  Widget _buildToolDetailsBody(BuildContext context, ChatStep step) {
+    final scheme = Theme.of(context).colorScheme;
+    final labelStyle = Theme.of(
+      context,
+    ).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant);
+    final monoStyle = TextStyle(
+      fontFamily: kCodeFontFamily,
+      fontSize: widget.codeFontSize - 0.5,
+      height: 1.45,
+      color: scheme.onSurface,
+    );
+
+    final hasOutput = step.codeOrOutput.trim().isNotEmpty;
+    var showAllMcpArgsButton = false;
+    final Widget content;
+
+    if (step.kind == ChatStepKind.runCommand) {
+      final hasCwd = step.subtitle.isNotEmpty;
+      final hasCommand = step.text.isNotEmpty;
+      content = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (hasCwd)
+            Wrap(
+              spacing: 6,
+              runSpacing: 2,
+              children: [
+                Text(
+                  'cwd:',
+                  style: monoStyle.copyWith(color: scheme.onSurfaceVariant),
+                ),
+                SelectableText(step.subtitle, style: monoStyle),
+              ],
+            ),
+          if (hasCommand) ...[
+            if (hasCwd) const SizedBox(height: 6),
+            SelectableText(step.text, style: monoStyle),
+          ],
+          if (hasOutput) ...[
+            if (hasCwd || hasCommand) ...[
+              const SizedBox(height: 8),
+              Text('Output', style: labelStyle),
+              const SizedBox(height: 4),
+            ],
+            SelectableText(step.codeOrOutput, style: monoStyle),
+          ],
+        ],
+      );
+    } else if (step.kind == ChatStepKind.mcpTool &&
+        step.mcpToolArgsJson.trim().isNotEmpty) {
+      final args = _formattedMcpArgs(step.mcpToolArgsJson);
+      showAllMcpArgsButton = args.truncated && !_showFullMcpArgs;
+      content = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SelectableText(
+            _showFullMcpArgs ? args.full : args.preview,
+            style: monoStyle,
+          ),
+          if (hasOutput) ...[
+            const SizedBox(height: 8),
+            Text('Output', style: labelStyle),
+            const SizedBox(height: 4),
+            SelectableText(step.codeOrOutput, style: monoStyle),
+          ],
+        ],
+      );
+    } else {
+      content = SelectableText(
+        step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
+        style: monoStyle,
+      );
+    }
+
+    return Container(
+      color: scheme.surfaceContainer,
+      constraints: const BoxConstraints(maxHeight: 240),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: content,
+            ),
+          ),
+          if (showAllMcpArgsButton)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => setState(() => _showFullMcpArgs = true),
+                  child: const Text('Show all'),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
