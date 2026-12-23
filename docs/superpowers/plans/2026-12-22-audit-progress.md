@@ -40,7 +40,7 @@
 | 2.4 | RC-8, RC-9 | queued | high | `fix/2.4` | | 0 | |
 | 2.5 | RC-11 | queued | high | `fix/2.5` | | 0 | |
 | 2.6 | AC-11, DB-2, DB-9, DB-14 | queued | high | `fix/2.6` | | 0 | |
-| 2.7 | UP-1, UP-5, UP-6, UP-3 | queued | high | `fix/2.7` |  | 0 | Задача остановлена до изменения кода. |
+| 2.7 | UP-1, UP-5, UP-6, UP-3 | merged | high | `fix/2.7` | `37ffde6` | 2 | Лог и `last_update_result.json` пишутся в свои пути без симлинков, повышенный Windows portable не перезапускает приложение и проверяет `flutter_windows.dll`, проверен `APPDIR`. Во 2-м цикле `detectLinuxInstallKind` проверяет запись в родительский каталог, убрана тень `$LASTEXITCODE` (`$exitCode`), валидация `ok is bool`, абсолютность `HOME` и `! -L "$LOG_DIR"`, чистка trailing `/`, `--`, `$hasValidParent` до UAC, разделённые тексты AppImage и динамические тесты отката `mv`/`json_escape`/AppImage. Ревью: 7/7 RED, 54/54 GREEN, analyze чист; интеграция 91 + 2 Windows-пропуска и analyze чист. (Nit: тест relative `HOME` стоит запускать с пустым `XDG_STATE_HOME`.) |
 | 2.8 | UP-7, UP-8, UP-13, X-5, UP-12, UP-17 | queued | high | `fix/2.8` | | 0 | |
 | 2.9 | AC-7, AC-8, AC-20, AC-22 | queued | high | `fix/2.9` | | 0 | |
 | 2.10 | AC-6, AC-18, UC-21 | queued | medium | `fix/2.10` | | 0 | |
@@ -229,6 +229,10 @@
 - N-18, nit, UR-5 / CH-5 (ревью 1.7b ц.2). В `lib/core/controllers/chat.dart:933,976` токен `pendingInteractions` не перепроверяется перед `_rpc` (если `revertToStep` сбросил его во время `await _resolveTrajectoryId`) и перед записью `_session.lastError`; в `lib/core/chat/history.dart:476-478` fallback-материализация при живом стриме впереди снимка может показать старый явный `WAITING`. Проверить в раунде 1, срез 2.
 
 - N-19, nit, CL-4 (ревью 1.15 ц.2). В `lib/core/cluster/turns.dart:445-456` если во время `await GetAllCascadeTrajectories` стрим получил status-only `WAITING` (без waiting-шага в `steps`), устаревший `RUNNING` summary сбросит `isWaiting = false`. Проверить в раунде 1, срез 4.
+
+- N-20, low, PL-9 (из 2.12). `lib/ui/widgets/sidecar_panel.dart:472` вызывает `fetchSidecarLogs`, но не проверяет `sidecarLogsErrorFor(sidecar.sidecarId)`. Проверить в раунде 1, срез 3.
+
+- N-21, low, UR-6 (из 1.9). `lib/core/models/chat.dart:875-892`: ветка парсинга `writeToFile` создаёт `ChatStepKind.codeAction` без `codeOrOutput` — если такой шаг будет ждать одобрения, в раскрытой карточке не будет текста/диффа. Проверить в раунде 1, срез 2.
 
 ## Раунд 1
 
