@@ -43,6 +43,7 @@ class VoiceController {
   ChatDraftTarget? _capturedMainDraft;
   ChatDraftTarget? _capturedSplitDraft;
   String? _activeTargetKey;
+  int? _capturedTargetGeneration;
   int _currentGeneration = 0;
   bool _droppedAfterCancel = false;
 
@@ -166,10 +167,13 @@ class VoiceController {
     try {
       final started = _backend.startVoiceRecording(targetKey: targetKey);
       if (_session.disposed) return;
-      _droppedAfterCancel = false;
-      if (started.generation > _currentGeneration) {
-        _currentGeneration = started.generation;
+      if (started.generation < _currentGeneration) {
+        _clearCapturedTarget();
+        return;
       }
+      _droppedAfterCancel = false;
+      _currentGeneration = started.generation;
+      _capturedTargetGeneration = started.generation;
       state = started;
       status = VoiceStatus(
         runtimeInstalled: status.runtimeInstalled,
@@ -199,6 +203,11 @@ class VoiceController {
       if (_session.disposed) return;
       if (next.generation < _currentGeneration) return;
       _currentGeneration = next.generation;
+      if (next.isTranscribing &&
+          _capturedTargetGeneration != null &&
+          next.generation >= _capturedTargetGeneration!) {
+        _capturedTargetGeneration = next.generation;
+      }
       state = next;
       _scheduleNextPoll(onlyIfFaster: true);
       _emit();
@@ -323,8 +332,16 @@ class VoiceController {
     if (next.error != null && next.error!.isNotEmpty) {
       transientError = null;
     }
+    if (next.isTranscribing &&
+        _capturedTargetGeneration != null &&
+        next.generation >= _capturedTargetGeneration!) {
+      _capturedTargetGeneration = next.generation;
+    }
     if (next.isIdle && previousPhase != VoicePhase.idle) {
-      _clearCapturedTarget();
+      if (_capturedTargetGeneration == null ||
+          next.generation > _capturedTargetGeneration!) {
+        _clearCapturedTarget();
+      }
       if (previousPhase == VoicePhase.installing ||
           previousPhase == VoicePhase.cancelling) {
         unawaited(refreshVoiceStatus());
@@ -428,6 +445,7 @@ class VoiceController {
     _capturedMainDraft = null;
     _capturedSplitDraft = null;
     _activeTargetKey = null;
+    _capturedTargetGeneration = null;
   }
 
   void dispose() {

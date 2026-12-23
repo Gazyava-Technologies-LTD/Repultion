@@ -430,6 +430,13 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
         );
     };
     push_state(&mut queue, 0.1, 60);
+    queue.push_owned(
+        EventOwner::Global,
+        CoreEvent::LogLine {
+            line: "marker".to_string(),
+        },
+    );
+    // Without a trailing VoiceTranscript, VoiceState still coalesces in place at index 0.
     push_state(&mut queue, 0.5, 120);
     queue.push_owned(
         EventOwner::Global,
@@ -447,21 +454,15 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
             generation: 2,
         },
     );
+    // With VoiceTranscript events after the old slot, the new VoiceState moves to the tail.
     push_state(&mut queue, 0.9, 180);
 
     // Switching primary server owner must not drop global voice events.
     queue.discard_owner_events(&TEST_OWNER);
 
     let batch = queue.drain_batch();
-    assert_eq!(batch.len(), 3);
-    match &batch[0] {
-        CoreEvent::VoiceState { state } => {
-            assert_eq!(state.elapsed_ms, 180);
-            assert!((state.level - 0.9).abs() < 1e-6);
-            assert_eq!(state.generation, 1);
-        }
-        other => panic!("expected coalesced VoiceState, got {other:?}"),
-    }
+    assert_eq!(batch.len(), 4);
+    assert!(matches!(&batch[0], CoreEvent::LogLine { line } if line == "marker"));
     match &batch[1] {
         CoreEvent::VoiceTranscript {
             target_key,
@@ -486,4 +487,53 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
         }
         other => panic!("expected second transcript, got {other:?}"),
     }
+    match &batch[3] {
+        CoreEvent::VoiceState { state } => {
+            assert_eq!(state.elapsed_ms, 180);
+            assert!((state.level - 0.9).abs() < 1e-6);
+            assert_eq!(state.generation, 1);
+        }
+        other => panic!("expected coalesced VoiceState at tail, got {other:?}"),
+    }
+}
+
+#[test]
+fn voice_state_coalesces_in_place_without_later_transcript() {
+    let mut queue = EventQueue::default();
+    let push_state = |q: &mut EventQueue, level: f32, ms: u64| {
+        q.push_owned(
+            EventOwner::Global,
+            CoreEvent::VoiceState {
+                state: crate::voice::VoiceState {
+                    phase: "recording".to_string(),
+                    target_key: Some("main".to_string()),
+                    level,
+                    elapsed_ms: ms,
+                    progress: 0.0,
+                    status_message: None,
+                    error: None,
+                    generation: 1,
+                },
+            },
+        );
+    };
+    push_state(&mut queue, 0.1, 60);
+    queue.push_owned(
+        EventOwner::Global,
+        CoreEvent::LogLine {
+            line: "after".to_string(),
+        },
+    );
+    push_state(&mut queue, 0.8, 150);
+
+    let batch = queue.drain_batch();
+    assert_eq!(batch.len(), 2);
+    match &batch[0] {
+        CoreEvent::VoiceState { state } => {
+            assert_eq!(state.elapsed_ms, 150);
+            assert!((state.level - 0.8).abs() < 1e-6);
+        }
+        other => panic!("expected in-place coalesced VoiceState at index 0, got {other:?}"),
+    }
+    assert!(matches!(&batch[1], CoreEvent::LogLine { line } if line == "after"));
 }

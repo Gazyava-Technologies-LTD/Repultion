@@ -182,8 +182,19 @@ impl EventQueue {
         };
         let item = QueuedEvent::new(owner, event);
         if let Some(index) = status_index {
-            self.events[index] = item;
-            self.request_wakeup()
+            let has_later_transcript = matches!(item.event, CoreEvent::VoiceState { .. })
+                && self
+                    .events
+                    .iter()
+                    .skip(index + 1)
+                    .any(|queued| matches!(queued.event, CoreEvent::VoiceTranscript { .. }));
+            if has_later_transcript {
+                self.remove(index);
+                self.insert(item).1
+            } else {
+                self.events[index] = item;
+                self.request_wakeup()
+            }
         } else {
             self.insert(item).1
         }

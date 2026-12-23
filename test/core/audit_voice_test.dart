@@ -455,4 +455,213 @@ void main() {
     expect(ctrl.text, 'replace me that now');
     expect(ctrl.selection.baseOffset, 15);
   });
+
+  testWidgets(
+    'same-batch idle before split transcript after account switch does not leak to new account',
+    (tester) async {
+      var gen = 0;
+      final backend = FakeNativeBackend(
+        supportsEventWakeup: true,
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+      backend.onStartVoice = (targetKey) => _voiceStateWithGeneration(
+        phase: VoicePhase.recording,
+        targetKey: targetKey,
+        generation: ++gen,
+      );
+      backend.onStopVoice = () => _voiceStateWithGeneration(
+        phase: VoicePhase.transcribing,
+        targetKey: 'split',
+        generation: ++gen,
+      );
+
+      final ctrl = _AuditVoiceController(backend);
+      try {
+        await ctrl.initialize();
+        await tester.pump();
+
+        final handlerCalls = <String>[];
+        final unregister = ctrl.registerVoiceTranscriptHandler('split', (text) {
+          handlerCalls.add(text);
+          return true;
+        });
+        addTearDown(unregister);
+
+        ctrl.splitCascadeId = 'split-1';
+        ctrl.setDraftText('split-1', 'account A draft', split: true);
+        await ctrl.toggleVoiceInput(targetKey: 'split', isSplit: true);
+        await ctrl.stopVoiceRecording();
+        final transcriptGen = gen;
+
+        ctrl.switchToAccount(
+          const AccountProfile(
+            id: 'acc-b',
+            appDataDir: '/tmp/acc-b',
+            label: 'Account B',
+          ),
+        );
+        ctrl.splitCascadeId = 'split-1';
+        ctrl.setDraftText('split-1', 'account B draft', split: true);
+
+        backend.enqueueEvents([
+          CoreEvent(
+            type: 'voiceState',
+            raw: {
+              'type': 'voiceState',
+              'state': _voiceStateWithGeneration(
+                phase: VoicePhase.idle,
+                generation: transcriptGen,
+              ).toJson(),
+            },
+          ),
+          CoreEvent(
+            type: 'voiceTranscript',
+            raw: {
+              'type': 'voiceTranscript',
+              'targetKey': 'split',
+              'text': 'from account A',
+              'generation': transcriptGen,
+            },
+          ),
+        ], wakeup: false);
+        backend.eventWakeup?.call();
+        await tester.pump();
+
+        expect(handlerCalls, isEmpty);
+        expect(ctrl.rawDraftTexts[('acc-a', 'split/split-1')], 'account A draft');
+        expect(ctrl.rawDraftTexts[('acc-b', 'split/split-1')], 'account B draft');
+        expect(ctrl.getDraftText('split-1', split: true), 'account B draft');
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'same-batch idle before main transcript after conversation switch routes to captured draft',
+    (tester) async {
+      var gen = 0;
+      final backend = FakeNativeBackend(
+        supportsEventWakeup: true,
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+      backend.onStartVoice = (targetKey) => _voiceStateWithGeneration(
+        phase: VoicePhase.recording,
+        targetKey: targetKey,
+        generation: ++gen,
+      );
+      backend.onStopVoice = () => _voiceStateWithGeneration(
+        phase: VoicePhase.transcribing,
+        targetKey: 'main',
+        generation: ++gen,
+      );
+
+      final ctrl = _AuditVoiceController(backend);
+      try {
+        await ctrl.initialize();
+        await tester.pump();
+
+        final handlerCalls = <String>[];
+        final unregister = ctrl.registerVoiceTranscriptHandler('main', (text) {
+          handlerCalls.add(text);
+          return true;
+        });
+        addTearDown(unregister);
+
+        ctrl.activeCascadeId = 'conv-1';
+        ctrl.setDraftText('conv-1', 'first');
+        ctrl.setDraftText('conv-2', 'second');
+        await ctrl.toggleVoiceInput(targetKey: 'main');
+        await ctrl.stopVoiceRecording();
+        final transcriptGen = gen;
+
+        ctrl.activeCascadeId = 'conv-2';
+
+        backend.enqueueEvents([
+          CoreEvent(
+            type: 'voiceState',
+            raw: {
+              'type': 'voiceState',
+              'state': _voiceStateWithGeneration(
+                phase: VoicePhase.idle,
+                generation: transcriptGen,
+              ).toJson(),
+            },
+          ),
+          CoreEvent(
+            type: 'voiceTranscript',
+            raw: {
+              'type': 'voiceTranscript',
+              'targetKey': 'main',
+              'text': 'dictated for first',
+              'generation': transcriptGen,
+            },
+          ),
+        ], wakeup: false);
+        backend.eventWakeup?.call();
+        await tester.pump();
+
+        expect(handlerCalls, isEmpty);
+        expect(ctrl.getDraftText('conv-1'), 'first dictated for first');
+        expect(ctrl.getDraftText('conv-2'), 'second');
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test('stale started generation does not overwrite current voice state', () async {
+    var gen = 0;
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+    );
+    backend.onStartVoice = (targetKey) => _voiceStateWithGeneration(
+      phase: VoicePhase.recording,
+      targetKey: targetKey,
+      generation: ++gen,
+    );
+    backend.onCancelVoice = () => _voiceStateWithGeneration(
+      phase: VoicePhase.idle,
+      generation: ++gen,
+    );
+
+    final ctrl = _AuditVoiceController(backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    ctrl.cancelVoiceInput();
+    expect(ctrl.voiceState.isIdle, isTrue);
+    expect(ctrl.voiceState.generation, 2);
+
+    // Simulate a stale start response carrying an older generation than current.
+    backend.onStartVoice = (targetKey) => _voiceStateWithGeneration(
+      phase: VoicePhase.recording,
+      targetKey: targetKey,
+      generation: 1,
+    );
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(ctrl.voiceState.isIdle, isTrue);
+    expect(ctrl.voiceState.generation, 2);
+
+    // Transcript from the stale session stays dropped as well.
+    final handlerCalls = <String>[];
+    final unregister = ctrl.registerVoiceTranscriptHandler('main', (text) {
+      handlerCalls.add(text);
+      return true;
+    });
+    addTearDown(unregister);
+    ctrl.emitVoiceTranscript({
+      'type': 'voiceTranscript',
+      'targetKey': 'main',
+      'text': 'stale',
+      'generation': 1,
+    });
+    expect(handlerCalls, isEmpty);
+  });
 }

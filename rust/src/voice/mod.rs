@@ -1450,8 +1450,11 @@ mod tests {
         assert!(!controller.has_failed_recording());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn transcript_carries_recording_generation() {
+        use std::os::unix::fs::PermissionsExt;
+
         let controller = VoiceController::new();
         let events = Arc::new(Mutex::new(EventQueue::default()));
         let dir = tempfile::tempdir().unwrap();
@@ -1462,92 +1465,97 @@ mod tests {
             ..ClientSettings::default()
         };
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let bin = dir.path().join(models::sherpa_exe_name());
-            std::fs::write(&bin, "#!/bin/sh\necho '{\"text\":\"hello gen\"}'\n").unwrap();
-            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&bin, perms).unwrap();
+        let bin = dir.path().join(models::sherpa_exe_name());
+        std::fs::write(&bin, "#!/bin/sh\necho '{\"text\":\"hello gen\"}'\n").unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
 
-            let mdir = model_dir(&voice_root, "whisper-tiny");
-            std::fs::create_dir_all(&mdir).unwrap();
-            std::fs::write(mdir.join("tiny-encoder.int8.onnx"), b"e").unwrap();
-            std::fs::write(mdir.join("tiny-decoder.int8.onnx"), b"d").unwrap();
-            std::fs::write(mdir.join("tiny-tokens.txt"), b"t").unwrap();
-            std::fs::write(mdir.join(".ready"), b"ok\n").unwrap();
+        let mdir = model_dir(&voice_root, "whisper-tiny");
+        std::fs::create_dir_all(&mdir).unwrap();
+        std::fs::write(mdir.join("tiny-encoder.int8.onnx"), b"e").unwrap();
+        std::fs::write(mdir.join("tiny-decoder.int8.onnx"), b"d").unwrap();
+        std::fs::write(mdir.join("tiny-tokens.txt"), b"t").unwrap();
+        std::fs::write(mdir.join(".ready"), b"ok\n").unwrap();
 
-            let ready_settings = ClientSettings {
-                voice_runtime_path: Some(bin.to_string_lossy().into_owned()),
-                ..settings
+        let ready_settings = ClientSettings {
+            voice_runtime_path: Some(bin.to_string_lossy().into_owned()),
+            ..settings
+        };
+        let samples: Vec<i16> = (0..16_000)
+            .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+            .collect();
+
+        let mut transcript_gens = Vec::new();
+        for expected_min_gen in [1_u64, 2_u64] {
+            let prev_gen = {
+                let mut inner = lock_or_recover(&controller.inner);
+                inner.generation = inner.generation.wrapping_add(1);
+                let g = inner.generation;
+                inner.state.phase = "recording".to_string();
+                inner.state.elapsed_ms = 500;
+                g
             };
-            let samples: Vec<i16> = (0..16_000)
-                .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
-                .collect();
+            assert!(prev_gen >= expected_min_gen);
 
-            let mut transcript_gens = Vec::new();
-            for expected_min_gen in [1_u64, 2_u64] {
-                let prev_gen = {
-                    let mut inner = lock_or_recover(&controller.inner);
-                    inner.generation = inner.generation.wrapping_add(1);
-                    let g = inner.generation;
-                    inner.state.phase = "recording".to_string();
-                    inner.state.elapsed_ms = 500;
-                    g
-                };
-                assert!(prev_gen >= expected_min_gen);
+            launch_transcription(
+                &Handle::current(),
+                Arc::clone(&controller.inner),
+                Arc::clone(&events),
+                prev_gen,
+                "main".to_string(),
+                samples.clone(),
+                ready_settings.clone(),
+                voice_root.clone(),
+            );
 
-                launch_transcription(
-                    &Handle::current(),
-                    Arc::clone(&controller.inner),
-                    Arc::clone(&events),
-                    prev_gen,
-                    "main".to_string(),
-                    samples.clone(),
-                    ready_settings.clone(),
-                    voice_root.clone(),
-                );
+            let transcribing_state = controller.current_state();
+            assert_eq!(transcribing_state.phase, "transcribing");
+            assert!(transcribing_state.generation > prev_gen);
 
-                let transcribing_state = controller.current_state();
-                assert_eq!(transcribing_state.phase, "transcribing");
-                assert!(transcribing_state.generation > prev_gen);
-
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                while controller.current_state().phase != "idle" {
-                    assert!(tokio::time::Instant::now() < deadline);
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-
-                let batch = lock_or_recover(&events).drain_batch();
-                let mut found = None;
-                for event in batch {
-                    match event {
-                        CoreEvent::VoiceTranscript {
-                            target_key,
-                            text,
-                            generation,
-                        } => {
-                            assert_eq!(target_key, "main");
-                            assert_eq!(text, "hello gen");
-                            found = Some(generation);
-                        }
-                        CoreEvent::VoiceState { state } => {
-                            assert!(state.generation >= transcribing_state.generation);
-                        }
-                        _ => {}
-                    }
-                }
-                let tgen = found.expect("expected VoiceTranscript event");
-                assert_eq!(tgen, transcribing_state.generation);
-                assert_eq!(controller.current_state().generation, tgen);
-                transcript_gens.push(tgen);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while controller.current_state().phase != "idle" {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
 
-            assert!(transcript_gens[1] > transcript_gens[0]);
+            let batch = lock_or_recover(&events).drain_batch();
+            let mut found = None;
+            let mut transcript_idx = None;
+            let mut idle_idx = None;
+            for (idx, event) in batch.into_iter().enumerate() {
+                match event {
+                    CoreEvent::VoiceTranscript {
+                        target_key,
+                        text,
+                        generation,
+                    } => {
+                        assert_eq!(target_key, "main");
+                        assert_eq!(text, "hello gen");
+                        found = Some(generation);
+                        transcript_idx = Some(idx);
+                    }
+                    CoreEvent::VoiceState { state } => {
+                        assert!(state.generation >= transcribing_state.generation);
+                        if state.phase == "idle" {
+                            idle_idx = Some(idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let tgen = found.expect("expected VoiceTranscript event");
+            let t_idx = transcript_idx.expect("expected transcript index");
+            let i_idx = idle_idx.expect("expected idle VoiceState event");
+            assert!(
+                t_idx < i_idx,
+                "VoiceTranscript (idx {t_idx}) must precede VoiceState(idle) (idx {i_idx})"
+            );
+            assert_eq!(tgen, transcribing_state.generation);
+            assert_eq!(controller.current_state().generation, tgen);
+            transcript_gens.push(tgen);
         }
 
-        #[cfg(not(unix))]
-        let _ = (controller, events, voice_root, settings);
+        assert!(transcript_gens[1] > transcript_gens[0]);
     }
 }
