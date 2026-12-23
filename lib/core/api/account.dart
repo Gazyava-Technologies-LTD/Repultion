@@ -27,6 +27,9 @@ mixin AccountApi {
 
   List<AccountProfile> get accounts => accountController.accounts;
 
+  List<AccountProfile> get abandonedProfiles =>
+      accountController.abandonedProfiles;
+
   AccountProfile get activeAccount => accountController.activeAccount;
 
   List<AccountProfile> get sortedAccounts => accountController.sortedAccounts;

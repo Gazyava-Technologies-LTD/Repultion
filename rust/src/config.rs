@@ -1136,6 +1136,87 @@ pub fn profile_gemini_dir(override_dir: Option<&Path>, profile_id: &str) -> Path
     base.join("profiles").join(folder)
 }
 
+fn is_valid_profile_id_for_removal(profile_id: &str) -> bool {
+    if profile_id.is_empty()
+        || profile_id.trim() != profile_id
+        || profile_id == "default"
+        || profile_id == "."
+        || profile_id == ".."
+        || profile_id.contains("..")
+        || profile_id.contains('/')
+        || profile_id.contains('\\')
+        || profile_id.contains(':')
+        || profile_id.contains('\0')
+    {
+        return false;
+    }
+    let mut components = Path::new(profile_id).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+}
+
+/// Safely removes `<data_dir>/profiles/<profile_id>` for non-default isolated profiles.
+/// Rejects path traversal, separators, empty or `"default"` ids, and symlink escapes
+/// outside `profiles/`. Returns `Ok(true)` if removed or `Ok(false)` if absent.
+pub fn remove_profile_dir(override_dir: Option<&Path>, profile_id: &str) -> io::Result<bool> {
+    if !is_valid_profile_id_for_removal(profile_id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid profile id for removal: {profile_id:?}"),
+        ));
+    }
+    let base = resolve_data_dir(override_dir);
+    let profiles_root = base.join("profiles");
+    let target = profile_gemini_dir(override_dir, profile_id);
+    if target == profiles_root || target.parent() != Some(profiles_root.as_path()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "profile directory escapes profiles root",
+        ));
+    }
+
+    match fs::symlink_metadata(&profiles_root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "profiles root must be a real directory",
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+        Ok(_) => {}
+    }
+
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to remove symlinked profile directory",
+            ));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "profile path is not a directory",
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+        Ok(_) => {}
+    }
+
+    let canonical_root = fs::canonicalize(&profiles_root)?;
+    let canonical_target = fs::canonicalize(&target)?;
+    if canonical_target == canonical_root || !canonical_target.starts_with(&canonical_root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "profile directory escapes profiles root",
+        ));
+    }
+
+    fs::remove_dir_all(&canonical_target)?;
+    Ok(true)
+}
+
 /// Acquires an exclusive cross-process lease on `<data_dir>/profiles/<id>/.lease`.
 /// Returns `Ok(None)` when another process or open handle already holds the lease.
 /// Call `File::unlock` before dropping if sibling threads may `fork` concurrently,
@@ -1520,5 +1601,40 @@ mod tests {
         let owner_tid = log[0].0;
         assert!(log.iter().all(|(tid, _)| *tid == owner_tid));
         assert!(!caller_threads.contains(&owner_tid));
+    }
+
+    #[test]
+    fn remove_profile_dir_rejects_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let sentinel = outside.join("keep.txt");
+        fs::write(&sentinel, b"do not delete").unwrap();
+
+        for bad in ["../x", "../../outside", "a/b", r"a\b", "", "   ", ".", "..", "default"] {
+            assert!(
+                remove_profile_dir(Some(&data), bad).is_err(),
+                "expected error for profile id {bad:?}"
+            );
+        }
+        assert!(sentinel.exists());
+
+        let valid = profile_gemini_dir(Some(&data), "acc_2");
+        fs::create_dir_all(valid.join("home").join(".gemini")).unwrap();
+        fs::write(valid.join("home").join(".gemini").join("token"), b"tok").unwrap();
+
+        #[cfg(unix)]
+        {
+            let link = data.join("profiles").join("link_out");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(remove_profile_dir(Some(&data), "link_out").is_err());
+            assert!(sentinel.exists());
+        }
+
+        assert!(remove_profile_dir(Some(&data), "acc_2").unwrap());
+        assert!(!valid.exists());
+        assert!(!remove_profile_dir(Some(&data), "acc_2").unwrap());
+        assert!(sentinel.exists());
     }
 }

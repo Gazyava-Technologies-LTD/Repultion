@@ -91,6 +91,7 @@ abstract class AgyCoreBackend {
   VoiceState installLocalVoice({String? modelId}) =>
       throw StateError('Voice input is not supported by this native library.');
   bool deleteLocalVoiceModel(String modelId) => false;
+  bool removeProfileDir(String profileId) => false;
   void shutdown();
 }
 
@@ -205,6 +206,11 @@ class AgyCoreFfi extends AgyCoreBackend {
         'agy_core_voice_delete_model',
       );
     }
+    if (_lib.providesSymbol('agy_core_remove_profile_dir')) {
+      _removeProfileDir = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+        'agy_core_remove_profile_dir',
+      );
+    }
   }
 
   final DynamicLibrary _lib;
@@ -244,6 +250,7 @@ class AgyCoreFfi extends AgyCoreBackend {
   _NoArgDart? _voiceCancel;
   _Str1Dart? _voiceInstallLocal;
   _Str1Dart? _voiceDeleteModel;
+  _Str1Dart? _removeProfileDir;
   late final _NoArgDart _shutdown;
 
   @override
@@ -720,6 +727,13 @@ class AgyCoreFfi extends AgyCoreBackend {
     final fn = _voiceDeleteModel;
     if (fn == null) return false;
     return _call1(fn, modelId) == true;
+  }
+
+  @override
+  bool removeProfileDir(String profileId) {
+    final fn = _removeProfileDir;
+    if (fn == null) return false;
+    return _call1(fn, profileId) == true;
   }
 
   @override

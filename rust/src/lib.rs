@@ -25,6 +25,9 @@ use crate::service::{AgyService, InitOptions, StartServerOptions};
 #[cfg(not(test))]
 static SERVICE: OnceCell<AgyService> = OnceCell::new();
 
+#[cfg(not(test))]
+static DATA_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
 #[cfg(test)]
 use std::rc::Rc;
 
@@ -32,6 +35,8 @@ use std::rc::Rc;
 thread_local! {
     static TEST_SERVICE: once_cell::unsync::OnceCell<(Rc<AgyService>, tempfile::TempDir)> =
         const { once_cell::unsync::OnceCell::new() };
+    static TEST_DATA_DIR: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[derive(Serialize)]
@@ -109,6 +114,29 @@ fn existing_service() -> Option<Rc<AgyService>> {
     TEST_SERVICE.with(|fixture| fixture.get().map(|(service, _)| Rc::clone(service)))
 }
 
+#[cfg(not(test))]
+fn set_data_dir(dir: Option<std::path::PathBuf>) {
+    *lock_or_recover(&DATA_DIR) = dir;
+}
+
+#[cfg(test)]
+fn set_data_dir(dir: Option<std::path::PathBuf>) {
+    TEST_DATA_DIR.with(|slot| *slot.borrow_mut() = dir);
+}
+
+#[cfg(not(test))]
+fn current_data_dir() -> Option<std::path::PathBuf> {
+    lock_or_recover(&DATA_DIR).clone()
+}
+
+#[cfg(test)]
+fn current_data_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = TEST_DATA_DIR.with(|slot| slot.borrow().clone()) {
+        return Some(dir);
+    }
+    TEST_SERVICE.with(|fixture| fixture.get().map(|(_, dir)| dir.path().to_path_buf()))
+}
+
 fn ffi_boundary<T>(
     fn_name: &'static str,
     on_panic: impl FnOnce(String) -> T,
@@ -172,8 +200,15 @@ pub unsafe extern "C" fn agy_core_init(options_json: *const c_char) -> *mut c_ch
                 Err(e) => return err_json(format!("invalid init options: {e}")),
             }
         };
+        let configured_dir = opts
+            .data_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from);
         match get_service().and_then(|s| s.init(opts).map_err(|e| e.to_string())) {
             Ok(settings) => {
+                set_data_dir(configured_dir);
                 diag_log::start_watchdog(|| {
                     existing_service()
                         .map(|service| service.diagnostic_snapshot())
@@ -672,6 +707,21 @@ pub unsafe extern "C" fn agy_core_voice_delete_model(model_id: *const c_char) ->
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn agy_core_remove_profile_dir(profile_id: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_remove_profile_dir", err_json, || {
+        let id = read_c_str(profile_id);
+        if let Err(e) = get_service() {
+            return err_json(e);
+        }
+        let data_dir = current_data_dir();
+        match crate::config::remove_profile_dir(data_dir.as_deref(), &id) {
+            Ok(removed) => ok_json(removed),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn agy_core_shutdown() -> *mut c_char {
     ffi_boundary("agy_core_shutdown", err_json, || {
         if let Some(s) = existing_service() {
@@ -762,5 +812,27 @@ mod tests {
         let del_val: Value = serde_json::from_str(&del_json).unwrap();
         assert_eq!(del_val["ok"], false);
         crate::voice::TEST_STATUS_PROBE.set(None);
+    }
+
+    #[test]
+    fn ffi_remove_profile_dir_validates_and_removes() {
+        let bad_id = CString::new("../x").unwrap();
+        let ptr = unsafe { agy_core_remove_profile_dir(bad_id.as_ptr()) };
+        let resp = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let val: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(val["ok"], false);
+
+        let data_dir = current_data_dir().expect("test service data dir");
+        let profile_dir = crate::config::profile_gemini_dir(Some(&data_dir), "acc_ffi");
+        std::fs::create_dir_all(profile_dir.join("home")).unwrap();
+
+        let ok_id = CString::new("acc_ffi").unwrap();
+        let ptr = unsafe { agy_core_remove_profile_dir(ok_id.as_ptr()) };
+        let resp = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let val: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(val, json!({"ok": true, "data": true}));
+        assert!(!profile_dir.exists());
     }
 }

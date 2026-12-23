@@ -64,6 +64,15 @@ class AccountSettings extends StatelessWidget {
             ),
           ],
         ),
+        if (ctrl.abandonedProfiles.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          SettingsGroup(
+            children: [
+              for (final acct in ctrl.abandonedProfiles)
+                _abandonedProfileTile(context, ctrl, acct),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -365,6 +374,80 @@ class AccountSettings extends StatelessWidget {
                 ),
               ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _abandonedProfileTile(
+    BuildContext context,
+    AgyController ctrl,
+    AccountProfile acct,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final detail = acct.email.trim().isNotEmpty
+        ? 'Duplicate of ${acct.email.trim()}'
+        : 'Unfinished sign-in • ${acct.id}';
+    return SettingsTile(
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 15,
+            backgroundColor: scheme.surfaceContainerHighest,
+            child: Icon(
+              Icons.person_off_outlined,
+              size: 16,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  acct.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                ),
+                Text(
+                  detail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Remove profile',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => showDestructiveActionDialog(
+              context: context,
+              title: 'Remove profile?',
+              target: acct.displayTitle,
+              actionLabel: 'Remove',
+              onConfirm: () async {
+                if (!context.mounted ||
+                    ctrl.activeAccount.id == acct.id ||
+                    !ctrl.abandonedProfiles.any((a) => a.id == acct.id)) {
+                  return false;
+                }
+                await ctrl.removeAccount(acct.id);
+                return true;
+              },
+            ),
+            icon: Icon(
+              Icons.delete_outline_rounded,
+              size: 17,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
         ],
       ),
     );

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -436,6 +437,9 @@ class AgyController extends ControllerNotifications
   }
 
   void _resetProfileState(String previousActiveId) {
+    if (voiceController.isRecording || voiceController.isTranscribing) {
+      voiceController.cancelVoiceInput();
+    }
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _streams.stopProfileWatches();
@@ -924,6 +928,8 @@ class AgyController extends ControllerNotifications
     callRefreshModels: refreshModels,
     refreshSlashCommands: refreshSlashCommands,
     launchExternalUrl: _launchExternalUrl,
+    refreshOnConnect: _refreshOnConnect,
+    removeProfileDir: _removeProfileDir,
     isClusterRunActive: () =>
         harness.isRunning || harness.phase == HarnessPhase.awaitingPlanApproval,
   );
@@ -1109,6 +1115,17 @@ class AgyController extends ControllerNotifications
 
   Future<bool> _saveClientSettings(ClientSettings next, {bool notify = true}) =>
       settingsController.saveClientSettings(next, notify: notify);
+
+  Future<bool> _removeProfileDir(String profileId) async {
+    if (_backend is AgyCoreFfi) {
+      return Isolate.run(() {
+        final backend = AgyCoreFfi.loadOrMock();
+        if (backend is! AgyCoreFfi) return false;
+        return backend.removeProfileDir(profileId);
+      });
+    }
+    return _backend.removeProfileDir(profileId);
+  }
 
   void _setInAppNotice(String message) =>
       desktopService.setInAppNotice(message);
