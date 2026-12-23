@@ -212,6 +212,12 @@ void main() {
             status: 'CASCADE_RUN_STATUS_CANCELING',
           );
       expect(controller.state.stateFor('bg').idle, isFalse);
+      controller.state.markConversationsIdle();
+      expect(
+        controller.state.streamedSummaries['bg']?.status,
+        'CASCADE_RUN_STATUS_IDLE',
+      );
+      expect(controller.state.stateFor('bg').idle, isTrue);
 
       await controller.selectConversation('a');
       backend.emitRunUpdate('a', {
@@ -360,6 +366,49 @@ void main() {
 
         holdMedia.finish();
         await sendMedia;
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  test(
+    'historical user step before baseline does not clear optimistic bubble',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        controller.state.streamedSummaries['h1'] = const ConversationSummary(
+          cascadeId: 'h1',
+          trajectoryId: 'h1',
+          title: 'History',
+          stepCount: 1,
+        );
+        await controller.selectConversation('h1');
+
+        final holdSend = backend.hold('SendUserCascadeMessage', 'h1');
+        final sending = controller.sendMessage('hello');
+        await pumpUntil(
+          () => controller.state.optimisticUserStep?.text == 'hello',
+        );
+
+        controller.history.mergeTrajectoryHistory(
+          controller.state.activeStepsByIndex,
+          [_userStep('hello')],
+          cascadeId: 'h1',
+        );
+        expect(controller.state.optimisticUserStep, isNotNull);
+
+        controller.history.mergeTrajectoryHistory(
+          controller.state.activeStepsByIndex,
+          [_userStep('hello'), _userStep('hello')],
+          cascadeId: 'h1',
+        );
+        expect(controller.state.optimisticUserStep, isNull);
+
+        holdSend.finish();
+        await sending;
       } finally {
         controller.dispose();
       }
@@ -547,6 +596,90 @@ void main() {
       controller.dispose();
     }
   });
+
+  test(
+    'turnObserved without clientMessageId and hydration keep unobserved pending turns',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+
+        // Bare turnObserved: true without clientMessageId must not clear null-id turns.
+        final bareTurn = PendingTurn(
+          text: 'pending',
+          attachments: const [],
+          baselineMatchingUserInputs: 0,
+          baselineSummaryStepCount: 0,
+          createdAgentStateEpoch: 0,
+        );
+        final bareQueue = controller.queue.messageQueues['bare'] =
+            ConversationMessageQueue()..pendingTurns.add(bareTurn);
+        controller.queue.updateQueueReadiness(
+          'bare',
+          ready: false,
+          turnObserved: true,
+        );
+        expect(bareQueue.pendingTurns, contains(bareTurn));
+
+        // Main hydration via selectConversation clears only observed turns.
+        final mainObserved = PendingTurn(
+          text: 'observed',
+          attachments: const [],
+          baselineMatchingUserInputs: 0,
+          baselineSummaryStepCount: 0,
+          createdAgentStateEpoch: 0,
+        );
+        final mainUnobserved = PendingTurn(
+          text: 'unobserved',
+          attachments: const [],
+          baselineMatchingUserInputs: 0,
+          baselineSummaryStepCount: 0,
+          createdAgentStateEpoch: 0,
+        );
+        controller.queue.messageQueues['h-main'] = ConversationMessageQueue()
+          ..pendingTurns.addAll([mainObserved, mainUnobserved]);
+        backend.stepsById['h-main'] = [
+          _userStep('observed'),
+          _userStep('foreign'),
+        ];
+        await controller.selectConversation('h-main');
+        expect(
+          controller.queue.messageQueues['h-main']!.pendingTurns,
+          unorderedEquals([mainUnobserved]),
+        );
+
+        // Split hydration via openSplitConversation clears only observed turns.
+        final splitObserved = PendingTurn(
+          text: 'observed',
+          attachments: const [],
+          baselineMatchingUserInputs: 0,
+          baselineSummaryStepCount: 0,
+          createdAgentStateEpoch: 0,
+        );
+        final splitUnobserved = PendingTurn(
+          text: 'unobserved',
+          attachments: const [],
+          baselineMatchingUserInputs: 0,
+          baselineSummaryStepCount: 0,
+          createdAgentStateEpoch: 0,
+        );
+        controller.queue.messageQueues['h-split'] = ConversationMessageQueue()
+          ..pendingTurns.addAll([splitObserved, splitUnobserved]);
+        backend.stepsById['h-split'] = [
+          _userStep('observed'),
+          _userStep('foreign'),
+        ];
+        await controller.openSplitConversation('h-split');
+        expect(
+          controller.queue.messageQueues['h-split']!.pendingTurns,
+          unorderedEquals([splitUnobserved]),
+        );
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
 }
 
 class _HeldRpc {

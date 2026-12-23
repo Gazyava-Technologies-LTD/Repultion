@@ -417,10 +417,10 @@ class ConversationHistory {
             ? _queue.hasObservedSummaryStepCount(id, info.summary.stepCount)
             : info.summary.stepCount > info.prevStepCount;
         if (state != null || newStep) {
+          final upperStatus = state?.status.toUpperCase() ?? '';
           final isRunningOrWaiting =
-              state != null &&
-              (state.status.contains('RUNNING') ||
-                  state.status.contains('WAITING'));
+              upperStatus.contains('RUNNING') ||
+              upperStatus.contains('WAITING');
           _queue.updateQueueReadiness(
             id,
             ready: state?.idle == true,
@@ -635,10 +635,10 @@ class ConversationHistory {
                   ? _queue.hasObservedSummaryStepCount(id, parsed.stepCount)
                   : parsed.stepCount > (_state.summaryFor(id)?.stepCount ?? 0);
               if (state != null || newStep) {
+                final upperStatus = state?.status.toUpperCase() ?? '';
                 final isRunningOrWaiting =
-                    state != null &&
-                    (state.status.contains('RUNNING') ||
-                        state.status.contains('WAITING'));
+                    upperStatus.contains('RUNNING') ||
+                    upperStatus.contains('WAITING');
                 _queue.updateQueueReadiness(
                   id,
                   ready: state?.idle == true,

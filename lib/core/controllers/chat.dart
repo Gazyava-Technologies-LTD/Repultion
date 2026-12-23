@@ -436,6 +436,10 @@ class ChatController {
 
     if (!isCurrent()) return;
     if (observedTurn) {
+      final observedTurns = _queue.observedPendingTurns(
+        cascadeId,
+        _state.activeStepsByIndex.values,
+      );
       final lastStep = _state.activeStepsByIndex.isNotEmpty
           ? _state.activeStepsByIndex[_state.activeStepsByIndex.keys.last]
           : null;
@@ -447,7 +451,7 @@ class ChatController {
       _queue.updateQueueReadiness(
         cascadeId,
         ready: receivedIdleDuringLoad,
-        turnObserved: true,
+        observedTurns: observedTurns,
       );
     }
     unawaited(_callRefreshActiveDiffs());

@@ -557,7 +557,7 @@ class MessageQueue {
             turn.createdAgentStateEpoch < runningBeforeEpoch,
       );
     }
-    if (turnObserved) {
+    if (turnObserved && clientMessageId != null) {
       queue.pendingTurns.removeWhere(
         (turn) => turn.clientMessageId == clientMessageId,
       );
@@ -776,6 +776,8 @@ class MessageQueue {
   }
 
   static bool _attachmentsMatchForConfirm(ChatStep optimistic, ChatStep step) {
+    // LS echo updates can omit media fields, so empty step media falls back to
+    // matching text/turn and lets confirmUserStep copy optimistic attachments.
     if (step.mediaBase64.isEmpty) return true;
     final optMedia = [
       for (final attachment in optimistic.mediaBase64)
@@ -1073,6 +1075,7 @@ class MessageQueue {
           try {
             final landed = await _reconcileSend(cascadeId, turn, current);
             if (current() && landed) {
+              message._unconfirmedTurn = null;
               queue.pendingTurns.remove(turn);
               queue.ready =
                   queue.pendingTurns.isEmpty && _state.stateFor(cascadeId).idle;

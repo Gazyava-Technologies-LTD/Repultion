@@ -79,6 +79,10 @@ class SplitChatController {
         cascadeId: cascadeId,
       );
       if (observedTurn) {
+        final observedTurns = _queue.observedPendingTurns(
+          cascadeId,
+          _state.splitStepsByIndex.values,
+        );
         final lastStep = _state.splitStepsByIndex.isNotEmpty
             ? _state.splitStepsByIndex[_state.splitStepsByIndex.keys.last]
             : null;
@@ -91,7 +95,7 @@ class SplitChatController {
         _queue.updateQueueReadiness(
           cascadeId,
           ready: receivedIdleDuringLoad,
-          turnObserved: true,
+          observedTurns: observedTurns,
         );
       }
       _notify({

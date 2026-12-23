@@ -853,9 +853,11 @@ class ConversationState {
   }
 
   static ConversationSummary _idleConversationSummary(ConversationSummary s) {
+    final activeStatus = runStatusIsActive(s.status);
     if (!s.notFullyIdle &&
         !s.isRunning &&
         !s.isWaitingForUser &&
+        !activeStatus &&
         s.backgroundTaskCount == 0 &&
         !s.hasRunningSubagents) {
       return s;
@@ -867,7 +869,7 @@ class ConversationState {
       snippet: s.snippet,
       workspaceName: s.workspaceName,
       stepCount: s.stepCount,
-      status: (s.isRunning || s.isWaitingForUser)
+      status: (activeStatus || s.isWaitingForUser)
           ? 'CASCADE_RUN_STATUS_IDLE'
           : s.status,
       lastModifiedTime: s.lastModifiedTime,

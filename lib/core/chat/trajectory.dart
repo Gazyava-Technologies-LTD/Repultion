@@ -513,10 +513,9 @@ class TrajectoryController {
           splitId,
           _state.splitStepsByIndex.values,
         );
+        final upperStatus = state?.status.toUpperCase() ?? '';
         final isRunningOrWaiting =
-            state != null &&
-            (state.status.contains('RUNNING') ||
-                state.status.contains('WAITING'));
+            upperStatus.contains('RUNNING') || upperStatus.contains('WAITING');
         _queue.updateQueueReadiness(
           splitId,
           ready: state?.idle == true,
@@ -708,10 +707,9 @@ class TrajectoryController {
           activeId,
           _state.activeStepsByIndex.values,
         );
+        final upperStatus = state?.status.toUpperCase() ?? '';
         final isRunningOrWaiting =
-            state != null &&
-            (state.status.contains('RUNNING') ||
-                state.status.contains('WAITING'));
+            upperStatus.contains('RUNNING') || upperStatus.contains('WAITING');
         _queue.updateQueueReadiness(
           activeId,
           ready: state?.idle == true,
