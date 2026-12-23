@@ -69,6 +69,16 @@ if [[ -z "$tag" ]]; then
     fi
     tag="v${name}"
     number=$((patch + 1))
+  elif [[ -n "${GITHUB_REF:-}" && "$GITHUB_REF" != "refs/heads/main" && ( "$event" == "workflow_dispatch" || "$event" == "push" ) ]]; then
+    sha7=$(git rev-parse HEAD | cut -c1-7)
+    if [[ "$has_series_tag" == true ]]; then
+      patch="$max_patch"
+    else
+      patch=0
+    fi
+    name="${series}.${patch}+dev.${sha7}"
+    tag="v${name}"
+    number=$((patch + 1))
   else
     if [[ "$has_series_tag" == true ]]; then
       patch=$((max_patch + 1))

@@ -406,6 +406,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('Nix'), findsOneWidget);
+      expect(find.text('Manual download'), findsNothing);
       expect(find.textContaining('nix profile upgrade'), findsOneWidget);
 
       final optUpdater = AppUpdateController(
@@ -430,6 +432,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('Manual download'), findsOneWidget);
+      expect(find.text('Nix'), findsNothing);
       expect(find.textContaining('nix profile upgrade'), findsNothing);
     },
   );

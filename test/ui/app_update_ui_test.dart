@@ -479,7 +479,7 @@ void main() {
       await tester.pumpWidget(_wrapApp(AppUpdateDialog(updater: updater)));
       await tester.pumpAndSettle();
 
-      expect(find.text('Manual download'), findsOneWidget);
+      expect(find.text('Nix'), findsOneWidget);
       expect(find.text('Open release page'), findsOneWidget);
 
       await tester.tap(find.text('Open release page'));

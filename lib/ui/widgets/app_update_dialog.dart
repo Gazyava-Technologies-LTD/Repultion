@@ -217,9 +217,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         icon: openInBrowser
                             ? Icons.open_in_new_rounded
                             : Icons.inventory_2_outlined,
-                        label: openInBrowser
-                            ? 'Manual download'
-                            : result.installKindLabel,
+                        label:
+                            !openInBrowser ||
+                                (result.installKind ==
+                                        AppInstallKind.linuxReadOnly &&
+                                    result.isNixInstall)
+                            ? result.installKindLabel
+                            : 'Manual download',
                       ),
                       if (result.formattedSize.isNotEmpty)
                         _MetaBadge(

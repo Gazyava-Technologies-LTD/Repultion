@@ -81,6 +81,41 @@ assert_eq "$GOT" "0.2.9+pr12.${SHA7}" "pull_request 12 stdout"
 assert_file_contains "$OUT_PR" "name=0.2.9+pr12.${SHA7}" "pull_request 12 name"
 assert_file_contains "$OUT_PR" "number=10" "pull_request 12 number"
 
+# pull_request with empty PR_NUMBER.
+OUT_PR_EMPTY="$TMP_DIR/out_pr_empty"
+GOT="$(cd "$REPO" && GITHUB_OUTPUT="$OUT_PR_EMPTY" bash "$SCRIPT" 0.2 pull_request "")"
+assert_eq "$GOT" "0.2.9+pr.${SHA7}" "pull_request empty PR_NUMBER stdout"
+assert_file_contains "$OUT_PR_EMPTY" "name=0.2.9+pr.${SHA7}" "pull_request empty PR_NUMBER name"
+assert_file_contains "$OUT_PR_EMPTY" "number=10" "pull_request empty PR_NUMBER number"
+
+# workflow_dispatch on main vs feature branch, and push on feature branch.
+OUT_WD_MAIN="$TMP_DIR/out_wd_main"
+GOT="$(cd "$REPO" && GITHUB_REF="refs/heads/main" GITHUB_OUTPUT="$OUT_WD_MAIN" bash "$SCRIPT" 0.2 workflow_dispatch "")"
+assert_eq "$GOT" "0.2.10" "workflow_dispatch on main stdout"
+assert_file_contains "$OUT_WD_MAIN" "tag=v0.2.10" "workflow_dispatch on main tag"
+assert_file_contains "$OUT_WD_MAIN" "number=11" "workflow_dispatch on main number"
+
+OUT_WD_FEAT="$TMP_DIR/out_wd_feat"
+GOT="$(cd "$REPO" && GITHUB_REF="refs/heads/fix/foo" GITHUB_OUTPUT="$OUT_WD_FEAT" bash "$SCRIPT" 0.2 workflow_dispatch "")"
+assert_eq "$GOT" "0.2.9+dev.${SHA7}" "workflow_dispatch on feature branch stdout"
+assert_file_contains "$OUT_WD_FEAT" "name=0.2.9+dev.${SHA7}" "workflow_dispatch on feature branch name"
+assert_file_contains "$OUT_WD_FEAT" "number=10" "workflow_dispatch on feature branch number"
+
+OUT_PUSH_FEAT="$TMP_DIR/out_push_feat"
+GOT="$(cd "$REPO" && GITHUB_REF="refs/heads/fix/foo" GITHUB_OUTPUT="$OUT_PUSH_FEAT" bash "$SCRIPT" 0.2 push "")"
+assert_eq "$GOT" "0.2.9+dev.${SHA7}" "push on feature branch stdout"
+assert_file_contains "$OUT_PUSH_FEAT" "name=0.2.9+dev.${SHA7}" "push on feature branch name"
+
+# Detached HEAD behaviour (untagged commit).
+git -C "$REPO" checkout --detach HEAD >/dev/null 2>&1
+GOT="$(cd "$REPO" && env -u GITHUB_REF bash "$SCRIPT" 0.2 push "")"
+assert_eq "$GOT" "0.2.10" "detached HEAD local push without GITHUB_REF"
+GOT="$(cd "$REPO" && bash "$SCRIPT" 0.2 pull_request 15)"
+assert_eq "$GOT" "0.2.9+pr15.${SHA7}" "detached HEAD pull_request 15"
+GOT="$(cd "$REPO" && GITHUB_REF="refs/heads/fix/foo" bash "$SCRIPT" 0.2 workflow_dispatch "")"
+assert_eq "$GOT" "0.2.9+dev.${SHA7}" "detached HEAD workflow_dispatch on feature ref"
+git -C "$REPO" checkout main >/dev/null 2>&1
+
 # Different series (1.0) with a decoy tag whose non-escaped dot would match 1a0.
 git -C "$REPO" tag v1a0.99
 git -C "$REPO" tag v1.0.3
@@ -123,8 +158,44 @@ if command -v nix >/dev/null 2>&1; then
 fi
 
 # Source version markers and CI integration.
+RELEASE_YML="$REPO_ROOT/.github/workflows/release.yml"
 assert_file_contains "$REPO_ROOT/pubspec.yaml" 'version: 0.2.0-dev' "pubspec dev version"
 assert_file_contains "$REPO_ROOT/rust/Cargo.toml" 'version = "0.2.0-dev"' "Cargo.toml dev version"
-assert_file_contains "$REPO_ROOT/.github/workflows/release.yml" 'tool/compute_version.sh' "release.yml calls compute_version.sh"
+assert_file_contains "$RELEASE_YML" 'tool/compute_version.sh' "release.yml calls compute_version.sh"
+
+# Extract and execute the Build desktop app script from release.yml with a fake flutter binary.
+FAKE_BIN="$TMP_DIR/bin"
+BUILD_SCRIPT="$TMP_DIR/ci_build_step.sh"
+mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/flutter" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+STUB
+chmod +x "$FAKE_BIN/flutter"
+
+awk '
+  /- name: Build desktop app$/ { in_step=1; next }
+  in_step && /^        run: \|$/ { in_run=1; next }
+  in_run && /^          / { sub(/^          /, ""); print; next }
+  in_run { exit }
+' "$RELEASE_YML" > "$BUILD_SCRIPT"
+test -s "$BUILD_SCRIPT" || fail "Could not extract Build desktop app run script from release.yml"
+
+ARGS_REL="$(PATH="$FAKE_BIN:$PATH" PLATFORM=linux VERSION_NAME=0.2.10 VERSION_NUMBER=11 bash "$BUILD_SCRIPT")"
+printf '%s\n' "$ARGS_REL" > "$TMP_DIR/args_rel"
+assert_file_contains "$TMP_DIR/args_rel" "--build-name=0.2.10" "release build passes build-name"
+assert_file_contains "$TMP_DIR/args_rel" "--build-number=11" "release build passes build-number"
+assert_file_contains "$TMP_DIR/args_rel" "--dart-define=APP_VERSION=0.2.10" "release build passes APP_VERSION"
+
+ARGS_PR="$(PATH="$FAKE_BIN:$PATH" PLATFORM=windows VERSION_NAME="0.2.9+pr12.${SHA7}" VERSION_NUMBER=10 bash "$BUILD_SCRIPT")"
+printf '%s\n' "$ARGS_PR" > "$TMP_DIR/args_pr"
+assert_file_contains "$TMP_DIR/args_pr" "--build-name=0.2.9+pr12.${SHA7}" "PR build passes build-name"
+assert_file_contains "$TMP_DIR/args_pr" "--dart-define=APP_VERSION=0.2.9+pr12.${SHA7}" "PR build passes APP_VERSION"
+if grep -Fq -- "--build-number" "$TMP_DIR/args_pr"; then
+  fail "PR build must not pass --build-number when VERSION_NAME contains '+': $(cat "$TMP_DIR/args_pr")"
+fi
+
+# Inno Setup strips +build metadata for numeric VersionInfoVersion.
+assert_file_contains "$REPO_ROOT/windows/installer/repultion.iss" '#elif Pos("+", AppVersion) > 0' "repultion.iss strips +build"
 
 echo "OK: compute_version_test.sh passed"
