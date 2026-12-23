@@ -6,7 +6,7 @@ mod workers;
 
 use std::time::Duration;
 
-use super::events::{json_bytes, EventOwner, EventQueue, QueuedEvent};
+use super::events::{event_json_bytes, EventOwner, EventQueue, QueuedEvent};
 use super::lifecycle::StartupCompletion;
 use super::rpc::{RpcDestination, RpcRegistry};
 use super::{
@@ -18,6 +18,7 @@ use crate::connect::ConnectClient;
 use crate::error::CoreError;
 use crate::lock_or_recover;
 use crate::server::{append_log, RunningServer, ServerStatus};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 #[cfg(unix)]
@@ -28,10 +29,18 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 const TEST_OWNER: EventOwner = EventOwner::Primary { generation: 0 };
 
+fn raw_value(value: Value) -> Box<RawValue> {
+    RawValue::from_string(serde_json::to_string(&value).unwrap()).unwrap()
+}
+
+fn raw_eq(raw: &RawValue, expected: &Value) -> bool {
+    serde_json::from_str::<Value>(raw.get()).ok().as_ref() == Some(expected)
+}
+
 impl EventQueue {
     fn push(&mut self, event: CoreEvent) -> Option<CoreEvent> {
         if let CoreEvent::StreamMessage { payload, .. } = &event {
-            let bytes = json_bytes(payload);
+            let bytes = payload.get().len();
             self.push_sized(event, bytes)
         } else if matches!(event, CoreEvent::StreamClosed { .. }) {
             let mut item = QueuedEvent::new(TEST_OWNER, event);
@@ -66,7 +75,7 @@ fn test_close_slot() -> OwnedSemaphorePermit {
 fn stream_message(stream_id: &str, payload: Value) -> CoreEvent {
     CoreEvent::StreamMessage {
         stream_id: stream_id.to_string(),
-        payload,
+        payload: raw_value(payload),
     }
 }
 

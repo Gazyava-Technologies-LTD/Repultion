@@ -3,6 +3,7 @@ use super::{AgyService, CoreEvent, ServerState, Subscription};
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::server::{bounded_log_line, MAX_LOG_BYTES};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -70,7 +71,7 @@ impl AgyService {
         generation: u64,
         events: &Mutex<EventQueue>,
         stream_id: &str,
-        payload: Value,
+        payload: Box<RawValue>,
         stream_bytes: usize,
     ) -> CoreResult<()> {
         let capacity = Arc::clone(&lock_or_recover(events).stream_capacity);

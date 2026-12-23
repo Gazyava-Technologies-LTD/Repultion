@@ -5,7 +5,7 @@ use super::{
 use crate::lock_or_recover;
 use crate::server::{bounded_log_line, ServerStatus, MAX_LOG_BYTES};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::value::RawValue;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -27,7 +27,7 @@ pub enum CoreEvent {
     },
     StreamMessage {
         stream_id: String,
-        payload: Value,
+        payload: Box<RawValue>,
     },
     StreamClosed {
         stream_id: String,
@@ -43,7 +43,7 @@ pub enum CoreEvent {
         request_id: String,
         ok: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
-        data: Option<Value>,
+        data: Option<Box<RawValue>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -88,6 +88,40 @@ pub(super) fn json_bytes(value: &impl Serialize) -> usize {
 
     let mut counter = Counter::default();
     serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
+}
+
+pub(super) fn event_json_bytes(event: &CoreEvent) -> usize {
+    match event {
+        CoreEvent::StreamMessage { stream_id, payload } => {
+            r#"{"type":"streamMessage","streamId":,"payload":}"#
+                .len()
+                .saturating_add(json_bytes(stream_id))
+                .saturating_add(payload.get().len())
+        }
+        CoreEvent::RpcResult {
+            request_id,
+            ok,
+            data,
+            error,
+        } => {
+            let mut len = r#"{"type":"rpcResult","requestId":,"ok":}"#
+                .len()
+                .saturating_add(json_bytes(request_id))
+                .saturating_add(if *ok { 4 } else { 5 });
+            if let Some(raw) = data {
+                len = len
+                    .saturating_add(r#","data":"#.len())
+                    .saturating_add(raw.get().len());
+            }
+            if let Some(err) = error {
+                len = len
+                    .saturating_add(r#","error":"#.len())
+                    .saturating_add(json_bytes(err));
+            }
+            len
+        }
+        other => json_bytes(other),
+    }
 }
 
 fn evicts_stream_on_overflow(event: &CoreEvent) -> bool {
@@ -154,7 +188,7 @@ pub(super) struct QueuedEvent {
 impl QueuedEvent {
     pub(super) fn new(owner: EventOwner, event: CoreEvent) -> Self {
         Self {
-            event_bytes: json_bytes(&event),
+            event_bytes: event_json_bytes(&event),
             owner,
             event,
             stream_generation: None,

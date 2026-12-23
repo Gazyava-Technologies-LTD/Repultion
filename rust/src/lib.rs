@@ -49,7 +49,7 @@ fn ok_json<T: Serialize>(data: T) -> *mut c_char {
         data: Some(data),
         error: None,
     };
-    to_c_string(&serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":true}"#.to_string()))
+    to_c_string(serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":true}"#.to_string()))
 }
 
 fn err_json(msg: impl ToString) -> *mut c_char {
@@ -59,16 +59,18 @@ fn err_json(msg: impl ToString) -> *mut c_char {
         error: Some(msg.to_string()),
     };
     to_c_string(
-        &serde_json::to_string(&resp)
+        serde_json::to_string(&resp)
             .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string()),
     )
 }
 
-fn to_c_string(s: &str) -> *mut c_char {
-    let sanitized = s.replace('\0', "");
-    CString::new(sanitized)
-        .unwrap_or_else(|_| CString::new("{}").expect("static valid cstring"))
-        .into_raw()
+fn to_c_string(s: String) -> *mut c_char {
+    match CString::new(s) {
+        Ok(c) => c.into_raw(),
+        Err(_) => CString::new(r#"{"ok":false,"error":"response contains NUL byte"}"#)
+            .expect("static valid cstring")
+            .into_raw(),
+    }
 }
 
 unsafe fn read_c_str(ptr: *const c_char) -> String {
@@ -528,17 +530,16 @@ pub unsafe extern "C" fn agy_core_pool_rpc_async(payload_json: *const c_char) ->
             service: String,
             method: String,
             #[serde(default)]
-            body: serde_json::Value,
+            body: Option<Box<serde_json::value::RawValue>>,
         }
         let raw = read_c_str(payload_json);
         let req: PoolRpcPayload = match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(e) => return err_json(format!("invalid pool rpc payload: {e}")),
         };
-        let body_str = if req.body.is_null() {
-            "{}".to_string()
-        } else {
-            req.body.to_string()
+        let body_str = match req.body {
+            Some(raw) if raw.get().trim() != "null" => Box::<str>::from(raw).into_string(),
+            _ => "{}".to_string(),
         };
         match get_service().and_then(|s| {
             s.pool_rpc_async(req.request_id, req.profile_id, req.service, req.method, body_str)
@@ -561,17 +562,16 @@ pub unsafe extern "C" fn agy_core_pool_stream_start(payload_json: *const c_char)
             service: String,
             method: String,
             #[serde(default)]
-            body: serde_json::Value,
+            body: Option<Box<serde_json::value::RawValue>>,
         }
         let raw = read_c_str(payload_json);
         let req: PoolStreamPayload = match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(e) => return err_json(format!("invalid pool stream payload: {e}")),
         };
-        let body_str = if req.body.is_null() {
-            "{}".to_string()
-        } else {
-            req.body.to_string()
+        let body_str = match req.body {
+            Some(raw) if raw.get().trim() != "null" => Box::<str>::from(raw).into_string(),
+            _ => "{}".to_string(),
         };
         match get_service().and_then(|s| {
             s.pool_start_stream(req.stream_id, req.profile_id, req.service, req.method, body_str)
@@ -701,9 +701,85 @@ pub extern "C" fn agy_core_shutdown() -> *mut c_char {
 }
 
 #[cfg(test)]
+pub(crate) mod test_alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
+    }
+
+    struct CountingAlloc;
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let ptr = System.alloc(layout);
+            if !ptr.is_null() {
+                let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_add(layout.size() as isize)));
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_sub(layout.size() as isize)));
+            System.dealloc(ptr, layout);
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let new_ptr = System.realloc(ptr, layout, new_size);
+            if !new_ptr.is_null() {
+                let delta = new_size as isize - layout.size() as isize;
+                let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_add(delta)));
+            }
+            new_ptr
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+
+    pub(crate) fn live_bytes() -> isize {
+        LIVE_BYTES.with(Cell::get)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn to_c_string_does_not_copy_twice() {
+        let mut s = String::with_capacity(4096);
+        s.push_str(r#"{"ok":true,"data":""#);
+        s.push_str(&"x".repeat(4000));
+        s.push_str(r#""}"#);
+        let expected = s.clone();
+        let cap = s.capacity();
+        let before = crate::test_alloc::live_bytes();
+        let ptr = to_c_string(s);
+        let after = crate::test_alloc::live_bytes();
+        let roundtrip = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        assert_eq!(roundtrip, expected);
+        // CString::new(String) reuses the buffer without allocating a replacement copy.
+        assert!(
+            after - before <= 64,
+            "to_c_string grew live heap by {} bytes (orig cap {cap})",
+            after - before
+        );
+
+        let ptr = to_c_string("hello\0world".to_string());
+        let resp = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let val: Value = serde_json::from_str(&resp)
+            .unwrap_or_else(|e| panic!("expected err_json for interior NUL, got {resp:?}: {e}"));
+        assert_eq!(val["ok"], false, "expected ok=false for interior NUL, got {resp}");
+        assert!(
+            val["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "expected non-empty error for interior NUL, got {resp}"
+        );
+    }
 
     #[test]
     fn ffi_boundary_returns_json_on_panic() {

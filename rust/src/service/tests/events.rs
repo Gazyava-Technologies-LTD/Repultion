@@ -138,7 +138,7 @@ fn log_pressure_preserves_stream_update_url_and_close_in_order() {
         .iter()
         .filter_map(|event| match event {
             CoreEvent::StreamMessage { stream_id, payload }
-                if stream_id == "agent_state" && *payload == json!({"updates": [1]}) =>
+                if stream_id == "agent_state" && raw_eq(payload, &json!({"updates": [1]})) =>
             {
                 Some("update")
             }
@@ -218,12 +218,12 @@ fn poll_events_splits_stream_bytes_at_four_mib_in_fifo_order() {
     assert!(matches!(
         service.poll_events().as_slice(),
         [CoreEvent::StreamMessage { payload: first, .. }, CoreEvent::StreamMessage { payload: second, .. }]
-            if *first == json!(0) && *second == json!(1)
+            if raw_eq(first, &json!(0)) && raw_eq(second, &json!(1))
     ));
     assert!(matches!(
         service.poll_events().as_slice(),
         [CoreEvent::StreamMessage { payload, .. }, CoreEvent::StreamClosed { .. }]
-            if *payload == json!(2)
+            if raw_eq(payload, &json!(2))
     ));
     assert!(service.poll_events().is_empty());
 }
@@ -246,7 +246,7 @@ fn drain_batch_delivers_an_oversized_stream_event_on_its_own() {
 
     assert!(matches!(
         queue.drain_batch().as_slice(),
-        [CoreEvent::StreamMessage { payload, .. }] if *payload == json!("oversized")
+        [CoreEvent::StreamMessage { payload, .. }] if raw_eq(payload, &json!("oversized"))
     ));
     assert!(matches!(
         queue.drain_batch().as_slice(),
@@ -263,7 +263,7 @@ fn log_burst_preserves_rpc_result_and_status() {
         queue.push(CoreEvent::RpcResult {
             request_id: "req_1".to_string(),
             ok: true,
-            data: Some(json!({"saved": true})),
+            data: Some(raw_value(json!({"saved": true}))),
             error: None,
         });
         queue.push(CoreEvent::ServerStatus {
@@ -299,20 +299,36 @@ fn serializes_core_event_fields_as_camel_case() {
     let ev = CoreEvent::RpcResult {
         request_id: "req_1".to_string(),
         ok: true,
-        data: Some(json!({"hello": 1})),
+        data: Some(raw_value(json!({"hello": 1}))),
         error: None,
     };
+    assert_eq!(event_json_bytes(&ev), serde_json::to_vec(&ev).unwrap().len());
     let v = serde_json::to_value(&ev).unwrap();
     assert_eq!(v["type"], "rpcResult");
     assert_eq!(v["requestId"], "req_1");
 
     let sev = CoreEvent::StreamMessage {
         stream_id: "agent_state".to_string(),
-        payload: json!({}),
+        payload: raw_value(json!({})),
     };
+    assert_eq!(
+        event_json_bytes(&sev),
+        serde_json::to_vec(&sev).unwrap().len()
+    );
     let sv = serde_json::to_value(&sev).unwrap();
     assert_eq!(sv["type"], "streamMessage");
     assert_eq!(sv["streamId"], "agent_state");
+
+    let err_ev = CoreEvent::RpcResult {
+        request_id: "req_2".to_string(),
+        ok: false,
+        data: None,
+        error: Some("boom \"quoted\"".to_string()),
+    };
+    assert_eq!(
+        event_json_bytes(&err_ev),
+        serde_json::to_vec(&err_ev).unwrap().len()
+    );
 }
 
 #[test]
@@ -324,7 +340,7 @@ fn batch_byte_limit_counts_rpc_payloads_and_releases_budget_in_fifo_order() {
             &service.rpc_bytes,
             TEST_OWNER,
             RpcDestination::Event(id.to_owned()),
-            Ok(data),
+            Ok(raw_value(data)),
             Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
             AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
         );
@@ -579,7 +595,7 @@ fn rpc_result_survives_full_stream_backlog() {
             &service.rpc_bytes,
             TEST_OWNER,
             RpcDestination::Event("rpc_critical".to_owned()),
-            Ok(json!({"saved": true})),
+            Ok(raw_value(json!({"saved": true}))),
             Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
             AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
         );
@@ -631,7 +647,7 @@ fn rpc_result_survives_full_stream_backlog() {
     assert!(matches!(
         drained.first(),
         Some(CoreEvent::StreamMessage { stream_id, payload })
-            if stream_id == "kept_stream" && *payload == json!(1)
+            if stream_id == "kept_stream" && raw_eq(payload, &json!(1))
     ));
     let queue = lock_or_recover(&service.events);
     assert_eq!(queue.streams.count, 0);
@@ -791,7 +807,7 @@ fn non_evictable_events_evict_oldest_stream_and_keep_counters() {
         &service.rpc_bytes,
         TEST_OWNER,
         RpcDestination::Event("rpc_prefers_log".to_owned()),
-        Ok(json!({})),
+        Ok(raw_value(json!({}))),
         Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
         AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
     );
@@ -843,7 +859,7 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
         &service.rpc_bytes,
         TEST_OWNER,
         RpcDestination::Event("dropped_rpc".to_owned()),
-        Ok(json!({})),
+        Ok(raw_value(json!({}))),
         Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
         AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
     );
@@ -892,3 +908,33 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
     }
 }
 
+#[test]
+fn queued_payload_heap_is_close_to_json_size() {
+    let mut json_str = String::with_capacity(4_600_000);
+    json_str.push('[');
+    let mut i = 0u32;
+    while json_str.len() < 4_500_000 {
+        if i > 0 {
+            json_str.push(',');
+        }
+        json_str.push_str(r#"{"k":"v","n":123,"ok":true,"s":"hello world"}"#);
+        i += 1;
+    }
+    json_str.push(']');
+    let json_len = json_str.len();
+
+    let before = crate::test_alloc::live_bytes();
+    let event = CoreEvent::StreamMessage {
+        stream_id: "mem".to_owned(),
+        payload: serde_json::from_str(&json_str).unwrap(),
+    };
+    let item = QueuedEvent::new(TEST_OWNER, event);
+    let after = crate::test_alloc::live_bytes();
+    let live = (after - before).max(0) as usize;
+    assert!(
+        live < json_len * 2,
+        "queued payload live heap {live} bytes >= 2x json size {json_len} bytes (ratio {:.2}x)",
+        live as f64 / json_len as f64
+    );
+    drop(item);
+}

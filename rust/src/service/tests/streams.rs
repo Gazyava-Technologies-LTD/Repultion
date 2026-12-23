@@ -16,7 +16,7 @@ async fn full_stream_waits_for_drain_and_delivers_pending_update_in_order() {
         1,
         &events,
         "agent_state",
-        json!(MAX_STREAM_EVENTS_PER_ID),
+        raw_value(json!(MAX_STREAM_EVENTS_PER_ID)),
         3,
     );
     tokio::pin!(pending);
@@ -35,7 +35,7 @@ async fn full_stream_waits_for_drain_and_delivers_pending_update_in_order() {
         assert!(matches!(
             event,
             CoreEvent::StreamMessage { stream_id, payload }
-                if stream_id == "agent_state" && payload == json!(index)
+                if stream_id == "agent_state" && raw_eq(&payload, &json!(index))
         ));
     }
 }
@@ -52,8 +52,14 @@ async fn blocked_stream_does_not_enqueue_after_server_generation_changes() {
         )
         .is_none());
 
-    let pending =
-        AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(2), 1);
+    let pending = AgyService::push_stream_event_into(
+        &server,
+        1,
+        &events,
+        "agent_state",
+        raw_value(json!(2)),
+        1,
+    );
     tokio::pin!(pending);
     assert!(futures_util::poll!(&mut pending).is_pending());
 
@@ -75,12 +81,19 @@ async fn replacing_stream_discards_queued_message_and_close() {
     let events = Mutex::new(EventQueue::default());
     register_test_stream(&server, "agent_state", 1);
     register_test_stream(&server, "summaries_cloud", 2);
-    AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(1), 1)
+    AgyService::push_stream_event_into(&server, 1, &events, "agent_state", raw_value(json!(1)), 1)
         .await
         .unwrap();
-    AgyService::push_stream_event_into(&server, 2, &events, "summaries_cloud", json!(2), 1)
-        .await
-        .unwrap();
+    AgyService::push_stream_event_into(
+        &server,
+        2,
+        &events,
+        "summaries_cloud",
+        raw_value(json!(2)),
+        1,
+    )
+    .await
+    .unwrap();
 
     {
         let mut active = lock_or_recover(&server);
@@ -104,18 +117,25 @@ async fn replacing_stream_discards_queued_message_and_close() {
         assert!(active.is_current_stream("agent_state", 3));
     }
     assert!(
-        AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(9), 1)
-            .await
-            .is_err()
+        AgyService::push_stream_event_into(
+            &server,
+            1,
+            &events,
+            "agent_state",
+            raw_value(json!(9)),
+            1
+        )
+        .await
+        .is_err()
     );
-    AgyService::push_stream_event_into(&server, 3, &events, "agent_state", json!(3), 1)
+    AgyService::push_stream_event_into(&server, 3, &events, "agent_state", raw_value(json!(3)), 1)
         .await
         .unwrap();
     assert!(
         matches!(lock_or_recover(&events).drain_batch().as_slice(), [
         CoreEvent::StreamMessage { stream_id: other_id, payload: other },
         CoreEvent::StreamMessage { stream_id: new_id, payload: new },
-    ] if other_id == "summaries_cloud" && *other == json!(2) && new_id == "agent_state" && *new == json!(3))
+    ] if other_id == "summaries_cloud" && raw_eq(other, &json!(2)) && new_id == "agent_state" && raw_eq(new, &json!(3)))
     );
 }
 
@@ -168,7 +188,7 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
                     1,
                     &parked_events,
                     "agent_state",
-                    json!(999),
+                    raw_value(json!(999)),
                     1,
                 )
                 .await

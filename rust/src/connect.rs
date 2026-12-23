@@ -4,6 +4,7 @@ use std::time::Duration;
 use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::{Stream, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::error::{CoreError, CoreResult};
@@ -13,10 +14,11 @@ pub const CONNECT_PROTOCOL_HEADER: &str = "connect-protocol-version";
 pub const CONNECT_FLAG_COMPRESSED: u8 = 0x01;
 pub const CONNECT_FLAG_END_STREAM: u8 = 0x02;
 pub(crate) const MAX_CONNECT_FRAME_BYTES: usize = 64 * 1024 * 1024;
-const MAX_RPC_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_RPC_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_RPC_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn check_rpc_body_size(len: usize, operation: &str) -> CoreResult<()> {
-    if len > MAX_RPC_BODY_BYTES {
+    if len > MAX_RPC_REQUEST_BYTES {
         return Err(CoreError::InvalidInput(format!(
             "{operation}: RPC request body too large"
         )));
@@ -214,8 +216,11 @@ impl ConnectClient {
 
     /// Executes a Connect Protocol v1 unary JSON RPC.
     pub async fn call_unary(&self, service: &str, method: &str, body: &Value) -> CoreResult<Value> {
-        self.call_unary_json(service, method, serde_json::to_vec(body)?, |_| Ok(()))
-            .await
+        let raw = self
+            .call_unary_json(service, method, serde_json::to_vec(body)?, |_| Ok(()))
+            .await?;
+        serde_json::from_str(raw.get())
+            .map_err(|e| CoreError::Transport(format!("{method} invalid json: {e}")))
     }
 
     pub(crate) async fn call_unary_json(
@@ -224,7 +229,7 @@ impl ConnectClient {
         method: &str,
         payload: Vec<u8>,
         reserve_response: impl FnMut(usize) -> CoreResult<()>,
-    ) -> CoreResult<Value> {
+    ) -> CoreResult<Box<RawValue>> {
         let url = format!("{}/{service}/{method}", self.base_url);
         let headers = self.build_headers("application/json")?;
         check_rpc_body_size(payload.len(), method)?;
@@ -261,11 +266,14 @@ impl ConnectClient {
             return Err(parse_connect_http_error(status, &bytes));
         }
 
-        let text = String::from_utf8_lossy(&bytes);
+        let text = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
         if text.trim().is_empty() {
-            return Ok(serde_json::json!({}));
+            return Ok(RawValue::from_string("{}".to_owned()).expect("static valid json"));
         }
-        serde_json::from_str(&text)
+        RawValue::from_string(text)
             .map_err(|e| CoreError::Transport(format!("{method} invalid json: {e}")))
     }
 
@@ -281,8 +289,10 @@ impl ConnectClient {
         F: FnMut(Value),
     {
         self.call_server_stream_with_backpressure(service, method, body, |message, _| {
-            on_message(message);
-            ready(Ok(()))
+            let result = serde_json::from_str(message.get())
+                .map(&mut on_message)
+                .map_err(|e| CoreError::Transport(format!("{method} frame json: {e}")));
+            ready(result)
         })
         .await
     }
@@ -296,7 +306,7 @@ impl ConnectClient {
         on_message: F,
     ) -> CoreResult<()>
     where
-        F: FnMut(Value, usize) -> Fut,
+        F: FnMut(Box<RawValue>, usize) -> Fut,
         Fut: Future<Output = CoreResult<()>>,
     {
         self.call_server_stream_with_timeouts(
@@ -318,7 +328,7 @@ impl ConnectClient {
         on_message: F,
     ) -> CoreResult<()>
     where
-        F: FnMut(Value, usize) -> Fut,
+        F: FnMut(Box<RawValue>, usize) -> Fut,
         Fut: Future<Output = CoreResult<()>>,
     {
         let url = format!("{}/{service}/{method}", self.base_url);
@@ -377,7 +387,7 @@ async fn read_rpc_body(
     let too_large = || CoreError::Transport(format!("{method}: response body too large"));
     if response
         .content_length()
-        .is_some_and(|len| len > MAX_RPC_BODY_BYTES as u64)
+        .is_some_and(|len| len > MAX_RPC_RESPONSE_BYTES as u64)
     {
         return Err(too_large());
     }
@@ -387,7 +397,7 @@ async fn read_rpc_body(
         .await
         .map_err(|error| CoreError::Transport(format!("{method} body: {error}")))?
     {
-        if chunk.len() > MAX_RPC_BODY_BYTES - body.len() {
+        if chunk.len() > MAX_RPC_RESPONSE_BYTES - body.len() {
             return Err(too_large());
         }
         reserve(chunk.len())?;
@@ -404,7 +414,7 @@ async fn read_connect_stream<E, F, Fut>(
 ) -> CoreResult<()>
 where
     E: std::fmt::Display,
-    F: FnMut(Value, usize) -> Fut,
+    F: FnMut(Box<RawValue>, usize) -> Fut,
     Fut: Future<Output = CoreResult<()>>,
 {
     let mut decoder = ConnectFrameDecoder::new();
@@ -459,7 +469,7 @@ where
             }
             if !frame.payload.is_empty() {
                 let size = frame.payload.len();
-                let message = serde_json::from_slice(&frame.payload)
+                let message: Box<RawValue> = serde_json::from_slice(&frame.payload)
                     .map_err(|e| CoreError::Transport(format!("{method} frame json: {e}")))?;
                 drop(frame);
                 on_message(message, size).await?;
@@ -520,7 +530,7 @@ mod tests {
             "Subscribe",
             StreamTimeouts::default().partial_frame,
             |message, _| {
-                messages.push(message);
+                messages.push(serde_json::from_str(message.get()).unwrap());
                 ready(Ok(()))
             },
         )
@@ -568,7 +578,7 @@ mod tests {
     #[tokio::test]
     async fn stream_rejects_oversized_body_before_network_dispatch() {
         let client = ConnectClient::new(1, "tok".to_string()).unwrap();
-        let huge = serde_json::json!({ "blob": "a".repeat(MAX_RPC_BODY_BYTES + 1) });
+        let huge = serde_json::json!({ "blob": "a".repeat(MAX_RPC_REQUEST_BYTES + 1) });
         let error = client
             .call_server_stream("svc", "StreamUpdates", &huge, |_| {})
             .await
@@ -657,7 +667,7 @@ mod tests {
                     ..StreamTimeouts::default()
                 },
                 |msg, _| {
-                    received.push(msg);
+                    received.push(serde_json::from_str::<Value>(msg.get()).unwrap());
                     ready(Ok(()))
                 },
             )
@@ -847,7 +857,7 @@ mod tests {
                     ..StreamTimeouts::default()
                 },
                 |message, _| {
-                    messages.push(message);
+                    messages.push(serde_json::from_str::<Value>(message.get()).unwrap());
                     ready(Ok(()))
                 },
             ),
@@ -858,4 +868,64 @@ mod tests {
         assert_eq!(messages, [serde_json::json!({"update":1})]);
         server.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn unary_response_over_16mib_is_accepted_up_to_64mib() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ConnectClient::new_with_scheme(
+            listener.local_addr().unwrap().port(),
+            false,
+            "test-token".to_string(),
+        )
+        .unwrap();
+
+        let body_len = 16 * 1024 * 1024 + 1024;
+        let payload = format!(r#"{{"data":"{}"}}"#, "a".repeat(body_len - 11));
+        assert!(payload.len() > 16 * 1024 * 1024);
+        let payload_len = payload.len();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {payload_len}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(payload.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let too_big = 64u64 * 1024 * 1024 + 1;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {too_big}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+        });
+
+        let ok = client
+            .call_unary_json("svc", "GetCascadeTrajectorySteps", b"{}".to_vec(), |_| {
+                Ok(())
+            })
+            .await;
+        assert!(
+            ok.is_ok(),
+            "response over 16 MiB (<= 64 MiB) must be accepted: {ok:?}"
+        );
+
+        let err = client
+            .call_unary_json("svc", "GetCascadeTrajectorySteps", b"{}".to_vec(), |_| {
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("response body too large"),
+            "response over 64 MiB must be rejected, got: {err}"
+        );
+        server.await.unwrap();
+    }
 }
+

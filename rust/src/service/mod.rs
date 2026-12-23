@@ -30,7 +30,7 @@ pub(crate) use events::{EventOwner, EventQueue};
 
 const MAX_EVENT_QUEUE: usize = 1024;
 const MAX_BATCH_EVENTS_BYTES: usize = 4 * 1024 * 1024;
-const MAX_RPC_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RPC_BYTES: usize = crate::connect::MAX_RPC_RESPONSE_BYTES * 2;
 const RPC_RESULT_RESERVE: usize = 256;
 const MAX_POOL_WORKERS: usize = 16;
 // 16 pool workers plus a PoolWorkerStatus emitted with the active primary owner.

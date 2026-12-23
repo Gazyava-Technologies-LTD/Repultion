@@ -236,7 +236,7 @@ fn primary_restart_and_worker_stop_discard_only_their_own_events() {
         assert_eq!(queue.log_count, 2);
     }
     let events = service.poll_events();
-    assert!(events.iter().any(|event| matches!(event, CoreEvent::StreamMessage { stream_id, payload } if stream_id == "shared" && payload == "B")));
+    assert!(events.iter().any(|event| matches!(event, CoreEvent::StreamMessage { stream_id, payload } if stream_id == "shared" && raw_eq(payload, &json!("B")))));
     assert!(events.iter().any(
         |event| matches!(event, CoreEvent::StreamClosed { error: Some(error), .. } if error == "B")
     ));
