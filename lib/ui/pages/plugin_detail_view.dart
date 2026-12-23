@@ -61,16 +61,69 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       {};
   final Set<String> _revealedSecrets = {};
   int _loadSeq = 0;
+  int _lastServerContext = 0;
+  bool _needsReloadAfterContextChange = false;
+
+  void _attachControllerListeners(AgyController ctrl) {
+    ctrl.serverChanges.addListener(_onControllerContextChanged);
+    ctrl.extensionsChanges.addListener(_onControllerContextChanged);
+  }
+
+  void _detachControllerListeners(AgyController ctrl) {
+    ctrl.serverChanges.removeListener(_onControllerContextChanged);
+    ctrl.extensionsChanges.removeListener(_onControllerContextChanged);
+  }
+
+  void _onControllerContextChanged() {
+    final ctrl = widget.controller;
+    if (ctrl.serverContext != _lastServerContext) {
+      _lastServerContext = ctrl.serverContext;
+      _fetchedPlugin = null;
+      _lastLoadedPluginName = null;
+      _savedOverrides.clear();
+      _needsReloadAfterContextChange = true;
+      if (ctrl.serverStatus.isRunning) {
+        unawaited(_loadExtras(force: true));
+      } else if (mounted) {
+        setState(() {
+          _loadingDetails = false;
+          _loadingAuth = false;
+          _loadingGrants = false;
+        });
+      }
+      return;
+    }
+    if (_needsReloadAfterContextChange &&
+        ctrl.serverStatus.isRunning &&
+        !_loadingDetails &&
+        !_loadingAuth &&
+        !_loadingGrants) {
+      if (_lastLoadedPluginName != null) {
+        _needsReloadAfterContextChange = false;
+      } else if (ctrl.findPluginByKey(widget.pluginKey) != null) {
+        _needsReloadAfterContextChange = false;
+        unawaited(_loadExtras(force: true));
+      }
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _lastServerContext = widget.controller.serverContext;
+    _attachControllerListeners(widget.controller);
     _loadExtras();
   }
 
   @override
   void didUpdateWidget(covariant PluginDetailView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _detachControllerListeners(oldWidget.controller);
+      _lastServerContext = widget.controller.serverContext;
+      _needsReloadAfterContextChange = false;
+      _attachControllerListeners(widget.controller);
+    }
     if (oldWidget.pluginKey != widget.pluginKey ||
         oldWidget.controller != widget.controller) {
       _fetchedPlugin = null;
@@ -86,6 +139,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
 
   @override
   void dispose() {
+    _detachControllerListeners(widget.controller);
     _disposeVarControllers();
     super.dispose();
   }
@@ -234,7 +288,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final live = widget.controller.findPluginByKey(widget.pluginKey);
     final fetched = _fetchedPlugin;
     if (live != null && fetched != null) {
-      if (fetched.effectiveDirName == live.effectiveDirName) {
+      if (fetched.sameIdentity(live)) {
         return _mergePluginDetails(live, fetched);
       }
       return live;
@@ -326,7 +380,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       if (mounted) setState(() => _loadingDetails = true);
       try {
         final fetched = await ctrl.fetchPluginDetails(
-          plugin?.effectiveDirName ?? widget.pluginKey,
+          plugin?.pluginKey.encode() ?? widget.pluginKey,
         );
         if (!mounted || seq != _loadSeq) return;
         if (fetched != null) {
@@ -349,6 +403,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     if (resolved == null || !ctrl.serverStatus.isRunning) return;
     if (!force && _lastLoadedPluginName == resolved.name) return;
     _lastLoadedPluginName = resolved.name;
+    _needsReloadAfterContextChange = false;
 
     if (mounted) {
       setState(() {
@@ -533,6 +588,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
 
   Future<void> _showSidecarLogs(SidecarStatusItem sidecar) async {
     final logs = await widget.controller.fetchSidecarLogs(sidecar.sidecarId);
+    final error = widget.controller.sidecarLogsErrorFor(sidecar.sidecarId);
     if (!mounted) return;
     await showManagedDialog<void>(
       context: context,
@@ -541,7 +597,15 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         content: SizedBox(
           width: 620,
           height: 380,
-          child: logs.trim().isEmpty
+          child: error != null
+              ? Center(
+                  child: Text(
+                    error,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                )
+              : logs.trim().isEmpty
               ? const Center(child: Text('No logs recorded yet.'))
               : SingleChildScrollView(
                   child: SelectableText(

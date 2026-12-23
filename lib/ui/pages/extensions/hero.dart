@@ -114,14 +114,19 @@ Widget buildHeroCard(
             ),
             const SizedBox(width: 12),
             Tooltip(
-              message: plugin.forceDisabled
-                  ? (plugin.disabledReason.isNotEmpty
-                        ? plugin.disabledReason
-                        : 'Disabled by policy')
-                  : (plugin.enabled ? 'Disable plugin' : 'Enable plugin'),
+              message: !ctrl.serverStatus.isRunning
+                  ? 'Connect to language_server'
+                  : (plugin.forceDisabled
+                        ? (plugin.disabledReason.isNotEmpty
+                              ? plugin.disabledReason
+                              : 'Disabled by policy')
+                        : (plugin.enabled ? 'Disable plugin' : 'Enable plugin')),
               child: Switch(
                 value: plugin.enabled && !plugin.forceDisabled,
-                onChanged: plugin.forceDisabled || busyAction
+                onChanged:
+                    !ctrl.serverStatus.isRunning ||
+                        plugin.forceDisabled ||
+                        busyAction
                     ? null
                     : (v) => unawaited(ctrl.togglePluginEnabled(plugin, v)),
               ),

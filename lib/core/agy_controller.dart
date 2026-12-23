@@ -320,6 +320,7 @@ class AgyController extends ControllerNotifications
   bool get isNativeLoaded => _backend.isNativeLoaded;
   String? get nativeLoadError => _backend.loadError;
   ServerStatus get serverStatus => _session.serverStatus;
+  int get serverContext => _session.serverContext;
 
   @override
   ClientSettings get settings => _session.settings;

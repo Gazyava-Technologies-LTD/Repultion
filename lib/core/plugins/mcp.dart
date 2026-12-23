@@ -28,8 +28,14 @@ class PluginMcp {
 
   List<McpServerItem> _mcpServers = const [];
   final Set<String> _togglingServers = {};
+  int _mcpRefreshSeq = 0;
+  bool _mcpLoading = false;
 
   List<McpServerItem> get mcpServers => _mcpServers;
+
+  bool get mcpLoading =>
+      _mcpLoading &&
+      (_session.serverStatus.isStarting || _session.serverStatus.isRunning);
 
   List<McpServerItem> get mcpServersNeedingAuth =>
       _mcpServers.where((m) => m.needsAuth).toList();
@@ -56,17 +62,29 @@ class PluginMcp {
   Future<void> refreshMcpServers() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
+    final request = ++_mcpRefreshSeq;
     try {
       final resp = await _rpc('GetMcpServerStates');
-      if (_session.disposed || context != _session.serverContext) return;
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          request != _mcpRefreshSeq) {
+        return;
+      }
       final states = resp['states'] as List<dynamic>? ?? const [];
       _mcpServers = states
           .whereType<Map<String, dynamic>>()
           .map(McpServerItem.fromJson)
           .toList();
+      _mcpLoading = false;
       _notify({ChangeSlice.extensions});
     } catch (e) {
       _reportCaught('MCP', e);
+      if (!_session.disposed &&
+          context == _session.serverContext &&
+          request == _mcpRefreshSeq) {
+        _mcpLoading = false;
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -198,16 +216,24 @@ class PluginMcp {
   void applyStates(Map<String, dynamic> payload, Set<ChangeSlice> slices) {
     final states = payload['states'] as List<dynamic>?;
     if (states != null) {
+      _mcpRefreshSeq++;
       _mcpServers = states
           .whereType<Map<String, dynamic>>()
           .map(McpServerItem.fromJson)
           .toList();
+      _mcpLoading = false;
       slices.add(ChangeSlice.extensions);
     }
   }
 
+  void markLoading() {
+    _mcpLoading = true;
+  }
+
   void reset() {
+    _mcpRefreshSeq++;
     _mcpServers = const [];
     _togglingServers.clear();
+    _mcpLoading = false;
   }
 }

@@ -5,8 +5,44 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'badges.dart';
+
+Future<void> _confirmRevokeGrant(
+  BuildContext context,
+  AgyController ctrl,
+  PluginPermissionGrantInfo grant,
+) async {
+  final label = grant.actionLabel.isNotEmpty
+      ? grant.actionLabel
+      : (grant.description.isNotEmpty ? grant.description : grant.grant);
+  final confirmed = await showManagedDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Revoke permission?'),
+      content: Text(
+        'Revoke "$label"${grant.resourceName.isNotEmpty ? ' for ${grant.resourceName}' : ''}?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(ctx).colorScheme.error,
+            foregroundColor: Theme.of(ctx).colorScheme.onError,
+          ),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: const Text('Revoke'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return;
+  await ctrl.revokePluginPermissionGrant(grant);
+}
 
 Widget buildPermissionsSection(
   BuildContext context,
@@ -72,8 +108,9 @@ Widget buildPermissionsSection(
                 ],
               ),
               TextButton(
-                onPressed: () =>
-                    unawaited(ctrl.revokePluginPermissionGrant(grant)),
+                onPressed: () => unawaited(
+                  _confirmRevokeGrant(context, ctrl, grant),
+                ),
                 child: Text('Revoke', style: TextStyle(color: scheme.error)),
               ),
             ],

@@ -476,6 +476,9 @@ void main() {
     expect(find.text('Active · Reset'), findsOneWidget);
 
     await scrollAndTap(find.text('Revoke'));
+    expect(find.text('Revoke permission?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Revoke'));
+    await tester.pumpAndSettle();
     expect(ctrl.events, contains('revoke:net(acme.test)'));
 
     // Scroll back up to uninstall button

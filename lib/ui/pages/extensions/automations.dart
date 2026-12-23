@@ -75,6 +75,7 @@ Future<void> _showSidecarLogs(
   SidecarStatusItem sidecar,
 ) async {
   final logs = await ctrl.fetchSidecarLogs(sidecar.sidecarId);
+  final error = ctrl.sidecarLogsErrorFor(sidecar.sidecarId);
   if (!context.mounted) return;
   await showManagedDialog<void>(
     context: context,
@@ -83,7 +84,15 @@ Future<void> _showSidecarLogs(
       content: SizedBox(
         width: 600,
         height: 360,
-        child: logs.trim().isEmpty
+        child: error != null
+            ? Center(
+                child: Text(
+                  error,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                ),
+              )
+            : logs.trim().isEmpty
             ? const Center(child: Text('No logs recorded yet.'))
             : SingleChildScrollView(
                 child: SelectableText(

@@ -344,7 +344,13 @@ Future<void> _showMarketplacePreview(
           onPressed: () => Navigator.of(ctx).pop(),
           child: const Text('Close'),
         ),
-        if (ctrl.installedPluginForCatalogId(item.id) == null)
+        if ((item.marketplace.isNotEmpty
+                ? ctrl.installedPluginForMarketplace(
+                    item.id,
+                    marketplace: item.marketplace,
+                  )
+                : ctrl.installedPluginForCatalogId(item.id)) ==
+            null)
           FilledButton(
             onPressed: () {
               Navigator.of(ctx).pop();
@@ -379,7 +385,12 @@ class _MarketplaceItemCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final installed = controller.installedPluginForCatalogId(item.id);
+    final installed = item.marketplace.isNotEmpty
+        ? controller.installedPluginForMarketplace(
+            item.id,
+            marketplace: item.marketplace,
+          )
+        : controller.installedPluginForCatalogId(item.id);
     final update = installed != null
         ? controller.pluginUpdateFor(installed)
         : null;
@@ -514,7 +525,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                     else ...[
                       OutlinedButton.icon(
                         onPressed: () =>
-                            onManagePlugin(installed.effectiveDirName),
+                            onManagePlugin(installed.pluginKey.encode()),
                         icon: const Icon(Icons.tune_rounded, size: 15),
                         label: const Text('Installed · Manage'),
                       ),

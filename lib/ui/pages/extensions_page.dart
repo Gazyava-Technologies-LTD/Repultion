@@ -360,7 +360,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   }
 
   Widget _buildControllerTab(AgyController ctrl, int tab) => ListenableBuilder(
-    listenable: tab == 3
+    listenable: tab == 0 || tab == 1 || tab == 3
         ? Listenable.merge([ctrl.extensionsChanges, ctrl.serverChanges])
         : ctrl.extensionsChanges,
     builder: (context, _) => switch (tab) {

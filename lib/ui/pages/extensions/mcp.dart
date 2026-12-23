@@ -77,10 +77,10 @@ Widget _buildMcpRow(
                         if (owner != null)
                           InlineCustomizationPill(
                             label: owner.effectiveDisplayName,
-                            dirName: owner.effectiveDirName,
+                            dirName: owner.pluginKey.encode(),
                             controller: ctrl,
                             onTap: () {
-                              openPlugin(owner.effectiveDirName);
+                              openPlugin(owner.pluginKey.encode());
                             },
                           ),
                       ],
@@ -138,16 +138,23 @@ Widget _buildMcpRow(
                 const SizedBox(width: 4),
                 IconButton(
                   tooltip: 'Open ${owner.effectiveDisplayName}',
-                  onPressed: () => openPlugin(owner.effectiveDirName),
+                  onPressed: () => openPlugin(owner.pluginKey.encode()),
                   icon: const Icon(Icons.open_in_new_rounded, size: 16),
                 ),
               ],
             ] else
-              Switch(
-                value: !srv.disabled,
-                onChanged: toggling
-                    ? null
-                    : (v) => unawaited(ctrl.toggleMcpServer(srv.name, v)),
+              Tooltip(
+                message: ctrl.serverStatus.isRunning
+                    ? (srv.disabled
+                          ? 'Enable MCP server'
+                          : 'Disable MCP server')
+                    : 'Connect to language_server',
+                child: Switch(
+                  value: !srv.disabled,
+                  onChanged: !ctrl.serverStatus.isRunning || toggling
+                      ? null
+                      : (v) => unawaited(ctrl.toggleMcpServer(srv.name, v)),
+                ),
               ),
           ],
         ),
@@ -191,6 +198,18 @@ Widget buildMcpList(
 }) {
   final scheme = Theme.of(context).colorScheme;
   final textTheme = Theme.of(context).textTheme;
+  if (ctrl.mcpLoading && ctrl.mcpServers.isEmpty) {
+    return Center(
+      child: MediaQuery.disableAnimationsOf(context)
+          ? Icon(
+              Icons.hourglass_top_rounded,
+              size: 24,
+              color: scheme.primary,
+              semanticLabel: 'Loading MCP servers',
+            )
+          : const CircularProgressIndicator(),
+    );
+  }
   if (ctrl.mcpServers.isEmpty) {
     return Center(
       child: Padding(

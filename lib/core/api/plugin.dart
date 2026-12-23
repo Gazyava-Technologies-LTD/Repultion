@@ -13,6 +13,8 @@ mixin PluginApi {
 
   List<McpServerItem> get mcpServers => pluginController.mcp.mcpServers;
 
+  bool get mcpLoading => pluginController.mcp.mcpLoading;
+
   List<McpServerItem> get userMcpServers => pluginController.mcp.userMcpServers;
 
   List<McpServerItem> get pluginMcpServers =>
@@ -38,11 +40,16 @@ mixin PluginApi {
 
   List<PluginItem> get plugins => pluginController.plugins;
 
+  bool get pluginsLoading => pluginController.pluginsLoading;
+
   List<Map<String, dynamic>> get triggers => pluginController.triggers;
 
   List<Map<String, dynamic>> get sidecars => pluginController.sidecars;
 
   List<SidecarStatusItem> get sidecarItems => pluginController.sidecarItems;
+
+  String? sidecarLogsErrorFor(String sidecarId) =>
+      pluginController.sidecarLogsErrorFor(sidecarId);
 
   List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
       pluginController.marketplace.marketplaceFeaturedCards;
@@ -266,6 +273,14 @@ mixin PluginApi {
 
   PluginItem? installedPluginForCatalogId(String catalogId) =>
       pluginController.installedPluginForCatalogId(catalogId);
+
+  PluginItem? installedPluginForMarketplace(
+    String catalogId, {
+    String marketplace = '',
+  }) => pluginController.installedPluginForMarketplace(
+    catalogId,
+    marketplace: marketplace,
+  );
 
   MarketplacePluginUpdateInfo? pluginUpdateFor(PluginItem plugin) =>
       pluginController.marketplace.pluginUpdateFor(plugin);
