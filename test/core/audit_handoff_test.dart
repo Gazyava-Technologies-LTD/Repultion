@@ -89,10 +89,11 @@ class _FakeHttpClient implements HttpClient {
 }
 
 class _FakeProcess implements Process {
-  _FakeProcess({Future<int>? exitCode})
+  _FakeProcess({Future<int>? exitCode, this.detached = false})
     : _exitCode = exitCode ?? Future<int>.value(0);
 
   final Future<int> _exitCode;
+  final bool detached;
   bool killed = false;
 
   @override
@@ -105,7 +106,12 @@ class _FakeProcess implements Process {
   int get pid => 424242;
 
   @override
-  Future<int> get exitCode => _exitCode;
+  Future<int> get exitCode {
+    if (detached) {
+      throw StateError('Bad state: Process is detached');
+    }
+    return _exitCode;
+  }
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
@@ -329,7 +335,10 @@ void main() {
         beforeRestart: () async => beforeRestartCalls++,
         exitProcess: () async => exitCalls++,
         processStarter: (exe, args, {mode = ProcessStartMode.normal}) async {
-          hung = _FakeProcess(exitCode: Completer<int>().future);
+          hung = _FakeProcess(
+            exitCode: Completer<int>().future,
+            detached: mode == ProcessStartMode.detached,
+          );
           return hung;
         },
         httpClientFactory: _releaseHttpClient(
@@ -418,7 +427,7 @@ void main() {
               marker.writeAsStringSync('');
             }),
           );
-          return _FakeProcess();
+          return _FakeProcess(detached: mode == ProcessStartMode.detached);
         },
         httpClientFactory: _releaseHttpClient(
           assetName: assetName,
@@ -511,6 +520,130 @@ void main() {
           await helper.exitCode.timeout(const Duration(seconds: 10)),
           0,
         );
+      },
+      testOn: 'linux',
+    );
+
+    test(
+      'real detached Process.start Linux handoff writes started marker without StateError',
+      () async {
+        List<int> findHelperPids(String scriptPath) {
+          final found = <int>[];
+          for (final entry in Directory('/proc').listSync(followLinks: false)) {
+            final name = p.basename(entry.path);
+            final entryPid = int.tryParse(name);
+            if (entryPid == null || entryPid == pid) continue;
+            try {
+              final cmdline = File(
+                p.join(entry.path, 'cmdline'),
+              ).readAsBytesSync();
+              if (cmdline.isEmpty) continue;
+              final args = utf8.decode(cmdline, allowMalformed: true).split('\x00');
+              if (args.contains(scriptPath)) {
+                found.add(entryPid);
+              }
+            } on FileSystemException {
+              continue;
+            }
+          }
+          return found;
+        }
+
+        void killHelperProcesses(String scriptPath) {
+          for (final helperPid in findHelperPids(scriptPath)) {
+            var killedGroup = false;
+            try {
+              final stat = File('/proc/$helperPid/stat').readAsStringSync();
+              final rparen = stat.lastIndexOf(')');
+              if (rparen != -1) {
+                final fields = stat.substring(rparen + 2).split(' ');
+                if (fields.length > 2) {
+                  final pgrp = int.tryParse(fields[2]);
+                  if (pgrp == helperPid && helperPid != pid) {
+                    killedGroup = Process.killPid(
+                      -helperPid,
+                      ProcessSignal.sigkill,
+                    );
+                  }
+                }
+              }
+            } on FileSystemException {
+              continue;
+            }
+            if (!killedGroup) {
+              Process.killPid(helperPid, ProcessSignal.sigkill);
+            }
+          }
+        }
+
+        final tmp = _createTempDir('repultion_handoff_real_detached_');
+        const assetName = 'Repultion-linux-x64.tar.gz';
+        final payloadBytes = await _makeLinuxTarball(tmp);
+        final events = <String>[];
+        String? scriptPath;
+        Process? startedProc;
+        var markerExistedBeforeRestart = false;
+
+        addTearDown(() async {
+          if (scriptPath != null) {
+            killHelperProcesses(scriptPath!);
+            final deadline = DateTime.now().add(const Duration(seconds: 5));
+            while (DateTime.now().isBefore(deadline) &&
+                findHelperPids(scriptPath!).isNotEmpty) {
+              await Future<void>.delayed(const Duration(milliseconds: 25));
+            }
+            expect(findHelperPids(scriptPath!), isEmpty);
+          }
+          startedProc?.kill(ProcessSignal.sigkill);
+        });
+
+        final ctrl = AppUpdateController(
+          currentVersion: '0.2.0',
+          operatingSystem: 'linux',
+          executablePath: p.join(tmp.path, 'install', 'repultion'),
+          helperStartTimeout: const Duration(seconds: 10),
+          installKindDetector: () async => AppInstallKind.linuxPortable,
+          dataDirResolver: () async => tmp,
+          tempDirResolver: () async => tmp,
+          processStarter: (exe, args, {mode = ProcessStartMode.normal}) async {
+            expect(mode, ProcessStartMode.detached);
+            scriptPath = exe == 'setsid' ? args[1] : args[0];
+            events.add('start');
+            final proc = await Process.start(exe, args, mode: mode);
+            startedProc = proc;
+            return proc;
+          },
+          beforeRestart: () async {
+            expect(scriptPath, isNotNull);
+            markerExistedBeforeRestart =
+                FileSystemEntity.typeSync(
+                  p.join(p.dirname(scriptPath!), 'started'),
+                  followLinks: false,
+                ) ==
+                FileSystemEntityType.file;
+            events.add('beforeRestart');
+          },
+          exitProcess: () async {
+            events.add('exit');
+          },
+          httpClientFactory: _releaseHttpClient(
+            assetName: assetName,
+            payloadBytes: payloadBytes,
+          ),
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.checkForUpdates(force: true);
+        final ok = await ctrl.downloadAndInstall();
+        expect(
+          ok,
+          isTrue,
+          reason:
+              'phase=${ctrl.state.phase} error=${ctrl.state.errorMessage}',
+        );
+        expect(markerExistedBeforeRestart, isTrue);
+        expect(events, ['start', 'beforeRestart', 'exit']);
+        expect(ctrl.state.errorMessage, isNull);
       },
       testOn: 'linux',
     );

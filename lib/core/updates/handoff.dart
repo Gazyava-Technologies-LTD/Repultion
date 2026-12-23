@@ -189,7 +189,12 @@ class AppUpdateHandoff {
       targetVersion,
     ]);
     _drainProcessStreams(proc);
-    await _waitForHelperStarted(downloadDir, proc, isWindows: true);
+    await _waitForHelperStarted(
+      downloadDir,
+      proc,
+      isWindows: true,
+      trackExitCode: true,
+    );
     await _beforeRestart?.call();
     await _exitProcess();
     return true;
@@ -267,7 +272,12 @@ class AppUpdateHandoff {
       targetVersion,
     ]);
     _drainProcessStreams(proc);
-    await _waitForHelperStarted(downloadDir, proc, isWindows: true);
+    await _waitForHelperStarted(
+      downloadDir,
+      proc,
+      isWindows: true,
+      trackExitCode: true,
+    );
     await _beforeRestart?.call();
     await _exitProcess();
     return true;
@@ -317,7 +327,12 @@ class AppUpdateHandoff {
         resultFilePath,
         targetVersion,
       ]);
-      await _waitForHelperStarted(scriptFile.parent, proc, isWindows: false);
+      await _waitForHelperStarted(
+        scriptFile.parent,
+        proc,
+        isWindows: false,
+        trackExitCode: false,
+      );
       await _beforeRestart?.call();
       await _exitProcess();
       return true;
@@ -358,7 +373,12 @@ class AppUpdateHandoff {
           resultFilePath,
           targetVersion,
         ]);
-        await _waitForHelperStarted(scriptFile.parent, proc, isWindows: false);
+        await _waitForHelperStarted(
+          scriptFile.parent,
+          proc,
+          isWindows: false,
+          trackExitCode: false,
+        );
         await _beforeRestart?.call();
         await _exitProcess();
         return true;
@@ -430,7 +450,12 @@ class AppUpdateHandoff {
       final proc = await _startPosixUpdaterScript(scriptFile, [
         _effectiveExecutablePath,
       ]);
-      await _waitForHelperStarted(scriptFile.parent, proc, isWindows: false);
+      await _waitForHelperStarted(
+        scriptFile.parent,
+        proc,
+        isWindows: false,
+        trackExitCode: false,
+      );
       await _beforeRestart?.call();
       await _exitProcess();
       return true;
@@ -541,18 +566,22 @@ class AppUpdateHandoff {
     Directory workDir,
     Process proc, {
     required bool isWindows,
+    required bool trackExitCode,
   }) async {
     final markerPath = p.join(workDir.path, 'started');
     int? exitedCode;
-    unawaited(
-      proc.exitCode.then<void>(
-        (code) => exitedCode = code,
-        onError: (Object e, StackTrace st) {
-          reportCaughtError('APP_UPDATER_HELPER_EXIT', e, st, 'DEBUG');
-          exitedCode = -1;
-        },
-      ),
-    );
+    // Accessing proc.exitCode on ProcessStartMode.detached throws synchronously.
+    if (trackExitCode) {
+      unawaited(
+        proc.exitCode.then<void>(
+          (code) => exitedCode = code,
+          onError: (Object e, StackTrace st) {
+            reportCaughtError('APP_UPDATER_HELPER_EXIT', e, st, 'DEBUG');
+            exitedCode = -1;
+          },
+        ),
+      );
+    }
 
     Future<bool> hasMarkerFile() async =>
         await FileSystemEntity.type(markerPath, followLinks: false) ==

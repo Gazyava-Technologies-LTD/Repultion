@@ -1156,6 +1156,14 @@ void main() {
       List<String>? extractArgs;
       List<String>? applyArgs;
 
+      final rawSystemRoot = Platform.environment['SystemRoot']?.trim();
+      final expectedPowerShell = p.windows.join(
+        (rawSystemRoot == null || rawSystemRoot.isEmpty)
+            ? r'C:\Windows'
+            : rawSystemRoot,
+        r'System32\WindowsPowerShell\v1.0\powershell.exe',
+      );
+
       final ctrl = AppUpdateController(
         currentVersion: '0.2.0',
         operatingSystem: 'windows',
@@ -1167,7 +1175,7 @@ void main() {
         exitProcess: () async {},
         processRunner: (exe, args, {stdoutEncoding}) async {
           if (p.windows.basename(exe).toLowerCase() == 'powershell.exe') {
-            expect(exe, endsWith(r'\System32\WindowsPowerShell\v1.0\powershell.exe'));
+            expect(exe, expectedPowerShell);
             extractArgs = args;
             final destIdx = args.indexOf('-DestinationPath');
             final dest = args[destIdx + 1];
@@ -1176,7 +1184,7 @@ void main() {
           return ProcessResult(0, 0, '', '');
         },
         processStarter: (exe, args, {mode = ProcessStartMode.normal}) async {
-          expect(exe, endsWith(r'\System32\WindowsPowerShell\v1.0\powershell.exe'));
+          expect(exe, expectedPowerShell);
           applyArgs = args;
           final scriptPath = args[args.indexOf('-File') + 1];
           await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
