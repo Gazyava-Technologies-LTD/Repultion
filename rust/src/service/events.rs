@@ -90,6 +90,57 @@ pub(super) fn json_bytes(value: &impl Serialize) -> usize {
     serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
+fn evicts_stream_on_overflow(event: &CoreEvent) -> bool {
+    matches!(
+        event,
+        CoreEvent::RpcResult { .. }
+            | CoreEvent::StreamClosed { .. }
+            | CoreEvent::ServerStatus { .. }
+            | CoreEvent::VoiceTranscript { .. }
+    )
+}
+
+fn log_dropped_event(item: &QueuedEvent, queue_len: usize, log_count: usize, stream_count: usize) {
+    let detail = match &item.event {
+        CoreEvent::RpcResult { request_id, ok, .. } => {
+            format!("kind=rpcResult request_id={request_id} ok={ok}")
+        }
+        CoreEvent::StreamClosed { stream_id, .. } => {
+            format!("kind=streamClosed stream_id={stream_id}")
+        }
+        CoreEvent::ServerStatus { status } => {
+            format!("kind=serverStatus state={}", status.state)
+        }
+        CoreEvent::PoolWorkerStatus { profile_id, status } => {
+            format!(
+                "kind=poolWorkerStatus profile_id={profile_id} state={}",
+                status.state
+            )
+        }
+        CoreEvent::VoiceTranscript { generation, .. } => {
+            format!("kind=voiceTranscript generation={generation}")
+        }
+        CoreEvent::VoiceState { state } => {
+            format!(
+                "kind=voiceState phase={} generation={}",
+                state.phase, state.generation
+            )
+        }
+        CoreEvent::OpenExternalUrl { .. } => "kind=openExternalUrl".to_owned(),
+        CoreEvent::StreamMessage { stream_id, .. } => {
+            format!("kind=streamMessage stream_id={stream_id}")
+        }
+        CoreEvent::LogLine { .. } => "kind=logLine".to_owned(),
+    };
+    crate::diag_log::log_line(
+        "WARN",
+        "EVENTS",
+        &format!(
+            "dropped event because queue is full with no evictable entries: {detail} len={queue_len} logs={log_count} streams={stream_count}"
+        ),
+    );
+}
+
 pub(super) struct QueuedEvent {
     pub(super) owner: EventOwner,
     pub(super) event: CoreEvent,
@@ -259,13 +310,42 @@ impl EventQueue {
     ) -> (Option<QueuedEvent>, Option<WakeupCallback>) {
         if self.events.len() == MAX_EVENT_QUEUE {
             // Stream messages leave room for statuses and for the reserved completion slots.
+            // Prefer evicting logs; if none remain, critical events evict the oldest stream message.
             if let Some(index) = self
                 .events
                 .iter()
                 .position(|item| matches!(item.event, CoreEvent::LogLine { .. }))
             {
                 self.remove(index);
+            } else if evicts_stream_on_overflow(&item.event) {
+                if let Some(index) = self
+                    .events
+                    .iter()
+                    .position(|item| matches!(item.event, CoreEvent::StreamMessage { .. }))
+                {
+                    self.remove(index);
+                    self.stream_capacity.notify_waiters();
+                } else {
+                    log_dropped_event(
+                        &item,
+                        self.events.len(),
+                        self.log_count,
+                        self.streams.count,
+                    );
+                    return (Some(item), None);
+                }
             } else {
+                if !matches!(
+                    item.event,
+                    CoreEvent::StreamMessage { .. } | CoreEvent::LogLine { .. }
+                ) {
+                    log_dropped_event(
+                        &item,
+                        self.events.len(),
+                        self.log_count,
+                        self.streams.count,
+                    );
+                }
                 return (Some(item), None);
             }
         }

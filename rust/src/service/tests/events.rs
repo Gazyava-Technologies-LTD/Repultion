@@ -537,3 +537,358 @@ fn voice_state_coalesces_in_place_without_later_transcript() {
     }
     assert!(matches!(&batch[1], CoreEvent::LogLine { line } if line == "after"));
 }
+
+#[test]
+fn rpc_result_survives_full_stream_backlog() {
+    let (_data_dir, service) = test_service();
+    let oldest_bytes = 11;
+    let kept_bytes = 7;
+    {
+        let mut queue = lock_or_recover(&service.events);
+        let mut oldest = QueuedEvent::new(
+            TEST_OWNER,
+            stream_message("evicted_stream", json!(0)),
+        );
+        oldest.stream_generation = Some(1);
+        oldest.stream_bytes = oldest_bytes;
+        assert!(queue.insert(oldest).0.is_none());
+        for index in 1..MAX_EVENT_QUEUE {
+            let mut item =
+                QueuedEvent::new(TEST_OWNER, stream_message("kept_stream", json!(index)));
+            item.stream_generation = Some(2);
+            item.stream_bytes = kept_bytes;
+            assert!(queue.insert(item).0.is_none());
+        }
+        assert_eq!(queue.events.len(), MAX_EVENT_QUEUE);
+        assert_eq!(queue.streams.count, MAX_EVENT_QUEUE);
+        assert_eq!(
+            queue.streams.bytes,
+            oldest_bytes + kept_bytes * (MAX_EVENT_QUEUE - 1)
+        );
+        assert_eq!(queue.stream_backlogs.len(), 2);
+    }
+
+    let capacity = Arc::clone(&lock_or_recover(&service.events).stream_capacity);
+    service.rt.block_on(async {
+        let notified = capacity.notified();
+        tokio::pin!(notified);
+        assert!(futures_util::poll!(&mut notified).is_pending());
+
+        let wakeup = AgyService::finish_rpc(
+            &service.events,
+            &service.rpc_bytes,
+            TEST_OWNER,
+            RpcDestination::Event("rpc_critical".to_owned()),
+            Ok(json!({"saved": true})),
+            Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
+            AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
+        );
+        EventQueue::notify_wakeup(&service.events, wakeup);
+
+        assert!(
+            futures_util::poll!(&mut notified).is_ready(),
+            "evicting a StreamMessage must wake stream_capacity waiters"
+        );
+    });
+
+    {
+        let queue = lock_or_recover(&service.events);
+        assert_eq!(queue.events.len(), MAX_EVENT_QUEUE);
+        assert_eq!(queue.log_count, 0);
+        assert_eq!(queue.url_count, 0);
+        assert_eq!(queue.streams.count, MAX_EVENT_QUEUE - 1);
+        assert_eq!(queue.streams.bytes, kept_bytes * (MAX_EVENT_QUEUE - 1));
+        assert_eq!(queue.stream_backlogs.len(), 1);
+        assert!(!queue
+            .stream_backlogs
+            .contains_key(&(TEST_OWNER, "evicted_stream".to_owned())));
+        let kept = queue
+            .stream_backlogs
+            .get(&(TEST_OWNER, "kept_stream".to_owned()))
+            .expect("kept_stream backlog must remain");
+        assert_eq!(kept.count, MAX_EVENT_QUEUE - 1);
+        assert_eq!(kept.bytes, kept_bytes * (MAX_EVENT_QUEUE - 1));
+    }
+
+    let mut drained = Vec::new();
+    loop {
+        let batch = service.poll_events();
+        if batch.is_empty() {
+            break;
+        }
+        drained.extend(batch);
+    }
+
+    assert_eq!(drained.len(), MAX_EVENT_QUEUE);
+    assert!(drained.iter().any(|event| matches!(
+        event,
+        CoreEvent::RpcResult { request_id, ok: true, .. } if request_id == "rpc_critical"
+    )));
+    assert!(!drained.iter().any(|event| matches!(
+        event,
+        CoreEvent::StreamMessage { stream_id, .. } if stream_id == "evicted_stream"
+    )));
+    assert!(matches!(
+        drained.first(),
+        Some(CoreEvent::StreamMessage { stream_id, payload })
+            if stream_id == "kept_stream" && *payload == json!(1)
+    ));
+    let queue = lock_or_recover(&service.events);
+    assert_eq!(queue.streams.count, 0);
+    assert_eq!(queue.streams.bytes, 0);
+    assert!(queue.stream_backlogs.is_empty());
+    assert_eq!(service.rpc_bytes.available_permits(), MAX_RPC_BYTES);
+}
+
+#[test]
+fn non_evictable_events_evict_oldest_stream_and_keep_counters() {
+    for kind in ["stream_closed", "server_status", "voice_transcript"] {
+        let (_data_dir, service) = test_service();
+        let oldest_bytes = 19;
+        let rest_bytes = 5;
+        let stream_count = MAX_EVENT_QUEUE - 1;
+        {
+            let mut queue = lock_or_recover(&service.events);
+            queue.push_owned(
+                EventOwner::Global,
+                CoreEvent::OpenExternalUrl {
+                    url: "https://example.test/keep".to_owned(),
+                },
+            );
+            let mut oldest =
+                QueuedEvent::new(TEST_OWNER, stream_message("oldest", json!(0)));
+            oldest.stream_generation = Some(1);
+            oldest.stream_bytes = oldest_bytes;
+            assert!(queue.insert(oldest).0.is_none());
+            for index in 1..stream_count {
+                let mut item =
+                    QueuedEvent::new(TEST_OWNER, stream_message("rest", json!(index)));
+                item.stream_generation = Some(2);
+                item.stream_bytes = rest_bytes;
+                assert!(queue.insert(item).0.is_none());
+            }
+            assert_eq!(queue.events.len(), MAX_EVENT_QUEUE);
+            assert_eq!(queue.url_count, 1);
+            assert_eq!(queue.streams.count, stream_count);
+        }
+
+        let capacity = Arc::clone(&lock_or_recover(&service.events).stream_capacity);
+        service.rt.block_on(async {
+            let notified = capacity.notified();
+            tokio::pin!(notified);
+            assert!(futures_util::poll!(&mut notified).is_pending());
+
+            match kind {
+                "stream_closed" => {
+                    register_test_stream(&service.server, "closing_stream", 9);
+                    let wakeup = lock_or_recover(&service.server).finish_stream(
+                        "closing_stream".to_owned(),
+                        9,
+                        None,
+                        &service.events,
+                    );
+                    EventQueue::notify_wakeup(&service.events, wakeup);
+                }
+                "server_status" => {
+                    let wakeup = lock_or_recover(&service.events).push_owned(
+                        TEST_OWNER,
+                        CoreEvent::ServerStatus {
+                            status: ServerStatus {
+                                state: "running".to_owned(),
+                                ..ServerStatus::default()
+                            },
+                        },
+                    );
+                    EventQueue::notify_wakeup(&service.events, wakeup);
+                }
+                "voice_transcript" => {
+                    let wakeup = lock_or_recover(&service.events).push_owned(
+                        EventOwner::Global,
+                        CoreEvent::VoiceTranscript {
+                            target_key: "main".to_owned(),
+                            text: "hello".to_owned(),
+                            generation: 42,
+                        },
+                    );
+                    EventQueue::notify_wakeup(&service.events, wakeup);
+                }
+                _ => unreachable!(),
+            }
+
+            assert!(
+                futures_util::poll!(&mut notified).is_ready(),
+                "{kind}: evicting StreamMessage must wake stream_capacity"
+            );
+        });
+        {
+            let queue = lock_or_recover(&service.events);
+            assert_eq!(queue.events.len(), MAX_EVENT_QUEUE, "{kind}");
+            assert_eq!(queue.url_count, 1, "{kind}");
+            assert_eq!(queue.log_count, 0, "{kind}");
+            assert_eq!(queue.streams.count, stream_count - 1, "{kind}");
+            assert_eq!(queue.streams.bytes, rest_bytes * (stream_count - 1), "{kind}");
+            assert_eq!(queue.stream_backlogs.len(), 1, "{kind}");
+            assert!(!queue
+                .stream_backlogs
+                .contains_key(&(TEST_OWNER, "oldest".to_owned())));
+        }
+
+        let mut drained = Vec::new();
+        loop {
+            let batch = service.poll_events();
+            if batch.is_empty() {
+                break;
+            }
+            drained.extend(batch);
+        }
+        assert!(drained.iter().any(|event| matches!(
+            event,
+            CoreEvent::OpenExternalUrl { url } if url == "https://example.test/keep"
+        )));
+        assert!(!drained.iter().any(|event| matches!(
+            event,
+            CoreEvent::StreamMessage { stream_id, .. } if stream_id == "oldest"
+        )));
+        let found = drained.iter().any(|event| match (kind, event) {
+            ("stream_closed", CoreEvent::StreamClosed { stream_id, .. }) => {
+                stream_id == "closing_stream"
+            }
+            ("server_status", CoreEvent::ServerStatus { status }) => status.state == "running",
+            ("voice_transcript", CoreEvent::VoiceTranscript { text, generation, .. }) => {
+                text == "hello" && *generation == 42
+            }
+            _ => false,
+        });
+        assert!(found, "{kind}: event must be present in drained batches");
+        let queue = lock_or_recover(&service.events);
+        assert_eq!(queue.url_count, 0, "{kind}");
+        assert_eq!(queue.streams.count, 0, "{kind}");
+        assert_eq!(queue.streams.bytes, 0, "{kind}");
+        assert!(queue.stream_backlogs.is_empty(), "{kind}");
+    }
+
+    // When a LogLine is present at capacity, prefer evicting the LogLine over StreamMessage.
+    let (_data_dir, service) = test_service();
+    {
+        let mut queue = lock_or_recover(&service.events);
+        queue.push_owned(
+            TEST_OWNER,
+            CoreEvent::LogLine {
+                line: "drop-me".to_owned(),
+            },
+        );
+        for index in 0..MAX_EVENT_QUEUE - 1 {
+            let mut item = QueuedEvent::new(TEST_OWNER, stream_message("kept", json!(index)));
+            item.stream_generation = Some(1);
+            item.stream_bytes = 3;
+            assert!(queue.insert(item).0.is_none());
+        }
+        assert_eq!(queue.log_count, 1);
+        assert_eq!(queue.streams.count, MAX_EVENT_QUEUE - 1);
+    }
+    AgyService::finish_rpc(
+        &service.events,
+        &service.rpc_bytes,
+        TEST_OWNER,
+        RpcDestination::Event("rpc_prefers_log".to_owned()),
+        Ok(json!({})),
+        Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
+        AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
+    );
+    let queue = lock_or_recover(&service.events);
+    assert_eq!(queue.log_count, 0);
+    assert_eq!(queue.streams.count, MAX_EVENT_QUEUE - 1);
+}
+
+#[test]
+fn stream_event_budget_reserves_pool_statuses_and_voice_transcript() {
+    let min_reserved = MAX_PENDING_RPCS
+        + MAX_ACTIVE_STREAMS
+        + MAX_OPEN_URLS
+        + (MAX_POOL_WORKERS + 1)
+        + 2
+        + 1;
+    let actual_reserved = MAX_EVENT_QUEUE - super::super::MAX_STREAM_EVENTS;
+    assert!(
+        actual_reserved >= min_reserved,
+        "reserved {actual_reserved} slots, need at least {min_reserved} (17 PoolWorkerStatus + VoiceTranscript)"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (log_path, _guard) = crate::diag_log::override_log_path_for_tag(dir.path(), "EVENTS");
+    let (_data_dir, service) = test_service();
+    {
+        let mut queue = lock_or_recover(&service.events);
+        for index in 0..MAX_EVENT_QUEUE {
+            queue.push_owned(
+                EventOwner::Global,
+                CoreEvent::VoiceTranscript {
+                    target_key: "main".to_owned(),
+                    text: format!("t{index}"),
+                    generation: index as u64,
+                },
+            );
+        }
+        assert_eq!(queue.events.len(), MAX_EVENT_QUEUE);
+        assert_eq!(queue.log_count, 0);
+        assert_eq!(queue.streams.count, 0);
+    }
+
+    AgyService::finish_rpc(
+        &service.events,
+        &service.rpc_bytes,
+        TEST_OWNER,
+        RpcDestination::Event("dropped_rpc".to_owned()),
+        Ok(json!({})),
+        Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
+        AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
+    );
+    service.rt.block_on(async {
+        register_test_stream(&service.server, "dropped_stream", 7);
+    });
+    lock_or_recover(&service.server).finish_stream(
+        "dropped_stream".to_owned(),
+        7,
+        None,
+        &service.events,
+    );
+    lock_or_recover(&service.events).push_owned(
+        TEST_OWNER,
+        CoreEvent::ServerStatus {
+            status: ServerStatus {
+                state: "error".to_owned(),
+                ..ServerStatus::default()
+            },
+        },
+    );
+    lock_or_recover(&service.events).push_owned(
+        EventOwner::Global,
+        CoreEvent::VoiceTranscript {
+            target_key: "main".to_owned(),
+            text: "dropped".to_owned(),
+            generation: 9999,
+        },
+    );
+
+    assert_eq!(lock_or_recover(&service.events).events.len(), MAX_EVENT_QUEUE);
+    let contents = std::fs::read_to_string(&log_path).expect("WARN log file must be created");
+    for needle in [
+        "[WARN] [EVENTS]",
+        "rpcResult",
+        "dropped_rpc",
+        "streamClosed",
+        "dropped_stream",
+        "serverStatus",
+        "voiceTranscript",
+    ] {
+        assert!(
+            contents.contains(needle),
+            "expected {needle:?} in log:\n{contents}"
+        );
+    }
+}
+

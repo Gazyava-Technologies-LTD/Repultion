@@ -33,10 +33,19 @@ const MAX_BATCH_EVENTS_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RPC_BYTES: usize = 32 * 1024 * 1024;
 const RPC_RESULT_RESERVE: usize = 256;
 const MAX_POOL_WORKERS: usize = 16;
+// 16 pool workers plus a PoolWorkerStatus emitted with the active primary owner.
+const POOL_STATUS_RESERVE: usize = MAX_POOL_WORKERS + 1;
 const MAX_ACTIVE_STREAMS: usize = 32;
 const MAX_OPEN_URLS: usize = 32;
-const MAX_STREAM_EVENTS: usize =
-    MAX_EVENT_QUEUE - MAX_PENDING_RPCS - MAX_ACTIVE_STREAMS - MAX_OPEN_URLS - MAX_POOL_WORKERS - 2;
+// VoiceTranscript events are not coalesced; reserve space for unpolled bursts.
+const VOICE_TRANSCRIPT_RESERVE: usize = 16;
+const MAX_STREAM_EVENTS: usize = MAX_EVENT_QUEUE
+    - MAX_PENDING_RPCS
+    - MAX_ACTIVE_STREAMS
+    - MAX_OPEN_URLS
+    - POOL_STATUS_RESERVE
+    - VOICE_TRANSCRIPT_RESERVE
+    - 2; // ServerStatus + VoiceState
 const MAX_PENDING_RPCS: usize = 96;
 const MAX_STREAM_EVENTS_PER_ID: usize = MAX_EVENT_QUEUE / 2;
 // Let each subscription queue at least one full frame while reserving space for others.
