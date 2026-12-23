@@ -1121,4 +1121,39 @@ void main() {
       );
     },
   );
+
+  test(
+    'resolvePaletteWorkspaceFile distinguishes POSIX and Windows drive URIs',
+    () {
+      final posixOnWin = resolvePaletteWorkspaceFile(
+        'nested/rel_item.dart',
+        'file:///ws',
+        windows: true,
+      );
+      expect(posixOnWin, isNotNull);
+      expect(posixOnWin!.path, '/ws/nested/rel_item.dart');
+      expect(posixOnWin.uri, 'file:///ws/nested/rel_item.dart');
+      expect(posixOnWin.name, 'rel_item.dart');
+
+      final winDrive = resolvePaletteWorkspaceFile(
+        'nested/rel_item.dart',
+        'file:///C:/ws',
+        windows: true,
+      );
+      expect(winDrive, isNotNull);
+      expect(winDrive!.path, r'C:\ws\nested\rel_item.dart');
+      expect(winDrive.uri, 'file:///C:/ws/nested/rel_item.dart');
+      expect(winDrive.name, 'rel_item.dart');
+
+      final encodedWinDrive = resolvePaletteWorkspaceFile(
+        'nested/rel_item.dart',
+        'file:///c%3A/ws',
+        windows: true,
+      );
+      expect(encodedWinDrive, isNotNull);
+      expect(encodedWinDrive!.path, r'c:\ws\nested\rel_item.dart');
+      expect(encodedWinDrive.uri, 'file:///c:/ws/nested/rel_item.dart');
+      expect(encodedWinDrive.name, 'rel_item.dart');
+    },
+  );
 }

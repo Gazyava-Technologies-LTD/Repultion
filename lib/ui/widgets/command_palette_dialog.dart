@@ -11,6 +11,51 @@ import '../../core/models.dart';
 import 'agy_search_field.dart';
 import 'chat_composer_shortcuts.dart';
 
+bool _isPosixFileUri(String uri) {
+  final parsed = Uri.tryParse(uri);
+  if (parsed == null || parsed.scheme.toLowerCase() != 'file') return false;
+  if (parsed.host.isNotEmpty && parsed.host != 'localhost') return false;
+  final decodedPath = safeDecodeUri(parsed.path);
+  return decodedPath.startsWith('/') &&
+      !RegExp(r'^/[a-zA-Z]:(?:$|/)').hasMatch(decodedPath);
+}
+
+@visibleForTesting
+({String path, String uri, String name})? resolvePaletteWorkspaceFile(
+  String raw,
+  String workspaceUri, {
+  bool? windows,
+}) {
+  final useWindows = windows ?? (p.style == p.Style.windows);
+  final usePosix = !useWindows || _isPosixFileUri(workspaceUri);
+  if (usePosix) {
+    final workspacePath = fileUriToPath(workspaceUri, windows: false);
+    final resultPath = fileUriToPath(raw, windows: false);
+    if (resultPath.isEmpty) return null;
+    final path = p.posix.isAbsolute(resultPath)
+        ? resultPath
+        : (workspacePath.isNotEmpty
+              ? p.posix.join(workspacePath, resultPath)
+              : resultPath);
+    final uri = raw.startsWith('file://')
+        ? raw
+        : Uri.file(path, windows: false).toString();
+    return (path: path, uri: uri, name: p.posix.basename(path));
+  }
+  final workspacePath = fileUriToPath(workspaceUri, windows: true);
+  final resultPath = fileUriToPath(raw, windows: true);
+  if (resultPath.isEmpty) return null;
+  final path = p.windows.isAbsolute(resultPath)
+      ? resultPath
+      : (workspacePath.isNotEmpty
+            ? p.windows.normalize(p.windows.join(workspacePath, resultPath))
+            : resultPath);
+  final uri = raw.startsWith('file://')
+      ? raw
+      : Uri.file(path, windows: true).toString();
+  return (path: path, uri: uri, name: p.windows.basename(path));
+}
+
 class _PaletteAction {
   const _PaletteAction({
     required this.category,
@@ -402,37 +447,12 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         _lastSearchedFileQuery == q &&
         activeWsUri != null &&
         _workspaceSearchUri == activeWsUri) {
-      final nativeWorkspacePath = fileUriToPath(activeWsUri);
-      final posixWorkspacePath = nativeWorkspacePath.isEmpty
-          ? fileUriToPath(activeWsUri, windows: false)
-          : '';
-      final usePosix =
-          nativeWorkspacePath.isEmpty && posixWorkspacePath.isNotEmpty;
       for (final raw in _workspaceSearchFiles) {
-        final String path;
-        final String uri;
-        final String name;
-        if (usePosix) {
-          final resultPath = fileUriToPath(raw, windows: false);
-          if (resultPath.isEmpty) continue;
-          path = p.posix.isAbsolute(resultPath)
-              ? resultPath
-              : p.posix.join(posixWorkspacePath, resultPath);
-          uri = raw.startsWith('file://')
-              ? raw
-              : Uri.file(path, windows: false).toString();
-          name = p.posix.basename(path);
-        } else {
-          final resultPath = fileUriToPath(raw);
-          if (resultPath.isEmpty) continue;
-          path = p.isAbsolute(resultPath)
-              ? resultPath
-              : (nativeWorkspacePath.isNotEmpty
-                    ? p.join(nativeWorkspacePath, resultPath)
-                    : resultPath);
-          uri = pathToFileUri(path);
-          name = p.basename(path);
-        }
+        final resolved = resolvePaletteWorkspaceFile(raw, activeWsUri);
+        if (resolved == null) continue;
+        final path = resolved.path;
+        final uri = resolved.uri;
+        final name = resolved.name;
         if (!seenFileKeys.add(path.toLowerCase())) continue;
         final action = _PaletteAction(
           category: 'File',

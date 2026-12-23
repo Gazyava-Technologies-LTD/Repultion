@@ -42,6 +42,7 @@
         version = baseVersion;
         src = ./rust;
         cargoLock.lockFile = ./rust/Cargo.lock;
+        nativeCheckInputs = [ pkgs.python3 ];
         postInstall = ''
           test -s "$out/lib/libagy_core.so"
         '';
