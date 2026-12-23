@@ -57,6 +57,8 @@ class _RecordingBackend extends FakeNativeBackend {
   final Map<String, String> streamByCascade = {};
   final Map<String, Map<String, dynamic>> waitingStepByProfile = {};
   final Map<String, int> _waitingIndexByCascade = {};
+  final List<Completer<void>> pendingInteractionGates = [];
+  bool holdInteractions = false;
   int _cascadeSeq = 0;
 
   @override
@@ -200,7 +202,7 @@ class _RecordingBackend extends FakeNativeBackend {
       data = {
         'groups': [
           {
-            'displayName': 'Gemini',
+            'displayName': 'group-a',
             'buckets': [
               {'window': '5h', 'remainingFraction': 0.9},
             ],
@@ -237,6 +239,34 @@ class _RecordingBackend extends FakeNativeBackend {
       final cid = body['cascadeId']?.toString() ?? '';
       final streamId = streamByCascade[cid];
       final resolvedIdx = _waitingIndexByCascade.remove(cid);
+      if (holdInteractions) {
+        final gate = Completer<void>();
+        pendingInteractionGates.add(gate);
+        unawaited(
+          gate.future.then((_) {
+            if (streamId != null) {
+              _emitDone(
+                streamId,
+                cid,
+                'Resumed on $profileId',
+                resolvedWaitingIndex: resolvedIdx,
+              );
+            }
+            enqueueEvent(
+              CoreEvent(
+                type: 'rpcResult',
+                raw: {
+                  'type': 'rpcResult',
+                  'requestId': requestId,
+                  'ok': true,
+                  'data': data,
+                },
+              ),
+            );
+          }),
+        );
+        return;
+      }
       if (streamId != null) {
         _emitDone(
           streamId,
@@ -511,6 +541,28 @@ void main() {
           allow: false,
         ),
         isNull,
+      );
+      expect(
+        isAskQuestionInteraction(
+          _step(
+            index: 7,
+            kind: ChatStepKind.other,
+            rawType: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+            requested: const {},
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        isAskQuestionInteraction(
+          _step(
+            index: 8,
+            kind: ChatStepKind.runCommand,
+            rawType: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+            requested: {'runCommand': <String, dynamic>{}},
+          ),
+        ),
+        isFalse,
       );
       expect(recorded, isEmpty);
 
@@ -842,12 +894,43 @@ void main() {
       expect(find.widgetWithText(TextButton, 'Deny'), findsNothing);
       expect(find.textContaining('Unsupported interaction'), findsOneWidget);
       await awaitRun(ctrl.harness.respondToNodeInteraction('acc_2', allow: true));
+      await awaitRun(
+        ctrl.harness.submitNodeAskQuestion('acc_2', const [], cancelled: false),
+      );
       expect(
         backend.rpcLog.where((e) => e.method == 'HandleCascadeUserInteraction'),
         isEmpty,
       );
       await awaitRun(ctrl.harness.cancelRun());
       await awaitRun(unknownRun);
+
+      // Mismatched expectedStepIndex refuses to answer a replaced askQuestion step.
+      backend.rpcLog.clear();
+      backend.waitingStepByProfile['acc_2'] = askPayload;
+      final staleAskRun = ctrl.harness.startRun('Stale askQuestion');
+      await _waitFor(
+        tester,
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
+      await awaitRun(
+        ctrl.harness.submitNodeAskQuestion(
+          'acc_2',
+          const [],
+          cancelled: true,
+          expectedStepIndex: 999,
+        ),
+      );
+      expect(
+        backend.rpcLog.where((e) => e.method == 'HandleCascadeUserInteraction'),
+        isEmpty,
+      );
+      await awaitRun(ctrl.harness.cancelRun());
+      await awaitRun(staleAskRun);
 
       // Known binary types use requestedInteraction.keys.first, not step.kind.
       for (final (rawType, bodyKey, bodyVal, reqKey, expectedKey, expectedField, allow) in [
@@ -946,6 +1029,221 @@ void main() {
       expect(find.text('Open in chat'), findsOneWidget);
       await awaitRun(ctrl.harness.cancelRun());
       await awaitRun(primaryRun);
+    },
+  );
+
+  testWidgets(
+    'build does not emit diagnostics for empty or unknown requestedInteraction',
+    (tester) async {
+      final recorded = <(String, String, String)>[];
+      void sink(String level, String tag, String msg) {
+        recorded.add((level, tag, msg));
+      }
+
+      registerDiagLogSink(sink);
+      addTearDown(() => unregisterDiagLogSink(sink));
+
+      final unknownCardStep = _step(
+        index: 201,
+        kind: ChatStepKind.codeAction,
+        requested: {'unknownWidgetBuild': <String, dynamic>{}},
+        title: 'Unknown build card',
+      );
+      final emptyCardStep = _step(
+        index: 202,
+        kind: ChatStepKind.runCommand,
+        requested: const {},
+        title: 'Empty build card',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: _theme(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                ChatStepCard(
+                  step: unknownCardStep,
+                  showThinking: false,
+                  codeFontSize: 13,
+                  onApproveInteraction: () {},
+                  onRejectInteraction: () {},
+                ),
+                ChatStepCard(
+                  step: emptyCardStep,
+                  showThinking: false,
+                  codeFontSize: 13,
+                  onApproveInteraction: () {},
+                  onRejectInteraction: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: _theme(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                ChatStepCard(
+                  step: unknownCardStep,
+                  showThinking: false,
+                  codeFontSize: 14,
+                  onApproveInteraction: () {},
+                  onRejectInteraction: () {},
+                ),
+                ChatStepCard(
+                  step: emptyCardStep,
+                  showThinking: false,
+                  codeFontSize: 14,
+                  onApproveInteraction: () {},
+                  onRejectInteraction: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        recorded,
+        isEmpty,
+        reason: 'ChatStepCard.build must not emit diagnostics: $recorded',
+      );
+
+      // Same invariant for AccountHarnessPanel slice card.
+      final backend = _RecordingBackend(settings: _clusterSettings());
+      backend.waitingStepByProfile['acc_2'] = {
+        'index': 203,
+        'type': 'CORTEX_STEP_TYPE_CODE_ACTION',
+        'status': 'CORTEX_STEP_STATUS_WAITING',
+        'requestedInteraction': {'unknownClusterBuild': <String, dynamic>{}},
+      };
+      final ctrl = createHermeticController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
+
+      Future<void> awaitRun(Future<void> future) async {
+        var done = false;
+        unawaited(future.whenComplete(() => done = true));
+        await _waitFor(tester, () => done);
+      }
+
+      final run = ctrl.harness.startRun('Unknown build cluster');
+      await _waitFor(
+        tester,
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
+      recorded.clear();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: _theme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              height: 900,
+              child: AccountHarnessPanel(controller: ctrl),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.widgetWithText(FilledButton, 'Allow'), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Deny'), findsNothing);
+      expect(
+        recorded,
+        isEmpty,
+        reason: 'AccountHarnessPanel.build must not emit diagnostics: $recorded',
+      );
+      await awaitRun(ctrl.harness.cancelRun());
+      await awaitRun(run);
+    },
+  );
+
+  testWidgets(
+    'stale node interaction completion from cancelled run does not unlock newer run',
+    (tester) async {
+      final backend = _RecordingBackend(settings: _clusterSettings());
+      backend.holdInteractions = true;
+      backend.waitingStepByProfile['acc_2'] = {
+        'index': 4,
+        'type': 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        'status': 'CORTEX_STEP_STATUS_WAITING',
+        'runCommand': {'commandLine': 'echo 1'},
+        'requestedInteraction': {'runCommand': <String, dynamic>{}},
+      };
+      final ctrl = createHermeticController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
+
+      Future<void> awaitRun(Future<void> future) async {
+        var done = false;
+        unawaited(future.whenComplete(() => done = true));
+        await _waitFor(tester, () => done);
+      }
+
+      // Start run 1 and send an interaction that stays held on gate 1.
+      final run1 = ctrl.harness.startRun('Run 1');
+      await _waitFor(
+        tester,
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
+      final resp1 = ctrl.harness.respondToNodeInteraction('acc_2', allow: true);
+      await _waitFor(tester, () => backend.pendingInteractionGates.length == 1);
+      expect(ctrl.harness.isNodeInteractionPending('acc_2'), isTrue);
+
+      // Cancel run 1 and start run 2 for the same profile.
+      await awaitRun(ctrl.harness.cancelRun());
+      await awaitRun(run1);
+
+      final run2 = ctrl.harness.startRun('Run 2');
+      await _waitFor(
+        tester,
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
+      final resp2 = ctrl.harness.respondToNodeInteraction('acc_2', allow: true);
+      await _waitFor(tester, () => backend.pendingInteractionGates.length == 2);
+      expect(ctrl.harness.isNodeInteractionPending('acc_2'), isTrue);
+
+      // Completing stale run 1 must not unlock run 2.
+      backend.pendingInteractionGates[0].complete();
+      await awaitRun(resp1);
+      expect(
+        ctrl.harness.isNodeInteractionPending('acc_2'),
+        isTrue,
+        reason: 'Stale run 1 completion cleared run 2 pending interaction lock',
+      );
+
+      // Duplicate click during run 2 must still be rejected while gate 2 is held.
+      await awaitRun(ctrl.harness.respondToNodeInteraction('acc_2', allow: false));
+      expect(backend.pendingInteractionGates, hasLength(2));
+
+      // Completing run 2 clears the lock and finishes run 2.
+      backend.pendingInteractionGates[1].complete();
+      await awaitRun(resp2);
+      await awaitRun(run2);
+      expect(ctrl.harness.isNodeInteractionPending('acc_2'), isFalse);
     },
   );
 }

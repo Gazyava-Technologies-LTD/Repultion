@@ -11,13 +11,16 @@ Map<String, dynamic>? interactionDecision(
   ChatStep step, {
   required bool allow,
   DiagLogSink? logDiag,
+  bool reportUnsupported = true,
 }) {
   final requested = step.requestedInteraction;
   if (requested == null || requested.isEmpty) {
-    _reportUnsupported(
-      'Empty requestedInteraction on step ${step.index} (${step.kind.name})',
-      logDiag,
-    );
+    if (reportUnsupported) {
+      _reportUnsupported(
+        'Empty requestedInteraction on step ${step.index} (${step.kind.name})',
+        logDiag,
+      );
+    }
     return null;
   }
   final key = requested.keys.first;
@@ -38,9 +41,19 @@ Map<String, dynamic>? interactionDecision(
       'browser': {'allow': allow},
     },
     'askQuestion' || 'ask_question' => null,
-    _ => _reportUnknownKey(key, step, logDiag),
+    _ => _reportUnknownKey(
+      key,
+      step,
+      logDiag,
+      reportUnsupported: reportUnsupported,
+    ),
   };
 }
+
+/// Pure check for UI rendering: returns `true` when [step] supports a binary
+/// Allow/Deny decision without emitting diagnostic logs.
+bool canBinaryApproveInteraction(ChatStep step) =>
+    interactionDecision(step, allow: true, reportUnsupported: false) != null;
 
 /// Builds the response payload for an `askQuestion` interaction.
 Map<String, dynamic> askQuestionDecision(
@@ -50,24 +63,30 @@ Map<String, dynamic> askQuestionDecision(
   'askQuestion': {'responses': responses, 'cancelled': cancelled},
 };
 
-/// Returns `true` when [step]'s primary interaction request key is `askQuestion`.
+/// Returns `true` when [step] represents an `askQuestion` interaction, either
+/// via `requestedInteraction.keys.first` or (when empty/missing) `rawType`.
 bool isAskQuestionInteraction(ChatStep step) {
   final requested = step.requestedInteraction;
-  if (requested == null || requested.isEmpty) return false;
-  final key = requested.keys.first;
-  return key == 'askQuestion' || key == 'ask_question';
+  if (requested != null && requested.isNotEmpty) {
+    final key = requested.keys.first;
+    return key == 'askQuestion' || key == 'ask_question';
+  }
+  return step.rawType.toUpperCase().contains('ASK_QUESTION');
 }
 
 Map<String, dynamic>? _reportUnknownKey(
   String key,
   ChatStep step,
-  DiagLogSink? logDiag,
-) {
-  _reportUnsupported(
-    'Unknown requestedInteraction key "$key" on step ${step.index} '
-        '(${step.kind.name})',
-    logDiag,
-  );
+  DiagLogSink? logDiag, {
+  required bool reportUnsupported,
+}) {
+  if (reportUnsupported) {
+    _reportUnsupported(
+      'Unknown requestedInteraction key "$key" on step ${step.index} '
+          '(${step.kind.name})',
+      logDiag,
+    );
+  }
   return null;
 }
 

@@ -1064,7 +1064,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         isWaiting &&
         interactionStep != null &&
         askSpec == null &&
-        interactionDecision(interactionStep, allow: true) != null;
+        canBinaryApproveInteraction(interactionStep);
 
     final content = Padding(
       padding: const EdgeInsets.all(10),
@@ -1226,6 +1226,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                               slice.profileId,
                               responses,
                               cancelled: cancelled,
+                              expectedStepIndex: interactionStep.index,
                             ),
                           ),
                     ),

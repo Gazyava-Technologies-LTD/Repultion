@@ -1332,7 +1332,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     }
 
     final scheme = Theme.of(context).colorScheme;
-    if (interactionDecision(step, allow: true) == null) {
+    if (!canBinaryApproveInteraction(step)) {
       final rawKey = step.requestedInteraction?.keys.firstOrNull;
       final label = rawKey != null && rawKey.isNotEmpty
           ? 'Unsupported interaction request ($rawKey)'

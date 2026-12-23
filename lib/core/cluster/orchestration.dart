@@ -63,9 +63,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   int _runSeq = 0;
   bool _cancelRequested = false;
   bool _disposed = false;
-  final Set<String> _inFlightNodeInteractions = <String>{};
+  final Map<String, int> _inFlightNodeInteractions = <String, int>{};
+  int _nodeInteractionTokenSeq = 0;
   bool isNodeInteractionPending(String profileId) =>
-      _inFlightNodeInteractions.contains(profileId);
+      _inFlightNodeInteractions.containsKey(profileId);
 
   ({String profileId, String cascadeId})? _coordinator;
   String? _decompositionError;
@@ -826,13 +827,18 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     String sliceProfileId, {
     required bool allow,
   }) async {
-    if (_disposed) return;
+    if (_disposed || _cancelRequested) return;
     final slice = _slices
         .where((s) => s.profileId == sliceProfileId)
         .firstOrNull;
     final cascadeId = slice?.cascadeId;
     final step = slice?.pendingInteractionStep;
-    if (slice == null || cascadeId == null || step == null) return;
+    if (slice == null ||
+        cascadeId == null ||
+        cascadeId.isEmpty ||
+        step == null) {
+      return;
+    }
     final interactionPayload = interactionDecision(
       step,
       allow: allow,
@@ -852,6 +858,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     await _sendNodeInteraction(
       sliceProfileId,
       interactionPayload: interactionPayload,
+      expectedStepIndex: step.index,
     );
   }
 
@@ -861,24 +868,68 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     String sliceProfileId,
     List<Map<String, dynamic>> responses, {
     bool cancelled = false,
-  }) => _sendNodeInteraction(
-    sliceProfileId,
-    interactionPayload: askQuestionDecision(responses, cancelled: cancelled),
-  );
+    int? expectedStepIndex,
+  }) async {
+    if (_disposed || _cancelRequested) return;
+    final slice = _slices
+        .where((s) => s.profileId == sliceProfileId)
+        .firstOrNull;
+    final cascadeId = slice?.cascadeId;
+    final step = slice?.pendingInteractionStep;
+    if (slice == null ||
+        cascadeId == null ||
+        cascadeId.isEmpty ||
+        step == null) {
+      return;
+    }
+    if (expectedStepIndex != null && step.index != expectedStepIndex) {
+      _controller.logDiag(
+        'WARN',
+        'HARNESS_INTERACTION',
+        'Refusing stale askQuestion response for step $expectedStepIndex; '
+            'current step is ${step.index} (profile=$sliceProfileId)',
+      );
+      return;
+    }
+    if (!isAskQuestionInteraction(step)) {
+      _controller.logDiag(
+        'WARN',
+        'HARNESS_INTERACTION',
+        'Refusing askQuestion response for non-askQuestion step ${step.index} '
+            '(profile=$sliceProfileId, '
+            'keys=${step.requestedInteraction?.keys.toList()})',
+      );
+      return;
+    }
+    await _sendNodeInteraction(
+      sliceProfileId,
+      interactionPayload: askQuestionDecision(responses, cancelled: cancelled),
+      expectedStepIndex: expectedStepIndex ?? step.index,
+    );
+  }
 
   Future<void> _sendNodeInteraction(
     String sliceProfileId, {
     required Map<String, dynamic> interactionPayload,
+    int? expectedStepIndex,
   }) async {
-    if (_disposed) return;
+    if (_disposed || _cancelRequested) return;
     final runId = _runSeq;
     final slice = _slices
         .where((s) => s.profileId == sliceProfileId)
         .firstOrNull;
     final cascadeId = slice?.cascadeId;
     final step = slice?.pendingInteractionStep;
-    if (slice == null || cascadeId == null || step == null) return;
-    if (!_inFlightNodeInteractions.add(sliceProfileId)) return;
+    if (slice == null ||
+        cascadeId == null ||
+        cascadeId.isEmpty ||
+        step == null) {
+      return;
+    }
+    if (expectedStepIndex != null && step.index != expectedStepIndex) return;
+    if (_inFlightNodeInteractions.containsKey(sliceProfileId)) return;
+    final token = ++_nodeInteractionTokenSeq;
+    _inFlightNodeInteractions[sliceProfileId] = token;
     notifyListeners();
 
     try {
@@ -920,8 +971,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         (s) => s.copyWith(error: 'Failed to respond: $e'),
       );
     } finally {
-      _inFlightNodeInteractions.remove(sliceProfileId);
-      if (!_disposed) notifyListeners();
+      final removed = _inFlightNodeInteractions[sliceProfileId] == token;
+      if (removed) {
+        _inFlightNodeInteractions.remove(sliceProfileId);
+      }
+      if (!_disposed && removed && runId == _runSeq) {
+        notifyListeners();
+      }
     }
   }
 
