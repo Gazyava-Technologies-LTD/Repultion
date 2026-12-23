@@ -49,6 +49,28 @@ class _FakeGitProcess extends Fake implements Process {
   }
 }
 
+class _ClusterWorktreeHarness extends AccountHarnessOrchestrator {
+  _ClusterWorktreeHarness(
+    super.controller, {
+    super.historyFileOverride,
+    super.gitRunner,
+    super.cleanupRetryDelays,
+  });
+
+  Future<({bool ok, String message})>? lastMerge;
+  Future<WorktreeCleanupResult>? lastCleanup;
+
+  @override
+  Future<({bool ok, String message})> mergeWorktreeSlice(
+    String profileId, {
+    int? runId,
+  }) => lastMerge = super.mergeWorktreeSlice(profileId, runId: runId);
+
+  @override
+  Future<WorktreeCleanupResult> cleanupWorktrees({bool force = false}) =>
+      lastCleanup = super.cleanupWorktrees(force: force);
+}
+
 class _ClusterWorktreeController extends HermeticTestController {
   _ClusterWorktreeController({
     required this.gitRunner,
@@ -78,7 +100,7 @@ class _ClusterWorktreeController extends HermeticTestController {
   final Map<String, ServerStatus> _statuses = {};
   int _cascadeSeq = 0;
 
-  late final AccountHarnessOrchestrator _harness = AccountHarnessOrchestrator(
+  late final _harness = _ClusterWorktreeHarness(
     this,
     historyFileOverride: historyFile,
     gitRunner: gitRunner,
@@ -89,7 +111,7 @@ class _ClusterWorktreeController extends HermeticTestController {
   );
 
   @override
-  AccountHarnessOrchestrator get harness => _harness;
+  _ClusterWorktreeHarness get harness => _harness;
 
   @override
   String? get logFilePath => logPath;
@@ -240,6 +262,7 @@ void main() {
       final tmp = Directory.systemTemp.createTempSync('repultion_wt_reg_');
       addTearDown(() => tmp.deleteSync(recursive: true));
       final logPath = p.join(tmp.path, 'logs', 'app.log');
+      final registryFile = File(p.join(tmp.path, 'cluster_worktrees.json'));
       final dirtyPaths = <String, String>{};
       final trackedPorcelain =
           <({String path, String? branch, bool detached})>[];
@@ -271,7 +294,11 @@ void main() {
         },
       );
       addTearDown(controller.dispose);
-      final harness = controller.harness;
+      final harness = (await tester.runAsync(() async {
+        final harness = controller.harness;
+        await harness.reconcileWorktrees();
+        return harness;
+      }))!;
       harness.setMode(HarnessMode.broadcast);
       harness.setWorkspaceMode(HarnessWorkspaceMode.gitWorktree);
       harness.setAutoSleepMinutes(0);
@@ -308,10 +335,10 @@ void main() {
       expect(mergeBtn, findsOneWidget);
 
       await tester.ensureVisible(mergeBtn);
-      await tester.tap(mergeBtn);
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
+      final merge = (await tester.runAsync(() async {
+        await tester.tap(mergeBtn);
+        return await harness.lastMerge!;
+      }))!;
       await tester.pumpAndSettle();
 
       expect(
@@ -319,6 +346,17 @@ void main() {
           (c) => c.contains('merge') && c.contains(firstBranch),
         ),
         isTrue,
+      );
+      expect(merge.ok, isTrue, reason: merge.message);
+      expect(find.text(merge.message), findsOneWidget);
+      expect(
+        jsonDecode(registryFile.readAsStringSync()),
+        contains(
+          allOf(
+            containsPair('branch', firstBranch),
+            containsPair('merged', true),
+          ),
+        ),
       );
     },
   );
@@ -345,10 +383,18 @@ void main() {
     );
 
     final gitCalls = <List<String>>[];
+    final pruneStarted = Completer<void>();
+    final pruneRelease = Completer<void>();
     final controller = _ClusterWorktreeController(
       logPath: logPath,
       gitRunner: (args) async {
         gitCalls.add(List.of(args));
+        if (args.contains('worktree') &&
+            args.contains('prune') &&
+            !pruneStarted.isCompleted) {
+          pruneStarted.complete();
+          await pruneRelease.future;
+        }
         return _basicGitHandler(
           args,
           porcelain: const [
@@ -361,11 +407,10 @@ void main() {
     final harness = controller.harness;
 
     expect(harness.hasActiveWorktrees, isTrue);
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
-    while (DateTime.now().isBefore(deadline) &&
-        !gitCalls.any((c) => c.contains('worktree') && c.contains('prune'))) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
+    await pruneStarted.future.timeout(const Duration(seconds: 10));
+    final reconciliation = harness.reconcileWorktrees();
+    pruneRelease.complete();
+    await reconciliation;
 
     expect(
       gitCalls.any(
@@ -374,8 +419,8 @@ void main() {
       isTrue,
     );
     expect(
-      gitCalls.any((c) => c.contains('worktree') && c.contains('prune')),
-      isTrue,
+      gitCalls.where((c) => c.contains('worktree') && c.contains('prune')),
+      hasLength(1),
     );
   });
 
@@ -459,19 +504,20 @@ void main() {
     final forceBtn = find.text('Force clean');
     expect(forceBtn, findsOneWidget);
     await tester.ensureVisible(forceBtn);
-    await tester.tap(forceBtn);
+    await tester.runAsync(() => tester.tap(forceBtn));
     await tester.pumpAndSettle();
 
     // Must ask for confirmation before force-removing dirty worktrees.
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(harness.hasActiveWorktrees, isTrue);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Force clean'));
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 100)),
-    );
+    final cleanup = (await tester.runAsync(() async {
+      await tester.tap(find.widgetWithText(FilledButton, 'Force clean'));
+      return await harness.lastCleanup!;
+    }))!;
     await tester.pumpAndSettle();
 
+    expect(cleanup.removed, 1);
     expect(harness.hasActiveWorktrees, isFalse);
     expect(find.textContaining('Cleaned 1 worktree'), findsOneWidget);
   });
@@ -835,7 +881,9 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      expect(controller.harness.knownWorktrees, isEmpty);
+      final harness = controller.harness;
+      expect(harness.knownWorktrees, isEmpty);
+      await harness.reconcileWorktrees();
       final bakFile = File('${registryFile.path}.bak');
       expect(bakFile.existsSync(), isTrue);
       expect(await bakFile.readAsString(), '{broken json');
