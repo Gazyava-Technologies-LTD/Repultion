@@ -81,19 +81,6 @@ class ChatTimelineEntry {
   }
 }
 
-Map<String, dynamic> chatInteractionDecision(ChatStepKind kind, bool allow) =>
-    switch (kind) {
-      ChatStepKind.runCommand => {
-        'runCommand': {'confirm': allow},
-      },
-      ChatStepKind.mcpTool => {
-        'mcp': {'confirm': allow},
-      },
-      _ => {
-        'permission': {'allow': allow},
-      },
-    };
-
 /// A lazy timeline with entry IDs and builder indices ordered newest first.
 class ChatTimelineView extends StatefulWidget {
   const ChatTimelineView({

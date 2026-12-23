@@ -6,8 +6,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/account_harness.dart';
 import '../../core/agy_controller.dart';
+import '../../core/chat/interaction_decision.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
+import 'chat_step_card.dart' show AskQuestionCard, resolveAskQuestionSpec;
 import 'markdown_view.dart';
 
 /// Multi-account parallel compute harness panel ("Repultion Cluster").
@@ -1051,6 +1053,19 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       _ => (scheme.onSurfaceVariant, Icons.schedule_rounded),
     };
 
+    final isPrimaryWorker =
+        slice.effectiveProfileId == widget.controller.activeAccount.id;
+    final hasCascade = slice.cascadeId != null && slice.cascadeId!.isNotEmpty;
+    final interactionStep = slice.pendingInteractionStep;
+    final askSpec = isWaiting && interactionStep != null
+        ? resolveAskQuestionSpec(interactionStep)
+        : null;
+    final canBinaryApprove =
+        isWaiting &&
+        interactionStep != null &&
+        askSpec == null &&
+        interactionDecision(interactionStep, allow: true) != null;
+
     final content = Padding(
       padding: const EdgeInsets.all(10),
       child: Column(
@@ -1105,7 +1120,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     ],
                   ),
                 ),
-                if (slice.cascadeId != null && slice.cascadeId!.isNotEmpty)
+                if (isPrimaryWorker && hasCascade)
                   IconButton(
                     onPressed: () =>
                         widget.controller.openSplitConversation(slice.cascadeId!),
@@ -1144,8 +1159,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
             ),
           ),
 
-          // Inline WAITING approval banner (Approve / Reject)
-          if (isWaiting && slice.pendingInteractionStep != null) ...[
+          // Inline WAITING interaction banner (AskQuestion / Approve / Unsupported)
+          if (isWaiting && interactionStep != null) ...[
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.all(10),
@@ -1159,68 +1174,118 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   Row(
                     children: [
                       Icon(
-                        Icons.verified_user_outlined,
+                        askSpec != null
+                            ? Icons.help_outline_rounded
+                            : canBinaryApprove
+                            ? Icons.verified_user_outlined
+                            : Icons.info_outline_rounded,
                         size: 15,
-                        color: scheme.primary,
+                        color: canBinaryApprove || askSpec != null
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
                       ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Waiting for approval: ${slice.pendingInteractionStep!.title.isNotEmpty ? slice.pendingInteractionStep!.title : slice.pendingInteractionStep!.kind.name}',
+                          askSpec != null
+                              ? 'Waiting for answer: ${interactionStep.title.isNotEmpty ? interactionStep.title : interactionStep.kind.name}'
+                              : canBinaryApprove
+                              ? 'Waiting for approval: ${interactionStep.title.isNotEmpty ? interactionStep.title : interactionStep.kind.name}'
+                              : () {
+                                  final rawKey = interactionStep
+                                      .requestedInteraction
+                                      ?.keys
+                                      .firstOrNull;
+                                  return rawKey != null && rawKey.isNotEmpty
+                                      ? 'Unsupported interaction request ($rawKey)'
+                                      : 'Unsupported interaction request';
+                                }(),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: textTheme.labelSmall?.copyWith(
-                            color: scheme.primary,
+                            color: canBinaryApprove || askSpec != null
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  if (slice.pendingInteractionStep!.text.trim().isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      slice.pendingInteractionStep!.text.trim(),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        fontFamily: kCodeFontFamily,
-                        color: scheme.onSurfaceVariant,
+                  if (askSpec != null) ...[
+                    const SizedBox(height: 8),
+                    AskQuestionCard(
+                      key: ValueKey(
+                        'cluster_ask_${slice.profileId}_${interactionStep.index}',
                       ),
+                      spec: askSpec,
+                      busy: _harness.isNodeInteractionPending(slice.profileId),
+                      onSubmit: (responses, {bool cancelled = false}) =>
+                          unawaited(
+                            _harness.submitNodeAskQuestion(
+                              slice.profileId,
+                              responses,
+                              cancelled: cancelled,
+                            ),
+                          ),
                     ),
-                  ],
-                  const SizedBox(height: 8),
-                  OverflowBar(
-                    alignment: MainAxisAlignment.end,
-                    overflowAlignment: OverflowBarAlignment.end,
-                    spacing: 6,
-                    children: [
-                      TextButton(
-                        onPressed:
-                            _harness.isNodeInteractionPending(slice.profileId)
-                            ? null
-                            : () => unawaited(
-                                _harness.respondToNodeInteraction(
-                                  slice.profileId,
-                                  allow: false,
-                                ),
-                              ),
-                        child: const Text('Deny'),
-                      ),
-                      FilledButton(
-                        onPressed:
-                            _harness.isNodeInteractionPending(slice.profileId)
-                            ? null
-                            : () => unawaited(
-                                _harness.respondToNodeInteraction(
-                                  slice.profileId,
-                                  allow: true,
-                                ),
-                              ),
-                        child: const Text('Allow'),
+                    if (isPrimaryWorker && hasCascade) ...[
+                      const SizedBox(height: 4),
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: TextButton(
+                          onPressed: () => widget.controller
+                              .openSplitConversation(slice.cascadeId!),
+                          child: const Text('Open in chat'),
+                        ),
                       ),
                     ],
-                  ),
+                  ] else if (canBinaryApprove) ...[
+                    if (interactionStep.text.trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        interactionStep.text.trim(),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          fontFamily: kCodeFontFamily,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    OverflowBar(
+                      alignment: MainAxisAlignment.end,
+                      overflowAlignment: OverflowBarAlignment.end,
+                      spacing: 6,
+                      children: [
+                        TextButton(
+                          onPressed:
+                              _harness.isNodeInteractionPending(slice.profileId)
+                              ? null
+                              : () => unawaited(
+                                  _harness.respondToNodeInteraction(
+                                    slice.profileId,
+                                    allow: false,
+                                  ),
+                                ),
+                          child: const Text('Deny'),
+                        ),
+                        FilledButton(
+                          onPressed:
+                              _harness.isNodeInteractionPending(slice.profileId)
+                              ? null
+                              : () => unawaited(
+                                  _harness.respondToNodeInteraction(
+                                    slice.profileId,
+                                    allow: true,
+                                  ),
+                                ),
+                          child: const Text('Allow'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),

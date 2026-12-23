@@ -6,6 +6,7 @@ import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/chat/interaction_decision.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
@@ -1296,20 +1297,69 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildInteractionSection(BuildContext context, ChatStep step) {
     final askSpec = resolveAskQuestionSpec(step);
-    if (askSpec != null && widget.onSubmitAskQuestion != null) {
+    if (askSpec != null) {
+      if (widget.onSubmitAskQuestion != null) {
+        return Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: AskQuestionCard(
+            key: ValueKey('ask_question_${step.index}'),
+            spec: askSpec,
+            busy: widget.interactionBusy,
+            answered: widget.interactionAnswered,
+            onSubmit: widget.onSubmitAskQuestion!,
+          ),
+        );
+      }
+      final scheme = Theme.of(context).colorScheme;
       return Padding(
         padding: const EdgeInsets.only(top: 10),
-        child: _AskQuestionCard(
-          key: ValueKey('ask_question_${step.index}'),
-          spec: askSpec,
-          busy: widget.interactionBusy,
-          answered: widget.interactionAnswered,
-          onSubmit: widget.onSubmitAskQuestion!,
+        child: Row(
+          children: [
+            Icon(Icons.help_outline_rounded, size: 16, color: scheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Question requires response',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         ),
       );
     }
 
     final scheme = Theme.of(context).colorScheme;
+    if (interactionDecision(step, allow: true) == null) {
+      final rawKey = step.requestedInteraction?.keys.firstOrNull;
+      final label = rawKey != null && rawKey.isNotEmpty
+          ? 'Unsupported interaction request ($rawKey)'
+          : 'Unsupported interaction request';
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(
+          children: [
+            Icon(
+              Icons.info_outline_rounded,
+              size: 16,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final locked = widget.interactionBusy || widget.interactionAnswered;
     final statusLabel = widget.interactionBusy
         ? 'Sending response…'
@@ -1367,7 +1417,6 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }
 }
 
-@visibleForTesting
 class AskQuestionOptionItem {
   const AskQuestionOptionItem({
     required this.payloadId,
@@ -1378,7 +1427,6 @@ class AskQuestionOptionItem {
   final String label;
 }
 
-@visibleForTesting
 class AskQuestionItem {
   const AskQuestionItem({
     required this.question,
@@ -1391,7 +1439,6 @@ class AskQuestionItem {
   final bool isMultiSelect;
 }
 
-@visibleForTesting
 class AskQuestionSpec {
   const AskQuestionSpec({required this.questions});
 
@@ -1457,7 +1504,6 @@ List<AskQuestionItem> _parseAskQuestions(Map<dynamic, dynamic> raw) {
   return parsed;
 }
 
-@visibleForTesting
 AskQuestionSpec? resolveAskQuestionSpec(ChatStep step) {
   var hasAskMarker = step.rawType.toUpperCase().contains('ASK_QUESTION');
 
@@ -1523,8 +1569,8 @@ AskQuestionSpec? resolveAskQuestionSpec(ChatStep step) {
   return null;
 }
 
-class _AskQuestionCard extends StatefulWidget {
-  const _AskQuestionCard({
+class AskQuestionCard extends StatefulWidget {
+  const AskQuestionCard({
     super.key,
     required this.spec,
     this.busy = false,
@@ -1538,15 +1584,15 @@ class _AskQuestionCard extends StatefulWidget {
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled}) onSubmit;
 
   @override
-  State<_AskQuestionCard> createState() => _AskQuestionCardState();
+  State<AskQuestionCard> createState() => _AskQuestionCardState();
 }
 
-class _AskQuestionCardState extends State<_AskQuestionCard> {
+class _AskQuestionCardState extends State<AskQuestionCard> {
   final Map<int, Set<int>> _selected = {};
   final Map<int, TextEditingController> _writeIns = {};
 
   @override
-  void didUpdateWidget(covariant _AskQuestionCard oldWidget) {
+  void didUpdateWidget(covariant AskQuestionCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     final qs = widget.spec.questions;
     _selected.removeWhere((qi, _) => qi < 0 || qi >= qs.length);

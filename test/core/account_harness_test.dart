@@ -215,6 +215,9 @@ class _ClusterBackend extends FakeNativeBackend {
                         {
                           'status': 'CORTEX_STEP_STATUS_WAITING',
                           'runCommand': {'commandLine': 'git status'},
+                          'requestedInteraction': {
+                            'runCommand': <String, dynamic>{},
+                          },
                         },
                       ],
                     },

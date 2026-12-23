@@ -5,6 +5,7 @@ import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/chat/interaction_decision.dart';
 import '../../core/models.dart';
 import '../pages/chat/timeline_index.dart';
 import '../pages/chat/voice_controls.dart';
@@ -309,14 +310,13 @@ class _SplitHistoryState extends State<_SplitHistory> {
                 }
 
                 void respond(bool allow) {
+                  final payload = interactionDecision(step, allow: allow);
+                  if (payload == null) return;
                   unawaited(
                     ctrl.respondToInteraction(
                       cascadeId: cascadeId,
                       stepIndex: step.index,
-                      interactionPayload: chatInteractionDecision(
-                        step.kind,
-                        allow,
-                      ),
+                      interactionPayload: payload,
                     ),
                   );
                 }

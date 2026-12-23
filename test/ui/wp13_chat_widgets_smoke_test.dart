@@ -50,6 +50,7 @@ const _command = ChatStep(
   exitCode: 2,
   thinkingDuration: Duration(seconds: 12),
   waitingForInteraction: true,
+  requestedInteraction: {'runCommand': <String, dynamic>{}},
 );
 
 Future<void> _pump(

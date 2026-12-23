@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
+import '../../../core/chat/interaction_decision.dart';
 import '../../../core/models.dart';
 import '../../theme.dart' show agyFieldDecoration;
-import '../../widgets/chat_timeline_view.dart';
 
 Future<void> editPastUserMessage(
   BuildContext context,
@@ -146,11 +146,13 @@ void handleInteraction(
   required bool allow,
   String? cascadeId,
 }) {
+  final payload = interactionDecision(step, allow: allow);
+  if (payload == null) return;
   unawaited(
     ctrl.respondToInteraction(
       cascadeId: cascadeId ?? ctrl.activeCascadeId,
       stepIndex: step.index,
-      interactionPayload: chatInteractionDecision(step.kind, allow),
+      interactionPayload: payload,
     ),
   );
 }

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
+import '../chat/interaction_decision.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
 import 'history.dart';
@@ -826,6 +827,50 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     required bool allow,
   }) async {
     if (_disposed) return;
+    final slice = _slices
+        .where((s) => s.profileId == sliceProfileId)
+        .firstOrNull;
+    final cascadeId = slice?.cascadeId;
+    final step = slice?.pendingInteractionStep;
+    if (slice == null || cascadeId == null || step == null) return;
+    final interactionPayload = interactionDecision(
+      step,
+      allow: allow,
+      logDiag: _controller.logDiag,
+    );
+    if (interactionPayload == null) {
+      if (isAskQuestionInteraction(step)) {
+        _controller.logDiag(
+          'WARN',
+          'HARNESS_INTERACTION',
+          'Refusing binary Allow/Deny for askQuestion on step ${step.index} '
+              '(profile=$sliceProfileId)',
+        );
+      }
+      return;
+    }
+    await _sendNodeInteraction(
+      sliceProfileId,
+      interactionPayload: interactionPayload,
+    );
+  }
+
+  /// Sends an `askQuestion` answer directly to the executing worker node's
+  /// `language_server` via `poolRpc`.
+  Future<void> submitNodeAskQuestion(
+    String sliceProfileId,
+    List<Map<String, dynamic>> responses, {
+    bool cancelled = false,
+  }) => _sendNodeInteraction(
+    sliceProfileId,
+    interactionPayload: askQuestionDecision(responses, cancelled: cancelled),
+  );
+
+  Future<void> _sendNodeInteraction(
+    String sliceProfileId, {
+    required Map<String, dynamic> interactionPayload,
+  }) async {
+    if (_disposed) return;
     final runId = _runSeq;
     final slice = _slices
         .where((s) => s.profileId == sliceProfileId)
@@ -836,17 +881,6 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (!_inFlightNodeInteractions.add(sliceProfileId)) return;
     notifyListeners();
 
-    final interactionPayload = switch (step.kind) {
-      ChatStepKind.runCommand => {
-        'runCommand': {'confirm': allow},
-      },
-      ChatStepKind.mcpTool => {
-        'mcp': {'confirm': allow},
-      },
-      _ => {
-        'permission': {'allow': allow},
-      },
-    };
     try {
       final trajectoryId = await _resolveNodeTrajectoryId(slice, cascadeId);
       if (_disposed || _cancelRequested || runId != _runSeq) return;
