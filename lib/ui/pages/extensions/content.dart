@@ -142,6 +142,15 @@ Widget buildMcpServersSection(
         Builder(
           builder: (context) {
             final live = ctrl.findLiveMcpServerForPlugin(plugin, srv);
+            final serverName = (live?.name ?? '').trim().isNotEmpty
+                ? live!.name.trim()
+                : (srv.serverName.trim().isNotEmpty
+                      ? srv.serverName.trim()
+                      : (srv.originalServerName.trim().isNotEmpty
+                            ? (plugin.name.isNotEmpty
+                                  ? '${plugin.name}_${srv.originalServerName.trim()}'
+                                  : '${plugin.effectiveDirName}_${srv.originalServerName.trim()}')
+                            : ''));
             return ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -179,13 +188,23 @@ Widget buildMcpServersSection(
                     children: [
                       if (live != null && live.needsAuth)
                         FilledButton.tonal(
-                          onPressed: () =>
-                              unawaited(ctrl.startMcpOAuthSignIn(live)),
+                          onPressed: ctrl.isMcpServerSigningIn(live.name)
+                              ? null
+                              : () => unawaited(ctrl.startMcpOAuthSignIn(live)),
                           child: const Text('Sign in'),
                         ),
                       IconButton(
-                        tooltip: 'Restart MCP servers',
-                        onPressed: () => unawaited(ctrl.reloadMcpServers()),
+                        tooltip: serverName.isNotEmpty
+                            ? 'Restart $serverName'
+                            : 'Restart MCP server',
+                        onPressed:
+                            !ctrl.serverStatus.isRunning ||
+                                serverName.isEmpty ||
+                                ctrl.isMcpServerReloading(serverName)
+                            ? null
+                            : () => unawaited(
+                                ctrl.reloadMcpServers(serverName: serverName),
+                              ),
                         icon: const Icon(Icons.refresh_rounded, size: 17),
                       ),
                       if (live != null)

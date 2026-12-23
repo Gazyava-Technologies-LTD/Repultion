@@ -105,7 +105,9 @@ Widget _buildMcpRow(
             const SizedBox(width: 8),
             if (srv.needsAuth) ...[
               FilledButton.tonal(
-                onPressed: () => unawaited(ctrl.startMcpOAuthSignIn(srv)),
+                onPressed: ctrl.isMcpServerSigningIn(srv.name)
+                    ? null
+                    : () => unawaited(ctrl.startMcpOAuthSignIn(srv)),
                 child: const Text('Sign in'),
               ),
               const SizedBox(width: 8),
@@ -227,14 +229,22 @@ Widget buildMcpList(
   final pluginServers = ctrl.pluginMcpServers;
   final showSplitSections =
       userServers.isNotEmpty && pluginServers.isNotEmpty;
+  final restartAllButton = OutlinedButton.icon(
+    onPressed: !ctrl.serverStatus.isRunning || ctrl.isReloadingAllMcpServers
+        ? null
+        : () => unawaited(ctrl.reloadMcpServers()),
+    icon: const Icon(Icons.restart_alt_rounded, size: 16),
+    label: const Text('Restart all MCP'),
+  );
 
   return ListView(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
     children: [
       if (showSplitSections) ...[
-        const ExtensionsSectionHeader(
+        ExtensionsSectionHeader(
           'User MCP Servers',
           icon: Icons.hub_outlined,
+          trailing: restartAllButton,
         ),
         ExpressiveGroup(
           outerCorner: 8,
@@ -269,7 +279,11 @@ Widget buildMcpList(
           ],
         ),
       ] else ...[
-        const ExtensionsSectionHeader('MCP Servers', icon: Icons.hub_outlined),
+        ExtensionsSectionHeader(
+          'MCP Servers',
+          icon: Icons.hub_outlined,
+          trailing: restartAllButton,
+        ),
         ExpressiveGroup(
           outerCorner: 8,
           children: [

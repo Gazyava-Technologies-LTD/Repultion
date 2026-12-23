@@ -5,8 +5,47 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'badges.dart';
+
+Future<void> _confirmSignOutAccount(
+  BuildContext context,
+  AgyController ctrl,
+  PluginItem plugin,
+  PluginAuthProviderInfo provider,
+  PluginAuthAccountInfo account,
+) async {
+  final confirmed = await showManagedDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Sign out account?'),
+      content: Text(
+        'Sign out "${account.displayLabel}" from ${provider.provider}?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(ctx).colorScheme.error,
+            foregroundColor: Theme.of(ctx).colorScheme.onError,
+          ),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: const Text('Sign out'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return;
+  await ctrl.signOutPluginAuthProvider(
+    plugin: plugin.pluginKey.encode(),
+    provider: provider.provider,
+    accountId: account.accountId,
+  );
+}
 
 Widget buildAuthSection(
   BuildContext context,
@@ -14,7 +53,12 @@ Widget buildAuthSection(
   PluginItem plugin,
   List<PluginAuthProviderInfo> providers, {
   required bool loadingAuth,
-  required void Function(PluginItem, PluginAuthProviderInfo, {bool addAccount})
+  required void Function(
+    PluginItem,
+    PluginAuthProviderInfo, {
+    String? accountId,
+    bool addAccount,
+  })
   promptSecretSignIn,
   required void Function(
     PluginItem,
@@ -47,189 +91,291 @@ Widget buildAuthSection(
     );
   }
 
+  final pluginKey = plugin.pluginKey.encode();
+  final isRunning = ctrl.serverStatus.isRunning;
+
+  void startAuth(
+    PluginAuthProviderInfo provider, {
+    String? accountId,
+    bool addAccount = false,
+  }) {
+    final normalizedAccountId = accountId != null && accountId.isNotEmpty
+        ? accountId
+        : null;
+    if (provider.isApiKeyOrSecret) {
+      promptSecretSignIn(
+        plugin,
+        provider,
+        accountId: normalizedAccountId,
+        addAccount: addAccount,
+      );
+    } else {
+      unawaited(
+        ctrl.startPluginAuthSignIn(
+          plugin: pluginKey,
+          provider: provider.provider,
+          accountId: normalizedAccountId,
+          addAccount: addAccount,
+        ),
+      );
+    }
+  }
+
   return ExpressiveGroup(
     outerCorner: 8,
     children: [
       for (final provider in providers)
-        ExpressiveGroupTile(
-          color: scheme.surfaceContainerLow,
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
+        Builder(
+          builder: (context) {
+            final needsReauth = provider.connected && provider.needsAuth;
+            final isHealthy = provider.connected && !provider.needsAuth;
+            final signingIn = ctrl.isPluginAuthSigningIn(
+              pluginKey,
+              provider.provider,
+            );
+            final reauthAccount =
+                provider.accounts.where((a) => a.needsAuth).firstOrNull ??
+                (needsReauth
+                    ? provider.accounts.where((a) => a.isDefault).firstOrNull ??
+                          provider.accounts.firstOrNull
+                    : null);
+            final badgeLabel = isHealthy
+                ? 'Connected'
+                : (provider.signInPending
+                      ? 'Pending'
+                      : (needsReauth ? 'Needs re-auth' : 'Not connected'));
+            return ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Wrap(
                     spacing: 8,
-                    runSpacing: 4,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text(
-                        provider.provider,
-                        style: textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      BadgeChip(
-                        provider.connected && !provider.needsAuth
-                            ? 'Connected'
-                            : (provider.signInPending
-                                  ? 'Pending'
-                                  : 'Not connected'),
-                        background: provider.connected && !provider.needsAuth
-                            ? scheme.primaryContainer
-                            : scheme.errorContainer,
-                        foreground: provider.connected && !provider.needsAuth
-                            ? scheme.onPrimaryContainer
-                            : scheme.onErrorContainer,
-                      ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      FilledButton.tonalIcon(
-                        onPressed: () {
-                          if (provider.isApiKeyOrSecret) {
-                            promptSecretSignIn(
-                              plugin,
-                              provider,
-                              addAccount: provider.connected,
-                            );
-                          } else {
-                            unawaited(
-                              ctrl.startPluginAuthSignIn(
-                                plugin: plugin.pluginKey.encode(),
-                                provider: provider.provider,
-                                addAccount: provider.connected,
-                              ),
-                            );
-                          }
-                        },
-                        icon: Icon(
-                          provider.connected
-                              ? Icons.person_add_alt_1_rounded
-                              : Icons.login_rounded,
-                          size: 15,
-                        ),
-                        label: Text(
-                          provider.connected ? 'Add account' : 'Sign in',
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              if (provider.lastSignInError.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  provider.lastSignInError,
-                  style: textTheme.bodySmall?.copyWith(color: scheme.error),
-                ),
-              ],
-              if (provider.accounts.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                for (final acc in provider.accounts)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Wrap(
+                      Wrap(
                         spacing: 8,
-                        runSpacing: 6,
-                        alignment: WrapAlignment.spaceBetween,
+                        runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text(
-                                    acc.displayLabel,
-                                    style: textTheme.bodySmall?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  if (acc.isDefault)
-                                    BadgeChip(
-                                      'Default',
-                                      background: scheme.secondaryContainer,
-                                      foreground: scheme.onSecondaryContainer,
-                                    ),
-                                ],
-                              ),
-                              if (acc.identity.isNotEmpty &&
-                                  acc.identity != acc.displayLabel)
-                                Text(
-                                  acc.identity,
-                                  style: textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                            ],
+                          Text(
+                            provider.provider,
+                            style: textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                          Wrap(
-                            spacing: 4,
-                            runSpacing: 4,
-                            children: [
-                              TextButton(
-                                onPressed: () => promptEditAccountLabel(
-                                  plugin,
-                                  provider,
-                                  acc,
-                                ),
-                                child: const Text('Label'),
-                              ),
-                              if (!acc.isDefault && !acc.cannotBeDefault)
-                                TextButton(
-                                  onPressed: () => unawaited(
-                                    ctrl.setDefaultPluginAuthAccount(
-                                      plugin: plugin.pluginKey.encode(),
-                                      provider: provider.provider,
-                                      accountId: acc.accountId,
-                                    ),
-                                  ),
-                                  child: const Text('Set default'),
-                                ),
-                              TextButton(
-                                onPressed: () => unawaited(
-                                  ctrl.signOutPluginAuthProvider(
-                                    plugin: plugin.pluginKey.encode(),
-                                    provider: provider.provider,
-                                    accountId: acc.accountId,
-                                  ),
-                                ),
-                                child: Text(
-                                  'Sign out',
-                                  style: TextStyle(color: scheme.error),
-                                ),
-                              ),
-                            ],
+                          BadgeChip(
+                            badgeLabel,
+                            background: isHealthy
+                                ? scheme.primaryContainer
+                                : scheme.errorContainer,
+                            foreground: isHealthy
+                                ? scheme.onPrimaryContainer
+                                : scheme.onErrorContainer,
                           ),
                         ],
                       ),
-                    ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: !isRunning || signingIn
+                                ? null
+                                : () => startAuth(
+                                    provider,
+                                    accountId: needsReauth
+                                        ? reauthAccount?.accountId
+                                        : null,
+                                    addAccount: isHealthy,
+                                  ),
+                            icon: Icon(
+                              isHealthy
+                                  ? Icons.person_add_alt_1_rounded
+                                  : (needsReauth
+                                        ? Icons.refresh_rounded
+                                        : Icons.login_rounded),
+                              size: 15,
+                            ),
+                            label: Text(
+                              isHealthy
+                                  ? 'Add account'
+                                  : (needsReauth
+                                        ? 'Re-authenticate'
+                                        : 'Sign in'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-              ],
-            ],
-          ),
+                  if (provider.needsAuth &&
+                      provider.needsAuthReason.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      provider.needsAuthReason,
+                      style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                    ),
+                  ],
+                  if (provider.lastSignInError.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      provider.lastSignInError,
+                      style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                    ),
+                  ],
+                  if (provider.accounts.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final acc in provider.accounts)
+                      Builder(
+                        builder: (context) {
+                          final accountBusy = ctrl.isPluginAuthAccountBusy(
+                            pluginKey,
+                            provider.provider,
+                            acc.accountId,
+                          );
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainer,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            acc.displayLabel,
+                                            style: textTheme.bodySmall
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                          ),
+                                          if (acc.isDefault)
+                                            BadgeChip(
+                                              'Default',
+                                              background:
+                                                  scheme.secondaryContainer,
+                                              foreground:
+                                                  scheme.onSecondaryContainer,
+                                            ),
+                                          if (acc.needsAuth)
+                                            BadgeChip(
+                                              'Needs re-auth',
+                                              background: scheme.errorContainer,
+                                              foreground:
+                                                  scheme.onErrorContainer,
+                                            ),
+                                        ],
+                                      ),
+                                      if (acc.identity.isNotEmpty &&
+                                          acc.identity != acc.displayLabel)
+                                        Text(
+                                          acc.identity,
+                                          style: textTheme.labelSmall?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      if (acc.needsAuth &&
+                                          acc.needsAuthReason.isNotEmpty)
+                                        Text(
+                                          acc.needsAuthReason,
+                                          style: textTheme.labelSmall?.copyWith(
+                                            color: scheme.error,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  Wrap(
+                                    spacing: 4,
+                                    runSpacing: 4,
+                                    children: [
+                                      if (acc.needsAuth)
+                                        TextButton(
+                                          onPressed: !isRunning || signingIn
+                                              ? null
+                                              : () => startAuth(
+                                                  provider,
+                                                  accountId: acc.accountId,
+                                                  addAccount: false,
+                                                ),
+                                          child: const Text('Re-authenticate'),
+                                        ),
+                                      TextButton(
+                                        onPressed: !isRunning || accountBusy
+                                            ? null
+                                            : () => promptEditAccountLabel(
+                                                plugin,
+                                                provider,
+                                                acc,
+                                              ),
+                                        child: const Text('Label'),
+                                      ),
+                                      if (!acc.isDefault &&
+                                          !acc.cannotBeDefault)
+                                        TextButton(
+                                          onPressed: !isRunning || accountBusy
+                                              ? null
+                                              : () => unawaited(
+                                                  ctrl.setDefaultPluginAuthAccount(
+                                                    plugin: pluginKey,
+                                                    provider: provider.provider,
+                                                    accountId: acc.accountId,
+                                                  ),
+                                                ),
+                                          child: const Text('Set default'),
+                                        ),
+                                      TextButton(
+                                        onPressed: !isRunning || accountBusy
+                                            ? null
+                                            : () => unawaited(
+                                                _confirmSignOutAccount(
+                                                  context,
+                                                  ctrl,
+                                                  plugin,
+                                                  provider,
+                                                  acc,
+                                                ),
+                                              ),
+                                        child: Text(
+                                          'Sign out',
+                                          style: TextStyle(color: scheme.error),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
     ],
   );

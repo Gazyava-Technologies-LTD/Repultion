@@ -274,6 +274,7 @@ Future<void> _showMarketplacePreview(
   );
   if (!context.mounted) return;
   final preview = result.previewPlugin;
+  final hasHooks = item.hasHooks || (preview?.hasHooks ?? false);
   await showManagedDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -304,12 +305,48 @@ Future<void> _showMarketplacePreview(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (item.description.isNotEmpty) Text(item.description),
+              if (item.forceDisabled) ...[
+                const SizedBox(height: 10),
+                Text(
+                  item.disabledReason.isNotEmpty
+                      ? item.disabledReason
+                      : 'Disabled by policy',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              if (hasHooks) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Warning: This plugin includes hooks that can run arbitrary commands.',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (preview != null && preview.componentSummary.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 Text(
                   preview.componentSummary,
                   style: Theme.of(ctx).textTheme.labelMedium
                       ?.copyWith(color: Theme.of(ctx).colorScheme.primary),
+                ),
+              ],
+              if (preview != null && preview.mcpServers.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'MCP servers: ${preview.mcpServers.map((s) => s.effectiveName).where((s) => s.isNotEmpty).join(', ')}',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ],
+              if (preview != null && preview.sidecars.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Sidecars: ${preview.sidecars.map((s) => s.effectiveDisplayName).where((s) => s.isNotEmpty).join(', ')}',
+                  style: Theme.of(ctx).textTheme.bodySmall,
                 ),
               ],
               if (preview != null && preview.suggestedPrompts.isNotEmpty) ...[
@@ -352,15 +389,23 @@ Future<void> _showMarketplacePreview(
                 : ctrl.installedPluginForCatalogId(item.id)) ==
             null)
           FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              unawaited(
-                ctrl.installMarketplaceCustomization(
-                  item.id,
-                  bundleId: item.bundleId.isNotEmpty ? item.bundleId : null,
-                ),
-              );
-            },
+            onPressed: item.forceDisabled
+                ? null
+                : () {
+                    Navigator.of(ctx).pop();
+                    unawaited(
+                      confirmAndInstallMarketplaceItem(
+                        context,
+                        ctrl,
+                        catalogId: item.id,
+                        item: item,
+                        previewPlugin: preview,
+                        bundleId: item.bundleId.isNotEmpty
+                            ? item.bundleId
+                            : null,
+                      ),
+                    );
+                  },
             child: const Text('Install'),
           ),
       ],
@@ -444,6 +489,18 @@ class _MarketplaceItemCard extends StatelessWidget {
                         scheme.surfaceContainerHigh,
                         scheme.onSurfaceVariant,
                       ),
+                    if (item.hasHooks)
+                      SmallChip(
+                        'Hooks',
+                        scheme.errorContainer,
+                        scheme.onErrorContainer,
+                      ),
+                    if (item.forceDisabled)
+                      SmallChip(
+                        'Disabled by policy',
+                        scheme.errorContainer,
+                        scheme.onErrorContainer,
+                      ),
                   ],
                 ),
                 if (item.author.name.isNotEmpty ||
@@ -487,40 +544,59 @@ class _MarketplaceItemCard extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (item.forceDisabled) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    item.disabledReason.isNotEmpty
+                        ? item.disabledReason
+                        : 'Disabled by policy',
+                    style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   children: [
                     if (installed == null)
-                      FilledButton.icon(
-                        onPressed: installing
-                            ? null
-                            : () => unawaited(
-                                controller.installMarketplaceCustomization(
-                                  item.id,
-                                  bundleId: item.bundleId.isNotEmpty
-                                      ? item.bundleId
-                                      : null,
+                      Tooltip(
+                        message: item.forceDisabled
+                            ? (item.disabledReason.isNotEmpty
+                                  ? item.disabledReason
+                                  : 'Disabled by policy')
+                            : '',
+                        child: FilledButton.icon(
+                          onPressed: installing || item.forceDisabled
+                              ? null
+                              : () => unawaited(
+                                  confirmAndInstallMarketplaceItem(
+                                    context,
+                                    controller,
+                                    catalogId: item.id,
+                                    item: item,
+                                    bundleId: item.bundleId.isNotEmpty
+                                        ? item.bundleId
+                                        : null,
+                                  ),
                                 ),
-                              ),
-                        icon: installing
-                            ? SizedBox.square(
-                                dimension: 14,
-                                child: MediaQuery.disableAnimationsOf(context)
-                                    ? Icon(
-                                        Icons.hourglass_top_rounded,
-                                        size: 14,
-                                        color: scheme.onPrimary,
-                                        semanticLabel: 'Adding plugin',
-                                      )
-                                    : CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: scheme.onPrimary,
-                                      ),
-                              )
-                            : const Icon(Icons.add_rounded, size: 15),
-                        label: Text(installing ? 'Adding…' : 'Add'),
+                          icon: installing
+                              ? SizedBox.square(
+                                  dimension: 14,
+                                  child: MediaQuery.disableAnimationsOf(context)
+                                      ? Icon(
+                                          Icons.hourglass_top_rounded,
+                                          size: 14,
+                                          color: scheme.onPrimary,
+                                          semanticLabel: 'Adding plugin',
+                                        )
+                                      : CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: scheme.onPrimary,
+                                        ),
+                                )
+                              : const Icon(Icons.add_rounded, size: 15),
+                          label: Text(installing ? 'Adding…' : 'Add'),
+                        ),
                       )
                     else ...[
                       OutlinedButton.icon(
@@ -531,7 +607,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                       ),
                       if (update != null)
                         FilledButton.tonal(
-                          onPressed: installing
+                          onPressed: installing || item.forceDisabled
                               ? null
                               : () => unawaited(
                                   controller.installMarketplaceCustomization(

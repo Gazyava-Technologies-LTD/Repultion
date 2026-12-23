@@ -45,6 +45,33 @@ class PluginAccess {
   final Map<String, int> _authProviderSeq = {};
   final Map<String, int> _permissionGrantSeq = {};
   final Map<String, Timer> _authPollTimers = {};
+  final Set<String> _signingInAuthKeys = {};
+  final Set<String> _busyAuthAccounts = {};
+  final Set<String> _revokingGrantKeys = {};
+
+  static String _authSignInKey(String plugin, String provider) =>
+      '$plugin\x00$provider';
+
+  static String _authAccountKey(
+    String plugin,
+    String provider,
+    String accountId,
+  ) => '$plugin\x00$provider\x00$accountId';
+
+  static String _grantKey(PluginPermissionGrantInfo grant) =>
+      '${grant.scope}\x00${grant.plugin}\x00${grant.pluginId}\x00${grant.projectId}\x00${grant.grant}';
+
+  bool isPluginAuthSigningIn(String plugin, String provider) =>
+      _signingInAuthKeys.contains(_authSignInKey(plugin, provider));
+
+  bool isPluginAuthAccountBusy(
+    String plugin,
+    String provider,
+    String accountId,
+  ) => _busyAuthAccounts.contains(_authAccountKey(plugin, provider, accountId));
+
+  bool isPluginPermissionGrantRevoking(PluginPermissionGrantInfo grant) =>
+      _revokingGrantKeys.contains(_grantKey(grant));
 
   List<PluginAuthProviderInfo> pluginAuthProvidersFor(String pluginName) =>
       _pluginAuthProviders[pluginName] ?? const [];
@@ -159,6 +186,9 @@ class PluginAccess {
     }
     final context = _session.serverContext;
     final parsed = PluginKey.parse(plugin);
+    final inFlightKey = _authSignInKey(plugin, provider);
+    if (!_signingInAuthKeys.add(inFlightKey)) return null;
+    _notify({ChangeSlice.extensions});
     try {
       final resp = pluginRpcResponse(
         await _rpc('StartPluginAuthSignIn', {
@@ -187,6 +217,11 @@ class PluginAccess {
       _session.lastError = 'Failed to start sign-in for $provider: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return null;
+    } finally {
+      final removed = _signingInAuthKeys.remove(inFlightKey);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -206,6 +241,9 @@ class PluginAccess {
     }
     final context = _session.serverContext;
     final parsed = PluginKey.parse(plugin);
+    final inFlightKey = _authSignInKey(plugin, provider);
+    if (!_signingInAuthKeys.add(inFlightKey)) return false;
+    _notify({ChangeSlice.extensions});
     try {
       final resp = pluginRpcResponse(
         await _rpc('SignInPluginAuthProvider', {
@@ -233,6 +271,11 @@ class PluginAccess {
       _session.lastError = 'Failed to sign in to $provider (${e.runtimeType}).';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
+    } finally {
+      final removed = _signingInAuthKeys.remove(inFlightKey);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -287,6 +330,9 @@ class PluginAccess {
     }
     final context = _session.serverContext;
     final parsed = PluginKey.parse(plugin);
+    final inFlightKey = _authAccountKey(plugin, provider, accountId);
+    if (!_busyAuthAccounts.add(inFlightKey)) return false;
+    _notify({ChangeSlice.extensions});
     try {
       final resp = pluginRpcResponse(
         await _rpc(method, {
@@ -308,6 +354,11 @@ class PluginAccess {
       _session.lastError = 'Failed to update $provider account: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
+    } finally {
+      final removed = _busyAuthAccounts.remove(inFlightKey);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -379,6 +430,9 @@ class PluginAccess {
       return false;
     }
     final context = _session.serverContext;
+    final inFlightKey = _grantKey(grant);
+    if (!_revokingGrantKeys.add(inFlightKey)) return false;
+    _notify({ChangeSlice.extensions});
     try {
       final resp = pluginRpcResponse(
         await _rpc('RevokePluginPermissionGrant', {
@@ -403,6 +457,11 @@ class PluginAccess {
       _session.lastError = 'Failed to revoke permission: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
+    } finally {
+      final removed = _revokingGrantKeys.remove(inFlightKey);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -411,6 +470,9 @@ class PluginAccess {
     _pluginPermissionGrants.clear();
     _authProviderSeq.clear();
     _permissionGrantSeq.clear();
+    _signingInAuthKeys.clear();
+    _busyAuthAccounts.clear();
+    _revokingGrantKeys.clear();
     cancelAuthPollTimers();
   }
 }

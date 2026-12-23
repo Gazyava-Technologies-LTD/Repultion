@@ -476,6 +476,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   Future<void> _promptSecretSignIn(
     PluginItem plugin,
     PluginAuthProviderInfo provider, {
+    String? accountId,
     bool addAccount = false,
   }) async {
     final secretCtrl = TextEditingController();
@@ -543,6 +544,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       plugin: plugin.pluginKey.encode(),
       provider: provider.provider,
       secret: submitted,
+      accountId: accountId,
       addAccount: addAccount,
     );
   }

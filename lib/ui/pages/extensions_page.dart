@@ -281,7 +281,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                           _loadMarketplace(force: true);
                         }
                         if (running) {
-                          ctrl.reloadMcpServers();
+                          ctrl.refreshMcpServers();
                           ctrl.refreshPlugins();
                           ctrl.refreshPluginUpdates();
                           ctrl.refreshCustomizations();

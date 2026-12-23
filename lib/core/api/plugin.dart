@@ -26,6 +26,43 @@ mixin PluginApi {
   bool isMcpServerToggling(String serverName) =>
       pluginController.mcp.isMcpServerToggling(serverName);
 
+  bool isMcpServerReloading(String serverName) =>
+      pluginController.mcp.isMcpServerReloading(serverName);
+
+  bool get isReloadingAllMcpServers =>
+      pluginController.mcp.isReloadingAllMcpServers;
+
+  bool isMcpServerSigningIn(String serverName) =>
+      pluginController.mcp.isMcpServerSigningIn(serverName);
+
+  bool isPluginToggling(PluginItem plugin) =>
+      pluginController.isPluginToggling(plugin);
+
+  bool isPluginUninstalling(PluginItem plugin) =>
+      pluginController.isPluginUninstalling(plugin);
+
+  bool isSidecarBusy(String sidecarId) =>
+      pluginController.isSidecarBusy(sidecarId);
+
+  bool isPluginAuthSigningIn(String plugin, String provider) =>
+      pluginController.access.isPluginAuthSigningIn(plugin, provider);
+
+  bool isPluginAuthAccountBusy(
+    String plugin,
+    String provider,
+    String accountId,
+  ) => pluginController.access.isPluginAuthAccountBusy(
+    plugin,
+    provider,
+    accountId,
+  );
+
+  bool isPluginPermissionGrantRevoking(PluginPermissionGrantInfo grant) =>
+      pluginController.access.isPluginPermissionGrantRevoking(grant);
+
+  bool get isUpdatingAllPlugins =>
+      pluginController.marketplace.isUpdatingAllPlugins;
+
   List<McpServerItem> get mcpServersNeedingAuth =>
       pluginController.mcp.mcpServersNeedingAuth;
 
@@ -89,7 +126,8 @@ mixin PluginApi {
 
   Future<void> refreshMcpServers() => pluginController.mcp.refreshMcpServers();
 
-  Future<void> reloadMcpServers() => pluginController.mcp.reloadMcpServers();
+  Future<void> reloadMcpServers({String? serverName}) =>
+      pluginController.mcp.reloadMcpServers(serverName: serverName);
 
   Future<void> startMcpOAuthSignIn(McpServerItem server) =>
       pluginController.mcp.startMcpOAuthSignIn(server);
@@ -162,6 +200,14 @@ mixin PluginApi {
     bundleId: bundleId,
     isUpgrade: isUpgrade,
   );
+
+  Future<int> updateAllPlugins({bool? serverRunning}) =>
+      pluginController.marketplace.updateAllPlugins(
+        pluginUpdates,
+        serverRunning: serverRunning,
+        installOne: (cid) =>
+            installMarketplaceCustomization(cid, isUpgrade: true),
+      );
 
   Future<List<PluginAuthProviderInfo>> refreshPluginAuthProviders(
     String pluginName,

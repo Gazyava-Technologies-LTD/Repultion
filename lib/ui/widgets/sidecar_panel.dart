@@ -679,12 +679,16 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                                   label: const Text('Open Web UI'),
                                 ),
                               OutlinedButton(
-                                onPressed: () => unawaited(
-                                  ctrl.manageSidecar(
-                                    sidecar.sidecarId,
-                                    'SIDECAR_ACTION_RESTART',
-                                  ),
-                                ),
+                                onPressed:
+                                    !ctrl.serverStatus.isRunning ||
+                                        ctrl.isSidecarBusy(sidecar.sidecarId)
+                                    ? null
+                                    : () => unawaited(
+                                        ctrl.manageSidecar(
+                                          sidecar.sidecarId,
+                                          'SIDECAR_ACTION_RESTART',
+                                        ),
+                                      ),
                                 child: const Text('Restart'),
                               ),
                               TextButton(

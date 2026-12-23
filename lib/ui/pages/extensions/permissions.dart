@@ -108,9 +108,13 @@ Widget buildPermissionsSection(
                 ],
               ),
               TextButton(
-                onPressed: () => unawaited(
-                  _confirmRevokeGrant(context, ctrl, grant),
-                ),
+                onPressed:
+                    !ctrl.serverStatus.isRunning ||
+                        ctrl.isPluginPermissionGrantRevoking(grant)
+                    ? null
+                    : () => unawaited(
+                        _confirmRevokeGrant(context, ctrl, grant),
+                      ),
                 child: Text('Revoke', style: TextStyle(color: scheme.error)),
               ),
             ],

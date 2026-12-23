@@ -235,6 +235,9 @@ void main() {
 
         await tester.tap(find.text('Add'));
         await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+        await tester.pumpAndSettle();
         expect(find.text('Installed'), findsOneWidget);
         expect(find.text('Manage'), findsOneWidget);
         expect(tester.takeException(), isNull);

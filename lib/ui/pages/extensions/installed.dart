@@ -88,18 +88,14 @@ Widget buildPluginsList(
                 spacing: 6,
                 children: [
                   FilledButton.tonal(
-                    onPressed: () {
-                      for (final upd in ctrl.pluginUpdates) {
-                        final cid = upd.customization?.id ?? upd.pluginId;
-                        unawaited(
-                          ctrl.installMarketplaceCustomization(
-                            cid,
-                            isUpgrade: true,
+                    onPressed: !isRunning || ctrl.isUpdatingAllPlugins
+                        ? null
+                        : () => unawaited(
+                            ctrl.updateAllPlugins(serverRunning: isRunning),
                           ),
-                        );
-                      }
-                    },
-                    child: const Text('Update All'),
+                    child: Text(
+                      ctrl.isUpdatingAllPlugins ? 'Updating…' : 'Update All',
+                    ),
                   ),
                   TextButton(
                     onPressed: () => unawaited(
@@ -162,7 +158,10 @@ Widget buildPluginsList(
                     plugin: pl,
                     update: ctrl.pluginUpdateFor(pl),
                     onOpen: () => selectPlugin(pl.pluginKey.encode()),
-                    onToggle: !isRunning || pl.forceDisabled
+                    onToggle:
+                        !isRunning ||
+                            pl.forceDisabled ||
+                            ctrl.isPluginToggling(pl)
                         ? null
                         : (v) => unawaited(ctrl.togglePluginEnabled(pl, v)),
                     switchTooltip: !isRunning

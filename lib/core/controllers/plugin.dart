@@ -108,6 +108,21 @@ class PluginController {
     extensionRpc: _extensionRpc,
     callRefreshMcpServers: _callRefreshMcpServers,
     findPluginForMcpServer: _callFindPluginForMcpServer,
+    findPluginByKey: findPluginByKey,
+    callPluginAuthProvidersFor: _callPluginAuthProvidersFor,
+    callRefreshPluginAuthProviders: _callRefreshPluginAuthProviders,
+    callStartPluginAuthSignIn:
+        ({
+          required plugin,
+          required provider,
+          accountId,
+          addAccount = false,
+        }) => access.startPluginAuthSignIn(
+          plugin: plugin,
+          provider: provider,
+          accountId: accountId,
+          addAccount: addAccount,
+        ),
   );
 
   List<CustomizationItem> _skills = const [];
@@ -123,6 +138,9 @@ class PluginController {
   List<Map<String, dynamic>> _sidecars = const [];
   List<SidecarStatusItem> _sidecarItems = const [];
   final Map<String, String> _sidecarLogsErrors = {};
+  final Set<String> _togglingPluginKeys = {};
+  final Set<String> _uninstallingPluginKeys = {};
+  final Set<String> _managingSidecarIds = {};
   int _pluginRefreshSeq = 0;
   int _sidecarRefreshSeq = 0;
   List<CustomizationItem> get skills => _skills;
@@ -140,6 +158,12 @@ class PluginController {
   List<SidecarStatusItem> get sidecarItems => _sidecarItems;
   String? sidecarLogsErrorFor(String sidecarId) =>
       _sidecarLogsErrors[sidecarId];
+  bool isPluginToggling(PluginItem plugin) =>
+      _togglingPluginKeys.contains(plugin.pluginKey.encode());
+  bool isPluginUninstalling(PluginItem plugin) =>
+      _uninstallingPluginKeys.contains(plugin.pluginKey.encode());
+  bool isSidecarBusy(String sidecarId) =>
+      _managingSidecarIds.contains(sidecarId);
   Future<void> refreshCustomizations() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
@@ -441,6 +465,9 @@ class PluginController {
     }
     final context = _session.serverContext;
     final dirKey = plugin.effectiveDirName;
+    final pluginKey = plugin.pluginKey.encode();
+    if (!_togglingPluginKeys.add(pluginKey)) return false;
+    _notify({ChangeSlice.extensions});
     try {
       final saved = await _writeExtensionConfig(
         ['plugins', dirKey, 'enabled'],
@@ -487,6 +514,11 @@ class PluginController {
           'Failed to update plugin ${plugin.effectiveDisplayName}: $e';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
+    } finally {
+      final removed = _togglingPluginKeys.remove(pluginKey);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -558,12 +590,20 @@ class PluginController {
     }
     final context = _session.serverContext;
     final dirKey = plugin.effectiveDirName;
+    final pluginKey = plugin.pluginKey.encode();
+    if (!_uninstallingPluginKeys.add(pluginKey)) return false;
+    _notify({ChangeSlice.extensions});
     try {
-      final resp = await _rpc('DeletePlugin', {
-        'pluginId': dirKey,
-        'scope': plugin.effectiveScope,
-        if (plugin.path.isNotEmpty) 'path': plugin.path,
-      });
+      final resp = await _rpc(
+        'DeletePlugin',
+        {
+          'pluginId': dirKey,
+          'scope': plugin.effectiveScope,
+          if (plugin.path.isNotEmpty) 'path': plugin.path,
+        },
+        kLanguageServerService,
+        PluginMarketplace.installTimeout,
+      );
       if (_session.disposed || context != _session.serverContext) return false;
       checkExtensionResponse(resp, 'Could not uninstall plugin.');
       final slices = <ChangeSlice>{};
@@ -598,6 +638,11 @@ class PluginController {
         'Failed to uninstall ${plugin.effectiveDisplayName}: $e',
       );
       return false;
+    } finally {
+      final removed = _uninstallingPluginKeys.remove(pluginKey);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -660,6 +705,8 @@ class PluginController {
       _ => null,
     };
     final context = _session.serverContext;
+    if (!_managingSidecarIds.add(sidecarId)) return false;
+    _notify({ChangeSlice.extensions});
     try {
       var managed = false;
       if (_session.serverStatus.isRunning) {
@@ -706,6 +753,11 @@ class PluginController {
       _session.lastError = 'Failed to manage sidecar $sidecarId: $error';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
+    } finally {
+      final removed = _managingSidecarIds.remove(sidecarId);
+      if (removed && !_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -956,6 +1008,9 @@ class PluginController {
     _sidecars = const [];
     _sidecarItems = const [];
     _sidecarLogsErrors.clear();
+    _togglingPluginKeys.clear();
+    _uninstallingPluginKeys.clear();
+    _managingSidecarIds.clear();
     mcp.reset();
     mcp.markLoading();
     marketplace.clearSession();
@@ -1009,5 +1064,8 @@ class PluginController {
     _pluginsLoading = false;
     _triggers = const [];
     _sidecarLogsErrors.clear();
+    _togglingPluginKeys.clear();
+    _uninstallingPluginKeys.clear();
+    _managingSidecarIds.clear();
   }
 }

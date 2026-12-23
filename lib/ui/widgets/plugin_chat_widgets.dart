@@ -224,6 +224,215 @@ class PluginLogoAvatar extends StatelessWidget {
   }
 }
 
+final _installDialogOpen = Expando<Set<String>>();
+
+/// Opens a confirmation dialog disclosing components and hook warnings before
+/// installing a marketplace plugin, guarding against duplicate dialogs and
+/// policy-disabled items.
+Future<bool> confirmAndInstallMarketplaceItem(
+  BuildContext context,
+  AgyController ctrl, {
+  required String catalogId,
+  MarketplaceItem? item,
+  PluginItem? previewPlugin,
+  String? bundleId,
+  bool isUpgrade = false,
+}) async {
+  final id = catalogId.trim();
+  final key = id.toLowerCase();
+  if (id.isEmpty || ctrl.isInstallingCatalogId(id)) return false;
+  if (item?.forceDisabled == true) {
+    ctrl.setInAppNotice(
+      item!.disabledReason.isNotEmpty
+          ? item.disabledReason
+          : 'This plugin is disabled by policy.',
+    );
+    return false;
+  }
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final open = _installDialogOpen[navigator] ??= <String>{};
+  if (!open.add(key)) return false;
+  try {
+    var resolvedItem = item;
+    var resolvedPreview = previewPlugin;
+    if (resolvedItem == null || resolvedPreview == null) {
+      final lookedUp = await ctrl.lookupMarketplaceCustomization(
+        id,
+        includePreview: true,
+      );
+      resolvedItem ??= lookedUp.item;
+      resolvedPreview ??= lookedUp.previewPlugin;
+    }
+    if (!context.mounted) return false;
+    if (resolvedItem?.forceDisabled == true) {
+      ctrl.setInAppNotice(
+        resolvedItem!.disabledReason.isNotEmpty
+            ? resolvedItem.disabledReason
+            : 'This plugin is disabled by policy.',
+      );
+      return false;
+    }
+    final displayName = resolvedItem?.displayName.isNotEmpty == true
+        ? resolvedItem!.displayName
+        : (resolvedPreview?.effectiveDisplayName.isNotEmpty == true
+              ? resolvedPreview!.effectiveDisplayName
+              : id);
+    final description = resolvedItem?.description.isNotEmpty == true
+        ? resolvedItem!.description
+        : (resolvedPreview?.description ?? '');
+    final hasHooks =
+        (resolvedItem?.hasHooks ?? false) ||
+        (resolvedPreview?.hasHooks ?? false);
+    final mcpServers =
+        resolvedPreview?.mcpServers ?? const <PluginMcpServerInfo>[];
+    final sidecars = resolvedPreview?.sidecars ?? const <PluginSidecarInfo>[];
+    final componentSummary = resolvedPreview?.componentSummary ?? '';
+    var submitted = false;
+    final confirmed = await showManagedDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) {
+          final scheme = Theme.of(ctx).colorScheme;
+          final textTheme = Theme.of(ctx).textTheme;
+          return AlertDialog(
+            scrollable: true,
+            title: Text(
+              isUpgrade ? 'Update $displayName?' : 'Install $displayName?',
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    id,
+                    style: textTheme.labelSmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (description.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(description, style: textTheme.bodySmall),
+                  ],
+                  if (hasHooks) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: scheme.errorContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 18,
+                            color: scheme.onErrorContainer,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Warning: This plugin includes hooks that can run arbitrary commands.',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onErrorContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Text(
+                    'Components',
+                    style: textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  if (componentSummary.isNotEmpty)
+                    Text(
+                      componentSummary,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.primary,
+                      ),
+                    )
+                  else if (hasHooks)
+                    Text(
+                      'hooks',
+                      style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                    )
+                  else
+                    Text(
+                      'Component details unavailable from preview.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  if (mcpServers.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'MCP servers: ${mcpServers.map((s) => s.effectiveName).where((s) => s.isNotEmpty).join(', ')}',
+                      style: textTheme.bodySmall,
+                    ),
+                  ],
+                  if (sidecars.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Sidecars: ${sidecars.map((s) => s.effectiveDisplayName).where((s) => s.isNotEmpty).join(', ')}',
+                      style: textTheme.bodySmall,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: submitted
+                    ? null
+                    : () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: hasHooks
+                    ? FilledButton.styleFrom(
+                        backgroundColor: scheme.error,
+                        foregroundColor: scheme.onError,
+                      )
+                    : null,
+                onPressed: submitted
+                    ? null
+                    : () {
+                        setState(() => submitted = true);
+                        Navigator.of(ctx).pop(true);
+                      },
+                child: Text(isUpgrade ? 'Update' : 'Install'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirmed != true || !context.mounted) return false;
+    final resolvedBundle = bundleId?.trim().isNotEmpty == true
+        ? bundleId!.trim()
+        : (resolvedItem?.bundleId.trim().isNotEmpty == true
+              ? resolvedItem!.bundleId.trim()
+              : null);
+    return await ctrl.installMarketplaceCustomization(
+      id,
+      bundleId: resolvedBundle,
+      isUpgrade: isUpgrade,
+    );
+  } finally {
+    open.remove(key);
+  }
+}
+
 /// Rich inline marketplace card rendered in chat for `<plugin-card catalog-id="..."/>`.
 class InlinePluginMarketplaceCard extends StatefulWidget {
   const InlinePluginMarketplaceCard({
@@ -416,6 +625,13 @@ class _InlinePluginMarketplaceCardState
                                   background: scheme.surfaceContainerHigh,
                                   foreground: scheme.onSurfaceVariant,
                                 ),
+                              if ((item?.hasHooks ?? false) ||
+                                  (preview?.hasHooks ?? false))
+                                _MetaPill(
+                                  label: 'Hooks',
+                                  background: scheme.errorContainer,
+                                  foreground: scheme.onErrorContainer,
+                                ),
                               if (installed != null && installed.enabled)
                                 Container(
                                   width: 7,
@@ -505,6 +721,15 @@ class _InlinePluginMarketplaceCardState
                     ),
                   ),
                 ],
+                if (installed == null && item?.forceDisabled == true) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    item!.disabledReason.isNotEmpty
+                        ? item.disabledReason
+                        : 'Disabled by policy',
+                    style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
@@ -535,23 +760,36 @@ class _InlinePluginMarketplaceCardState
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final policyBlocked = _item?.forceDisabled == true;
 
     if (installed == null) {
+      final disabledReason = _item?.disabledReason.isNotEmpty == true
+          ? _item!.disabledReason
+          : 'Disabled by policy';
       return [
-        FilledButton.icon(
-          onPressed: ctrl == null || isInstalling
-              ? null
-              : () => unawaited(
-                    ctrl.installMarketplaceCustomization(widget.catalogId),
-                  ),
-          icon: isInstalling
-              ? _ReducedMotionSpinner(
-                  size: 14,
-                  color: scheme.onPrimary,
-                  semanticLabel: 'Adding plugin',
-                )
-              : const Icon(Icons.add_rounded, size: 16),
-          label: Text(isInstalling ? 'Adding…' : 'Add'),
+        Tooltip(
+          message: policyBlocked ? disabledReason : '',
+          child: FilledButton.icon(
+            onPressed: ctrl == null || isInstalling || policyBlocked
+                ? null
+                : () => unawaited(
+                      confirmAndInstallMarketplaceItem(
+                        context,
+                        ctrl,
+                        catalogId: widget.catalogId,
+                        item: _item,
+                        previewPlugin: _preview,
+                      ),
+                    ),
+            icon: isInstalling
+                ? _ReducedMotionSpinner(
+                    size: 14,
+                    color: scheme.onPrimary,
+                    semanticLabel: 'Adding plugin',
+                  )
+                : const Icon(Icons.add_rounded, size: 16),
+            label: Text(isInstalling ? 'Adding…' : 'Add'),
+          ),
         ),
         if (itemHasDocs)
           OutlinedButton.icon(
@@ -570,7 +808,10 @@ class _InlinePluginMarketplaceCardState
     if (!installed.enabled) {
       actions.add(
         FilledButton.tonalIcon(
-          onPressed: ctrl == null || installed.forceDisabled
+          onPressed:
+              ctrl == null ||
+                  installed.forceDisabled ||
+                  ctrl.isPluginToggling(installed)
               ? null
               : () => unawaited(ctrl.togglePluginEnabled(installed, true)),
           icon: const Icon(Icons.power_settings_new_rounded, size: 16),
@@ -620,13 +861,15 @@ class _InlinePluginMarketplaceCardState
     }
 
     if (update != null && ctrl != null) {
+      final customId = update.customization?.id.trim() ?? '';
+      final updateId = customId.isNotEmpty ? customId : widget.catalogId.trim();
       actions.add(
         FilledButton.tonalIcon(
-          onPressed: isInstalling
+          onPressed: isInstalling || policyBlocked || updateId.isEmpty
               ? null
               : () => unawaited(
                     ctrl.installMarketplaceCustomization(
-                      update.customization?.id ?? widget.catalogId,
+                      updateId,
                       isUpgrade: true,
                     ),
                   ),

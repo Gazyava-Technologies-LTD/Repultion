@@ -58,8 +58,9 @@ class McpSignInPrompts extends StatelessWidget {
                           ),
                           const SizedBox(width: 8),
                           FilledButton.tonal(
-                            onPressed: () =>
-                                controller.startMcpOAuthSignIn(srv),
+                            onPressed: controller.isMcpServerSigningIn(srv.name)
+                                ? null
+                                : () => controller.startMcpOAuthSignIn(srv),
                             style: FilledButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                               padding: const EdgeInsets.symmetric(

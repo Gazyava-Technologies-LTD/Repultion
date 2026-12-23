@@ -3,12 +3,15 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import '../agy_ffi.dart';
 import '../models.dart';
 import '../services/desktop.dart';
 import '../session.dart';
 import 'responses.dart';
 
 class PluginMarketplace {
+  static const Duration installTimeout = Duration(minutes: 3);
+
   PluginMarketplace({
     required this._session,
     required this._rpc,
@@ -42,6 +45,8 @@ class PluginMarketplace {
   int _pluginUpdatesRequestSeq = 0;
   List<MarketplacePluginUpdateInfo> _pluginUpdates = const [];
   final Set<String> _installingCatalogIds = {};
+  bool _batchUpdating = false;
+  bool _pendingBatchRefresh = false;
 
   final LinkedHashMap<
     String,
@@ -63,6 +68,8 @@ class PluginMarketplace {
 
   Set<String> get installingCatalogIds =>
       Set.unmodifiable(_installingCatalogIds);
+
+  bool get isUpdatingAllPlugins => _batchUpdating;
 
   bool isInstallingCatalogId(String catalogId) =>
       _installingCatalogIds.contains(catalogId.trim().toLowerCase());
@@ -347,6 +354,19 @@ class PluginMarketplace {
       _desktop.setInAppNotice('Connect to language_server to install plugins.');
       return false;
     }
+    final knownItem =
+        _marketplaceItemCache[key]?.item ??
+        _marketplaceItems
+            .where((item) => item.id.trim().toLowerCase() == key)
+            .firstOrNull;
+    if (knownItem != null && knownItem.forceDisabled) {
+      _desktop.setInAppNotice(
+        knownItem.disabledReason.isNotEmpty
+            ? knownItem.disabledReason
+            : 'This plugin is disabled by policy.',
+      );
+      return false;
+    }
     final context = _session.serverContext;
     _installingCatalogIds.add(key);
     _notify({ChangeSlice.extensions});
@@ -354,20 +374,31 @@ class PluginMarketplace {
       if (_session.disposed || context != _session.serverContext) return false;
       final bundle = bundleId?.trim() ?? '';
       final resp = pluginRpcResponse(
-        await _rpc('InstallCustomization', {
-          'id': catalogId,
-          if (bundle.isNotEmpty) 'bundleId': bundle,
-          if (isUpgrade) 'isUpgrade': true,
-        }),
+        await _rpc(
+          'InstallCustomization',
+          {
+            'id': catalogId,
+            if (bundle.isNotEmpty) 'bundleId': bundle,
+            if (isUpgrade) 'isUpgrade': true,
+          },
+          kLanguageServerService,
+          installTimeout,
+        ),
       );
       if (_session.disposed || context != _session.serverContext) return false;
       checkExtensionResponse(resp, 'Could not install plugin.');
       _marketplaceItemCache.remove(key);
-      await _refreshPluginDependents(includeUpdates: true);
-      if (_session.disposed || context != _session.serverContext) return false;
-      _desktop.setInAppNotice(
-        isUpgrade ? 'Updated plugin.' : 'Installed plugin.',
-      );
+      if (_batchUpdating) {
+        _pendingBatchRefresh = true;
+      } else {
+        await _refreshPluginDependents(includeUpdates: true);
+        if (_session.disposed || context != _session.serverContext) {
+          return false;
+        }
+        _desktop.setInAppNotice(
+          isUpgrade ? 'Updated plugin.' : 'Installed plugin.',
+        );
+      }
       return true;
     } catch (e) {
       _reportCaught('MARKETPLACE', e);
@@ -377,6 +408,53 @@ class PluginMarketplace {
     } finally {
       if (!_session.disposed && context == _session.serverContext) {
         _installingCatalogIds.remove(key);
+        _notify({ChangeSlice.extensions});
+      }
+    }
+  }
+
+  Future<int> updateAllPlugins(
+    List<MarketplacePluginUpdateInfo> updates, {
+    bool? serverRunning,
+    required Future<bool> Function(String catalogId) installOne,
+  }) async {
+    if (_session.disposed || _batchUpdating) return 0;
+    if (!(serverRunning ?? _session.serverStatus.isRunning)) {
+      _desktop.setInAppNotice('Connect to language_server to update plugins.');
+      return 0;
+    }
+    final context = _session.serverContext;
+    final snapshot = List<MarketplacePluginUpdateInfo>.of(updates);
+    _batchUpdating = true;
+    _pendingBatchRefresh = false;
+    _notify({ChangeSlice.extensions});
+    var updatedCount = 0;
+    try {
+      for (final upd in snapshot) {
+        if (_session.disposed || context != _session.serverContext) break;
+        final customId = upd.customization?.id.trim() ?? '';
+        final cid = customId.isNotEmpty ? customId : upd.pluginId.trim();
+        if (cid.isEmpty) continue;
+        final ok = await installOne(cid);
+        if (ok) updatedCount++;
+      }
+      if (_pendingBatchRefresh &&
+          !_session.disposed &&
+          context == _session.serverContext) {
+        await _refreshPluginDependents(includeUpdates: true);
+        if (!_session.disposed &&
+            context == _session.serverContext &&
+            updatedCount > 0) {
+          _desktop.setInAppNotice(
+            'Updated $updatedCount plugin${updatedCount == 1 ? '' : 's'}.',
+          );
+        }
+      }
+      return updatedCount;
+    } finally {
+      _pendingBatchRefresh = false;
+      _batchUpdating = false;
+      if (!_session.disposed && context == _session.serverContext) {
         _notify({ChangeSlice.extensions});
       }
     }
@@ -412,6 +490,8 @@ class PluginMarketplace {
     _marketplaceRequest = null;
     _pluginUpdates = const [];
     _installingCatalogIds.clear();
+    _batchUpdating = false;
+    _pendingBatchRefresh = false;
     clearCache();
   }
 }

@@ -118,12 +118,16 @@ Widget buildSidecarsSection(
                           child: const Text('Web UI'),
                         ),
                       TextButton(
-                        onPressed: () => unawaited(
-                          ctrl.manageSidecar(
-                            sidecar.sidecarId,
-                            'SIDECAR_ACTION_RESTART',
-                          ),
-                        ),
+                        onPressed:
+                            !ctrl.serverStatus.isRunning ||
+                                ctrl.isSidecarBusy(sidecar.sidecarId)
+                            ? null
+                            : () => unawaited(
+                                ctrl.manageSidecar(
+                                  sidecar.sidecarId,
+                                  'SIDECAR_ACTION_RESTART',
+                                ),
+                              ),
                         child: const Text('Restart'),
                       ),
                       TextButton(

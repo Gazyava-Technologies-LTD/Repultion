@@ -22,11 +22,18 @@ Widget buildHeroCard(
   final scopeLabel = plugin.isBuiltin
       ? 'Built-in'
       : (plugin.isGlobal ? 'Global' : 'Workspace');
+  final updateCatalogId = () {
+    if (update == null) return '';
+    final customId = update.customization?.id.trim() ?? '';
+    if (customId.isNotEmpty) return customId;
+    final pluginCat = plugin.catalogId.trim();
+    if (pluginCat.isNotEmpty) return pluginCat;
+    return update.pluginId.trim();
+  }();
   final isUpdating =
-      update != null &&
-      ctrl.installingCatalogIds.contains(
-        (update.customization?.id ?? plugin.catalogId).trim().toLowerCase(),
-      );
+      updateCatalogId.isNotEmpty &&
+      ctrl.installingCatalogIds.contains(updateCatalogId.toLowerCase());
+  final isToggling = ctrl.isPluginToggling(plugin);
 
   return ExpressiveCard(
     corner: 10,
@@ -126,7 +133,8 @@ Widget buildHeroCard(
                 onChanged:
                     !ctrl.serverStatus.isRunning ||
                         plugin.forceDisabled ||
-                        busyAction
+                        busyAction ||
+                        isToggling
                     ? null
                     : (v) => unawaited(ctrl.togglePluginEnabled(plugin, v)),
               ),
@@ -148,11 +156,11 @@ Widget buildHeroCard(
           children: [
             if (update != null)
               FilledButton.tonalIcon(
-                onPressed: isUpdating
+                onPressed: isUpdating || updateCatalogId.isEmpty
                     ? null
                     : () => unawaited(
                         ctrl.installMarketplaceCustomization(
-                          update.customization?.id ?? plugin.catalogId,
+                          updateCatalogId,
                           isUpgrade: true,
                         ),
                       ),
