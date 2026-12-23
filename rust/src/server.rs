@@ -24,6 +24,7 @@ use crate::lock_or_recover;
 const MAX_LOG_LINES: usize = 600;
 pub(crate) const MAX_STDERR_TAIL_LINES: usize = 32;
 const MAX_LAST_ERROR_STDERR_LINES: usize = 3;
+const MAX_LAST_ERROR_OUTPUT_BYTES: usize = 2048;
 const PIPE_EOF_TIMEOUT: Duration = Duration::from_millis(200);
 const STARTUP_TIMEOUT_SECS: u64 = 60;
 const READY_WAIT_TIMEOUT_SECS: u64 = 30;
@@ -38,6 +39,9 @@ static OPEN_URL_REGEX: LazyLock<Regex> =
 static OAUTH_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"https://accounts\.google\.com/o/oauth2/auth\S+").expect("valid oauth url regex")
 });
+
+static BEARER_TOKEN_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Bearer\s+\S+").expect("valid bearer token regex"));
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -121,27 +125,34 @@ pub struct RunningServer {
 pub(crate) struct PipeReaders(Vec<JoinHandle<()>>);
 
 impl PipeReaders {
-    /// Waits up to `PIPE_EOF_TIMEOUT` for stdout/stderr readers to reach EOF before aborting stragglers.
+    /// Waits up to `PIPE_EOF_TIMEOUT` total for stdout/stderr readers to reach EOF before aborting stragglers.
     pub(crate) async fn drain(&mut self) {
-        let mut pending = std::mem::take(&mut self.0);
+        let deadline = tokio::time::Instant::now() + PIPE_EOF_TIMEOUT;
         let mut idx = 0;
-        let _ = tokio::time::timeout(PIPE_EOF_TIMEOUT, async {
-            while idx < pending.len() {
-                let _ = (&mut pending[idx]).await;
+        let _ = tokio::time::timeout_at(deadline, async {
+            while idx < self.0.len() {
+                let _ = (&mut self.0[idx]).await;
                 idx += 1;
             }
         })
         .await;
-        self.0 = pending.split_off(idx);
-        self.stop().await;
+        self.stop_from(idx, deadline).await;
     }
 
+    #[cfg(test)]
     async fn stop(&mut self) {
-        for task in &self.0 {
+        self.stop_from(0, tokio::time::Instant::now() + PIPE_EOF_TIMEOUT)
+            .await;
+    }
+
+    async fn stop_from(&mut self, start: usize, deadline: tokio::time::Instant) {
+        for task in &self.0[start..] {
             task.abort();
         }
-        let _ = tokio::time::timeout(PIPE_EOF_TIMEOUT, async {
-            for task in self.0.drain(..) {
+        let remaining = self.0.split_off(start);
+        self.0.clear();
+        let _ = tokio::time::timeout_at(deadline, async {
+            for task in remaining {
                 let _ = task.await;
             }
         })
@@ -431,12 +442,27 @@ async fn terminate_child(
 
 pub(crate) const MAX_LOG_BYTES: usize = 16 * 1024;
 
-pub(crate) fn bounded_log_line(line: &str) -> &str {
-    let mut end = line.len().min(MAX_LOG_BYTES);
-    while !line.is_char_boundary(end) {
+fn bounded_utf8(value: &str, max_bytes: usize) -> &str {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
         end -= 1;
     }
-    &line[..end]
+    &value[..end]
+}
+
+pub(crate) fn bounded_log_line(line: &str) -> &str {
+    bounded_utf8(line, MAX_LOG_BYTES)
+}
+
+pub(crate) fn redact_server_secrets(line: &str, csrf_token: &str) -> String {
+    let after_csrf = if csrf_token.len() >= 8 {
+        line.replace(csrf_token, "[REDACTED]")
+    } else {
+        line.to_owned()
+    };
+    BEARER_TOKEN_REGEX
+        .replace_all(&after_csrf, "Bearer [REDACTED]")
+        .into_owned()
 }
 
 fn append_bounded(buf: &Mutex<VecDeque<String>>, line: &str, max_lines: usize) {
@@ -451,27 +477,39 @@ pub(crate) fn append_log(logs: &Mutex<VecDeque<String>>, line: &str) {
     append_bounded(logs, line, MAX_LOG_LINES);
 }
 
-pub(crate) fn format_last_stderr_output(tail: &Mutex<VecDeque<String>>) -> Option<String> {
-    let buf = lock_or_recover(tail);
-    let mut lines: Vec<&str> = buf
+pub(crate) fn format_last_stderr_output_from_lines(lines: &[String]) -> Option<String> {
+    let mut selected: Vec<&str> = lines
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .rev()
         .take(MAX_LAST_ERROR_STDERR_LINES)
         .collect();
-    if lines.is_empty() {
+    if selected.is_empty() {
         return None;
     }
-    lines.reverse();
-    Some(lines.join(" | "))
+    selected.reverse();
+    let joined = selected.join(" | ");
+    Some(bounded_utf8(&joined, MAX_LAST_ERROR_OUTPUT_BYTES).to_owned())
 }
 
-pub(crate) fn process_exited_error(detail: String, tail: &Mutex<VecDeque<String>>) -> CoreError {
-    match format_last_stderr_output(tail) {
+pub(crate) fn process_exited_error_from_lines(detail: String, lines: &[String]) -> CoreError {
+    match format_last_stderr_output_from_lines(lines) {
         Some(output) => CoreError::ProcessExited(format!("{detail}; last output: {output}")),
         None => CoreError::ProcessExited(detail),
     }
+}
+
+pub(crate) fn process_exited_error(
+    detail: String,
+    tail: &Mutex<VecDeque<String>>,
+    csrf_token: &str,
+) -> CoreError {
+    let lines: Vec<String> = lock_or_recover(tail)
+        .iter()
+        .map(|s| redact_server_secrets(s, csrf_token))
+        .collect();
+    process_exited_error_from_lines(detail, &lines)
 }
 
 /// Keeps only a bounded prefix, consuming the remainder through the next newline.
@@ -726,16 +764,14 @@ where
     let spawn_reader = |reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
                         port_tx: Arc<Mutex<Option<oneshot::Sender<ListeningEndpoint>>>>,
                         on_event: Arc<F>,
-                        stderr_tail: Option<Arc<Mutex<VecDeque<String>>>>| {
+                        stderr_tail: Option<Arc<Mutex<VecDeque<String>>>>,
+                        reader_csrf: String| {
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
             let mut bytes = Vec::with_capacity(MAX_LOG_BYTES);
             while let Ok(Some(truncated)) = read_log_line(&mut reader, &mut bytes).await {
                 let decoded = String::from_utf8_lossy(&bytes);
                 let line = bounded_log_line(&decoded);
-                if let Some(ref tail) = stderr_tail {
-                    append_bounded(tail, line, MAX_STDERR_TAIL_LINES);
-                }
                 if let Some(endpoint) = parse_listening_endpoint(line) {
                     if let Some(tx) = lock_or_recover(&port_tx).take() {
                         let _ = tx.send(endpoint);
@@ -746,7 +782,11 @@ where
                         on_event(ServerEvent::OpenExternalUrl(url));
                     }
                 }
-                on_event(ServerEvent::LogLine(line.to_owned()));
+                let redacted = redact_server_secrets(line, &reader_csrf);
+                if let Some(ref tail) = stderr_tail {
+                    append_bounded(tail, &redacted, MAX_STDERR_TAIL_LINES);
+                }
+                on_event(ServerEvent::LogLine(redacted));
             }
         })
     };
@@ -757,12 +797,14 @@ where
             Arc::clone(&port_tx),
             Arc::clone(&on_event),
             None,
+            csrf_token.clone(),
         ),
         spawn_reader(
             Box::new(stderr),
             port_tx,
             on_event,
             Some(Arc::clone(&stderr_tail)),
+            csrf_token.clone(),
         ),
     ]);
 
@@ -800,7 +842,9 @@ where
             .await;
             readers.drain().await;
             return Err(match err {
-                CoreError::ProcessExited(detail) => process_exited_error(detail, &stderr_tail),
+                CoreError::ProcessExited(detail) => {
+                    process_exited_error(detail, &stderr_tail, &csrf_token)
+                }
                 other => other,
             });
         }
@@ -1038,5 +1082,101 @@ mod tests {
                 .unwrap()
                 .is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn pipe_reader_drain_is_cancel_safe_and_shares_single_deadline() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        // 1) Dropping drain() mid-await must leave handles in PipeReaders so Drop aborts them.
+        let (send, receive) = oneshot::channel::<()>();
+        let reader = tokio::spawn(async move {
+            let _send = send;
+            std::future::pending::<()>().await;
+        });
+        let mut readers = PipeReaders(vec![reader]);
+        {
+            let mut drain = Box::pin(readers.drain());
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            assert!(matches!(drain.as_mut().poll(&mut cx), Poll::Pending));
+        }
+        drop(readers);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), receive)
+                .await
+                .expect("aborted task should release sender promptly")
+                .is_err(),
+            "reader task leaked after drain() cancellation"
+        );
+
+        // 2) drain() + abort must share a single PIPE_EOF_TIMEOUT budget (not 2x).
+        let (send, receive) = oneshot::channel::<()>();
+        let reader = tokio::spawn(async move {
+            let _send = send;
+            std::future::pending::<()>().await;
+        });
+        let mut readers = PipeReaders(vec![reader]);
+        let start = std::time::Instant::now();
+        readers.drain().await;
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < PIPE_EOF_TIMEOUT + Duration::from_millis(150),
+            "drain() exceeded single PIPE_EOF_TIMEOUT budget: {elapsed:?}"
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(500), receive)
+            .await
+            .unwrap()
+            .is_err());
+    }
+
+    #[test]
+    fn stderr_tail_caps_at_32_lines_truncates_last_error_and_redacts_secrets() {
+        let tail = Mutex::new(VecDeque::new());
+        for i in 0..40 {
+            append_bounded(&tail, &format!("line-{i}"), MAX_STDERR_TAIL_LINES);
+        }
+        {
+            let buf = lock_or_recover(&tail);
+            assert_eq!(buf.len(), MAX_STDERR_TAIL_LINES);
+            assert_eq!(buf.front().map(String::as_str), Some("line-8"));
+            assert_eq!(buf.back().map(String::as_str), Some("line-39"));
+        }
+
+        let csrf = "csrf-super-secret-token";
+        let secret_tail = Mutex::new(VecDeque::from([
+            format!("csrf={csrf}"),
+            "Authorization: Bearer ya29.secret-token".to_string(),
+            "header: bearer   other-secret-value".to_string(),
+        ]));
+        let err = process_exited_error("exit status: 2".to_string(), &secret_tail, csrf).to_string();
+        assert!(!err.contains(csrf), "csrf leaked: {err}");
+        assert!(!err.contains("ya29.secret-token"), "bearer leaked: {err}");
+        assert!(!err.contains("other-secret-value"), "lowercase bearer leaked: {err}");
+        assert!(err.contains("csrf=[REDACTED]"), "missing csrf mask: {err}");
+        assert!(
+            err.contains("Authorization: Bearer [REDACTED]"),
+            "missing Bearer mask: {err}"
+        );
+        assert!(
+            err.contains("header: Bearer [REDACTED]"),
+            "missing case-insensitive bearer mask: {err}"
+        );
+        assert_eq!(redact_server_secrets("short12 token", "short12"), "short12 token");
+
+        let utf8_tail = Mutex::new(VecDeque::from(["🦀".repeat(1000)]));
+        let long_err =
+            process_exited_error("exit status: 2".to_string(), &utf8_tail, "").to_string();
+        let output = long_err
+            .split_once("; last output: ")
+            .expect("expected last output suffix")
+            .1;
+        assert!(
+            output.len() <= MAX_LAST_ERROR_OUTPUT_BYTES,
+            "last output exceeded {MAX_LAST_ERROR_OUTPUT_BYTES} bytes: {}",
+            output.len()
+        );
+        assert!(output.starts_with('🦀'));
     }
 }

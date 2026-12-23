@@ -8,8 +8,8 @@ use crate::config::{
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::server::{
-    append_log, process_exited_error, spawn_language_server_cancellable, RunningServer,
-    ServerEvent, ServerStatus,
+    append_log, process_exited_error_from_lines, redact_server_secrets,
+    spawn_language_server_cancellable, RunningServer, ServerEvent, ServerStatus,
 };
 use std::collections::HashMap;
 use std::future::poll_fn;
@@ -34,6 +34,9 @@ fn is_glog_level(line: &str, prefix: u8) -> bool {
 
 fn pool_log_level(line: &str) -> Option<&'static str> {
     let trimmed = line.trim_start();
+    if is_glog_level(trimmed, b'I') {
+        return None;
+    }
     if is_glog_level(trimmed, b'E') || is_glog_level(trimmed, b'F') {
         return Some("ERROR");
     }
@@ -47,7 +50,6 @@ fn pool_log_level(line: &str) -> Option<&'static str> {
         || upper.contains("[ERROR]")
         || upper.contains("LEVEL=ERROR")
         || upper.starts_with("ERROR ")
-        || upper.contains(" ERROR ")
     {
         return Some("ERROR");
     }
@@ -58,8 +60,6 @@ fn pool_log_level(line: &str) -> Option<&'static str> {
         || upper.contains("LEVEL=WARN")
         || upper.starts_with("WARN ")
         || upper.starts_with("WARNING ")
-        || upper.contains(" WARN ")
-        || upper.contains(" WARNING ")
     {
         return Some("WARN");
     }
@@ -511,12 +511,14 @@ impl AgyService {
             let mut running = match spawned {
                 Ok(running) => running,
                 Err(err) => {
-                    if let Some(ref profile_id) = pool_log_profile {
-                        crate::diag_log::log_line(
-                            "ERROR",
-                            &format!("POOL[{profile_id}]"),
-                            &format!("startup failed: {err}"),
-                        );
+                    if !matches!(err, CoreError::StartSuperseded) {
+                        if let Some(ref profile_id) = pool_log_profile {
+                            crate::diag_log::log_line(
+                                "ERROR",
+                                &format!("POOL[{profile_id}]"),
+                                &format!("startup failed: {err}"),
+                            );
+                        }
                     }
                     startup.fail(err.to_string());
                     return Err(err);
@@ -609,37 +611,46 @@ impl AgyService {
                 () = readers.drain() => {}
             }
         }
-        let wakeup = {
-            let mut current = lock_or_recover(&server);
+        let (pool_log, error) = {
+            let current = lock_or_recover(&server);
             if current.generation != generation {
                 return;
             }
-            let tail_ref = current
-                .running
-                .as_ref()
-                .map(|running| Arc::clone(&running.stderr_tail));
-            let error = match exit_result {
-                Ok(exit) => match tail_ref.as_deref() {
-                    Some(tail) => process_exited_error(exit.to_string(), tail),
-                    None => CoreError::ProcessExited(exit.to_string()),
-                },
-                Err(err) => CoreError::Io(err),
+            let tail_lines = match current.running.as_ref() {
+                Some(running) => lock_or_recover(&running.stderr_tail)
+                    .iter()
+                    .map(|line| redact_server_secrets(line, &running.csrf_token))
+                    .collect::<Vec<_>>(),
+                None => Vec::new(),
             };
-            if let Some(profile_id) = current.pool_profile.as_deref() {
-                let tail_lines = tail_ref
-                    .as_deref()
-                    .map(|tail| lock_or_recover(tail).iter().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default();
+            let (error, log_header) = match exit_result {
+                Ok(exit) => {
+                    let exit_str = exit.to_string();
+                    let header = format!("language server exited unexpectedly: {exit_str}");
+                    (process_exited_error_from_lines(exit_str, &tail_lines), header)
+                }
+                Err(err) => {
+                    let header = err.to_string();
+                    (CoreError::Io(err), header)
+                }
+            };
+            let pool_log = current.pool_profile.clone().map(|profile_id| {
                 let tail_body = if tail_lines.is_empty() {
                     "<empty>".to_string()
                 } else {
                     tail_lines.join("\n")
                 };
-                crate::diag_log::log_line(
-                    "ERROR",
-                    &format!("POOL[{profile_id}]"),
-                    &format!("{error}\n{tail_body}"),
-                );
+                (profile_id, format!("{log_header}\n{tail_body}"))
+            });
+            (pool_log, error)
+        };
+        if let Some((profile_id, message)) = pool_log {
+            crate::diag_log::log_line("ERROR", &format!("POOL[{profile_id}]"), &message);
+        }
+        let wakeup = {
+            let mut current = lock_or_recover(&server);
+            if current.generation != generation {
+                return;
             }
             let status = ServerStatus {
                 state: "error".to_string(),

@@ -3,6 +3,7 @@ exec python3 -c '
 import socket, sys, time
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.settimeout(10)
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("127.0.0.1", 0))
 srv.listen(4)
@@ -11,6 +12,7 @@ sys.stdout.write(f"listening on tcp port at {port} for HTTP\n")
 sys.stdout.flush()
 
 conn, _ = srv.accept()
+conn.settimeout(10)
 buf = b""
 while b"\r\n\r\n" not in buf:
     chunk = conn.recv(4096)

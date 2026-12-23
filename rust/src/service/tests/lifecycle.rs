@@ -584,20 +584,22 @@ fn crash_reason_reaches_last_error() {
 #[test]
 fn pool_worker_crash_is_logged() {
     let dir = tempfile::tempdir().unwrap();
-    let (log_path, _log_guard) = crate::diag_log::override_log_path_for_test(dir.path());
+    let profile_id = format!("worker_crash_{}", uuid::Uuid::new_v4().simple());
+    let tag_name = format!("POOL[{profile_id}]");
+    let (log_path, _log_guard) =
+        crate::diag_log::override_log_path_for_tag(dir.path(), &tag_name);
     let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crash-server.sh");
-    let profile_id = "worker_crash";
     service
         .pool_start_worker_async(StartServerOptions {
-            profile_id: Some(profile_id.to_owned()),
+            profile_id: Some(profile_id.clone()),
             binary_path: Some(fixture.to_string_lossy().into_owned()),
             ..StartServerOptions::default()
         })
         .unwrap();
 
     let status = until(|| {
-        let status = service.pool_statuses().get(profile_id)?.clone();
+        let status = service.pool_statuses().get(&profile_id)?.clone();
         (status.state == "error").then_some(status)
     });
     let last_error = status.last_error.as_deref().unwrap();
@@ -606,7 +608,7 @@ fn pool_worker_crash_is_logged() {
         "unexpected worker last_error: {last_error}"
     );
     let log_contents = std::fs::read_to_string(&log_path).unwrap();
-    let tag = format!("[POOL[{profile_id}]]");
+    let tag = format!("[{tag_name}]");
     assert!(
         log_contents.contains(&tag),
         "expected {tag} entry in diag_log, got:\n{log_contents}"
@@ -617,4 +619,14 @@ fn pool_worker_crash_is_logged() {
             && log_contents.contains("panic: crash reason"),
         "expected WARN/ERROR lines and crash tail in diag_log, got:\n{log_contents}"
     );
+    assert!(
+        !log_contents.contains("exit status: 2; last output:"),
+        "crash log header should not duplicate last 3 stderr lines:\n{log_contents}"
+    );
+    for line in log_contents.lines().filter(|line| line.starts_with('[')) {
+        assert!(
+            line.contains(&tag),
+            "unexpected foreign tag leaked into test log: {line}"
+        );
+    }
 }

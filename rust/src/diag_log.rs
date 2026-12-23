@@ -110,48 +110,42 @@ pub fn init_log_path(override_dir: Option<&Path>) -> PathBuf {
 }
 
 #[cfg(all(test, unix))]
-static TEST_LOG_OVERRIDE: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
-#[cfg(all(test, unix))]
-static TEST_LOG_LOCK: Mutex<()> = Mutex::new(());
+static TEST_LOG_TAG_OVERRIDES: Lazy<Mutex<std::collections::HashMap<String, PathBuf>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
 
 #[cfg(all(test, unix))]
 pub(crate) struct TestLogGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
+    tag: String,
 }
 
 #[cfg(all(test, unix))]
 impl Drop for TestLogGuard {
     fn drop(&mut self) {
-        *TEST_LOG_OVERRIDE
+        TEST_LOG_TAG_OVERRIDES
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.tag);
     }
 }
 
 #[cfg(all(test, unix))]
-pub(crate) fn override_log_path_for_test(dir: &Path) -> (PathBuf, TestLogGuard) {
-    let lock = TEST_LOG_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+pub(crate) fn override_log_path_for_tag(
+    dir: &Path,
+    tag: impl Into<String>,
+) -> (PathBuf, TestLogGuard) {
+    let tag = tag.into();
     let path = default_log_path(Some(dir));
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    *TEST_LOG_OVERRIDE
+    TEST_LOG_TAG_OVERRIDES
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path.clone());
-    (path, TestLogGuard { _lock: lock })
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(tag.clone(), path.clone());
+    (path, TestLogGuard { tag })
 }
 
 pub fn current_log_path() -> Option<PathBuf> {
-    #[cfg(all(test, unix))]
-    if let Some(path) = TEST_LOG_OVERRIDE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-    {
-        return Some(path);
-    }
     LOG_FILE_STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -219,6 +213,16 @@ fn format_entry(level: &str, tag: &str, message: &str) -> String {
 }
 
 pub fn log_line(level: &str, tag: &str, message: &str) {
+    #[cfg(all(test, unix))]
+    if let Some(path) = TEST_LOG_TAG_OVERRIDES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(tag)
+        .cloned()
+    {
+        write_raw_to_path(&path, &format_entry(level, tag, message));
+        return;
+    }
     if let Some(path) = current_log_path() {
         write_raw_to_path(&path, &format_entry(level, tag, message));
     }
@@ -468,5 +472,49 @@ mod tests {
             done.send(()).unwrap();
         });
         completed.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_line_does_not_recurse_when_logger_mutexes_are_poisoned() {
+        let dir = tempfile::tempdir().unwrap();
+        let tag = format!("POISON_TEST_{}", uuid::Uuid::new_v4().simple());
+        let (log_path, _guard) = override_log_path_for_tag(dir.path(), &tag);
+
+        let _ = std::thread::spawn(|| {
+            let _state = LOG_FILE_STATE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            panic!("poison LOG_FILE_STATE");
+        })
+        .join();
+        let _ = std::thread::spawn(|| {
+            let _write = LOG_WRITE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            panic!("poison LOG_WRITE");
+        })
+        .join();
+
+        assert!(LOG_FILE_STATE.is_poisoned());
+        assert!(LOG_WRITE.is_poisoned());
+
+        let _ = current_log_path();
+        log_line("ERROR", &tag, "after-logger-poison");
+
+        let other = Arc::new(Mutex::new(1u8));
+        let other_clone = Arc::clone(&other);
+        let _ = std::thread::spawn(move || {
+            let _guard = lock_or_recover(&other_clone);
+            panic!("poison other mutex");
+        })
+        .join();
+        assert_eq!(*lock_or_recover(&other), 1);
+
+        let contents = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            contents.contains(&format!("[{tag}] after-logger-poison")),
+            "expected entry to be written despite poisoned logger mutexes, got:\n{contents}"
+        );
     }
 }
