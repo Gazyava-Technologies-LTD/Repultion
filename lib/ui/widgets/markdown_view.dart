@@ -26,9 +26,18 @@ const _mdBlockCacheMaxEntries = 96;
 const _mdBlockCacheMaxBytes = 2 * 1024 * 1024;
 var _mdBlockCacheBytes = 0;
 
+final _mdStreamingCache = <_MdStreamingEntry>[];
+const _mdStreamingCacheMaxEntries = 8;
+const _mdStreamingInlineMaxBytes = 2 * 1024 * 1024;
+
+var _markdownFullParseCount = 0;
+var _markdownBlocksParsedCount = 0;
+var _markdownCompletedBlocksReusedCount = 0;
+
 void clearMarkdownBlockCache() {
   _mdBlockCache.clear();
   _mdBlockCacheBytes = 0;
+  _mdStreamingCache.clear();
   clearRichRendererCaches();
   clearPluginLogoCache();
 }
@@ -39,12 +48,63 @@ int get markdownBlockCacheEntryCount => _mdBlockCache.length;
 @visibleForTesting
 int get markdownBlockCacheBytes => _mdBlockCacheBytes;
 
+@visibleForTesting
+int get markdownStreamingCacheEntryCount => _mdStreamingCache.length;
+
+@visibleForTesting
+int get markdownFullParseCount => _markdownFullParseCount;
+
+@visibleForTesting
+int get markdownBlocksParsedCount => _markdownBlocksParsedCount;
+
+@visibleForTesting
+int get markdownCompletedBlocksReusedCount =>
+    _markdownCompletedBlocksReusedCount;
+
+@visibleForTesting
+void resetMarkdownParseDebugCounters() {
+  _markdownFullParseCount = 0;
+  _markdownBlocksParsedCount = 0;
+  _markdownCompletedBlocksReusedCount = 0;
+}
+
 class _MdCacheEntry {
-  _MdCacheEntry(this.blocks, {this.bytes = 0});
+  _MdCacheEntry(
+    this.blocks, {
+    this.bytes = 0,
+    this.isStreaming = false,
+    Map<(String, TextStyle?, TextStyle), List<InlineSpan>>? inlineSpans,
+    Map<(String, String, TextStyle?), WidgetSpan>? linkSpans,
+  }) : inlineSpans = inlineSpans ?? {},
+       linkSpans = linkSpans ?? {};
 
   final List<_MdBlock> blocks;
-  final inlineSpans = <(String, TextStyle?, TextStyle), List<InlineSpan>>{};
+  final Map<(String, TextStyle?, TextStyle), List<InlineSpan>> inlineSpans;
+  final Map<(String, String, TextStyle?), WidgetSpan> linkSpans;
   int bytes;
+  final bool isStreaming;
+}
+
+class _MdStreamingEntry {
+  _MdStreamingEntry({
+    required this.committedBlocks,
+    required this.committedOffset,
+    required this.committedPrefix,
+    required this.listContentIndent,
+    required this.listIndentLevel,
+    required this.sawBlankAfterList,
+    required this.lastRawData,
+    required this.lastEntry,
+  });
+
+  final List<_MdBlock> committedBlocks;
+  int committedOffset;
+  String committedPrefix;
+  int? listContentIndent;
+  int? listIndentLevel;
+  bool sawBlankAfterList;
+  String lastRawData;
+  _MdCacheEntry lastEntry;
 }
 
 void _evictOldestMarkdownEntry() {
@@ -52,21 +112,12 @@ void _evictOldestMarkdownEntry() {
   _mdBlockCacheBytes -= oldest.bytes;
 }
 
-_MdCacheEntry _parseBlocksCached(String data, {required bool isStreaming}) {
-  if (data.length > 32768) {
-    return _MdCacheEntry(_parseBlocks(data));
-  }
-  final cached = _mdBlockCache.remove(data);
-  if (cached != null) {
-    _mdBlockCache[data] = cached;
-    return cached;
-  }
-  final parsed = _parseBlocks(data);
-  if (isStreaming || parsed.isEmpty) return _MdCacheEntry(parsed);
+int _estimateBlocksBytes(String data, List<_MdBlock> parsed) {
   var bytes = 64 + 2 * data.length;
   for (final block in parsed) {
     bytes +=
-        96 + 2 * (block.text.length + block.language.length + block.prefix.length);
+        96 +
+        2 * (block.text.length + block.language.length + block.prefix.length);
     for (final row in block.tableRows) {
       bytes += 32;
       for (final cell in row) {
@@ -74,6 +125,115 @@ _MdCacheEntry _parseBlocksCached(String data, {required bool isStreaming}) {
       }
     }
   }
+  return bytes;
+}
+
+_MdCacheEntry _parseStreamingCached(String data) {
+  _MdStreamingEntry? best;
+  var bestIdx = -1;
+  for (var i = _mdStreamingCache.length - 1; i >= 0; i--) {
+    final entry = _mdStreamingCache[i];
+    if (entry.lastRawData == data) {
+      _mdStreamingCache.removeAt(i);
+      _mdStreamingCache.add(entry);
+      _markdownCompletedBlocksReusedCount += entry.committedBlocks.length;
+      return entry.lastEntry;
+    }
+    if (data.length >= entry.committedOffset &&
+        (best == null || entry.committedOffset > best.committedOffset) &&
+        data.startsWith(entry.committedPrefix)) {
+      best = entry;
+      bestIdx = i;
+    }
+  }
+
+  if (best != null) {
+    _mdStreamingCache.removeAt(bestIdx);
+    final tail = _parseBlocksRange(
+      data,
+      startOffset: best.committedOffset,
+      initialListContentIndent: best.listContentIndent,
+      initialListIndentLevel: best.listIndentLevel,
+      initialSawBlankAfterList: best.sawBlankAfterList,
+      trackCommitPoint: true,
+    );
+    _markdownBlocksParsedCount += tail.blocks.length;
+    _markdownCompletedBlocksReusedCount += best.committedBlocks.length;
+    final combined = <_MdBlock>[...best.committedBlocks, ...tail.blocks];
+    if (tail.safeOffset > best.committedOffset) {
+      if (tail.safeBlockCount > 0) {
+        best.committedBlocks.addAll(tail.blocks.sublist(0, tail.safeBlockCount));
+      }
+      best.committedOffset = tail.safeOffset;
+      best.committedPrefix = data.substring(0, tail.safeOffset);
+      best.listContentIndent = tail.safeListContentIndent;
+      best.listIndentLevel = tail.safeListIndentLevel;
+      best.sawBlankAfterList = tail.safeSawBlankAfterList;
+    }
+    final prev = best.lastEntry;
+    final nextEntry = _MdCacheEntry(
+      combined,
+      bytes: prev.bytes,
+      isStreaming: true,
+      inlineSpans: prev.inlineSpans,
+      linkSpans: prev.linkSpans,
+    );
+    best.lastRawData = data;
+    best.lastEntry = nextEntry;
+    _mdStreamingCache.add(best);
+    return nextEntry;
+  }
+
+  final parsed = _parseBlocksRange(data, trackCommitPoint: true);
+  _markdownFullParseCount++;
+  _markdownBlocksParsedCount += parsed.blocks.length;
+  final committedBlocks = parsed.safeBlockCount > 0
+      ? List<_MdBlock>.of(parsed.blocks.sublist(0, parsed.safeBlockCount))
+      : <_MdBlock>[];
+  final entry = _MdCacheEntry(parsed.blocks, isStreaming: true);
+  final streamEntry = _MdStreamingEntry(
+    committedBlocks: committedBlocks,
+    committedOffset: parsed.safeOffset,
+    committedPrefix: parsed.safeOffset > 0
+        ? data.substring(0, parsed.safeOffset)
+        : '',
+    listContentIndent: parsed.safeListContentIndent,
+    listIndentLevel: parsed.safeListIndentLevel,
+    sawBlankAfterList: parsed.safeSawBlankAfterList,
+    lastRawData: data,
+    lastEntry: entry,
+  );
+  if (_mdStreamingCache.length >= _mdStreamingCacheMaxEntries) {
+    _mdStreamingCache.removeAt(0);
+  }
+  _mdStreamingCache.add(streamEntry);
+  return entry;
+}
+
+_MdCacheEntry _parseBlocksCached(String data, {required bool isStreaming}) {
+  if (isStreaming) {
+    return _parseStreamingCached(data);
+  }
+  final cached = _mdBlockCache.remove(data);
+  if (cached != null) {
+    _mdBlockCache[data] = cached;
+    return cached;
+  }
+  List<_MdBlock>? parsed;
+  for (var i = _mdStreamingCache.length - 1; i >= 0; i--) {
+    if (_mdStreamingCache[i].lastRawData == data) {
+      final finished = _mdStreamingCache.removeAt(i);
+      parsed = finished.lastEntry.blocks;
+      break;
+    }
+  }
+  if (parsed == null) {
+    _markdownFullParseCount++;
+    parsed = _parseBlocks(data);
+    _markdownBlocksParsedCount += parsed.length;
+  }
+  if (parsed.isEmpty) return _MdCacheEntry(parsed);
+  final bytes = _estimateBlocksBytes(data, parsed);
   if (bytes > _mdBlockCacheMaxBytes) return _MdCacheEntry(parsed);
 
   while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
@@ -92,17 +252,37 @@ List<InlineSpan> _parseInlineCached(
   TextStyle? base,
   TextStyle code,
 ) {
-  if (entry.bytes == 0) return _parseInline(text, base, code);
+  if (!entry.isStreaming && entry.bytes == 0) {
+    return _parseInline(text, base, code);
+  }
   final key = (text, base, code);
   final cached = entry.inlineSpans[key];
   if (cached != null) return cached;
 
-  final spans = _parseInline(text, base, code);
+  final spans = _parseInline(
+    text,
+    base,
+    code,
+    linkSpanCache: entry.linkSpans,
+  );
   // Account for the key, styles, span objects and text slices.
   final bytes = 256 + 2 * text.length + 192 * spans.length;
+  if (entry.isStreaming) {
+    if (entry.bytes + bytes > _mdStreamingInlineMaxBytes) {
+      entry.inlineSpans.clear();
+      entry.linkSpans.clear();
+      entry.bytes = 0;
+    }
+    if (bytes <= _mdStreamingInlineMaxBytes) {
+      entry.inlineSpans[key] = spans;
+      entry.bytes += bytes;
+    }
+    return spans;
+  }
   if (entry.bytes + bytes <= _mdBlockCacheMaxBytes) {
     // _parseBlocksCached made this document most recent before the build.
-    while (_mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
+    while (_mdBlockCache.isNotEmpty &&
+        _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
       _evictOldestMarkdownEntry();
     }
     entry.inlineSpans[key] = spans;
@@ -481,6 +661,7 @@ class AgyMarkdownView extends StatelessWidget {
       final dir = parseCustomizationDir(target);
       if (dir != null) {
         return Padding(
+          key: ValueKey<(String, String)>((target, label)),
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           child: InlineCustomizationPill(
             label: label,
@@ -501,6 +682,7 @@ class AgyMarkdownView extends StatelessWidget {
       );
       if (parsed != null) {
         return Padding(
+          key: ValueKey<(String, String)>((target, label)),
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           child: InlineSidecarPill(
             label: label,
@@ -518,6 +700,7 @@ class AgyMarkdownView extends StatelessWidget {
       final convId = parseConversationId(target);
       if (convId != null) {
         return Padding(
+          key: ValueKey<(String, String)>((target, label)),
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           child: InlineConversationPill(
             label: label,
@@ -534,6 +717,7 @@ class AgyMarkdownView extends StatelessWidget {
     final isFile = target.startsWith('file://');
 
     return Tooltip(
+      key: ValueKey<(String, String)>((target, label)),
       message: isFile
           ? safeDecodeUri(target.replaceFirst('file:///', ''))
           : target,
@@ -730,8 +914,9 @@ String _maskLinksForFormatting(String text, Map<int, _InlineLinkBounds> links) {
 List<InlineSpan> _parseInline(
   String text,
   TextStyle? base,
-  TextStyle codeStyle,
-) {
+  TextStyle codeStyle, {
+  Map<(String, String, TextStyle?), WidgetSpan>? linkSpanCache,
+}) {
   final spans = <InlineSpan>[];
   final links = _scanInlineLinks(text);
   final formattingText = _maskLinksForFormatting(text, links);
@@ -761,16 +946,19 @@ List<InlineSpan> _parseInline(
       spans.add(TextSpan(text: '|', style: base));
       offset += 2;
     } else if (link != null) {
-      spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: _MarkdownLink(
-            text.substring(offset + 1, link.labelEnd),
-            text.substring(link.labelEnd + 2, link.targetEnd),
-            base,
-          ),
-        ),
-      );
+      final label = text.substring(offset + 1, link.labelEnd);
+      final target = text.substring(link.labelEnd + 2, link.targetEnd);
+      final cacheKey = (target, label, base);
+      final cachedSpan = linkSpanCache?[cacheKey];
+      final linkSpan = cachedSpan ??
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: _MarkdownLink(label, target, base),
+          );
+      if (cachedSpan == null && linkSpanCache != null) {
+        linkSpanCache[cacheKey] = linkSpan;
+      }
+      spans.add(linkSpan);
       offset = link.targetEnd + 1;
     } else {
       final match = formatting!;
@@ -788,6 +976,7 @@ List<InlineSpan> _parseInline(
               text.substring(offset + 2, match.end - 2),
               style.copyWith(fontWeight: FontWeight.w700),
               codeStyle,
+              linkSpanCache: linkSpanCache,
             ),
           );
         } else if (match.group(3) != null) {
@@ -796,6 +985,7 @@ List<InlineSpan> _parseInline(
               text.substring(offset + 2, match.end - 2),
               style.copyWith(decoration: TextDecoration.lineThrough),
               codeStyle,
+              linkSpanCache: linkSpanCache,
             ),
           );
         } else {
@@ -804,6 +994,7 @@ List<InlineSpan> _parseInline(
               text.substring(offset + 1, match.end - 1),
               style.copyWith(fontStyle: FontStyle.italic),
               codeStyle,
+              linkSpanCache: linkSpanCache,
             ),
           );
         }
@@ -906,8 +1097,70 @@ String _stripQuotePrefix(String trimmed) {
   return after.startsWith(' ') ? after.substring(1) : after;
 }
 
-List<_MdBlock> _parseBlocks(String input) {
-  final lines = input.replaceAll('\r\n', '\n').split('\n');
+final _mdDividerRe = RegExp(r'^(-{3,}|\*{3,}|_{3,})$');
+final _mdTableSepRe = RegExp(r'^\|[\s:|-]+\|$');
+final _mdPluginCardsOnlyRe = RegExp(
+  r'''^(?:<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)\s*)+$''',
+);
+final _mdPluginCardRe = RegExp(
+  r'''<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)''',
+);
+final _mdImageRe = RegExp(r'^!\[([^\]]*)\]\(([^)]+)\)$');
+final _mdHeadingRe = RegExp(r'^(#{1,6})\s+(.+)$');
+final _mdBulletRe = RegExp(r'^([-*+])(\s+)(.+)$');
+final _mdTaskRe = RegExp(r'^\[([ xX])\](?:\s+(.*)|$)');
+final _mdOrderedRe = RegExp(r'^(\d+[.)])(\s+)(.+)$');
+
+typedef _ParseTailResult = ({
+  List<_MdBlock> blocks,
+  int safeOffset,
+  int safeBlockCount,
+  int? safeListContentIndent,
+  int? safeListIndentLevel,
+  bool safeSawBlankAfterList,
+});
+
+_ParseTailResult _parseBlocksRange(
+  String raw, {
+  int startOffset = 0,
+  int? initialListContentIndent,
+  int? initialListIndentLevel,
+  bool initialSawBlankAfterList = false,
+  bool trackCommitPoint = false,
+}) {
+  if (startOffset >= raw.length) {
+    return (
+      blocks: const [],
+      safeOffset: startOffset,
+      safeBlockCount: 0,
+      safeListContentIndent: initialListContentIndent,
+      safeListIndentLevel: initialListIndentLevel,
+      safeSawBlankAfterList: initialSawBlankAfterList,
+    );
+  }
+
+  final lines = <String>[];
+  final lineStarts = <int>[];
+  final lineEnds = <int>[];
+  var pos = startOffset;
+  while (pos < raw.length) {
+    final nl = raw.indexOf('\n', pos);
+    if (nl == -1) {
+      final end = (trackCommitPoint && raw.codeUnitAt(raw.length - 1) == 0x0d)
+          ? raw.length - 1
+          : raw.length;
+      lineStarts.add(pos);
+      lines.add(raw.substring(pos, end));
+      lineEnds.add(-1);
+      break;
+    }
+    final end = (nl > pos && raw.codeUnitAt(nl - 1) == 0x0d) ? nl - 1 : nl;
+    lineStarts.add(pos);
+    lines.add(raw.substring(pos, end));
+    lineEnds.add(nl + 1);
+    pos = nl + 1;
+  }
+
   final blocks = <_MdBlock>[];
   var inCode = false;
   var codeLang = '';
@@ -915,11 +1168,17 @@ List<_MdBlock> _parseBlocks(String input) {
   var codeFenceLen = 0;
   var codeStripIndent = 0;
   var codeIndentLevel = 0;
-  int? activeListContentIndent;
-  int? activeListIndentLevel;
-  var sawBlankAfterList = false;
+  int? activeListContentIndent = initialListContentIndent;
+  int? activeListIndentLevel = initialListIndentLevel;
+  var sawBlankAfterList = initialSawBlankAfterList;
   final codeBuf = StringBuffer();
   final paraBuf = StringBuffer();
+
+  var safeOffset = startOffset;
+  var safeBlockCount = 0;
+  var safeListContentIndent = initialListContentIndent;
+  var safeListIndentLevel = initialListIndentLevel;
+  var safeSawBlankAfterList = initialSawBlankAfterList;
 
   void clearListContext() {
     activeListContentIndent = null;
@@ -935,8 +1194,31 @@ List<_MdBlock> _parseBlocks(String input) {
     paraBuf.clear();
   }
 
+  void markSafeAfterLine(int lineIdx) {
+    if (!trackCommitPoint) return;
+    final endOffset = lineEnds[lineIdx];
+    if (endOffset == -1) return;
+    safeOffset = endOffset;
+    safeBlockCount = blocks.length;
+    safeListContentIndent = activeListContentIndent;
+    safeListIndentLevel = activeListIndentLevel;
+    safeSawBlankAfterList = sawBlankAfterList;
+  }
+
+  void markSafeBeforeLine(int lineIdx) {
+    if (!trackCommitPoint) return;
+    final start = lineStarts[lineIdx];
+    if (start <= safeOffset) return;
+    safeOffset = start;
+    safeBlockCount = blocks.length;
+    safeListContentIndent = activeListContentIndent;
+    safeListIndentLevel = activeListIndentLevel;
+    safeSawBlankAfterList = sawBlankAfterList;
+  }
+
   var idx = 0;
   while (idx < lines.length) {
+    final cur = idx;
     final line = lines[idx];
     idx++;
 
@@ -944,13 +1226,18 @@ List<_MdBlock> _parseBlocks(String input) {
       final contentLine = _stripLeadingSpaces(line, codeStripIndent);
       if (_isClosingFence(contentLine, codeFenceChar, codeFenceLen)) {
         inCode = false;
-        blocks.add(_MdBlock(
-          kind: _MdKind.code,
-          text: codeBuf.toString().trimRight(),
-          language: codeLang,
-          indentLevel: codeIndentLevel,
-        ));
+        blocks.add(
+          _MdBlock(
+            kind: _MdKind.code,
+            text: codeBuf.toString().trimRight(),
+            language: codeLang,
+            indentLevel: codeIndentLevel,
+          ),
+        );
         codeBuf.clear();
+        // Safe even inside a list: blocks.last is code, not listItem, so a
+        // continuation line cannot mutate it; list scalars are preserved.
+        markSafeAfterLine(cur);
       } else {
         codeBuf.writeln(contentLine);
       }
@@ -963,6 +1250,7 @@ List<_MdBlock> _parseBlocks(String input) {
       if (activeListContentIndent != null) {
         sawBlankAfterList = true;
       }
+      markSafeAfterLine(cur);
       continue;
     }
 
@@ -997,33 +1285,42 @@ List<_MdBlock> _parseBlocks(String input) {
       flushParagraph();
       clearListContext();
       if (trimmed.length > 4 && trimmed.endsWith(r'$$')) {
-        blocks.add(_MdBlock(
-          kind: _MdKind.math,
-          text: trimmed.substring(2, trimmed.length - 2).trim(),
-        ));
+        blocks.add(
+          _MdBlock(
+            kind: _MdKind.math,
+            text: trimmed.substring(2, trimmed.length - 2).trim(),
+          ),
+        );
+        markSafeAfterLine(cur);
         continue;
       }
       final mathBuf = StringBuffer();
       final firstRest = trimmed.substring(2).trim();
       if (firstRest.isNotEmpty) mathBuf.writeln(firstRest);
+      var closedMath = false;
+      var lastMathLine = cur;
       while (idx < lines.length) {
+        lastMathLine = idx;
         final ml = lines[idx++];
         final mTrim = ml.trim();
         if (mTrim.endsWith(r'$$')) {
           final beforeEnd = mTrim.substring(0, mTrim.length - 2).trim();
           if (beforeEnd.isNotEmpty) mathBuf.writeln(beforeEnd);
+          closedMath = true;
           break;
         }
         mathBuf.writeln(ml);
       }
       blocks.add(_MdBlock(kind: _MdKind.math, text: mathBuf.toString().trim()));
+      if (closedMath) markSafeAfterLine(lastMathLine);
       continue;
     }
 
-    if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed)) {
+    if (_mdDividerRe.hasMatch(trimmed)) {
       flushParagraph();
       clearListContext();
       blocks.add(const _MdBlock(kind: _MdKind.divider));
+      markSafeAfterLine(cur);
       continue;
     }
 
@@ -1032,32 +1329,32 @@ List<_MdBlock> _parseBlocks(String input) {
         trimmed.startsWith('|') &&
         _endsWithUnescapedPipe(trimmed) &&
         idx < lines.length &&
-        RegExp(r'^\|[\s:|-]+\|$').hasMatch(lines[idx].trim())) {
+        _mdTableSepRe.hasMatch(lines[idx].trim())) {
       flushParagraph();
       clearListContext();
       final tableRows = <List<String>>[_splitTableRow(trimmed)];
+      var lastTableLine = idx;
       idx++; // skip separator row
+      var tableClosed = false;
       while (idx < lines.length) {
         final nextTrim = lines[idx].trim();
         if (nextTrim.length <= 1 ||
             !nextTrim.startsWith('|') ||
             !_endsWithUnescapedPipe(nextTrim)) {
+          if (lineEnds[idx] != -1) tableClosed = true;
           break;
         }
         tableRows.add(_splitTableRow(nextTrim));
+        lastTableLine = idx;
         idx++;
       }
       blocks.add(_MdBlock(kind: _MdKind.table, tableRows: tableRows));
+      if (tableClosed) markSafeAfterLine(lastTableLine);
       continue;
     }
 
-    final standalonePluginCards = RegExp(
-      r'''^(?:<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)\s*)+$''',
-    ).hasMatch(trimmed);
-    if (standalonePluginCards) {
-      final pluginCardMatch = RegExp(
-        r'''<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)''',
-      ).allMatches(trimmed);
+    if (_mdPluginCardsOnlyRe.hasMatch(trimmed)) {
+      final pluginCardMatch = _mdPluginCardRe.allMatches(trimmed);
       flushParagraph();
       clearListContext();
       for (final m in pluginCardMatch) {
@@ -1066,30 +1363,37 @@ List<_MdBlock> _parseBlocks(String input) {
           blocks.add(_MdBlock(kind: _MdKind.pluginCard, text: cid));
         }
       }
+      markSafeAfterLine(cur);
       continue;
     }
 
-    final imgMatch = RegExp(r'^!\[([^\]]*)\]\(([^)]+)\)$').firstMatch(trimmed);
+    final imgMatch = _mdImageRe.firstMatch(trimmed);
     if (imgMatch != null) {
       flushParagraph();
       clearListContext();
-      blocks.add(_MdBlock(
-        kind: _MdKind.image,
-        language: imgMatch.group(1)?.trim() ?? '',
-        text: imgMatch.group(2)?.trim() ?? '',
-      ));
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.image,
+          language: imgMatch.group(1)?.trim() ?? '',
+          text: imgMatch.group(2)?.trim() ?? '',
+        ),
+      );
+      markSafeAfterLine(cur);
       continue;
     }
 
-    final headingMatch = RegExp(r'^(#{1,6})\s+(.+)$').firstMatch(trimmed);
+    final headingMatch = _mdHeadingRe.firstMatch(trimmed);
     if (headingMatch != null) {
       flushParagraph();
       clearListContext();
-      blocks.add(_MdBlock(
-        kind: _MdKind.heading,
-        level: headingMatch.group(1)!.length,
-        text: headingMatch.group(2)!,
-      ));
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.heading,
+          level: headingMatch.group(1)!.length,
+          text: headingMatch.group(2)!,
+        ),
+      );
+      markSafeAfterLine(cur);
       continue;
     }
 
@@ -1097,23 +1401,32 @@ List<_MdBlock> _parseBlocks(String input) {
       flushParagraph();
       clearListContext();
       final quoteLines = <String>[_stripQuotePrefix(trimmed)];
-      while (idx < lines.length && lines[idx].trim().startsWith('>')) {
-        quoteLines.add(_stripQuotePrefix(lines[idx].trim()));
-        idx++;
+      var lastQuoteLine = cur;
+      var quoteClosed = false;
+      while (idx < lines.length) {
+        final qTrim = lines[idx].trim();
+        if (qTrim.startsWith('>')) {
+          quoteLines.add(_stripQuotePrefix(qTrim));
+          lastQuoteLine = idx;
+          idx++;
+        } else {
+          if (lineEnds[idx] != -1) quoteClosed = true;
+          break;
+        }
       }
       blocks.add(_MdBlock(kind: _MdKind.quote, text: quoteLines.join('\n')));
+      if (quoteClosed) markSafeAfterLine(lastQuoteLine);
       continue;
     }
 
     final indentLevel = (leadingSpaces ~/ 2).clamp(0, 4);
 
-    final bulletMatch = RegExp(r'^([-*+])(\s+)(.+)$').firstMatch(trimmed);
+    final bulletMatch = _mdBulletRe.firstMatch(trimmed);
     if (bulletMatch != null) {
       flushParagraph();
+      if (lineEnds[cur] != -1) markSafeBeforeLine(cur);
       final rawItem = bulletMatch.group(3)!;
-      final taskMatch = RegExp(
-        r'^\[([ xX])\](?:\s+(.*)|$)',
-      ).firstMatch(rawItem);
+      final taskMatch = _mdTaskRe.firstMatch(rawItem);
       final isTask = taskMatch != null;
       final checked = isTask && taskMatch.group(1)!.toLowerCase() == 'x';
       activeListContentIndent =
@@ -1122,31 +1435,36 @@ List<_MdBlock> _parseBlocks(String input) {
           bulletMatch.group(2)!.length;
       activeListIndentLevel = indentLevel;
       sawBlankAfterList = false;
-      blocks.add(_MdBlock(
-        kind: _MdKind.listItem,
-        prefix: isTask ? (checked ? '☑' : '☐') : '•',
-        indentLevel: indentLevel,
-        text: isTask ? (taskMatch.group(2) ?? '') : rawItem,
-        taskChecked: isTask ? checked : null,
-      ));
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.listItem,
+          prefix: isTask ? (checked ? '☑' : '☐') : '•',
+          indentLevel: indentLevel,
+          text: isTask ? (taskMatch.group(2) ?? '') : rawItem,
+          taskChecked: isTask ? checked : null,
+        ),
+      );
       continue;
     }
 
-    final numMatch = RegExp(r'^(\d+[.)])(\s+)(.+)$').firstMatch(trimmed);
+    final numMatch = _mdOrderedRe.firstMatch(trimmed);
     if (numMatch != null) {
       flushParagraph();
+      if (lineEnds[cur] != -1) markSafeBeforeLine(cur);
       activeListContentIndent =
           leadingSpaces +
           numMatch.group(1)!.length +
           numMatch.group(2)!.length;
       activeListIndentLevel = indentLevel;
       sawBlankAfterList = false;
-      blocks.add(_MdBlock(
-        kind: _MdKind.listItem,
-        prefix: numMatch.group(1)!,
-        indentLevel: indentLevel,
-        text: numMatch.group(3)!,
-      ));
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.listItem,
+          prefix: numMatch.group(1)!,
+          indentLevel: indentLevel,
+          text: numMatch.group(3)!,
+        ),
+      );
       continue;
     }
 
@@ -1173,16 +1491,55 @@ List<_MdBlock> _parseBlocks(String input) {
   }
 
   if (inCode && codeBuf.isNotEmpty) {
-    blocks.add(_MdBlock(
-      kind: _MdKind.code,
-      text: codeBuf.toString().trimRight(),
-      language: codeLang,
-      indentLevel: codeIndentLevel,
-    ));
+    blocks.add(
+      _MdBlock(
+        kind: _MdKind.code,
+        text: codeBuf.toString().trimRight(),
+        language: codeLang,
+        indentLevel: codeIndentLevel,
+      ),
+    );
   }
   flushParagraph();
-  return blocks;
+  return (
+    blocks: blocks,
+    safeOffset: safeOffset,
+    safeBlockCount: safeBlockCount,
+    safeListContentIndent: safeListContentIndent,
+    safeListIndentLevel: safeListIndentLevel,
+    safeSawBlankAfterList: safeSawBlankAfterList,
+  );
 }
+
+List<_MdBlock> _parseBlocks(String input) =>
+    _parseBlocksRange(input, trackCommitPoint: false).blocks;
+
+@visibleForTesting
+List<
+  ({
+    String kind,
+    String text,
+    String language,
+    int level,
+    String prefix,
+    int indentLevel,
+    List<List<String>> tableRows,
+    bool? taskChecked,
+  })
+>
+parseBlocksForTest(String input, {bool streaming = false}) => [
+  for (final b in _parseBlocksCached(input, isStreaming: streaming).blocks)
+    (
+      kind: b.kind.name,
+      text: b.text,
+      language: b.language,
+      level: b.level,
+      prefix: b.prefix,
+      indentLevel: b.indentLevel,
+      tableRows: b.tableRows,
+      taskChecked: b.taskChecked,
+    ),
+];
 
 List<String> _splitTableRow(String line) {
   final start = line.startsWith('|') ? 1 : 0;

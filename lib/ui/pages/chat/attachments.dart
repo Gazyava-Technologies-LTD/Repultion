@@ -317,7 +317,7 @@ class ComposerAttachments extends StatelessWidget {
                 child: att.isImage
                     ? Builder(
                         builder: (context) {
-                          final imgBytes = decodeBase64Cached(att.base64Data);
+                          final imgBytes = decodeAttachmentBase64Cached(att);
                           if (imgBytes == null) {
                             return Container(
                               color: scheme.surfaceContainerHigh,

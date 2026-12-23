@@ -694,7 +694,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     double size = 120,
   }) {
     final bytes = att.base64Data.isNotEmpty
-        ? decodeBase64Cached(att.base64Data)
+        ? decodeAttachmentBase64Cached(att)
         : null;
     final path = att.filePath;
     final cacheHeight = boundedImageCachePxForDpr(
