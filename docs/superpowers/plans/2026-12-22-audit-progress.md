@@ -152,6 +152,8 @@
 
 - Повторный [CI №51234548092](https://github.com/Gazyava-Technologies-LTD/Repultion/actions/runs/51234548092) на `266f2fc`: `nix` зелёный, `Build linux x64` зелёный, в `Build windows x64` прошли 1152 теста и 13 пропущено (`audit_diff_test.dart:524` прошёл на Windows), 1 падение: `test/ui/audit_composer_test.dart:545` (`fileUriToPath('file:///home/u/My%20Project/notes.md')` возвращал `\home\u\My Project\notes.md` вместо POSIX-пути). Исправлено коммитом `933cebc`: общий `isPosixFileUri` вынесен в `lib/core/models/parsing.dart`, переиспользован в `command_palette_dialog.dart` и новом `mentionFilePathFromUri` в `lib/ui/pages/chat/candidates.dart` (плюс юнит-тест для `windows: true`); локально 27/27 Flutter и `analyze` чистые. Повторный CI запускается поверх `933cebc`.
 
+- [CI №51287559164](https://github.com/Gazyava-Technologies-LTD/Repultion/actions/runs/51287559164) на `e8566da` прошёл во всех трёх заданиях: `nix` зелёный (5m15s), `Build linux x64` зелёный (8m40s — 1174 Flutter + 3 пропуска, 158 Rust [138+4+16] + 1 игнор), `Build windows x64` зелёный (16m37s — 1154 Flutter + 13 пропусков, 130 Rust [113+2+15] + 1 игнор, собран пакет). Публикация релиза пропущена по условию ветки.
+
 ## Новые находки
 
 - Во время 0.2 подтверждён повтор X-7 / PL-20. В логе UI есть вызовы `emulator -list-avds` из `lib/ui/widgets/sidecar_panel.dart` при отсутствии Android SDK. Исправление предусмотрено в 4.6.
