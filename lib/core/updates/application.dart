@@ -55,7 +55,7 @@ class AppUpdateController extends ChangeNotifier {
                    parseBuildCommitTimestamp(kRepultionCommitTimestampRaw))
                ?.toUtc(),
        _operatingSystem = operatingSystem ?? Platform.operatingSystem,
-       _httpClientFactory = httpClientFactory ?? HttpClient.new,
+       _httpClientFactory = httpClientFactory ?? createUpdateHttpClient,
        _processRunner = processRunner ?? Process.run,
        _processStarter = processStarter ?? _defaultProcessStart,
        _openUrl = openUrl ?? _defaultOpenUrl,
@@ -363,6 +363,7 @@ class AppUpdateController extends ChangeNotifier {
             installKind: currentResult.installKind,
             updateAvailable: currentResult.updateAvailable,
             openInBrowser: currentResult.openInBrowser,
+            isNixInstall: currentResult.isNixInstall,
             checkedAt: currentResult.checkedAt,
             isSkipped:
                 compareSemver(normalized, currentResult.latestVersion) == 0,
@@ -510,6 +511,9 @@ class AppUpdateController extends ChangeNotifier {
 
     try {
       final installKind = await detectInstallKind();
+      final isNixInstall =
+          installKind == AppInstallKind.linuxReadOnly &&
+          _effectiveExecutablePath.startsWith('/nix/store/');
       if (isStale()) return _state.result;
       final body = await _transfer.getText(_releasesApiUrl);
       if (isStale()) return _state.result;
@@ -522,6 +526,7 @@ class AppUpdateController extends ChangeNotifier {
           installKind: installKind,
           updateAvailable: false,
           openInBrowser: false,
+          isNixInstall: isNixInstall,
           checkedAt: now,
         );
         if (isStale()) return _state.result;
@@ -564,6 +569,7 @@ class AppUpdateController extends ChangeNotifier {
         installKind: installKind,
         updateAvailable: isNewer,
         openInBrowser: openInBrowser,
+        isNixInstall: isNixInstall,
         isSkipped: skipped,
         checkedAt: now,
       );

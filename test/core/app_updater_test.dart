@@ -17,6 +17,9 @@ class _FakeHeaders implements HttpHeaders {
   }
 
   @override
+  String? value(String name) => values[name.toLowerCase()];
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -25,13 +28,17 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
     required this.statusCode,
     required this._stream,
     this.contentLength = -1,
-  });
+    Map<String, String> responseHeaders = const {},
+  }) : headers = _FakeHeaders()..values.addAll(responseHeaders);
 
   @override
   final int statusCode;
 
   @override
   final int contentLength;
+
+  @override
+  final _FakeHeaders headers;
 
   final Stream<List<int>> _stream;
 
@@ -452,6 +459,7 @@ void main() {
           }
           return _FakeResponse(
             statusCode: 403,
+            responseHeaders: const {'x-ratelimit-remaining': '0'},
             stream: const Stream<List<int>>.empty(),
           );
         }),

@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../diag_reporter.dart';
 import '../models.dart';
 
+import 'transfer.dart' show createUpdateHttpClient;
 import 'version.dart';
 
 /// Official machine-readable Antigravity releases feed documented in
@@ -647,7 +648,7 @@ String _resolveSiteUrl(String raw) {
 }
 
 Future<String> _httpGetText(String url, {Duration timeout = const Duration(seconds: 12)}) async {
-  final client = HttpClient()..connectionTimeout = timeout;
+  final client = createUpdateHttpClient()..connectionTimeout = timeout;
   final elapsed = Stopwatch()..start();
   final uri = Uri.parse(url);
   try {

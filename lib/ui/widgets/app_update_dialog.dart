@@ -219,7 +219,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                             : Icons.inventory_2_outlined,
                         label: openInBrowser
                             ? 'Manual download'
-                            : result.installKind.displayLabel,
+                            : result.installKindLabel,
                       ),
                       if (result.formattedSize.isNotEmpty)
                         _MetaBadge(
@@ -233,6 +233,53 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         ),
                     ],
                   ),
+                if (result != null &&
+                    result.installKind == AppInstallKind.linuxReadOnly &&
+                    result.isNixInstall) ...[
+                  const SizedBox(height: ExpressiveSpacing.medium),
+                  Container(
+                    padding: const EdgeInsets.all(ExpressiveSpacing.medium),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer.withValues(alpha: 0.72),
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.small,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.terminal_rounded,
+                          size: 18,
+                          color: scheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: ExpressiveSpacing.small),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Installed from the Nix store. Upgrade with:',
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              SelectableText(
+                                'nix profile upgrade',
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontFamily: kCodeFontFamily,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: ExpressiveSpacing.medium),
                 Text(
                   'Release notes',

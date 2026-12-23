@@ -16,8 +16,15 @@ import '../helpers/fake_backend.dart';
 import '../helpers/test_controller.dart';
 
 class _TestHeaders implements HttpHeaders {
+  final Map<String, String> values = {};
+
   @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    values[name.toLowerCase()] = value.toString();
+  }
+
+  @override
+  String? value(String name) => values[name.toLowerCase()];
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -28,13 +35,17 @@ class _TestResponse extends Stream<List<int>> implements HttpClientResponse {
     required this.statusCode,
     required this._stream,
     this.contentLength = -1,
-  });
+    Map<String, String> responseHeaders = const {},
+  }) : headers = _TestHeaders()..values.addAll(responseHeaders);
 
   @override
   final int statusCode;
 
   @override
   final int contentLength;
+
+  @override
+  final _TestHeaders headers;
 
   final Stream<List<int>> _stream;
 
@@ -199,6 +210,7 @@ void main() {
           if (mode == 'error') {
             return _TestResponse(
               statusCode: 403,
+              responseHeaders: const {'x-ratelimit-remaining': '0'},
               stream: const Stream<List<int>>.empty(),
             );
           }
@@ -684,6 +696,7 @@ void main() {
         currentVersion: '0.2.0+672ad62',
         currentGitRev: revOld,
         operatingSystem: 'linux',
+        executablePath: '/nix/store/672ad62-repultion/bin/repultion',
         installKindDetector: () async => AppInstallKind.linuxReadOnly,
         dataDirResolver: () async => tmpOld,
         httpClientFactory: makeClient,
@@ -724,7 +737,18 @@ void main() {
 
       expect(find.text('Repultion v0.2.2'), findsOneWidget);
       expect(find.text('Repultion v0.2.2 → v0.2.4'), findsOneWidget);
-      expect(find.textContaining('Read-Only / Nix'), findsOneWidget);
+      final updateCard = find.byKey(const ValueKey('settings_app_update_card'));
+      expect(
+        find.descendant(of: updateCard, matching: find.textContaining('Nix')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: updateCard,
+          matching: find.textContaining('Read-Only'),
+        ),
+        findsNothing,
+      );
       expect(find.text('Open release'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());

@@ -17,6 +17,75 @@ const Duration _kDownloadIdleTimeout = Duration(seconds: 30);
 
 const Duration _kDownloadDeadline = Duration(minutes: 20);
 
+/// Creates an [HttpClient] configured to honour proxy environment variables.
+HttpClient createUpdateHttpClient({Map<String, String>? environment}) =>
+    HttpClient()
+      ..findProxy = environment == null
+          ? HttpClient.findProxyFromEnvironment
+          : (uri) => HttpClient.findProxyFromEnvironment(
+              uri,
+              environment: environment,
+            );
+
+String _formatUtcTimestamp(DateTime utc) {
+  final t = utc.toUtc();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${t.year.toString().padLeft(4, '0')}-${two(t.month)}-${two(t.day)} '
+      '${two(t.hour)}:${two(t.minute)}:${two(t.second)} UTC';
+}
+
+String? _formatResetHint(HttpHeaders headers, DateTime nowUtc) {
+  final retryAfterRaw = headers.value(HttpHeaders.retryAfterHeader)?.trim();
+  if (retryAfterRaw != null && retryAfterRaw.isNotEmpty) {
+    final delaySeconds = int.tryParse(retryAfterRaw);
+    if (delaySeconds != null && delaySeconds >= 0) {
+      final resetAt = nowUtc.add(Duration(seconds: delaySeconds));
+      return 'Retry after ${delaySeconds}s (at ${_formatUtcTimestamp(resetAt)}).';
+    }
+    try {
+      final parsed = HttpDate.parse(retryAfterRaw).toUtc();
+      return 'Retry after ${_formatUtcTimestamp(parsed)}.';
+    } on HttpException catch (e, st) {
+      reportCaughtError('APP_UPDATER_RETRY_AFTER', e, st, 'DEBUG');
+    }
+  }
+
+  final resetRaw = headers.value('x-ratelimit-reset')?.trim();
+  if (resetRaw != null && resetRaw.isNotEmpty) {
+    final epochSeconds = int.tryParse(resetRaw);
+    if (epochSeconds != null &&
+        epochSeconds > 0 &&
+        epochSeconds <= 8640000000000) {
+      final resetAt = DateTime.fromMillisecondsSinceEpoch(
+        epochSeconds * 1000,
+        isUtc: true,
+      );
+      return 'Retry after ${_formatUtcTimestamp(resetAt)}.';
+    }
+  }
+  return null;
+}
+
+String _formatStatusError(
+  HttpClientResponse response,
+  Uri uri,
+  DateTime nowUtc,
+) {
+  final code = response.statusCode;
+  final remaining = response.headers.value('x-ratelimit-remaining')?.trim();
+  final resetHint = _formatResetHint(response.headers, nowUtc);
+  final isRateLimit = code == 429 || remaining == '0';
+  if (isRateLimit) {
+    final label = uri.host == 'api.github.com'
+        ? 'GitHub API rate limit reached'
+        : 'Rate limit reached';
+    return resetHint != null
+        ? 'HTTP $code: $label. $resetHint'
+        : 'HTTP $code: $label. Try again in a few minutes.';
+  }
+  return resetHint != null ? 'HTTP $code. $resetHint' : 'HTTP $code';
+}
+
 /// Metadata checks may run independently. Only the download and its
 /// checksum request belong to the cancellable transfer.
 class AppUpdateTransfer {
@@ -88,7 +157,7 @@ class AppUpdateTransfer {
       );
       if (response.statusCode == 403 || response.statusCode == 429) {
         throw HttpException(
-          'GitHub API rate limit reached (HTTP ${response.statusCode}). Try again in a few minutes.',
+          _formatStatusError(response, uri, DateTime.now().toUtc()),
           uri: uri,
         );
       }

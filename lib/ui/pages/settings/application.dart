@@ -696,7 +696,7 @@ class _AppUpdateVersionGroup extends StatelessWidget {
         final metaParts = result == null
             ? const <String>[]
             : <String>[
-                result.installKind.displayLabel,
+                result.installKindLabel,
                 if (result.formattedSize.isNotEmpty) result.formattedSize,
                 if (state.isSkipped) 'Skipped',
               ];

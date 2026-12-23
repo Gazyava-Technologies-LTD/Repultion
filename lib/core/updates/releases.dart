@@ -3,7 +3,7 @@ import 'version.dart' show compareSemver, isSameMajorMinorVersion;
 /// Build-time application version injected via `--dart-define=APP_VERSION=...`.
 const String kRepultionAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.2.0',
+  defaultValue: '0.2.0-dev',
 );
 
 /// Build-time Git commit SHA injected via `--dart-define=APP_GIT_REV=...` (e.g. Nix flakes).
@@ -56,7 +56,7 @@ enum AppInstallKind {
     AppInstallKind.linuxRpm => 'RPM Package',
     AppInstallKind.linuxPacman => 'Arch Package',
     AppInstallKind.linuxPortable => 'Linux Portable',
-    AppInstallKind.linuxReadOnly => 'Read-Only / Nix',
+    AppInstallKind.linuxReadOnly => 'Read-Only',
     AppInstallKind.unsupported => 'Manual Download',
   };
 
@@ -161,6 +161,7 @@ class AppUpdateCheckResult {
     required this.checkedAt,
     this.release,
     this.asset,
+    this.isNixInstall = false,
     this.isSkipped = false,
   });
 
@@ -170,9 +171,14 @@ class AppUpdateCheckResult {
   final AppInstallKind installKind;
   final bool updateAvailable;
   final bool openInBrowser;
+  final bool isNixInstall;
   final bool isSkipped;
   final DateTime checkedAt;
 
+  String get installKindLabel =>
+      installKind == AppInstallKind.linuxReadOnly && isNixInstall
+      ? 'Nix'
+      : installKind.displayLabel;
   String get latestVersion => release?.version ?? '';
   String get releaseNotes => release?.releaseNotes ?? '';
   String get releaseUrl => release?.htmlUrl ?? kRepultionReleasesPageUrl;

@@ -9,6 +9,7 @@ import '../models.dart';
 
 import 'discovery.dart';
 import 'integrity.dart';
+import 'transfer.dart' show createUpdateHttpClient;
 import 'verification.dart';
 
 String? _lookupEnvCaseInsensitive(Map<String, String> env, String key) {
@@ -380,7 +381,7 @@ Future<String> installLanguageServerVersion(
   final archiveName = p.basename(uri.path);
   final archiveFile = File(p.join(tmpDir.path, archiveName));
 
-  final client = HttpClient()
+  final client = createUpdateHttpClient()
     ..autoUncompress = false
     ..connectionTimeout = const Duration(seconds: 20);
   Directory? staging;
