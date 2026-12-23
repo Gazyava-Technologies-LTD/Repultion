@@ -311,6 +311,15 @@ param(
   [string]$Version = ''
 )
 
+try {
+  $workItem = Get-Item -LiteralPath $CleanupDir -Force -ErrorAction Stop
+  if (-not $workItem.PSIsContainer -or ($workItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { exit 1 }
+  $startedMarker = [System.IO.File]::Open((Join-Path $CleanupDir 'started'), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+  $startedMarker.Dispose()
+} catch {
+  exit 1
+}
+
 $ErrorActionPreference = 'Continue'
 $logFile = Join-Path $env:TEMP 'repultion_ota_update.log'
 function Write-Log([string]$msg) {
@@ -402,6 +411,17 @@ param(
   [string]$Version = '',
   [switch]$ElevatedCopyOnly
 )
+
+if (-not $ElevatedCopyOnly) {
+  try {
+    $workItem = Get-Item -LiteralPath $WorkDir -Force -ErrorAction Stop
+    if (-not $workItem.PSIsContainer -or ($workItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { exit 1 }
+    $startedMarker = [System.IO.File]::Open((Join-Path $WorkDir 'started'), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    $startedMarker.Dispose()
+  } catch {
+    exit 1
+  }
+}
 
 $ErrorActionPreference = 'Continue'
 $logFile = Join-Path $env:TEMP 'repultion_ota_update.log'
@@ -653,7 +673,16 @@ Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
 const String _kPosixWaitPreamble = r'''
 #!/bin/sh
 SCRIPT_SELF="$0"
-trap 'rm -f -- "$SCRIPT_SELF" 2>/dev/null; rmdir -- "$(dirname -- "$SCRIPT_SELF")" 2>/dev/null' EXIT
+MARKER_DIR="$(dirname -- "$SCRIPT_SELF")"
+MARKER_FILE=""
+trap 'rm -f -- "$SCRIPT_SELF" ${MARKER_FILE:+"$MARKER_FILE"} 2>/dev/null; rmdir -- "$MARKER_DIR" 2>/dev/null' EXIT
+if [ ! -d "$MARKER_DIR" ] || [ -L "$MARKER_DIR" ] || [ -e "$MARKER_DIR/started" ] || [ -L "$MARKER_DIR/started" ]; then
+  exit 1
+fi
+if ! (set -C; : >"$MARKER_DIR/started") 2>/dev/null; then
+  exit 1
+fi
+MARKER_FILE="$MARKER_DIR/started"
 PARENT_PID="$1"
 shift
 LOG_DIR=""

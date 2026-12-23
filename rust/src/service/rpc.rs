@@ -44,6 +44,14 @@ impl RpcRegistry {
         }
     }
 
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.shutting_down
+    }
+
+    pub(super) fn reopen(&mut self) {
+        self.shutting_down = false;
+    }
+
     pub(super) fn cancel_owner(&self, owner: &EventOwner) {
         for rpc in self.pending.values().filter(|rpc| &rpc.owner == owner) {
             rpc.abort.abort();

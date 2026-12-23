@@ -716,6 +716,8 @@ void main() {
           launchedExe = exe;
           launchedArgs = args;
           launchedMode = mode;
+          final scriptPath = args[args.indexOf('-File') + 1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
           return _FakeProcess();
         },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
@@ -747,7 +749,14 @@ void main() {
       expect(await ctrl.downloadAndInstall(), isTrue);
       expect(beforeRestartCalled, isTrue);
       expect(exited, isTrue);
-      expect(launchedExe, 'powershell.exe');
+      final rawSystemRoot = Platform.environment['SystemRoot']?.trim();
+      final expectedPowerShell = p.windows.join(
+        (rawSystemRoot == null || rawSystemRoot.isEmpty)
+            ? r'C:\Windows'
+            : rawSystemRoot,
+        r'System32\WindowsPowerShell\v1.0\powershell.exe',
+      );
+      expect(launchedExe, expectedPowerShell);
       expect(launchedMode, ProcessStartMode.normal);
       expect(launchedArgs, contains('-WindowStyle'));
       expect(launchedArgs, contains('Hidden'));
@@ -802,6 +811,8 @@ void main() {
           startedExe = exe;
           startedArgs = args;
           startedMode = mode;
+          final scriptPath = args[1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
           return _FakeProcess();
         },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
@@ -1155,7 +1166,8 @@ void main() {
         beforeRestart: () async {},
         exitProcess: () async {},
         processRunner: (exe, args, {stdoutEncoding}) async {
-          if (exe == 'powershell.exe') {
+          if (p.windows.basename(exe).toLowerCase() == 'powershell.exe') {
+            expect(exe, endsWith(r'\System32\WindowsPowerShell\v1.0\powershell.exe'));
             extractArgs = args;
             final destIdx = args.indexOf('-DestinationPath');
             final dest = args[destIdx + 1];
@@ -1164,7 +1176,10 @@ void main() {
           return ProcessResult(0, 0, '', '');
         },
         processStarter: (exe, args, {mode = ProcessStartMode.normal}) async {
+          expect(exe, endsWith(r'\System32\WindowsPowerShell\v1.0\powershell.exe'));
           applyArgs = args;
+          final scriptPath = args[args.indexOf('-File') + 1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
           return _FakeProcess();
         },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
@@ -1272,8 +1287,11 @@ void main() {
           scriptExistedDuringBeforeRestart = scripts.isNotEmpty;
         },
         exitProcess: () async {},
-        processStarter: (exe, args, {mode = ProcessStartMode.normal}) async =>
-            _FakeProcess(),
+        processStarter: (exe, args, {mode = ProcessStartMode.normal}) async {
+          final scriptPath = args[1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
+          return _FakeProcess();
+        },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
           if (uri.host == 'api.github.com') {
             final body = utf8.encode(jsonEncode([_releaseJson(tag: 'v0.2.2')]));

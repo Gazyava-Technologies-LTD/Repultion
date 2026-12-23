@@ -47,6 +47,7 @@ class AppUpdateController extends ChangeNotifier {
     bool Function()? isOstreeSystem,
     this._autoCheckThrottle = kAppUpdateAutoThrottle,
     this._autoCheckInterval = kAppUpdateAutoInterval,
+    this._helperStartTimeout = kAppUpdateHelperStartTimeout,
     this._releasesApiUrl = kRepultionReleasesApiUrl,
   }) : _baseCurrentVersion = normalizeReleaseVersion(currentVersion),
        _currentGitRev = normalizeGitRev(currentGitRev),
@@ -87,6 +88,7 @@ class AppUpdateController extends ChangeNotifier {
   final bool Function() _isOstreeSystem;
   final Duration _autoCheckThrottle;
   final Duration _autoCheckInterval;
+  final Duration _helperStartTimeout;
   final String _releasesApiUrl;
 
   AppUpdateState _state;
@@ -123,6 +125,7 @@ class AppUpdateController extends ChangeNotifier {
     dataDir: _dataDir,
     tempDir: _tempDir,
     openReleasePage: openReleasePage,
+    helperStartTimeout: _helperStartTimeout,
   );
 
   bool _downloadCancelled = false;

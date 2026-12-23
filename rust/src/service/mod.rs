@@ -189,11 +189,26 @@ impl AgyService {
                 loaded.planner_mode
             ),
         );
-        let mut data_dir = lock_or_recover(&self.data_dir);
-        let mut settings = lock_or_recover(&self.settings);
-        apply_prevent_sleep(loaded.prevent_sleep);
-        *data_dir = dir;
-        *settings = loaded.clone();
+        {
+            let mut data_dir = lock_or_recover(&self.data_dir);
+            let mut settings = lock_or_recover(&self.settings);
+            apply_prevent_sleep(loaded.prevent_sleep);
+            *data_dir = dir;
+            *settings = loaded.clone();
+        }
+        let reopened = {
+            let _lifecycle = lock_or_recover(&self.lifecycle);
+            let mut rpcs = lock_or_recover(&self.rpcs);
+            if rpcs.is_shutting_down() {
+                rpcs.reopen();
+                true
+            } else {
+                false
+            }
+        };
+        if reopened {
+            crate::diag_log::log_line("INFO", "CORE", "reopened RPC registry after shutdown");
+        }
         Ok(loaded)
     }
 

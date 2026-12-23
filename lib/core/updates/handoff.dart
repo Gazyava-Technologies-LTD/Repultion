@@ -17,6 +17,8 @@ Future<void> deleteUpdateDirectory(Directory? dir) async {
   }
 }
 
+const Duration kAppUpdateHelperStartTimeout = Duration(seconds: 5);
+
 /// Starts a platform installer only after the caller has verified the asset.
 class AppUpdateHandoff {
   AppUpdateHandoff({
@@ -31,6 +33,7 @@ class AppUpdateHandoff {
     required this._dataDir,
     required this._tempDir,
     required this._openReleasePage,
+    this._helperStartTimeout = kAppUpdateHelperStartTimeout,
   });
 
   final String _operatingSystem;
@@ -44,6 +47,18 @@ class AppUpdateHandoff {
   final Future<Directory> Function() _dataDir;
   final Future<Directory> Function() _tempDir;
   final Future<bool> Function() _openReleasePage;
+  final Duration _helperStartTimeout;
+
+  static String resolveWindowsPowerShellPath(Map<String, String> environment) {
+    final rawRoot = environment['SystemRoot']?.trim();
+    final systemRoot = (rawRoot == null || rawRoot.isEmpty)
+        ? r'C:\Windows'
+        : rawRoot;
+    return p.windows.join(
+      systemRoot,
+      r'System32\WindowsPowerShell\v1.0\powershell.exe',
+    );
+  }
 
   Future<String> _resultFilePath() async =>
       p.join((await _dataDir()).path, kAppUpdateLastResultFileName);
@@ -146,10 +161,11 @@ class AppUpdateHandoff {
       flush: true,
     );
 
-    await _beforeRestart?.call();
+    final powershellExe = resolveWindowsPowerShellPath(_effectiveEnvironment);
+    await _ensureNoStaleMarker(downloadDir);
     // ProcessStartMode.normal ensures Windows PowerShell actually executes
     // (detached mode breaks script execution in Windows Sandbox environments).
-    final proc = await _processStarter('powershell.exe', [
+    final proc = await _startWindowsHelper(powershellExe, [
       '-NoProfile',
       '-ExecutionPolicy',
       'Bypass',
@@ -171,8 +187,10 @@ class AppUpdateHandoff {
       resultFilePath,
       '-Version',
       targetVersion,
-    ], mode: ProcessStartMode.normal);
+    ]);
     _drainProcessStreams(proc);
+    await _waitForHelperStarted(downloadDir, proc, isWindows: true);
+    await _beforeRestart?.call();
     await _exitProcess();
     return true;
   }
@@ -193,7 +211,8 @@ class AppUpdateHandoff {
       flush: true,
     );
 
-    final res = await _processRunner('powershell.exe', [
+    final powershellExe = resolveWindowsPowerShellPath(_effectiveEnvironment);
+    final res = await _processRunner(powershellExe, [
       '-NoProfile',
       '-ExecutionPolicy',
       'Bypass',
@@ -223,8 +242,8 @@ class AppUpdateHandoff {
       flush: true,
     );
 
-    await _beforeRestart?.call();
-    final proc = await _processStarter('powershell.exe', [
+    await _ensureNoStaleMarker(downloadDir);
+    final proc = await _startWindowsHelper(powershellExe, [
       '-NoProfile',
       '-ExecutionPolicy',
       'Bypass',
@@ -246,8 +265,10 @@ class AppUpdateHandoff {
       resultFilePath,
       '-Version',
       targetVersion,
-    ], mode: ProcessStartMode.normal);
+    ]);
     _drainProcessStreams(proc);
+    await _waitForHelperStarted(downloadDir, proc, isWindows: true);
+    await _beforeRestart?.call();
     await _exitProcess();
     return true;
   }
@@ -286,8 +307,8 @@ class AppUpdateHandoff {
       scriptFile = await _writePosixUpdaterScript(
         buildLinuxPortableUpdaterScript(),
       );
-      await _beforeRestart?.call();
-      await _startPosixUpdaterScript(scriptFile, [
+      await _ensureNoStaleMarker(scriptFile.parent);
+      final proc = await _startPosixUpdaterScript(scriptFile, [
         payloadRoot,
         installDir,
         exePath,
@@ -296,6 +317,8 @@ class AppUpdateHandoff {
         resultFilePath,
         targetVersion,
       ]);
+      await _waitForHelperStarted(scriptFile.parent, proc, isWindows: false);
+      await _beforeRestart?.call();
       await _exitProcess();
       return true;
     } catch (_) {
@@ -327,14 +350,16 @@ class AppUpdateHandoff {
         scriptFile = await _writePosixUpdaterScript(
           buildLinuxAppImageUpdaterScript(),
         );
-        await _beforeRestart?.call();
-        await _startPosixUpdaterScript(scriptFile, [
+        await _ensureNoStaleMarker(scriptFile.parent);
+        final proc = await _startPosixUpdaterScript(scriptFile, [
           newImage.path,
           target,
           downloadDir.path,
           resultFilePath,
           targetVersion,
         ]);
+        await _waitForHelperStarted(scriptFile.parent, proc, isWindows: false);
+        await _beforeRestart?.call();
         await _exitProcess();
         return true;
       } catch (_) {
@@ -401,8 +426,12 @@ class AppUpdateHandoff {
     File? scriptFile;
     try {
       scriptFile = await _writePosixUpdaterScript(buildLinuxRelaunchScript());
+      await _ensureNoStaleMarker(scriptFile.parent);
+      final proc = await _startPosixUpdaterScript(scriptFile, [
+        _effectiveExecutablePath,
+      ]);
+      await _waitForHelperStarted(scriptFile.parent, proc, isWindows: false);
       await _beforeRestart?.call();
-      await _startPosixUpdaterScript(scriptFile, [_effectiveExecutablePath]);
       await _exitProcess();
       return true;
     } catch (_) {
@@ -453,19 +482,117 @@ class AppUpdateHandoff {
     return scriptFile;
   }
 
-  Future<void> _startPosixUpdaterScript(
+  Future<Process> _startWindowsHelper(
+    String powershellExe,
+    List<String> args,
+  ) async {
+    try {
+      return await _processStarter(
+        powershellExe,
+        args,
+        mode: ProcessStartMode.normal,
+      );
+    } on ProcessException catch (e) {
+      throw StateError(
+        'Failed to start update helper ($powershellExe): ${e.message}. '
+        'The application was not closed.',
+      );
+    }
+  }
+
+  Future<Process> _startPosixUpdaterScript(
     File scriptFile,
     List<String> args,
   ) async {
     final shArgs = [scriptFile.path, '$pid', ...args];
     try {
-      await _processStarter('setsid', [
+      return await _processStarter('setsid', [
         'sh',
         ...shArgs,
       ], mode: ProcessStartMode.detached);
     } on ProcessException catch (e, st) {
       reportCaughtError('APP_UPDATER_SETSID', e, st, 'DEBUG');
-      await _processStarter('sh', shArgs, mode: ProcessStartMode.detached);
+      try {
+        return await _processStarter(
+          'sh',
+          shArgs,
+          mode: ProcessStartMode.detached,
+        );
+      } on ProcessException catch (shErr) {
+        throw StateError(
+          'Failed to start update helper (sh): ${shErr.message}. '
+          'The application was not closed.',
+        );
+      }
+    }
+  }
+
+  Future<void> _ensureNoStaleMarker(Directory workDir) async {
+    final markerPath = p.join(workDir.path, 'started');
+    final type = await FileSystemEntity.type(markerPath, followLinks: false);
+    if (type != FileSystemEntityType.notFound) {
+      throw StateError(
+        'Update staging directory unexpectedly contains a started marker.',
+      );
+    }
+  }
+
+  Future<void> _waitForHelperStarted(
+    Directory workDir,
+    Process proc, {
+    required bool isWindows,
+  }) async {
+    final markerPath = p.join(workDir.path, 'started');
+    int? exitedCode;
+    unawaited(
+      proc.exitCode.then<void>(
+        (code) => exitedCode = code,
+        onError: (Object e, StackTrace st) {
+          reportCaughtError('APP_UPDATER_HELPER_EXIT', e, st, 'DEBUG');
+          exitedCode = -1;
+        },
+      ),
+    );
+
+    Future<bool> hasMarkerFile() async =>
+        await FileSystemEntity.type(markerPath, followLinks: false) ==
+        FileSystemEntityType.file;
+
+    final hint = isWindows
+        ? ' If PowerShell ExecutionPolicy (such as AllSigned) or AppLocker '
+              'blocked the script, update manually from the release page.'
+        : ' The application was not closed.';
+    final timeoutLabel = _helperStartTimeout.inMilliseconds % 1000 == 0
+        ? '${_helperStartTimeout.inSeconds}s'
+        : '${_helperStartTimeout.inMilliseconds}ms';
+    final stopwatch = Stopwatch()..start();
+
+    while (true) {
+      if (await hasMarkerFile()) return;
+      final code = exitedCode;
+      if (code != null && code != 0) {
+        // Re-check marker once more in case the helper created it right before exiting.
+        if (await hasMarkerFile()) return;
+        throw StateError(
+          'Update helper exited before starting (code $code).$hint',
+        );
+      }
+      final remaining = _helperStartTimeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        if (await hasMarkerFile()) return;
+        if (exitedCode == null) {
+          try {
+            proc.kill();
+          } catch (e, st) {
+            reportCaughtError('APP_UPDATER_HELPER_KILL', e, st, 'DEBUG');
+          }
+        }
+        throw StateError(
+          'Update helper did not confirm startup within $timeoutLabel.$hint',
+        );
+      }
+      const poll = Duration(milliseconds: 25);
+      await Future<void>.delayed(remaining < poll ? remaining : poll);
     }
   }
 
