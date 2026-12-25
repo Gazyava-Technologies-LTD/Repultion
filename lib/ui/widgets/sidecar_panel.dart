@@ -232,6 +232,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         _deviceError = deviceError;
         _adbDevices = devices;
         _avds = avds;
+        _launchingAvds.clear();
         final keepSelected = devices.any(
           (device) =>
               device.serial == _selectedSerial && device.state == 'device',

@@ -324,7 +324,8 @@ void main() {
   testWidgets(
     'sidecar panel resolves adb and emulator through an injectable process factory with timeouts',
     (tester) async {
-      // 1. Path resolution unit checks (SDK env vars and Windows CWD exclusion).
+      // 1. Path resolution unit checks (SDK env vars, Windows CWD/relative
+      // exclusion, tool allowlist, and BatBadBut batch-script defenses).
       final winLookupCalls =
           <({String exe, List<String> args, Map<String, String>? env})>[];
       final winRunner = ProcessRunner(
@@ -334,7 +335,7 @@ void main() {
           'ANDROID_HOME': 'relative/sdk',
           'ANDROID_SDK_ROOT': r'C:\MissingSdk',
         },
-        currentDirectory: () => r'C:\untrusted-repo',
+        currentDirectory: () => r'C:\Users\me',
         fileExists: (path) async => false,
         startProcess: (
           exe,
@@ -347,20 +348,108 @@ void main() {
           winLookupCalls.add((exe: exe, args: args, env: environment));
           return _FakeProcess(
             stdoutBytes: utf8.encode(
-              'C:\\untrusted-repo\\adb.exe\r\n'
-              'C:\\Android\\platform-tools\\adb.exe\r\n',
+              'C:\\Users\\me\\adb.exe\r\n'
+              '.\\tools\\adb.exe\r\n'
+              'C:\\Android\\platform-tools\\adb.bat\r\n'
+              'C:\\Android\\platform-tools\\adb.cmd\r\n'
+              'C:\\Users\\me\\AppData\\Local\\Android\\Sdk\\platform-tools\\adb.exe\r\n',
             ),
           );
         },
       );
       expect(
         await winRunner.resolveTool('adb'),
-        r'C:\Android\platform-tools\adb.exe',
+        r'C:\Users\me\AppData\Local\Android\Sdk\platform-tools\adb.exe',
       );
+      expect(await winRunner.resolveTool('calc'), isNull);
       expect(winLookupCalls.single.exe, r'C:\Windows\System32\where.exe');
       expect(
         winLookupCalls.single.env?['NoDefaultCurrentDirectoryInExePath'],
         '1',
+      );
+
+      // `where.exe` returning only `.bat`/`.cmd` for adb/emulator is rejected.
+      final batOnlyRunner = ProcessRunner(
+        isWindows: true,
+        environment: {'SystemRoot': r'C:\Windows'},
+        currentDirectory: () => r'C:\repo',
+        fileExists: (path) async => false,
+        startProcess: (
+          exe,
+          args, {
+          workingDirectory,
+          environment,
+          mode = ProcessStartMode.normal,
+          runInShell = false,
+        }) async => _FakeProcess(
+          stdoutBytes: utf8.encode(
+            'C:\\Android\\platform-tools\\adb.bat\r\n'
+            'C:\\Android\\emulator\\emulator.cmd\r\n',
+          ),
+        ),
+      );
+      expect(await batOnlyRunner.resolveTool('adb'), isNull);
+      expect(await batOnlyRunner.resolveTool('emulator'), isNull);
+
+      // Batch execution refuses cmd.exe metacharacters in args or workingDirectory.
+      var batSpawned = false;
+      final batGuardRunner = ProcessRunner(
+        isWindows: true,
+        environment: const {},
+        startProcess: (
+          exe,
+          args, {
+          workingDirectory,
+          environment,
+          mode = ProcessStartMode.normal,
+          runInShell = false,
+        }) async {
+          batSpawned = true;
+          return _FakeProcess();
+        },
+      );
+      final badArgRes = await batGuardRunner.run(
+        r'C:\Sdk\cmdline-tools\latest\bin\android.bat',
+        const ['preview', 'render', '--file', r'C:\repo\My&Preview.kt'],
+        workingDirectory: r'C:\repo',
+      );
+      expect(badArgRes.exitCode, -1);
+      expect(badArgRes.stderr, contains('unsafe characters'));
+      final badCwdRes = await batGuardRunner.run(
+        r'C:\Sdk\cmdline-tools\latest\bin\android.bat',
+        const ['preview', 'render', '--file', r'C:\repo\Main.kt'],
+        workingDirectory: r'C:\repo & calc',
+      );
+      expect(badCwdRes.exitCode, -1);
+      expect(badCwdRes.stderr, contains('unsafe characters'));
+      expect(
+        () => batGuardRunner.start(
+          r'C:\Sdk\cmdline-tools\latest\bin\android.bat',
+          const ['--file', 'My&Preview.kt'],
+        ),
+        throwsArgumentError,
+      );
+      expect(batSpawned, isFalse);
+
+      // Parser edge cases: headerless adb output and AVDs starting with log words.
+      final headerless = parseAdbDevices(
+        'emu-5554\tdevice\tusb:1-1 model:Pixel_9\n',
+      );
+      expect(headerless.map((d) => (d.serial, d.state, d.model)), [
+        ('emu-5554', 'device', 'Pixel_9'),
+      ]);
+      expect(
+        parseAvdList(
+          'INFO | Storing crashdata in: /tmp/crash\n'
+          'INFO: something\n'
+          'WARNING | harmless\n'
+          'ERROR: nope\n'
+          'DEBUG: trace\n'
+          'info-api35\n'
+          'debug-phone\n'
+          'error-repro\n',
+        ),
+        ['info-api35', 'debug-phone', 'error-repro'],
       );
 
       final sdkRunner = ProcessRunner(
@@ -480,6 +569,21 @@ void main() {
         hasLength(1),
       );
 
+      // Explicit Refresh clears _launchingAvds so the AVD chip is usable again.
+      await tester.tap(find.byTooltip('Refresh ADB & AVDs'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pixel_8_API_35'));
+      await tester.pumpAndSettle();
+      expect(
+        calls.where(
+          (c) =>
+              c.exe == '/sdk/emulator/emulator' &&
+              c.args.contains('-avd') &&
+              c.mode == ProcessStartMode.detached,
+        ),
+        hasLength(2),
+      );
+
       // Timeout kills hanging adb process and re-enables Refresh.
       adbMode = 'hang';
       await tester.runAsync(() async {
@@ -555,7 +659,27 @@ void main() {
     );
     expect(found!.map((e) => e.fnName), ['GoodPreview']);
 
-    // File limit stops scanning even when earlier files have no @Preview.
+    // File limit counts only .kt files in mixed repos and traverses
+    // subdirectories in lexicographical order.
+    final mixedRoot = Directory.systemTemp.createTempSync('compose_mixed_');
+    addTearDown(() => mixedRoot.deleteSync(recursive: true));
+    for (var i = 0; i < 8; i++) {
+      File(p.join(mixedRoot.path, 'asset_$i.txt')).writeAsStringSync('txt');
+    }
+    Directory(p.join(mixedRoot.path, 'a_dir')).createSync();
+    Directory(p.join(mixedRoot.path, 'b_dir')).createSync();
+    File(p.join(mixedRoot.path, 'a_dir', 'First.kt'))
+        .writeAsStringSync('@Preview\nfun FirstPreview() {}');
+    File(p.join(mixedRoot.path, 'b_dir', 'Second.kt'))
+        .writeAsStringSync('@Preview\nfun SecondPreview() {}');
+    File(p.join(mixedRoot.path, 'b_dir', 'Third.kt'))
+        .writeAsStringSync('@Preview\nfun ThirdPreview() {}');
+    final mixed = await tester.runAsync(
+      () => scanComposePreviewsInIsolate(mixedRoot.path, maxFiles: 2),
+    );
+    expect(mixed!.map((e) => e.fnName), ['FirstPreview', 'SecondPreview']);
+
+    // File limit stops scanning even when earlier .kt files have no @Preview.
     final limitedRoot = Directory.systemTemp.createTempSync('compose_limit_');
     addTearDown(() => limitedRoot.deleteSync(recursive: true));
     for (var i = 0; i < 6; i++) {
@@ -696,6 +820,26 @@ void main() {
           'alpha',
         ]);
       }, createHttpClient: (_) => _FakeHttpClient(body));
+
+      // Equal/missing timestamps sort deterministically by displayName then id.
+      final tiedBody = jsonEncode({
+        'customizations': [
+          {'id': 'z-id', 'displayName': 'Same Name'},
+          {'id': 'a-id', 'displayName': 'Same Name'},
+          {'id': 'b-id', 'displayName': 'Alpha First'},
+        ],
+      });
+      await HttpOverrides.runZoned(() async {
+        await ctrl.loadMarketplace(
+          sort: 'MARKETPLACE_SORT_NEWEST',
+          force: true,
+        );
+        expect(ctrl.marketplaceItems.map((e) => e.id), [
+          'b-id',
+          'a-id',
+          'z-id',
+        ]);
+      }, createHttpClient: (_) => _FakeHttpClient(tiedBody));
 
       // Search field ignores selection-only changes, debounces text edits,
       // and Featured cards trigger shelf selection on tap.
@@ -959,8 +1103,19 @@ void main() {
     );
     const plugin = PluginItem(id: 'plugin', name: 'plugin');
 
+    Widget scaled(Widget child) => _app(
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(2.0),
+          ),
+          child: child,
+        ),
+      ),
+    );
+
     await tester.pumpWidget(
-      _app(
+      scaled(
         SizedBox(
           width: 240,
           child: SingleChildScrollView(
@@ -1003,7 +1158,7 @@ void main() {
       },
     ]);
     await tester.pumpWidget(
-      _app(
+      scaled(
         SizedBox(
           width: 240,
           height: 400,

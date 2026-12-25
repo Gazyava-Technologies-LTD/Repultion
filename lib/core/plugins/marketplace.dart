@@ -241,10 +241,20 @@ class PluginMarketplace {
           case 'MARKETPLACE_SORT_NEWEST':
             final aTs = timestamps[a.id.trim().toLowerCase()];
             final bTs = timestamps[b.id.trim().toLowerCase()];
-            if (aTs != null && bTs != null) return bTs.compareTo(aTs);
-            if (aTs != null) return -1;
-            if (bTs != null) return 1;
-            return 0;
+            if (aTs != null && bTs != null) {
+              final byTime = bTs.compareTo(aTs);
+              if (byTime != 0) return byTime;
+            } else if (aTs != null) {
+              return -1;
+            } else if (bTs != null) {
+              return 1;
+            }
+            final byName = a.displayName.toLowerCase().compareTo(
+              b.displayName.toLowerCase(),
+            );
+            return byName != 0
+                ? byName
+                : a.id.toLowerCase().compareTo(b.id.toLowerCase());
           case 'MARKETPLACE_SORT_MOST_INSTALLED':
           default:
             final byInstalls = b.installCount.compareTo(a.installCount);

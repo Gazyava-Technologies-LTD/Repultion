@@ -35,6 +35,35 @@ class SidecarProcessResult {
   final bool cancelled;
 }
 
+const Set<String> _kAllowedAndroidTools = {'adb', 'emulator', 'android'};
+final RegExp _cmdMetaCharRe = RegExp(r'[&|^%()<>!"\r\n\x00]');
+
+bool isWindowsBatchScript(String executable) {
+  final lower = executable.trim().toLowerCase();
+  return lower.endsWith('.bat') || lower.endsWith('.cmd');
+}
+
+bool hasUnsafeCmdMetaChars(String value) => _cmdMetaCharRe.hasMatch(value);
+
+String? _validateBatchInvocation(
+  String executable,
+  List<String> arguments,
+  String? workingDirectory,
+) {
+  if (hasUnsafeCmdMetaChars(executable)) {
+    return 'Refusing to run batch script with unsafe characters in executable path.';
+  }
+  for (final arg in arguments) {
+    if (hasUnsafeCmdMetaChars(arg)) {
+      return 'Refusing to run batch script with unsafe characters in arguments.';
+    }
+  }
+  if (workingDirectory != null && hasUnsafeCmdMetaChars(workingDirectory)) {
+    return 'Refusing to run batch script with unsafe characters in working directory.';
+  }
+  return null;
+}
+
 class ProcessRunner {
   ProcessRunner({
     SidecarProcessStarter? startProcess,
@@ -90,20 +119,35 @@ class ProcessRunner {
         }
       : extra;
 
-  /// Resolves an Android CLI tool (`adb`, `emulator`, or `android`) to an
-  /// absolute path from `ANDROID_HOME`/`ANDROID_SDK_ROOT` or `where`/`which`,
-  /// avoiding bare executable names and Windows current-directory resolution.
+  bool _isDisallowedCandidate(String candidate, p.Context pathCtx) {
+    if (!pathCtx.isAbsolute(candidate)) return true;
+    final cwd = currentDirectory.trim();
+    if (cwd.isEmpty || !pathCtx.isAbsolute(cwd)) return false;
+    return pathCtx.equals(pathCtx.dirname(candidate), cwd);
+  }
+
+  /// Resolves an allowlisted Android CLI tool (`adb`, `emulator`, or `android`)
+  /// to an absolute path from `ANDROID_HOME`/`ANDROID_SDK_ROOT` or
+  /// `where.exe`/`which`, excluding CWD and rejecting unsafe batch scripts.
   Future<String?> resolveTool(
     String toolName, {
     bool Function()? isCancelled,
   }) async {
     final trimmed = toolName.trim();
-    if (trimmed.isEmpty || isCancelled?.call() == true) return null;
+    if (!_kAllowedAndroidTools.contains(trimmed) ||
+        isCancelled?.call() == true) {
+      return null;
+    }
     final pathCtx = isWindows ? p.windows : p.posix;
     final sdkCandidates = switch (trimmed) {
-      'adb' => isWindows ? const ['platform-tools/adb.exe'] : const ['platform-tools/adb'],
+      'adb' =>
+        isWindows
+            ? const ['platform-tools/adb.exe']
+            : const ['platform-tools/adb'],
       'emulator' =>
-        isWindows ? const ['emulator/emulator.exe'] : const ['emulator/emulator'],
+        isWindows
+            ? const ['emulator/emulator.exe']
+            : const ['emulator/emulator'],
       'android' =>
         isWindows
             ? const [
@@ -122,6 +166,11 @@ class ProcessRunner {
         final full = pathCtx.normalize(
           pathCtx.joinAll([sdkRoot, ...rel.split('/')]),
         );
+        if (isWindows &&
+            isWindowsBatchScript(full) &&
+            hasUnsafeCmdMetaChars(full)) {
+          continue;
+        }
         if (await fileExists(full)) return full;
       }
     }
@@ -136,7 +185,7 @@ class ProcessRunner {
       }
       lookupExec = pathCtx.join(sysRoot, 'System32', 'where.exe');
     } else {
-      lookupExec = 'which';
+      lookupExec = await fileExists('/usr/bin/which') ? '/usr/bin/which' : 'which';
     }
 
     try {
@@ -147,14 +196,23 @@ class ProcessRunner {
         isCancelled: isCancelled,
       );
       if (res.exitCode != 0 || res.timedOut || res.cancelled) return null;
-      final cwd = currentDirectory.trim();
       for (final rawLine in res.stdout.split(RegExp(r'\r?\n'))) {
         final candidate = rawLine.trim();
-        if (candidate.isEmpty || !pathCtx.isAbsolute(candidate)) continue;
-        if (isWindows &&
-            cwd.isNotEmpty &&
-            pathCtx.isAbsolute(cwd) &&
-            pathCtx.equals(pathCtx.dirname(candidate), cwd)) {
+        if (candidate.isEmpty) continue;
+        if (_isDisallowedCandidate(candidate, pathCtx)) continue;
+        if (isWindows) {
+          final lower = candidate.toLowerCase();
+          if (lower.endsWith('.exe')) {
+            return pathCtx.normalize(candidate);
+          }
+          // Only `android.bat` is permitted as a fallback, and only when the
+          // path itself has no cmd.exe metacharacters; run() also validates args
+          // and workingDirectory before launching.
+          if (trimmed == 'android' &&
+              lower.endsWith('.bat') &&
+              !hasUnsafeCmdMetaChars(candidate)) {
+            return pathCtx.normalize(candidate);
+          }
           continue;
         }
         return pathCtx.normalize(candidate);
@@ -172,14 +230,26 @@ class ProcessRunner {
     Map<String, String>? environment,
     ProcessStartMode mode = ProcessStartMode.normal,
     bool runInShell = false,
-  }) => _startProcess(
-    executable,
-    arguments,
-    workingDirectory: workingDirectory,
-    environment: _safeEnvironment(environment),
-    mode: mode,
-    runInShell: runInShell,
-  );
+  }) {
+    if (isWindows && isWindowsBatchScript(executable)) {
+      final violation = _validateBatchInvocation(
+        executable,
+        arguments,
+        workingDirectory,
+      );
+      if (violation != null) {
+        return Future.error(ArgumentError(violation));
+      }
+    }
+    return _startProcess(
+      executable,
+      arguments,
+      workingDirectory: workingDirectory,
+      environment: _safeEnvironment(environment),
+      mode: mode,
+      runInShell: runInShell,
+    );
+  }
 
   Future<SidecarProcessResult> run(
     String executable,
@@ -190,6 +260,20 @@ class ProcessRunner {
     Duration? timeout,
     bool Function()? isCancelled,
   }) async {
+    if (isWindows && isWindowsBatchScript(executable)) {
+      final violation = _validateBatchInvocation(
+        executable,
+        arguments,
+        workingDirectory,
+      );
+      if (violation != null) {
+        return SidecarProcessResult(
+          exitCode: -1,
+          stdout: '',
+          stderr: violation,
+        );
+      }
+    }
     final effectiveTimeout = timeout ?? commandTimeout;
     final timeoutResult = SidecarProcessResult(
       exitCode: -1,
@@ -316,7 +400,7 @@ List<({String serial, String state, String model})> parseAdbDevices(
   final devices = <({String serial, String state, String model})>[];
   final modelRe = RegExp(r'model:(\S+)');
   final wsRe = RegExp(r'\s+');
-  for (final rawLine in stdout.split(RegExp(r'\r?\n')).skip(1)) {
+  for (final rawLine in stdout.split(RegExp(r'\r?\n'))) {
     final trimmed = rawLine.trim();
     if (trimmed.isEmpty ||
         trimmed.startsWith('*') ||
@@ -338,7 +422,7 @@ List<({String serial, String state, String model})> parseAdbDevices(
 }
 
 final _avdLogLineRe = RegExp(
-  r'^(INFO|WARNING|ERROR|DEBUG)\b',
+  r'^(INFO|WARNING|ERROR|DEBUG)\s*[:|]',
   caseSensitive: false,
 );
 
@@ -355,6 +439,7 @@ List<String> parseAvdList(String stdout) {
 }
 
 const int kComposePreviewMaxFiles = 2000;
+const int kComposePreviewMaxVisitedEntries = 50000;
 const int kComposePreviewMaxResults = 40;
 const Set<String> _kSkippedPreviewDirs = {'node_modules', 'build'};
 
@@ -364,6 +449,7 @@ bool isSkippedComposePreviewDir(String name) =>
 Future<List<({String filePath, String fnName})>> scanComposePreviewsInIsolate(
   String rootPath, {
   int maxFiles = kComposePreviewMaxFiles,
+  int maxVisitedEntries = kComposePreviewMaxVisitedEntries,
   int maxResults = kComposePreviewMaxResults,
   void Function(String error)? onError,
 }) async {
@@ -371,6 +457,7 @@ Future<List<({String filePath, String fnName})>> scanComposePreviewsInIsolate(
     () => _scanComposePreviewsSync(
       rootPath,
       maxFiles: maxFiles,
+      maxVisitedEntries: maxVisitedEntries,
       maxResults: maxResults,
     ),
   );
@@ -386,6 +473,7 @@ Future<List<({String filePath, String fnName})>> scanComposePreviewsInIsolate(
 _scanComposePreviewsSync(
   String rootPath, {
   required int maxFiles,
+  required int maxVisitedEntries,
   required int maxResults,
 }) {
   final root = Directory(rootPath);
@@ -398,10 +486,12 @@ _scanComposePreviewsSync(
     r'@Preview[\s\S]{0,180}?fun\s+([A-Za-z_][A-Za-z0-9_]*)',
   );
   final stack = <Directory>[root];
-  var scannedFiles = 0;
+  var scannedKtFiles = 0;
+  var visitedEntries = 0;
 
   while (stack.isNotEmpty &&
-      scannedFiles < maxFiles &&
+      scannedKtFiles < maxFiles &&
+      visitedEntries < maxVisitedEntries &&
       found.length < maxResults) {
     final current = stack.removeLast();
     List<FileSystemEntity> entries;
@@ -412,15 +502,20 @@ _scanComposePreviewsSync(
       errors.add('$e');
       continue;
     }
+    final childDirs = <Directory>[];
     for (final entity in entries) {
-      if (scannedFiles >= maxFiles || found.length >= maxResults) break;
+      if (scannedKtFiles >= maxFiles ||
+          visitedEntries >= maxVisitedEntries ||
+          found.length >= maxResults) {
+        break;
+      }
+      visitedEntries++;
       final name = p.basename(entity.path);
       if (entity is Directory) {
         if (isSkippedComposePreviewDir(name)) continue;
-        stack.add(entity);
-      } else if (entity is File) {
-        scannedFiles++;
-        if (!name.toLowerCase().endsWith('.kt')) continue;
+        childDirs.add(entity);
+      } else if (entity is File && name.toLowerCase().endsWith('.kt')) {
+        scannedKtFiles++;
         try {
           final text = entity.readAsStringSync();
           if (!text.contains('@Preview')) continue;
@@ -432,6 +527,11 @@ _scanComposePreviewsSync(
           errors.add('$e');
         }
       }
+    }
+    // Push directories in descending order so the LIFO stack visits them in
+    // ascending lexicographical order.
+    for (final dir in childDirs.reversed) {
+      stack.add(dir);
     }
   }
   return (previews: found, errors: errors);
