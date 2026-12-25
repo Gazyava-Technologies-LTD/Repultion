@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart'
     show ValueListenable, precisionErrorTolerance;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, LogicalKeyboardKey;
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -12,6 +14,9 @@ import '../../core/models.dart';
 
 typedef _ExtentEstimate = ({
   int textLength,
+  int checklistLength,
+  int mediaLength,
+  bool waitingForInteraction,
   int widthBucket,
   int textScaleBucket,
   bool showActionBar,
@@ -110,9 +115,15 @@ class ChatTimelineEntry {
     }
 
     final textLength = step.text.length;
+    final checklistLength = step.checklistItems.length;
+    final mediaLength = step.mediaBase64.length;
+    final waitingForInteraction = step.waitingForInteraction;
     final cached = _stepExtentCache[step];
     if (cached != null &&
         cached.textLength == textLength &&
+        cached.checklistLength == checklistLength &&
+        cached.mediaLength == mediaLength &&
+        cached.waitingForInteraction == waitingForInteraction &&
         cached.widthBucket == widthBucket &&
         cached.textScaleBucket == textScaleBucket &&
         cached.showActionBar == showActionBar) {
@@ -143,13 +154,16 @@ class ChatTimelineEntry {
         (28 +
                 lines * 21 +
                 fences * 42 +
-                step.checklistItems.length * 30 +
+                checklistLength * 30 +
                 (showActionBar ? 38 : 0) +
-                (step.waitingForInteraction ? 84 : 0)) *
+                (waitingForInteraction ? 84 : 0)) *
             textScale +
         (images / imageColumns).ceil() * (imageSize + 8);
     _stepExtentCache[step] = (
       textLength: textLength,
+      checklistLength: checklistLength,
+      mediaLength: mediaLength,
+      waitingForInteraction: waitingForInteraction,
       widthBucket: widthBucket,
       textScaleBucket: textScaleBucket,
       showActionBar: showActionBar,
@@ -391,8 +405,13 @@ class ChatTimelineViewState extends State<ChatTimelineView> {
               },
               child: Listener(
                 onPointerSignal: (event) {
+                  final keys = HardwareKeyboard.instance.logicalKeysPressed;
+                  final isCtrl =
+                      keys.contains(LogicalKeyboardKey.controlLeft) ||
+                      keys.contains(LogicalKeyboardKey.controlRight);
                   if (event is PointerScrollEvent &&
-                      event.scrollDelta.dy != 0) {
+                      event.scrollDelta.dy != 0 &&
+                      !isCtrl) {
                     widget.onUserScrollGesture?.call();
                   }
                 },

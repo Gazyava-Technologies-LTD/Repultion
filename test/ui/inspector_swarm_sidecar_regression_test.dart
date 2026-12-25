@@ -441,13 +441,13 @@ void main() {
           );
         }
       });
-      final image = File(p.join(directory.path, 'preview.png'))
+      final swarm = Directory(p.join(directory.path, 'swarm'))..createSync();
+      final image = File(p.join(swarm.path, 'preview.png'))
         ..writeAsBytesSync(
           base64Decode(
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==',
           ),
         );
-      final swarm = Directory(p.join(directory.path, 'swarm'))..createSync();
       File(p.join(swarm.path, 'board.jsonl')).writeAsStringSync(
         jsonEncode({
           'from': 'reviewer',

@@ -95,7 +95,11 @@ class ConversationSummary {
   }
 
   bool get isRunning =>
-      status.contains('RUNNING') || notFullyIdle || hasRunningSubagents;
+      status.contains('RUNNING') ||
+      status.contains('CANCELING') ||
+      status.contains('CANCELLING') ||
+      notFullyIdle ||
+      hasRunningSubagents;
 
   bool get isWaitingForUser =>
       status.contains('WAITING') || waitingStepCount > 0;

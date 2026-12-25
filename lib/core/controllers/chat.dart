@@ -5,6 +5,7 @@ import 'dart:math';
 import '../agy_ffi.dart' show kLanguageServerService;
 import '../chat/drafts.dart';
 import '../chat/history.dart';
+import '../chat/interaction_decision.dart';
 import '../chat/queue.dart';
 import '../chat/state.dart';
 import '../chat/trajectory.dart';
@@ -928,9 +929,7 @@ class ChatController {
     await _callRespondToInteraction(
       cascadeId: cascadeId,
       stepIndex: stepIndex,
-      interactionPayload: {
-        'askQuestion': {'responses': responses, 'cancelled': cancelled},
-      },
+      interactionPayload: askQuestionDecision(responses, cancelled: cancelled),
     );
   }
 
@@ -1188,7 +1187,11 @@ class ChatController {
     _notify(_state.conversationSlicesFor(id));
     try {
       final trajectoryId = await _resolveTrajectoryId(id, context);
-      if (_session.disposed || context != _session.serverContext) return;
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          !_state.isPendingInteractionCurrent(id, stepIndex, token)) {
+        return;
+      }
       await _rpc('HandleCascadeUserInteraction', {
         'cascadeId': id,
         'interaction': {
@@ -1231,7 +1234,7 @@ class ChatController {
     } catch (e, st) {
       _reportCaught('INTERACTION', e, st, 'ERROR');
       if (_session.disposed || context != _session.serverContext) return;
-      _state.endPendingInteraction(id, stepIndex, token);
+      if (!_state.endPendingInteraction(id, stepIndex, token)) return;
       _session.lastError = 'Failed to submit response: $e';
       _notify(
         {ChangeSlice.server, ..._state.conversationSlicesFor(id)},

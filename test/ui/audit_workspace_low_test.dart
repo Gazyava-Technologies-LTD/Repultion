@@ -9,6 +9,7 @@ import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
+import 'package:agy_client/ui/widgets/markdown_view.dart';
 import 'package:agy_client/ui/widgets/remote_image_gate.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -184,9 +185,26 @@ void main() {
       final countBeforeEscape = ctrl.openedFiles.length;
       await tester.tap(find.text('Escape'));
       await tester.tap(find.text('SymEscape'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
+      await tester.runAsync(() async {
+        expect(
+          await launchSafeMarkdownLink(
+            '../../outside/secret.md',
+            onOpenFile: (_) {},
+            baseDirectory: docsDir.path,
+            workspaceRoot: wsDir.path,
+          ),
+          isFalse,
+        );
+        expect(
+          await launchSafeMarkdownLink(
+            'escape_link.md',
+            onOpenFile: (_) {},
+            baseDirectory: docsDir.path,
+            workspaceRoot: wsDir.path,
+          ),
+          isFalse,
+        );
+      });
       await tester.pump();
       expect(ctrl.openedFiles.length, countBeforeEscape);
 
@@ -199,6 +217,7 @@ void main() {
         await tester.pump();
       }
       expect(ctrl.openedFiles, contains(pathToFileUri(relImg.path)));
+      expect(ctrl.openedFiles.length, countBeforeEscape + 1);
     },
   );
 

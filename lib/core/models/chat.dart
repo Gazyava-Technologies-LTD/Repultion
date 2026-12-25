@@ -718,7 +718,7 @@ class ChatStep {
         codeOrOutput: out,
         startedAt: startedAt,
         completedAt: completedAt,
-        exitCode: (rc['exitCode'] as num?)?.toInt(),
+        exitCode: _asInt(rc['exitCode']),
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
         raw: json,
@@ -728,8 +728,8 @@ class ChatStep {
     if (json['viewFile'] is Map<String, dynamic>) {
       final vf = json['viewFile'] as Map<String, dynamic>;
       final uri = vf['absolutePathUri']?.toString() ?? '';
-      final start = (vf['startLine'] as num?)?.toInt();
-      final end = (vf['endLine'] as num?)?.toInt();
+      final start = _asInt(vf['startLine']);
+      final end = _asInt(vf['endLine']);
       final range = (start != null && end != null && end > 0) ? 'L$start–$end' : '';
       return ChatStep(
         index: index,
@@ -751,13 +751,13 @@ class ChatStep {
 
     if (json['codeAction'] is Map<String, dynamic>) {
       final ca = json['codeAction'] as Map<String, dynamic>;
-      final spec = ca['actionSpec'] as Map<String, dynamic>?;
-      final cmdSpec = spec?['command'] as Map<String, dynamic>?;
-      final createSpec = spec?['createFile'] as Map<String, dynamic>?;
-      final deleteSpec = spec?['deleteFile'] as Map<String, dynamic>?;
-      final sedSpec = spec?['sed'] as Map<String, dynamic>?;
-      final actionRes = ca['actionResult'] as Map<String, dynamic>?;
-      final editRes = actionRes?['edit'] as Map<String, dynamic>?;
+      final spec = _asStringMap(ca['actionSpec']);
+      final cmdSpec = _asStringMap(spec?['command']);
+      final createSpec = _asStringMap(spec?['createFile']);
+      final deleteSpec = _asStringMap(spec?['deleteFile']);
+      final sedSpec = _asStringMap(spec?['sed']);
+      final actionRes = _asStringMap(ca['actionResult']);
+      final editRes = _asStringMap(actionRes?['edit']);
 
       String extractPathScopeUri(Object? scope) {
         if (scope is! Map<String, dynamic>) return '';
@@ -775,7 +775,7 @@ class ChatStep {
       String uri = spec?['targetFileUri']?.toString() ?? '';
       if (uri.isEmpty) uri = extractPathScopeUri(cmdSpec?['file']);
       if (uri.isEmpty) {
-        final cci = cmdSpec?['codeContext'] as Map<String, dynamic>?;
+        final cci = _asStringMap(cmdSpec?['codeContext']);
         uri = cci?['absoluteUri']?.toString() ?? '';
       }
       if (uri.isEmpty) uri = extractPathScopeUri(createSpec?['path']);
@@ -792,9 +792,9 @@ class ChatStep {
       int removed = 0;
       final diffBuf = StringBuffer();
 
-      final diffBlock = editRes?['diff'] as Map<String, dynamic>?;
-      final unifiedDiff = diffBlock?['unifiedDiff'] as Map<String, dynamic>?;
-      final diffLines = unifiedDiff?['lines'] as List<dynamic>? ?? const [];
+      final diffBlock = _asStringMap(editRes?['diff']);
+      final unifiedDiff = _asStringMap(diffBlock?['unifiedDiff']);
+      final diffLines = _asList(unifiedDiff?['lines']);
       if (diffLines.isNotEmpty) {
         for (final rawLine in diffLines) {
           if (rawLine is! Map<String, dynamic>) continue;
@@ -811,7 +811,7 @@ class ChatStep {
           }
         }
       } else {
-        final chunks = cmdSpec?['replacementChunks'] as List<dynamic>? ?? const [];
+        final chunks = _asList(cmdSpec?['replacementChunks']);
         for (final rawChunk in chunks) {
           if (rawChunk is! Map<String, dynamic>) continue;
           final target = rawChunk['targetContent']?.toString() ?? '';
@@ -832,10 +832,10 @@ class ChatStep {
         }
       }
 
-      final stats = ca['diffStats'] as Map<String, dynamic>?;
+      final stats = _asStringMap(ca['diffStats']);
       if (added == 0 && removed == 0 && stats != null) {
-        added = (stats['linesAdded'] as num?)?.toInt() ?? 0;
-        removed = (stats['linesRemoved'] as num?)?.toInt() ?? 0;
+        added = _asInt(stats['linesAdded']) ?? 0;
+        removed = _asInt(stats['linesRemoved']) ?? 0;
       }
       final statStr = (added > 0 || removed > 0) ? '+$added -$removed' : '';
 
@@ -880,6 +880,9 @@ class ChatStep {
     if (json['writeToFile'] is Map<String, dynamic>) {
       final wf = json['writeToFile'] as Map<String, dynamic>;
       final uri = wf['targetFileUri']?.toString() ?? '';
+      final rawCode = wf['codeContent']?.toString() ?? '';
+      final codeContent =
+          rawCode.isNotEmpty ? rawCode : (wf['content']?.toString() ?? '');
       return ChatStep(
         index: index,
         kind: ChatStepKind.codeAction,
@@ -887,6 +890,7 @@ class ChatStep {
         status: status,
         title: wf['fileCreated'] == true ? 'Create File' : 'Write File',
         text: shortFileName(uri),
+        codeOrOutput: codeContent,
         fileUri: uri.isNotEmpty ? uri : null,
         startedAt: startedAt,
         completedAt: completedAt,
@@ -1096,6 +1100,17 @@ class ChatStep {
   }
 }
 
+Map<String, dynamic>? _asStringMap(Object? value) =>
+    value is Map<String, dynamic> ? value : null;
+
+int? _asInt(Object? value) => switch (value) {
+  final num n when n.isFinite => n.toInt(),
+  final String s => int.tryParse(s.trim()),
+  _ => null,
+};
+
+List<dynamic> _asList(Object? value) => value is List ? value : const [];
+
 /// Parses ProtoJSON `google.protobuf.Duration` (e.g. `"2.415s"`, `"12s"`,
 /// or `{"seconds": "3", "nanos": 500000000}`).
 Duration? _parseProtoDuration(Object? value) {
@@ -1111,7 +1126,7 @@ Duration? _parseProtoDuration(Object? value) {
   }
   if (value is Map<String, dynamic>) {
     final secs = int.tryParse(value['seconds']?.toString() ?? '0') ?? 0;
-    final nanos = (value['nanos'] as num?)?.toInt() ?? 0;
+    final nanos = _asInt(value['nanos']) ?? 0;
     if (secs >= 0) {
       return Duration(seconds: secs, microseconds: nanos ~/ 1000);
     }

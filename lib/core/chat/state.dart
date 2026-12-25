@@ -526,6 +526,15 @@ class ConversationState {
     return token;
   }
 
+  bool isPendingInteractionCurrent(
+    String cascadeId,
+    int stepIndex,
+    int token,
+  ) {
+    final key = (cascadeId, stepIndex);
+    return pendingInteractions.contains(key) && _pendingTokens[key] == token;
+  }
+
   bool endPendingInteraction(String cascadeId, int stepIndex, int token) {
     final key = (cascadeId, stepIndex);
     if (_pendingTokens[key] != token) return false;

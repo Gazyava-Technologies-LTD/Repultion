@@ -130,7 +130,7 @@ class ChatComposerState extends State<ChatComposer> {
       'main',
       _insertVoiceTranscript,
     );
-    _syncDraft();
+    _syncDraft(notify: false);
   }
 
   bool _insertVoiceTranscript(String transcript) {
@@ -140,7 +140,7 @@ class ChatComposerState extends State<ChatComposer> {
     return true;
   }
 
-  void _syncDraft() {
+  void _syncDraft({bool notify = true}) {
     final ctrl = widget.controller;
     final id = ctrl.activeCascadeId;
     final revision = ctrl.newDraftRevision;
@@ -153,6 +153,17 @@ class ChatComposerState extends State<ChatComposer> {
       _slashOpenedExplicitly = false;
       _slashExplicitPrefix = '';
       _slashNavigated = false;
+      _slashQuery = '';
+      _slashStartOffset = -1;
+      _slashSelectedIndex = 0;
+      _slashDismissed = false;
+      _mentionQuery = null;
+      _mentionStartOffset = -1;
+      _mentionSelectedIndex = 0;
+      _mentionDismissed = false;
+      _mentionWorkspaceFiles = const [];
+      _mentionSearchTimer?.cancel();
+      _mentionSearchRequestId++;
     }
     final text = ctrl.getDraftText(id);
     if (text != _inputCtrl.text) {
@@ -175,12 +186,21 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
     final attachments = ctrl.getDraftAttachments(id);
-    if (!listEquals(_attachments, attachments)) {
-      setState(() {
+    final attachmentsChanged = !listEquals(_attachments, attachments);
+    if (attachmentsChanged) {
+      if (notify && mounted) {
+        setState(() {
+          _attachments
+            ..clear()
+            ..addAll(attachments);
+        });
+      } else {
         _attachments
           ..clear()
           ..addAll(attachments);
-      });
+      }
+    } else if (changedConversation && notify && mounted) {
+      setState(() {});
     }
   }
 
@@ -758,22 +778,29 @@ class ChatComposerState extends State<ChatComposer> {
         return;
       }
       unawaited(
-        ctrl.queryWorkspaceFiles(query).then((results) {
-          if (!mounted ||
-              !identical(widget.controller, ctrl) ||
-              requestId != _mentionSearchRequestId ||
-              ctrl.serverContext != serverContext ||
-              ctrl.settings.activeWorkspaceUri != wsUri) {
-            return;
-          }
-          if (_mentionSearchCache.length >= 32) {
-            _mentionSearchCache.remove(_mentionSearchCache.keys.first);
-          }
-          _mentionSearchCache[cacheKey] = results;
-          if (!listEquals(_mentionWorkspaceFiles, results)) {
-            setState(() => _mentionWorkspaceFiles = results);
-          }
-        }),
+        ctrl
+            .queryWorkspaceFiles(query)
+            .then((results) {
+              if (!mounted ||
+                  !identical(widget.controller, ctrl) ||
+                  requestId != _mentionSearchRequestId ||
+                  ctrl.serverContext != serverContext ||
+                  ctrl.settings.activeWorkspaceUri != wsUri) {
+                return;
+              }
+              if (results.isNotEmpty) {
+                if (_mentionSearchCache.length >= 32) {
+                  _mentionSearchCache.remove(_mentionSearchCache.keys.first);
+                }
+                _mentionSearchCache[cacheKey] = results;
+              }
+              if (!listEquals(_mentionWorkspaceFiles, results)) {
+                setState(() => _mentionWorkspaceFiles = results);
+              }
+            })
+            .catchError((Object e, StackTrace st) {
+              reportCaughtError('FILE_SEARCH', e, st, 'DEBUG');
+            }),
       );
     });
   }
@@ -1738,6 +1765,22 @@ class ChatComposerState extends State<ChatComposer> {
                             1920,
                             MediaQuery.devicePixelRatioOf(dialogCtx),
                             maxPx: 2560,
+                          ),
+                          errorBuilder: (_, _, _) => Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.broken_image_outlined,
+                                size: 32,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Could not decode image preview',
+                                style: Theme.of(dialogCtx).textTheme.bodySmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
                           ),
                         ),
                       ),

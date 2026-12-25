@@ -92,7 +92,8 @@ class ConversationHistory {
               return;
             }
             if (!earlyUpdated &&
-                !_state.sideQuestionEntries.any((e) => e.cascadeId == id)) {
+                !_state.sideQuestionEntries.any((e) => e.cascadeId == id) &&
+                _explicitlyUnhidesConversation(val, parsed)) {
               hiddenIds.remove(id);
               _state.hiddenConversationIds.remove(id);
             }
@@ -444,7 +445,10 @@ class ConversationHistory {
           _queue.updateQueueReadiness(
             id,
             ready: state?.idle == true,
-            observedSummaryStepCount: hasPending
+            observedSummaryStepCount:
+                hasPending &&
+                    (newStep ||
+                        (state != null && state.status != previousRun.status))
                 ? info.summary.stepCount
                 : null,
             runningBeforeEpoch:
@@ -511,9 +515,22 @@ class ConversationHistory {
         final resolved = cascadeId == null
             ? ChatStep.fromJson(index, item)
             : _state.resolveIncomingStep(cascadeId, index, item);
-        var step =
-            resolved ??
-            ChatStep.fromJson(index, item, interactionResumed: true);
+        var step = resolved;
+        if (step == null) {
+          final sanitized = Map<String, dynamic>.of(item)
+            ..remove('requestedInteraction')
+            ..remove('requested_interaction');
+          if ((sanitized['status']?.toString() ?? '')
+              .toUpperCase()
+              .contains('WAITING')) {
+            sanitized['status'] = '';
+          }
+          step = ChatStep.fromJson(
+            index,
+            sanitized,
+            interactionResumed: true,
+          );
+        }
         if (matchesPane && step.kind == ChatStepKind.userInput) {
           step = _queue.confirmUserStep(step, split: split);
         }
@@ -687,7 +704,11 @@ class ConversationHistory {
                 _queue.updateQueueReadiness(
                   id,
                   ready: state?.idle == true,
-                  observedSummaryStepCount: hasPending
+                  observedSummaryStepCount:
+                      hasPending &&
+                          (newStep ||
+                              (state != null &&
+                                  state.status != previousRun.status))
                       ? parsed.stepCount
                       : null,
                   runningBeforeEpoch:
@@ -709,7 +730,8 @@ class ConversationHistory {
               return;
             }
             _state.recordTrajectoryId(id, extractTrajectoryId(val));
-            if (!_state.sideQuestionEntries.any((e) => e.cascadeId == id)) {
+            if (!_state.sideQuestionEntries.any((e) => e.cascadeId == id) &&
+                _explicitlyUnhidesConversation(val, parsed)) {
               _state.hiddenConversationIds.remove(id);
             }
             _activeRefresh?.deleted.remove(id);
@@ -776,4 +798,16 @@ class ConversationHistory {
       return;
     }
   }
+}
+
+bool _explicitlyUnhidesConversation(
+  Map<String, dynamic> val,
+  ConversationSummary parsed,
+) {
+  final ann = val['annotations'];
+  if (ann is Map && ann['archived'] == false) return true;
+  final t = parsed.trajectoryType.toUpperCase();
+  return t.isNotEmpty &&
+      !t.contains('UNSPECIFIED') &&
+      (t.contains('CASCADE') || t.contains('USER_MAINLINE'));
 }

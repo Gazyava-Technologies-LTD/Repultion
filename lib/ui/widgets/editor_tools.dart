@@ -611,6 +611,7 @@ class CodeEditingController extends TextEditingController {
 }
 
 final RegExp _editorWordCharRe = RegExp(r'[\p{L}\p{N}_]', unicode: true);
+final RegExp _editorWordEndCharRe = RegExp(r'[\p{L}\p{N}\p{M}_]', unicode: true);
 
 RegExp buildEditorSearchRegex(
   String query, {
@@ -625,11 +626,11 @@ RegExp buildEditorSearchRegex(
   final startsWithWord = _editorWordCharRe.hasMatch(
     String.fromCharCode(runes.first),
   );
-  final endsWithWord = _editorWordCharRe.hasMatch(
+  final endsWithWord = _editorWordEndCharRe.hasMatch(
     String.fromCharCode(runes.last),
   );
-  final prefix = startsWithWord ? r'(?<![\p{L}\p{N}_])' : '';
-  final suffix = endsWithWord ? r'(?![\p{L}\p{N}_])' : '';
+  final prefix = startsWithWord ? r'(?<![\p{L}\p{N}\p{M}_])' : '';
+  final suffix = endsWithWord ? r'(?![\p{L}\p{N}\p{M}_])' : '';
   return RegExp(
     '$prefix$escaped$suffix',
     caseSensitive: caseSensitive,
@@ -820,11 +821,26 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
         (chunk) {
           if (stderrBytes < _kGitGrepStderrLimit) {
             final remaining = _kGitGrepStderrLimit - stderrBytes;
-            final slice = chunk.length > remaining
-                ? chunk.substring(0, remaining)
-                : chunk;
-            stderrBuf.write(slice);
-            stderrBytes += slice.length;
+            final chunkBytes = utf8.encode(chunk);
+            if (chunkBytes.length <= remaining) {
+              stderrBuf.write(chunk);
+              stderrBytes += chunkBytes.length;
+            } else {
+              var added = 0;
+              for (final rune in chunk.runes) {
+                final size = rune <= 0x7F
+                    ? 1
+                    : rune <= 0x7FF
+                    ? 2
+                    : rune <= 0xFFFF
+                    ? 3
+                    : 4;
+                if (added + size > remaining) break;
+                stderrBuf.writeCharCode(rune);
+                added += size;
+              }
+              stderrBytes = _kGitGrepStderrLimit;
+            }
           }
         },
         onError: (Object e) {
@@ -908,7 +924,7 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
   return (handled: false, hits: const <WorkspaceGrepHit>[]);
 }
 
-Future<({List<WorkspaceGrepHit> hits, List<String> errors})>
+Future<({List<WorkspaceGrepHit> hits, List<String> errors, bool timedOut})>
 _grepWorkspaceInIsolate(
   String rootPath,
   String query,
@@ -936,9 +952,12 @@ _grepWorkspaceInIsolate(
 
   Future<void> walk(Directory dir, int depth) async {
     if (depth > 8 || hits.length >= maxHits || isExpired()) return;
-    List<FileSystemEntity> entities;
+    final entities = <FileSystemEntity>[];
     try {
-      entities = await dir.list(followLinks: false).toList();
+      await for (final entity in dir.list(followLinks: false)) {
+        if (isExpired()) return;
+        entities.add(entity);
+      }
     } catch (e) {
       if (errors.length < 16) errors.add('$e');
       return;
@@ -994,11 +1013,8 @@ _grepWorkspaceInIsolate(
   }
 
   await walk(rootDir, 0);
-  if (timedOut && errors.length < 16) {
-    errors.add('fallback grep timed out after ${_kFallbackGrepTimeout.inSeconds}s');
-  }
   _sortGrepHits(hits, definitionsOnly: definitionsOnly);
-  return (hits: hits, errors: errors);
+  return (hits: hits, errors: errors, timedOut: timedOut);
 }
 
 /// Scans [rootPath] for lines matching [query] (case-insensitive substring).
@@ -1047,6 +1063,14 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
   final fallback = await Isolate.run(
     () => _grepWorkspaceInIsolate(rootPath, q, definitionsOnly, maxHits),
   );
+  if (fallback.timedOut) {
+    reportCaughtError(
+      'WORKSPACE_GREP',
+      'fallback grep timed out after ${_kFallbackGrepTimeout.inSeconds}s',
+      null,
+      'WARN',
+    );
+  }
   for (final err in fallback.errors) {
     reportCaughtError('WORKSPACE_GREP', err, null, 'DEBUG');
   }

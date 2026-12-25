@@ -114,7 +114,7 @@ class SwarmSnapshot {
     r'(?<![a-z0-9_.-])@([a-z0-9_-]+)',
     caseSensitive: false,
   );
-  static final RegExp _windowsAbsPathRe = RegExp(r'^[a-zA-Z]:[\\/]');
+  static final RegExp _windowsDrivePathRe = RegExp(r'^[a-zA-Z]:');
 
   static String _normalizeMemberState(Map<dynamic, dynamic> member) =>
       (member['state'] ?? member['phase'] ?? member['status'] ?? 'waiting')
@@ -254,14 +254,20 @@ class SwarmSnapshot {
             final caption = (match.group(2) ?? '').trim();
             if (shotPath.isNotEmpty) {
               String? resolvedPath;
-              if (baseDir != null &&
-                  baseDir.isNotEmpty &&
-                  !p.isAbsolute(shotPath) &&
-                  !_windowsAbsPathRe.hasMatch(shotPath)) {
+              if (baseDir != null && baseDir.isNotEmpty) {
                 final normalizedBase = p.normalize(baseDir);
-                final candidate = p.normalize(p.join(normalizedBase, shotPath));
-                if (p.isWithin(normalizedBase, candidate)) {
-                  resolvedPath = candidate;
+                if (p.isAbsolute(shotPath)) {
+                  final candidate = p.normalize(shotPath);
+                  if (p.isWithin(normalizedBase, candidate)) {
+                    resolvedPath = candidate;
+                  }
+                } else if (!_windowsDrivePathRe.hasMatch(shotPath)) {
+                  final candidate = p.normalize(
+                    p.join(normalizedBase, shotPath),
+                  );
+                  if (p.isWithin(normalizedBase, candidate)) {
+                    resolvedPath = candidate;
+                  }
                 }
               } else {
                 resolvedPath = shotPath;

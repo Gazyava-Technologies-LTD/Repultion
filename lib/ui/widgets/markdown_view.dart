@@ -557,6 +557,8 @@ class AgyMarkdownView extends StatefulWidget {
     this.onOpenConversation,
     this.baseDirectory,
     this.workspaceRoot,
+    this.untrustedReadme = false,
+    this.allowedImageBaseDir,
   });
 
   final String data;
@@ -570,6 +572,8 @@ class AgyMarkdownView extends StatefulWidget {
   final ValueChanged<String>? onOpenConversation;
   final String? baseDirectory;
   final String? workspaceRoot;
+  final bool untrustedReadme;
+  final String? allowedImageBaseDir;
 
   @override
   State<AgyMarkdownView> createState() => _AgyMarkdownViewState();
@@ -581,7 +585,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
   @override
   void didUpdateWidget(covariant AgyMarkdownView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.data.isEmpty && _selectedPlainText.isNotEmpty) {
+    if (widget.data != oldWidget.data && _selectedPlainText.isNotEmpty) {
       _selectedPlainText = '';
     }
   }
@@ -826,9 +830,13 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
           onOpenFile: widget.onOpenFile,
           baseDirectory: widget.baseDirectory,
           workspaceRoot: widget.workspaceRoot,
+          allowedImageBaseDir: widget.allowedImageBaseDir,
         );
 
       case _MdKind.pluginCard:
+        if (widget.untrustedReadme) {
+          return const SizedBox.shrink();
+        }
         return InlinePluginMarketplaceCard(
           catalogId: block.text,
           controller: widget.controller,
@@ -977,6 +985,9 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
       }
     }
     if (target.startsWith('sidecar://')) {
+      if (widget.untrustedReadme) {
+        return Text(label, textScaler: TextScaler.noScaling, style: base);
+      }
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
@@ -1068,6 +1079,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
       }
     }
     if (target.startsWith('sidecar://')) {
+      if (widget.untrustedReadme) return Future.value();
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
@@ -1115,7 +1127,9 @@ class _MarkdownLinkScope extends InheritedWidget {
       view.onOpenSidecar != oldWidget.view.onOpenSidecar ||
       view.onOpenConversation != oldWidget.view.onOpenConversation ||
       view.baseDirectory != oldWidget.view.baseDirectory ||
-      view.workspaceRoot != oldWidget.view.workspaceRoot;
+      view.workspaceRoot != oldWidget.view.workspaceRoot ||
+      view.untrustedReadme != oldWidget.view.untrustedReadme ||
+      view.allowedImageBaseDir != oldWidget.view.allowedImageBaseDir;
 }
 
 // Cached spans carry only the link data. Each mounted link uses its own view.
@@ -1369,12 +1383,18 @@ List<InlineSpan> _parseInline(
             _ => null,
           }
         : null;
-    final isEscapedPipe =
-        link == null &&
+    var isEscapedPipe = false;
+    if (link == null &&
         math == null &&
         text.codeUnitAt(offset) == 0x5c &&
         offset + 1 < text.length &&
-        text.codeUnitAt(offset + 1) == 0x7c;
+        text.codeUnitAt(offset + 1) == 0x7c) {
+      var backslashes = 0;
+      for (var i = offset; i >= 0 && text.codeUnitAt(i) == 0x5c; i--) {
+        backslashes++;
+      }
+      isEscapedPipe = backslashes.isOdd;
+    }
     if (link == null && math == null && formatting == null && !isEscapedPipe) {
       offset++;
       continue;
@@ -1561,7 +1581,39 @@ final _mdPluginCardsOnlyRe = RegExp(
 final _mdPluginCardRe = RegExp(
   r'''<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)''',
 );
-final _mdImageRe = RegExp(r'^!\[([^\]]*)\]\(([^)]+)\)$');
+({String alt, String url})? _parseStandaloneImage(String trimmed) {
+  if (!trimmed.startsWith('![') || !trimmed.endsWith(')')) return null;
+  final closeBracket = trimmed.indexOf(']', 2);
+  if (closeBracket < 2 ||
+      closeBracket + 1 >= trimmed.length ||
+      trimmed.codeUnitAt(closeBracket + 1) != 0x28) {
+    return null;
+  }
+  final alt = trimmed.substring(2, closeBracket);
+  final urlStart = closeBracket + 2;
+  var depth = 1;
+  var i = urlStart;
+  while (i < trimmed.length) {
+    final cu = trimmed.codeUnitAt(i);
+    if (cu == 0x5c && i + 1 < trimmed.length) {
+      i += 2;
+      continue;
+    }
+    if (cu == 0x28) {
+      depth++;
+    } else if (cu == 0x29) {
+      depth--;
+      if (depth == 0) {
+        if (i != trimmed.length - 1) return null;
+        final url = trimmed.substring(urlStart, i).trim();
+        if (url.isEmpty) return null;
+        return (alt: alt.trim(), url: url);
+      }
+    }
+    i++;
+  }
+  return null;
+}
 final _mdHeadingRe = RegExp(r'^(#{1,6})\s+(.+)$');
 final _mdBulletRe = RegExp(r'^([-*+])(\s+)(.+)$');
 final _mdTaskRe = RegExp(r'^\[([ xX])\](?:\s+(.*)|$)');
@@ -1842,15 +1894,15 @@ _ParseTailResult _parseBlocksRange(
       continue;
     }
 
-    final imgMatch = _mdImageRe.firstMatch(trimmed);
+    final imgMatch = _parseStandaloneImage(trimmed);
     if (imgMatch != null) {
       flushParagraph();
       clearListContext();
       blocks.add(
         _MdBlock(
           kind: _MdKind.image,
-          language: imgMatch.group(1)?.trim() ?? '',
-          text: imgMatch.group(2)?.trim() ?? '',
+          language: imgMatch.alt,
+          text: imgMatch.url,
         ),
       );
       markSafeAfterLine(cur);
@@ -2398,6 +2450,7 @@ class _MarkdownImageCard extends StatelessWidget {
     this.onOpenFile,
     this.baseDirectory,
     this.workspaceRoot,
+    this.allowedImageBaseDir,
   });
 
   final String source;
@@ -2405,6 +2458,7 @@ class _MarkdownImageCard extends StatelessWidget {
   final ValueChanged<String>? onOpenFile;
   final String? baseDirectory;
   final String? workspaceRoot;
+  final String? allowedImageBaseDir;
 
   @override
   Widget build(BuildContext context) {
@@ -2419,7 +2473,27 @@ class _MarkdownImageCard extends StatelessWidget {
     if (remoteUri == null) {
       final cleaned = source.replaceAll('"', '').trim();
       final directPath = fileUriToPath(cleaned);
-      if (p.isAbsolute(directPath)) {
+      if (allowedImageBaseDir != null && allowedImageBaseDir!.isNotEmpty) {
+        if (p.isAbsolute(directPath)) {
+          final normBase = p.normalize(allowedImageBaseDir!);
+          final normPath = p.normalize(directPath);
+          if (p.isAbsolute(normBase) && p.isWithin(normBase, normPath)) {
+            localPath = normPath;
+            allowedRoot = normBase;
+            openTarget = pathToFileUri(normPath);
+          }
+        } else {
+          final resolved = resolveRelativeMarkdownPath(
+            cleaned,
+            baseDirectory: allowedImageBaseDir!,
+          );
+          if (resolved != null) {
+            localPath = resolved.path;
+            allowedRoot = resolved.bound;
+            openTarget = pathToFileUri(resolved.path);
+          }
+        }
+      } else if (p.isAbsolute(directPath)) {
         localPath = directPath;
       } else if (baseDirectory != null && baseDirectory!.isNotEmpty) {
         final resolved = resolveRelativeMarkdownPath(
@@ -2499,7 +2573,7 @@ class _MarkdownImageCard extends StatelessWidget {
           children: [
             guardPreview((context) => ChatImagePreview(
               label: label,
-              onTap: (remoteUri != null || localPath != null)
+              onTap: (remoteUri != null || (localPath != null && verifiedFile != null))
                   ? () async {
                       final file = localPath == null
                           ? null

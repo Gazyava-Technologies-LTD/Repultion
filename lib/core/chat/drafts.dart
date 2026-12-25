@@ -154,19 +154,10 @@ class ChatDrafts extends ChangeNotifier {
       draftTexts[to] = toText.isEmpty ? fromText : '$toText\n$fromText';
     }
     if (fromAttachments != null && fromAttachments.isNotEmpty) {
-      final merged = <PendingAttachment>[];
-      final seen = <(String, String, String, String?)>{};
-      for (final item in [...?draftAttachments[to], ...fromAttachments]) {
-        if (seen.add((
-          item.name,
-          item.mimeType,
-          item.base64Data,
-          item.filePath,
-        ))) {
-          merged.add(item);
-        }
-      }
-      draftAttachments[to] = merged;
+      draftAttachments[to] = mergeUniqueAttachments(
+        draftAttachments[to] ?? const [],
+        fromAttachments,
+      );
     }
     notifyListeners();
     _notify({ChangeSlice.draft});

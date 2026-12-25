@@ -503,21 +503,42 @@ class _LatexParser {
   LatexNode _parseEnvironment(String env) {
     if (++_depth > _latexMaxDepth) throw const _LatexDepthExceeded();
     try {
+      final beginTag = '\\begin{$env}';
       final endTag = '\\end{$env}';
-      final endIdx = src.indexOf(endTag, pos);
+      var depth = 1;
+      var search = pos;
+      var endIdx = -1;
+      while (depth > 0) {
+        final nextBegin = src.indexOf(beginTag, search);
+        final nextEnd = src.indexOf(endTag, search);
+        if (nextEnd < 0) break;
+        if (nextBegin >= 0 && nextBegin < nextEnd) {
+          if (!_isEscapedBackslash(src, nextBegin)) {
+            depth++;
+          }
+          search = nextBegin + beginTag.length;
+        } else {
+          if (!_isEscapedBackslash(src, nextEnd)) {
+            depth--;
+            if (depth == 0) {
+              endIdx = nextEnd;
+            }
+          }
+          search = nextEnd + endTag.length;
+        }
+      }
       final body =
           endIdx >= 0 ? src.substring(pos, endIdx) : src.substring(pos);
       pos = endIdx >= 0 ? endIdx + endTag.length : src.length;
 
-      final rawRows = body
-          .split(r'\\')
+      final rawRows = _splitEnvTopLevel(body, r'\\')
           .map((r) => r.trim())
           .where((r) => r.isNotEmpty)
           .toList();
       final rows = <List<LatexNode>>[
         for (final r in rawRows)
           [
-            for (final cell in r.split('&'))
+            for (final cell in _splitEnvTopLevel(r, '&'))
               _LatexParser(cell.trim(), initialDepth: _depth).parseSequence(),
           ],
       ];
@@ -539,6 +560,48 @@ class _LatexParser {
       _depth--;
     }
   }
+}
+
+bool _isEscapedBackslash(String src, int index) {
+  var count = 0;
+  for (var i = index - 1; i >= 0 && src.codeUnitAt(i) == 0x5c; i--) {
+    count++;
+  }
+  return count.isOdd;
+}
+
+List<String> _splitEnvTopLevel(String input, String delimiter) {
+  final parts = <String>[];
+  var start = 0;
+  var envDepth = 0;
+  var i = 0;
+  while (i < input.length) {
+    if (envDepth > 0 && input.startsWith(r'\\', i)) {
+      i += 2;
+      continue;
+    }
+    if (input.startsWith(r'\begin{', i) && !_isEscapedBackslash(input, i)) {
+      envDepth++;
+      i += 7;
+      continue;
+    }
+    if (input.startsWith(r'\end{', i) &&
+        envDepth > 0 &&
+        !_isEscapedBackslash(input, i)) {
+      envDepth--;
+      i += 5;
+      continue;
+    }
+    if (envDepth == 0 && input.startsWith(delimiter, i)) {
+      parts.add(input.substring(start, i));
+      i += delimiter.length;
+      start = i;
+      continue;
+    }
+    i++;
+  }
+  parts.add(input.substring(start));
+  return parts;
 }
 
 /// Renders an inline LaTeX math expression natively inside text spans.
@@ -993,18 +1056,42 @@ class _NativeMermaidCanvasState extends State<NativeMermaidCanvas> {
         keys.contains(LogicalKeyboardKey.controlRight);
   }
 
-  void _zoomAt(Offset focalPoint, double scrollDeltaDy) {
+  Matrix4 _clampTransform(Matrix4 matrix, double scale, Size canvasSize) {
+    final viewport = context.size;
+    if (viewport == null || viewport.isEmpty) return matrix;
+    const margin = 24.0;
+    final scaledW = canvasSize.width * scale;
+    final scaledH = canvasSize.height * scale;
+    final minTx = math.min(0.0, viewport.width - scaledW) - margin;
+    final maxTx = math.max(0.0, viewport.width - scaledW) + margin;
+    final minTy = math.min(0.0, viewport.height - scaledH) - margin;
+    final maxTy = math.max(0.0, viewport.height - scaledH) + margin;
+    final t = matrix.getTranslation();
+    final tx = t.x.clamp(minTx, maxTx);
+    final ty = t.y.clamp(minTy, maxTy);
+    if (tx != t.x || ty != t.y) {
+      matrix.setTranslationRaw(tx, ty, t.z);
+    }
+    return matrix;
+  }
+
+  void _zoomAt(Offset focalPoint, double scrollDeltaDy, Size canvasSize) {
     final currentScale = _transformationController.value.getMaxScaleOnAxis();
     final scaleFactor = math.exp(-scrollDeltaDy / 200.0);
     final nextScale = (currentScale * scaleFactor).clamp(_minScale, _maxScale);
     if ((nextScale - currentScale).abs() < 1e-6) return;
     final ratio = nextScale / currentScale;
     final current = _transformationController.value.clone();
-    _transformationController.value = Matrix4.identity()
+    final next = Matrix4.identity()
       ..translateByDouble(focalPoint.dx, focalPoint.dy, 0, 1)
       ..scaleByDouble(ratio, ratio, 1, 1)
       ..translateByDouble(-focalPoint.dx, -focalPoint.dy, 0, 1)
       ..multiply(current);
+    _transformationController.value = _clampTransform(
+      next,
+      nextScale,
+      canvasSize,
+    );
   }
 
   @override
@@ -1033,7 +1120,11 @@ class _NativeMermaidCanvasState extends State<NativeMermaidCanvas> {
               event.scrollDelta.dy != 0 &&
               _isCtrlPressed()) {
             GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-              _zoomAt(event.localPosition, event.scrollDelta.dy);
+              _zoomAt(
+                event.localPosition,
+                event.scrollDelta.dy,
+                layout.canvasSize,
+              );
             });
           }
         },

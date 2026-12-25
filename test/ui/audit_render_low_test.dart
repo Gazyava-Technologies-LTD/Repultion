@@ -593,8 +593,17 @@ void main() {
         ),
       );
       await tester.pump();
+      final readyDeadline = DateTime.now().add(const Duration(seconds: 10));
+      while ((find.byType(Image).evaluate().isEmpty ||
+              tester.getSize(find.byType(ChatImagePreview)).height <= 0) &&
+          DateTime.now().isBefore(readyDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
       await tester.tap(find.byType(ChatImagePreview));
-      for (var i = 0; i < 40 && find.byType(Dialog).evaluate().isEmpty; i++) {
+      final dialogDeadline = DateTime.now().add(const Duration(seconds: 10));
+      while (find.byType(Dialog).evaluate().isEmpty &&
+          DateTime.now().isBefore(dialogDeadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
         await tester.pump();
       }

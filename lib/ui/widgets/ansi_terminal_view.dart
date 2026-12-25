@@ -785,10 +785,10 @@ class _AnsiLineBuffer {
             _maxPaddingCells,
             math.max(0, _maxLinePaddingCells - _linePaddingCells),
           );
-          column = math.min(
-            column + math.min(distance, maxJump),
-            _line.length + maxJump,
-          );
+          final maxColumnPos = _line.length + maxJump;
+          if (column < maxColumnPos) {
+            column += math.min(distance, maxColumnPos - column);
+          }
         } else if (column < colLimit) {
           column = math.min(
             colLimit - 1,

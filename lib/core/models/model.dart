@@ -60,13 +60,22 @@ class ModelOption {
     final modelId = (json['modelId'] as String?)?.isNotEmpty == true
         ? json['modelId'] as String
         : (modelEnum?.toString() ?? alias?.toString() ?? json['label']?.toString() ?? '');
-    final quota = json['quotaInfo'] as Map<String, dynamic>?;
+    final quota = switch (json['quotaInfo']) {
+      final Map<String, dynamic> m => m,
+      _ => null,
+    };
     final rawFraction = quota?['remainingFraction'];
+    final double? parsedFraction = switch (rawFraction) {
+      final num n when n.isFinite => n.toDouble(),
+      final String s => switch (double.tryParse(s.trim())) {
+        final double d when d.isFinite => d,
+        _ => null,
+      },
+      _ => null,
+    };
     final double? quotaRemainingFraction = quota == null
         ? null
-        : (rawFraction is num && rawFraction.isFinite
-              ? rawFraction.toDouble()
-              : (rawFraction == null ? 0.0 : null));
+        : (parsedFraction ?? (rawFraction == null ? 0.0 : null));
     return ModelOption(
       label: json['label']?.toString() ?? modelId,
       id: modelId,

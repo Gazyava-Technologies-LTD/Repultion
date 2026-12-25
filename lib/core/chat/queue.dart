@@ -41,7 +41,7 @@ const int _attachmentDigestPrefixLength = 64 * 1024;
 AttachmentIdentity _attachmentIdentity(PendingAttachment attachment) {
   final data = attachment.base64Data.trim();
   return (
-    mimeType: attachment.mimeType.toLowerCase(),
+    mimeType: attachment.mimeType.trim().toLowerCase(),
     data: data,
     uri: data.isEmpty ? (attachment.effectiveUri ?? '') : '',
   );
@@ -56,7 +56,7 @@ _attachmentRetryKey(PendingAttachment attachment) {
   final uri = data.isEmpty ? (attachment.effectiveUri ?? '') : '';
   return (
     name: attachment.name,
-    mimeType: attachment.mimeType.toLowerCase(),
+    mimeType: attachment.mimeType.trim().toLowerCase(),
     length: data.length,
     uri: uri,
     prefixDigest: data.isEmpty ? '' : sha256Bytes(utf8.encode(prefix)),
@@ -157,7 +157,11 @@ class PendingTurn {
           final dataStr = data is String ? data.trim() : '';
           final uriStr = dataStr.isEmpty && uri is String ? uri.trim() : '';
           if (dataStr.isEmpty && uriStr.isEmpty) return null;
-          media.add((mimeType: mime.toLowerCase(), data: dataStr, uri: uriStr));
+          media.add((
+            mimeType: mime.trim().toLowerCase(),
+            data: dataStr,
+            uri: uriStr,
+          ));
         }
       }
     }
@@ -407,8 +411,14 @@ class MessageQueue {
         message.sending ||
         message._editing ||
         message.error == null ||
-        !queue.messages.contains(message)) {
+        !queue.messages.contains(message) ||
+        !_session.serverStatus.isRunning) {
       return;
+    }
+    if (!queue.ready &&
+        queue.pendingTurns.isEmpty &&
+        _state.stateFor(id).idle) {
+      queue.ready = true;
     }
     message._error = null;
     _notify(_state.conversationSlicesFor(id));
@@ -981,6 +991,13 @@ class MessageQueue {
     return true;
   }
 
+  @visibleForTesting
+  Future<bool> reconcileSendForTest(
+    String cascadeId,
+    PendingTurn turn,
+    bool Function() current,
+  ) => _reconcileSend(cascadeId, turn, current);
+
   Future<bool> _reconcileSend(
     String cascadeId,
     PendingTurn turn,
@@ -1032,7 +1049,20 @@ class MessageQueue {
           'Could not read the conversation step at index $index.',
         );
       }
-      final step = ChatStep.fromJson(index, raw);
+      final ChatStep step;
+      try {
+        step = ChatStep.fromJson(index, raw);
+      } catch (e, st) {
+        _reportCaught('QUEUE_HISTORY_STEP', e, st);
+        final couldBeUserInput =
+            raw['userInput'] != null ||
+            (raw['type']?.toString().toUpperCase().contains('USER_INPUT') ??
+                false);
+        if (couldBeUserInput && index >= turn.baselineSummaryStepCount) {
+          ambiguous = true;
+        }
+        continue;
+      }
       if (step.kind != ChatStepKind.userInput ||
           step.text.trim() != turn.text) {
         continue;
@@ -1044,6 +1074,12 @@ class MessageQueue {
           newMatches++;
         }
       } else if (index >= turn.baselineSummaryStepCount) {
+        final stepClientId = _extractClientMessageId(step.raw);
+        if (turn.clientMessageId != null &&
+            stepClientId != null &&
+            turn.clientMessageId != stepClientId) {
+          continue;
+        }
         final media = PendingTurn._stepAttachments(step);
         ambiguous |=
             media == null ||

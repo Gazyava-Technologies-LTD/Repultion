@@ -1410,6 +1410,180 @@ void main() {
     await tester.pump();
     expect(tester.widget<TextField>(field).controller!.text, 'hello /plan ');
   });
+
+  test('R1-2-4: terminal mention strips >256 KiB ANSI and truncated OSC ESC', () {
+    final ctrl = _LowComposerController();
+    addTearDown(ctrl.dispose);
+
+    String bodyOf(String insertText) {
+      final firstNl = insertText.indexOf('\n');
+      final lastNl = insertText.lastIndexOf('\n');
+      return insertText.substring(firstNl + 1, lastNl);
+    }
+
+    // Truncated OSC ending with bare ESC must not leak title or ESC.
+    ctrl.activeTerminal = const TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: 'ok\x1B]0;title\x1B',
+    );
+    expect(bodyOf(matchingMentions(ctrl, 'terminal').first.insertText), 'ok');
+
+    // Unterminated OSC followed by another CSI sequence strips both cleanly.
+    ctrl.activeTerminal = const TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: 'ok\x1B]0;title\x1B[31mred',
+    );
+    expect(
+      bodyOf(matchingMentions(ctrl, 'terminal').first.insertText),
+      'okred',
+    );
+
+    // Output larger than 256 KiB with ANSI straddling the 256 KiB scanStart boundary.
+    final hugeOutput = '${'a' * 300000}\x1B[38;2;255;100;10m${'x' * 262140}';
+    ctrl.activeTerminal = TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: hugeOutput,
+    );
+    final hugeBody = bodyOf(matchingMentions(ctrl, 'terminal').first.insertText);
+    expect(hugeBody.contains('\x1B'), isFalse);
+    expect(hugeBody.contains('[38;2;'), isFalse);
+    expect(hugeBody.endsWith('x' * 100), isTrue);
+  });
+
+  testWidgets(
+    'R1-2-4: switching conversation to matching non-empty draft clears slash/mention popover',
+    (tester) async {
+      final ctrl = _LowComposerController()..activeCascadeId = 'conv-a';
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      ctrl.setDraftText('conv-a', '/pl');
+      ctrl.setDraftText('conv-b', '/pl');
+
+      await tester.pumpWidget(
+        _wrapApp(
+          ChatComposer(
+            controller: ctrl,
+            isEmptyDraft: false,
+            onOpenPlugins: () {},
+            onSend: (_, _) async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      final field = find.byType(TextField);
+      // Focus and re-enter '/pl' so slash popover opens on conv-a.
+      await tester.tap(field);
+      await tester.pump();
+      await tester.enterText(field, '');
+      await tester.pump();
+      await tester.enterText(field, '/pl');
+      await tester.pump();
+      expect(find.byType(SlashSuggestions), findsOneWidget);
+
+      // Switch to conv-b whose draft text is identical ('/pl').
+      ctrl.switchConversation('conv-b');
+      await tester.pump();
+      expect(find.byType(SlashSuggestions), findsNothing);
+      expect(tester.widget<TextField>(field).controller!.text, '/pl');
+    },
+  );
+
+  testWidgets(
+    'R1-2-5: failed mention file search is not cached and retries on next query',
+    (tester) async {
+      final ctrl = _MentionErrorController()..activeCascadeId = 'conv-m';
+      ctrl.settings = const ClientSettings(
+        autoStartServer: false,
+        activeWorkspaceUri: 'file:///ws',
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+
+      await tester.pumpWidget(
+        _wrapApp(
+          ChatComposer(
+            controller: ctrl,
+            isEmptyDraft: false,
+            onOpenPlugins: () {},
+            onSend: (_, _) async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      final field = find.byType(TextField);
+      await tester.enterText(field, '@abc');
+      await _waitFor(tester, () => ctrl.queryCalls == 1);
+
+      // First call threw; re-triggering the same query must call again and succeed.
+      await tester.enterText(field, '@ab');
+      await tester.pump();
+      await tester.enterText(field, '@abc');
+      await _waitFor(
+        tester,
+        () =>
+            ctrl.queryCalls == 2 &&
+            find.textContaining('abc.dart').evaluate().isNotEmpty,
+      );
+      expect(ctrl.queryCalls, 2);
+    },
+  );
+
+  testWidgets(
+    'R1-2-16: attachment image preview dialog renders errorBuilder for corrupt image bytes',
+    (tester) async {
+      final ctrl = _LowComposerController()..activeCascadeId = 'conv-img';
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      ctrl.setDraftAttachments('conv-img', [
+        PendingAttachment(
+          name: 'broken.png',
+          mimeType: 'image/png',
+          base64Data: base64Encode([1, 2, 3, 4]),
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          ChatComposer(
+            controller: ctrl,
+            isEmptyDraft: false,
+            onOpenPlugins: () {},
+            onSend: (_, _) async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      // Tap attachment preview tooltip to open the zoomable preview dialog.
+      await tester.tap(find.byTooltip('Preview broken.png'));
+      await _waitFor(
+        tester,
+        () => find.text('Could not decode image preview').evaluate().isNotEmpty,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byIcon(Icons.broken_image_outlined),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+}
+
+class _MentionErrorController extends _LowComposerController {
+  int queryCalls = 0;
+
+  @override
+  Future<List<String>> queryWorkspaceFiles(String query) async {
+    queryCalls++;
+    if (queryCalls == 1) {
+      throw StateError('transient search failure');
+    }
+    return const ['file:///ws/lib/abc.dart'];
+  }
 }
 
 class _AsyncPasteController extends HermeticTestController {

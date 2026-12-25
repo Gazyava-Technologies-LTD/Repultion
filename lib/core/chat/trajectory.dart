@@ -384,7 +384,10 @@ class TrajectoryController {
           _state.activeSelectionRevision != revision) {
         return;
       }
-      final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
+      final list = switch (resp['generatorMetadata']) {
+        final List<dynamic> l => l,
+        _ => const <dynamic>[],
+      };
       _ingestGeneratorMetadatas(list);
       _notify({ChangeSlice.mainConversation});
     } catch (e) {
@@ -399,17 +402,28 @@ class TrajectoryController {
     for (var i = 0; i < list.length; i++) {
       final item = list[i];
       if (item is! Map<String, dynamic>) continue;
-      final chatModel = item['chatModel'] as Map<String, dynamic>?;
-      final usageMap = chatModel?['usage'] as Map<String, dynamic>?;
+      final chatModel = switch (item['chatModel']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      final usageMap = switch (chatModel?['usage']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
       if (usageMap == null) continue;
       final usage = StepTokenUsage.fromUsageJson(usageMap);
       if (!usage.hasData) continue;
-      final indices = item['stepIndices'] as List<dynamic>? ?? const [];
+      final indices = switch (item['stepIndices']) {
+        final List<dynamic> l => l,
+        _ => const <dynamic>[],
+      };
       var maxIdx = -1;
       for (final rawIdx in indices) {
-        final idx = rawIdx is num
-            ? rawIdx.toInt()
-            : int.tryParse(rawIdx.toString());
+        final idx = switch (rawIdx) {
+          final num n when n.isFinite => n.toInt(),
+          final Object o => int.tryParse(o.toString()),
+          null => null,
+        };
         if (idx != null) {
           _state.stepTokenUsage[idx] = usage;
           if (idx > maxIdx) maxIdx = idx;
@@ -705,8 +719,10 @@ class TrajectoryController {
             }
           }
         }
-        final genUpd =
-            mainUpd['generatorMetadatasUpdate'] as Map<String, dynamic>?;
+        final genUpd = switch (mainUpd['generatorMetadatasUpdate']) {
+          final Map<String, dynamic> m => m,
+          _ => null,
+        };
         if (genUpd != null && genUpd['generatorMetadatas'] is List) {
           _ingestGeneratorMetadatas(
             genUpd['generatorMetadatas'] as List<dynamic>,
@@ -714,8 +730,10 @@ class TrajectoryController {
         }
       }
 
-      final diffsUpd =
-          update['trajectoryFileDiffsUpdate'] as Map<String, dynamic>?;
+      final diffsUpd = switch (update['trajectoryFileDiffsUpdate']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
       if (_state.activeCascadeId != null &&
           diffsUpd != null &&
           diffsUpd['diffs'] is List) {

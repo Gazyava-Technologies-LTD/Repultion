@@ -71,6 +71,17 @@ bool isAskQuestionInteraction(ChatStep step) {
     final key = requested.keys.first;
     return key == 'askQuestion' || key == 'ask_question';
   }
+  if (step.raw['askQuestion'] is Map || step.raw['ask_question'] is Map) {
+    return true;
+  }
+  final meta = step.raw['metadata'];
+  if (meta is Map) {
+    final toolCall = meta['toolCall'];
+    if (toolCall is Map) {
+      final name = toolCall['name']?.toString().trim().toLowerCase() ?? '';
+      if (name == 'ask_question' || name == 'askquestion') return true;
+    }
+  }
   return step.rawType.toUpperCase().contains('ASK_QUESTION');
 }
 

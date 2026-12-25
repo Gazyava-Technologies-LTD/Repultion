@@ -290,7 +290,9 @@ class _DiffLineRowState extends State<DiffLineRow> {
                               return fallback!;
                             }
                             return Tooltip(
-                              message: 'Comment on line ${widget.lineNo}',
+                              message: widget.row.kind == DiffRowKind.removed
+                                  ? 'Comment on original line ${widget.lineNo}'
+                                  : 'Comment on line ${widget.lineNo}',
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(4),
                                 onTap: widget.onToggleComment,

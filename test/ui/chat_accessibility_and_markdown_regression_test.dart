@@ -240,6 +240,16 @@ void main() {
         await _tabTo(tester, find.widgetWithText(InkWell, 'Open file'));
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         expect(opened, 'file:///src/example.dart');
+        final imgStopwatch = Stopwatch()..start();
+        while (find.byType(Image).evaluate().isEmpty) {
+          if (imgStopwatch.elapsed >= const Duration(seconds: 10)) {
+            throw TimeoutException(
+              'Local image verification did not complete within 10s',
+            );
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
         await _tabTo(
           tester,
           find.descendant(
