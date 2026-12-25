@@ -6,6 +6,7 @@ import 'dart:ui' show CheckedState, Tristate;
 import 'package:agy_client/core/diag_reporter.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:agy_client/ui/widgets/chat_step_card.dart';
 import 'package:agy_client/ui/widgets/markdown_view.dart';
 import 'package:agy_client/ui/widgets/rich_renderers.dart';
@@ -1012,6 +1013,91 @@ void main() {
       expect(crlfAtLimit.length, greaterThan(2000));
       expect(crlfAtLimit.replaceAll('\r\n', '\n').length, lessThanOrEqualTo(2000));
       expect(find.text('Show full'), findsNothing);
+    },
+  );
+
+  // Review round 2 — unbounded maxColumn eviction, cumulative padding, surrogate/CJK tail width
+  test('parseAnsiToTextSpans with maxColumn null handles >256K lines and caps padding', () {
+    const baseStyle = TextStyle(fontSize: 13);
+    final hugeSpans = parseAnsiToTextSpans(
+      '${'a' * 260000}\nb',
+      liveTerminal: false,
+      baseStyle: baseStyle,
+      isDark: true,
+      maxColumn: null,
+    );
+    final hugeText = hugeSpans.map((s) => s.text ?? '').join();
+    expect(hugeText.length, 260002);
+    expect(hugeText, endsWith('\nb'));
+
+    // Second newline evicts the oversized first line cleanly without negative history.
+    final evictedSpans = parseAnsiToTextSpans(
+      '${'a' * 260000}\nb\nc',
+      liveTerminal: false,
+      baseStyle: baseStyle,
+      isDark: true,
+      maxColumn: null,
+    );
+    expect(evictedSpans.map((s) => s.text ?? '').join(), 'b\nc');
+
+    // Repeated ESC[256Cx cannot blow up a single line past _maxLinePaddingCells (4096) + text.
+    final paddedSpans = parseAnsiToTextSpans(
+      '\x1b[256Cx' * 500,
+      liveTerminal: false,
+      baseStyle: baseStyle,
+      isDark: true,
+      maxColumn: null,
+    );
+    final paddedText = paddedSpans.map((s) => s.text ?? '').join();
+    expect(paddedText.length, lessThanOrEqualTo(4096 + 500));
+  });
+
+  testWidgets(
+    'virtualized code box preserves surrogate boundary and widens non-ASCII tail estimate',
+    (tester) async {
+      final asciiLine = 'a' * 4049;
+      final cjkLine = '${'a' * 2047}😀${'漢' * 2000}';
+      expect(cjkLine.length, asciiLine.length);
+
+      double boxWidth() => tester
+          .getSize(
+            find.descendant(
+              of: find.byType(VirtualizedStepCodeBox),
+              matching: find.byType(SelectionArea),
+            ),
+          )
+          .width;
+
+      await tester.pumpWidget(
+        _wrap(
+          VirtualizedStepCodeBox(
+            text: asciiLine,
+            fontSize: 13,
+            diffMode: false,
+            maxHeight: 160,
+            maxPreviewChars: 5000,
+          ),
+        ),
+      );
+      await tester.pump();
+      final asciiWidth = boxWidth();
+
+      await tester.pumpWidget(
+        _wrap(
+          VirtualizedStepCodeBox(
+            text: cjkLine,
+            fontSize: 13,
+            diffMode: false,
+            maxHeight: 160,
+            maxPreviewChars: 5000,
+          ),
+        ),
+      );
+      await tester.pump();
+      final cjkWidth = boxWidth();
+
+      expect(tester.takeException(), isNull);
+      expect(cjkWidth, greaterThan(asciiWidth));
     },
   );
 }

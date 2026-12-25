@@ -774,15 +774,29 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
             ).ceilToDouble() +
             28;
       } else {
-        final sample = plain.substring(0, _maxMeasuredLineChars);
+        var sampleLen = _maxMeasuredLineChars;
+        final lastUnit = plain.codeUnitAt(sampleLen - 1);
+        if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+          sampleLen--;
+        }
+        final sample = plain.substring(0, sampleLen);
         final sampleWidth = TextPainter.computeWidth(
           text: TextSpan(text: sample, style: baseStyle),
           textDirection: direction,
           textScaler: scaler,
         );
-        width = (sampleWidth * (plain.length / _maxMeasuredLineChars))
-                .ceilToDouble() +
-            28;
+        var tailHasNonAscii = false;
+        for (var i = sampleLen; i < plain.length; i++) {
+          if (plain.codeUnitAt(i) >= 0x80) {
+            tailHasNonAscii = true;
+            break;
+          }
+        }
+        final tailWidth =
+            (sampleWidth / sampleLen) *
+            (plain.length - sampleLen) *
+            (tailHasNonAscii ? 2.0 : 1.0);
+        width = (sampleWidth + tailWidth).ceilToDouble() + 28;
       }
     }
     _cachedLineWidth = width;

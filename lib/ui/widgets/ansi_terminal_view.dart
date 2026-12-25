@@ -575,6 +575,7 @@ class _AnsiLineBuffer {
 
   static const _maxColumn = 4096;
   static const _maxPaddingCells = 256;
+  static const _maxLinePaddingCells = 4096;
   static const _maxHistoryLines = 16384;
   // Reserve space for the active line so writes need no history bookkeeping.
   static const _maxHistoryCells = 256 * 1024 - _maxColumn;
@@ -588,6 +589,7 @@ class _AnsiLineBuffer {
       ListQueue<({List<TextSpan> spans, TextStyle breakStyle, int cells})>();
   final _line = <({int rune, TextStyle style})>[];
   int _historyCells = 0;
+  int _linePaddingCells = 0;
   List<TextSpan>? _tail;
   TextStyle? _style;
   String _pendingEscape = '';
@@ -668,13 +670,16 @@ class _AnsiLineBuffer {
           column = 0;
         case 0x0a: // Line feed
           final cells = _line.length + 1; // Include the line break.
-          while (lines.length >= _maxHistoryLines ||
-              _historyCells + cells > _maxHistoryCells) {
+          while (lines.isNotEmpty &&
+              (lines.length >= _maxHistoryLines ||
+                  _historyCells + cells > _maxHistoryCells)) {
             _historyCells -= lines.removeFirst().cells;
           }
+          if (_historyCells < 0) _historyCells = 0;
           lines.addLast((spans: tail, breakStyle: style, cells: cells));
           _historyCells += cells;
           _line.clear();
+          _linePaddingCells = 0;
           _tail = null;
           progressUpdate = false;
           column = 0;
@@ -685,10 +690,18 @@ class _AnsiLineBuffer {
               (colLimit != null && column >= colLimit)) {
             continue;
           }
-          // Limit the work that one cursor jump can cause on the next write.
-          column = math.min(column, _line.length + _maxPaddingCells);
+          // Limit the work that one cursor jump (or repeated jumps when
+          // maxColumn is null) can cause on the active line.
+          final maxPad = colLimit == null
+              ? math.min(
+                  _maxPaddingCells,
+                  math.max(0, _maxLinePaddingCells - _linePaddingCells),
+                )
+              : _maxPaddingCells;
+          column = math.min(column, _line.length + maxPad);
           while (_line.length < column) {
             _line.add(blank);
+            _linePaddingCells++;
           }
           final cell = (rune: rune, style: style);
           if (column == _line.length) {
@@ -768,9 +781,13 @@ class _AnsiLineBuffer {
       case 'C':
       case 'a':
         if (colLimit == null) {
+          final maxJump = math.min(
+            _maxPaddingCells,
+            math.max(0, _maxLinePaddingCells - _linePaddingCells),
+          );
           column = math.min(
-            column + math.min(distance, _maxPaddingCells),
-            _line.length + _maxPaddingCells,
+            column + math.min(distance, maxJump),
+            _line.length + maxJump,
           );
         } else if (column < colLimit) {
           column = math.min(
@@ -782,9 +799,15 @@ class _AnsiLineBuffer {
         column = math.max(0, column - distance);
       case 'G':
       case '`':
-        column = colLimit == null
-            ? math.min(distance - 1, _line.length + _maxPaddingCells)
-            : math.min(colLimit - 1, distance - 1);
+        if (colLimit == null) {
+          final maxJump = math.min(
+            _maxPaddingCells,
+            math.max(0, _maxLinePaddingCells - _linePaddingCells),
+          );
+          column = math.min(distance - 1, _line.length + maxJump);
+        } else {
+          column = math.min(colLimit - 1, distance - 1);
+        }
       case 'K':
         eraseLine(param);
       case 'X':
@@ -799,6 +822,7 @@ class _AnsiLineBuffer {
           case 2:
             _clearHistory();
             _line.clear();
+            _linePaddingCells = 0;
             _tail = null;
             progressUpdate = false;
             column = 0;
