@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/design/surfaces.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/widgets/markdown_view.dart';
@@ -363,11 +364,27 @@ void main() {
 
     final docsButtons = find.text('Docs');
     expect(docsButtons, findsNWidgets(2));
-    await tester.tap(docsButtons.first);
+    final unsafeCard = find
+        .ancestor(
+          of: find.text('Unsafe Plugin'),
+          matching: find.byType(ExpressiveCard),
+        )
+        .first;
+    final safeCard = find
+        .ancestor(
+          of: find.text('Safe Plugin'),
+          matching: find.byType(ExpressiveCard),
+        )
+        .first;
+    await tester.tap(
+      find.descendant(of: unsafeCard, matching: find.text('Docs')),
+    );
     await tester.pumpAndSettle();
     expect(launched, isEmpty);
 
-    await tester.tap(docsButtons.last);
+    await tester.tap(
+      find.descendant(of: safeCard, matching: find.text('Docs')),
+    );
     await tester.pumpAndSettle();
     expect(launched.map((u) => u.toString()).toList(), [
       'https://docs.example.com/safe',

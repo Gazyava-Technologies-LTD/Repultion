@@ -155,7 +155,7 @@ void main() {
   );
 
   test(
-    'a terminal coordinator failure with output is still a failure',
+    'a terminal synthesis coordinator failure with output is partial, not success',
     () async {
       final backend = _RaceBackend()..failSynthesis = true;
       final controller = createHermeticController(backend: backend);
@@ -164,8 +164,9 @@ void main() {
       controller.harness.setMode(HarnessMode.broadcast);
       controller.harness.setAutoSleepMinutes(0);
       await controller.harness.startRun('Collect and synthesize results');
-      expect(controller.harness.outcome, HarnessRunOutcome.failed);
-      expect(controller.harness.phase, HarnessPhase.error);
+      expect(controller.harness.outcome, HarnessRunOutcome.partial);
+      expect(controller.harness.outcome, isNot(HarnessRunOutcome.success));
+      expect(controller.harness.phase, HarnessPhase.completed);
       expect(
         controller.harness.runError,
         contains('CASCADE_RUN_STATUS_FAILED'),
