@@ -1,7 +1,10 @@
 use std::collections::VecDeque;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{BorrowedHandle, OwnedHandle};
 use std::path::PathBuf;
+#[cfg(any(test, not(target_os = "linux")))]
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -10,9 +13,12 @@ use directories::BaseDirs;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+#[cfg(any(test, not(target_os = "linux")))]
+use tokio::process::Command;
+use tokio::process::Child;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use url::Url;
 
 use crate::config::{
     build_ls_args_with_sidecars, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE,
@@ -34,6 +40,7 @@ const TERMINATE_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const TASKKILL_FORCE_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_TIMEOUT_SECS: u64 = 60;
 const READY_WAIT_TIMEOUT_SECS: u64 = 30;
+const TRAILING_URL_PUNCT: &[char] = &['"', '\'', ')', ']', '.', ',', ';', '>'];
 
 static PORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)listening on \w+ port at (\d+) for HTTP(S)?\b").expect("valid port regex")
@@ -75,7 +82,6 @@ impl Default for ServerStatus {
 
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
-    StatusChanged(ServerStatus),
     OpenExternalUrl(String),
     LogLine(String),
 }
@@ -93,25 +99,198 @@ pub fn parse_listening_endpoint(line: &str) -> Option<ListeningEndpoint> {
     Some(ListeningEndpoint { port, use_https })
 }
 
+#[cfg(test)]
 pub fn parse_listening_port(line: &str) -> Option<u16> {
     parse_listening_endpoint(line).map(|endpoint| endpoint.port)
 }
 
+fn parse_https_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_end_matches(TRAILING_URL_PUNCT);
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" || !parsed.has_host() {
+        return None;
+    }
+    Some(parsed.into())
+}
+
 pub fn extract_open_url(line: &str) -> Option<String> {
     if let Some(caps) = OPEN_URL_REGEX.captures(line) {
-        let candidate = caps.get(1)?.as_str();
-        if candidate.starts_with("https://") || candidate.starts_with("http://") {
-            return Some(candidate.to_string());
-        }
+        return parse_https_url(caps.get(1)?.as_str());
     }
     if let Some(m) = OAUTH_URL_REGEX.find(line) {
-        return Some(m.as_str().to_string());
+        return parse_https_url(m.as_str());
     }
     None
 }
 
+pub enum ServerChild {
+    Tokio(Child),
+    #[cfg(target_os = "linux")]
+    Supervised(LinuxSupervisor),
+}
+
+impl ServerChild {
+    pub fn id(&self) -> Option<u32> {
+        match self {
+            Self::Tokio(child) => child.id(),
+            #[cfg(target_os = "linux")]
+            Self::Supervised(sup) => Some(sup.child_pid as u32),
+        }
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        match self {
+            Self::Tokio(child) => child.try_wait(),
+            #[cfg(target_os = "linux")]
+            Self::Supervised(sup) => sup.try_wait(),
+        }
+    }
+
+    pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self {
+            Self::Tokio(child) => child.wait().await,
+            #[cfg(target_os = "linux")]
+            Self::Supervised(sup) => sup.wait().await,
+        }
+    }
+
+    pub fn start_kill(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Tokio(child) => child.start_kill(),
+            #[cfg(target_os = "linux")]
+            Self::Supervised(sup) => {
+                sup.start_kill();
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        match self {
+            Self::Tokio(child) => child.stdout.take(),
+            #[cfg(target_os = "linux")]
+            Self::Supervised(_) => None,
+        }
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub fn raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        match self {
+            Self::Tokio(child) => child.raw_handle(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub struct LinuxSupervisor {
+    helper_pid: libc::pid_t,
+    child_pid: libc::pid_t,
+    exit: Option<std::process::ExitStatus>,
+    pidfd: Option<tokio::io::unix::AsyncFd<OwnedFd>>,
+    life_write: Option<OwnedFd>,
+    fallback_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+#[cfg(target_os = "linux")]
+fn try_waitpid_helper(helper_pid: libc::pid_t) -> std::io::Result<Option<std::process::ExitStatus>> {
+    use std::os::unix::process::ExitStatusExt;
+    loop {
+        let mut raw_status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(helper_pid, &mut raw_status, libc::WNOHANG) };
+        if rc == helper_pid {
+            return Ok(Some(std::process::ExitStatus::from_raw(raw_status)));
+        }
+        if rc == 0 {
+            return Ok(None);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxSupervisor {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        if let Some(status) = self.exit {
+            return Ok(Some(status));
+        }
+        let status = try_waitpid_helper(self.helper_pid)?;
+        if status.is_some() {
+            self.exit = status;
+            self.life_write.take();
+        }
+        Ok(status)
+    }
+
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        use std::future::Future;
+        std::future::poll_fn(|cx| {
+            if let Some(status) = self.exit {
+                return std::task::Poll::Ready(Ok(status));
+            }
+            if let Some(status) = try_waitpid_helper(self.helper_pid)? {
+                self.exit = Some(status);
+                self.life_write.take();
+                return std::task::Poll::Ready(Ok(status));
+            }
+            if let Some(ref pidfd) = self.pidfd {
+                loop {
+                    match pidfd.poll_read_ready(cx) {
+                        std::task::Poll::Pending => return std::task::Poll::Pending,
+                        std::task::Poll::Ready(Err(err)) => return std::task::Poll::Ready(Err(err)),
+                        std::task::Poll::Ready(Ok(mut guard)) => {
+                            if let Some(status) = try_waitpid_helper(self.helper_pid)? {
+                                self.exit = Some(status);
+                                self.life_write.take();
+                                return std::task::Poll::Ready(Ok(status));
+                            }
+                            guard.clear_ready();
+                        }
+                    }
+                }
+            }
+            loop {
+                let sleep = self
+                    .fallback_sleep
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_millis(20))));
+                match sleep.as_mut().poll(cx) {
+                    std::task::Poll::Pending => return std::task::Poll::Pending,
+                    std::task::Poll::Ready(()) => {
+                        self.fallback_sleep = None;
+                        if let Some(status) = try_waitpid_helper(self.helper_pid)? {
+                            self.exit = Some(status);
+                            self.life_write.take();
+                            return std::task::Poll::Ready(Ok(status));
+                        }
+                    }
+                }
+            }
+        })
+        .await
+    }
+
+    fn start_kill(&mut self) {
+        self.life_write.take();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxSupervisor {
+    fn drop(&mut self) {
+        self.life_write.take();
+        if self.exit.is_none() {
+            let mut raw_status: libc::c_int = 0;
+            let _ = unsafe { libc::waitpid(self.helper_pid, &mut raw_status, libc::WNOHANG) };
+        }
+    }
+}
+
 pub struct RunningServer {
-    pub child: Child,
+    pub child: ServerChild,
     pub pid: Option<u32>,
     pub port: u16,
     pub csrf_token: String,
@@ -206,19 +385,16 @@ fn retain_process_handle(child: &Child) -> Option<OwnedHandle> {
         .ok()
 }
 
-/// Attaches a spawned child process to a Win32 Job Object configured with
-/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, guaranteeing that `language_server.exe`
-/// and all of its child processes (sidecars/node) are terminated by the OS if
-/// `agy_client.exe` exits or crashes.
+/// Attaches a suspended child process to a Win32 Job Object configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so Windows attempts to terminate
+/// `language_server.exe` and its descendants if the client exits or crashes.
 #[cfg(target_os = "windows")]
-fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
+fn attach_kill_on_close_job(process_handle: *mut std::ffi::c_void, pid: u32) -> Option<WinJobGuard> {
     use std::ffi::c_void;
     use std::ptr;
 
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
-    const PROCESS_SET_QUOTA: u32 = 0x0100;
-    const PROCESS_TERMINATE: u32 = 0x0001;
 
     #[repr(C)]
     struct JobObjectBasicLimitInformation {
@@ -262,18 +438,20 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
             lp_job_object_information: *const c_void,
             cb_job_object_information_length: u32,
         ) -> i32;
-        fn OpenProcess(
-            dw_desired_access: u32,
-            b_inherit_handle: i32,
-            dw_process_id: u32,
-        ) -> *mut c_void;
         fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
     }
 
     unsafe {
         let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
         if job.is_null() {
+            let err = GetLastError();
+            crate::diag_log::log_line(
+                "WARN",
+                "SERVER",
+                &format!("CreateJobObjectW failed for language server pid={pid} (win32_err={err})"),
+            );
             return None;
         }
         let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
@@ -285,21 +463,119 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
             std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
         );
         if ok == 0 {
+            let err = GetLastError();
             CloseHandle(job);
+            crate::diag_log::log_line(
+                "WARN",
+                "SERVER",
+                &format!(
+                    "SetInformationJobObject(KILL_ON_JOB_CLOSE) failed for language server pid={pid} (win32_err={err})"
+                ),
+            );
             return None;
         }
-        let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
-        if proc_handle.is_null() {
+        if AssignProcessToJobObject(job, process_handle) == 0 {
+            let err = GetLastError();
             CloseHandle(job);
-            return None;
-        }
-        let assigned = AssignProcessToJobObject(job, proc_handle);
-        CloseHandle(proc_handle);
-        if assigned == 0 {
-            CloseHandle(job);
+            crate::diag_log::log_line(
+                "WARN",
+                "SERVER",
+                &format!(
+                    "AssignProcessToJobObject failed for language server pid={pid} (win32_err={err})"
+                ),
+            );
             return None;
         }
         Some(WinJobGuard(job))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn resume_process_main_thread(pid: u32) -> Result<(), String> {
+    use std::ffi::c_void;
+
+    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+    const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+    let invalid_handle = (-1isize) as *mut c_void;
+
+    #[repr(C)]
+    struct ThreadEntry32 {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_thread_id: u32,
+        th32_owner_process_id: u32,
+        tp_base_pri: i32,
+        tp_delta_pri: i32,
+        dw_flags: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Thread32First(h_snapshot: *mut c_void, lpte: *mut ThreadEntry32) -> i32;
+        fn Thread32Next(h_snapshot: *mut c_void, lpte: *mut ThreadEntry32) -> i32;
+        fn OpenThread(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_thread_id: u32,
+        ) -> *mut c_void;
+        fn ResumeThread(h_thread: *mut c_void) -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot.is_null() || snapshot == invalid_handle {
+            return Err(format!(
+                "CreateToolhelp32Snapshot failed (win32_err={})",
+                GetLastError()
+            ));
+        }
+        let mut entry: ThreadEntry32 = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ThreadEntry32>() as u32;
+        let mut resumed = 0usize;
+        let mut first_error: Option<String> = None;
+        let mut has_entry = Thread32First(snapshot, &mut entry);
+        while has_entry != 0 {
+            if entry.th32_owner_process_id == pid {
+                let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32_thread_id);
+                if thread.is_null() {
+                    first_error.get_or_insert_with(|| {
+                        format!(
+                            "OpenThread(tid={}) failed (win32_err={})",
+                            entry.th32_thread_id,
+                            GetLastError()
+                        )
+                    });
+                } else {
+                    let prev_suspend = ResumeThread(thread);
+                    let err = GetLastError();
+                    CloseHandle(thread);
+                    if prev_suspend == u32::MAX {
+                        first_error.get_or_insert_with(|| {
+                            format!(
+                                "ResumeThread(tid={}) failed (win32_err={err})",
+                                entry.th32_thread_id
+                            )
+                        });
+                    } else {
+                        resumed += 1;
+                    }
+                }
+            }
+            entry.dw_size = std::mem::size_of::<ThreadEntry32>() as u32;
+            has_entry = Thread32Next(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        if resumed == 0 {
+            return Err(first_error
+                .unwrap_or_else(|| format!("no thread found for suspended pid={pid}")));
+        }
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        Ok(())
     }
 }
 
@@ -314,7 +590,7 @@ impl RunningServer {
         Self {
             #[cfg(target_os = "windows")]
             process_handle: retain_process_handle(&child),
-            child,
+            child: ServerChild::Tokio(child),
             pid,
             port: 12345,
             csrf_token: "test".to_string(),
@@ -389,7 +665,7 @@ impl ProcessGroup {
         }
     }
 
-    async fn wait_until_gone(&self, child: &mut Child, timeout: Duration) -> bool {
+    async fn wait_until_gone(&self, child: &mut ServerChild, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, async {
             let _ = child.wait().await;
             // Descendants can outlive the direct child and have no Child handle to wait on.
@@ -430,7 +706,7 @@ async fn run_taskkill(pid: u32, force: bool, deadline: tokio::time::Instant) -> 
 }
 
 async fn terminate_child(
-    child: &mut Child,
+    child: &mut ServerChild,
     #[cfg(target_os = "windows")] spawn_pid: Option<u32>,
     #[cfg(unix)] process_group: &mut Option<ProcessGroup>,
 ) {
@@ -588,7 +864,7 @@ async fn read_log_line(
 }
 
 async fn wait_for_port(
-    child: &mut Child,
+    child: &mut ServerChild,
     port_rx: oneshot::Receiver<ListeningEndpoint>,
 ) -> CoreResult<ListeningEndpoint> {
     let endpoint = async {
@@ -610,7 +886,7 @@ async fn wait_for_port(
 }
 
 async fn wait_for_readiness(
-    child: &mut Child,
+    child: &mut ServerChild,
     client: &ConnectClient,
     timeout: Duration,
 ) -> CoreResult<()> {
@@ -634,6 +910,547 @@ async fn wait_for_readiness(
         result = tokio::time::timeout(timeout, probe) => {
             result.map_err(|_| CoreError::ReadinessTimeout(timeout.as_secs()))
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_supervisor {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::ffi::{CString, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    fn make_cloexec_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+        let mut fds = [0 as libc::c_int; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe { Ok((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))) }
+    }
+
+    fn set_nonblock(fd: &OwnedFd) -> std::io::Result<()> {
+        let raw = fd.as_raw_fd();
+        let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn cstring_from_bytes(bytes: &[u8], label: &str) -> CoreResult<CString> {
+        CString::new(bytes)
+            .map_err(|_| CoreError::InvalidInput(format!("{label} contains interior NUL byte")))
+    }
+
+    fn read_up_to(fd: libc::c_int, buf: &mut [u8]) -> usize {
+        let mut total = 0;
+        while total < buf.len() {
+            let n = unsafe {
+                libc::read(
+                    fd,
+                    buf[total..].as_mut_ptr().cast::<libc::c_void>(),
+                    buf.len() - total,
+                )
+            };
+            if n > 0 {
+                total += n as usize;
+                continue;
+            }
+            if n == 0 {
+                break;
+            }
+            let err = unsafe { *libc::__errno_location() };
+            if err == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+        total
+    }
+
+    unsafe fn write_all_raw(fd: libc::c_int, bytes: &[u8]) {
+        let mut sent = 0;
+        while sent < bytes.len() {
+            let n = libc::write(
+                fd,
+                bytes[sent..].as_ptr().cast::<libc::c_void>(),
+                bytes.len() - sent,
+            );
+            if n > 0 {
+                sent += n as usize;
+            } else if n == -1 && *libc::__errno_location() == libc::EINTR {
+                continue;
+            } else {
+                break;
+            }
+        }
+    }
+
+    unsafe fn lift_above(fd: libc::c_int, min_fd: libc::c_int) -> libc::c_int {
+        if fd < min_fd {
+            let lifted = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, min_fd);
+            if lifted >= 0 {
+                return lifted;
+            }
+        }
+        fd
+    }
+
+    unsafe fn close_fds_from(min_fd: libc::c_int) {
+        if libc::syscall(
+            libc::SYS_close_range,
+            min_fd as libc::c_uint,
+            u32::MAX,
+            0 as libc::c_uint,
+        ) == 0
+        {
+            return;
+        }
+        let mut rlim = libc::rlimit {
+            rlim_cur: 4096,
+            rlim_max: 4096,
+        };
+        let _ = libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim);
+        let limit = (rlim.rlim_cur as usize).min(65536) as libc::c_int;
+        let mut fd = min_fd;
+        while fd < limit {
+            libc::close(fd);
+            fd += 1;
+        }
+    }
+
+    unsafe fn build_children_path(h_pid: libc::pid_t, out: &mut [u8; 64]) -> usize {
+        let prefix = b"/proc/self/task/";
+        let suffix = b"/children\0";
+        let mut pos = 0;
+        for &b in prefix {
+            out[pos] = b;
+            pos += 1;
+        }
+        let mut digits = [0u8; 16];
+        let mut dlen = 0;
+        let mut n = h_pid.unsigned_abs();
+        if n == 0 {
+            digits[0] = b'0';
+            dlen = 1;
+        } else {
+            while n > 0 {
+                digits[dlen] = b'0' + (n % 10) as u8;
+                n /= 10;
+                dlen += 1;
+            }
+        }
+        while dlen > 0 {
+            dlen -= 1;
+            out[pos] = digits[dlen];
+            pos += 1;
+        }
+        for &b in suffix {
+            out[pos] = b;
+            pos += 1;
+        }
+        pos
+    }
+
+    unsafe fn kill_adopted_children(h_pid: libc::pid_t) -> bool {
+        let mut path = [0u8; 64];
+        let _ = build_children_path(h_pid, &mut path);
+        let fd = libc::open(path.as_ptr().cast::<libc::c_char>(), libc::O_RDONLY | libc::O_CLOEXEC);
+        if fd < 0 {
+            return false;
+        }
+        let mut buf = [0u8; 1024];
+        let n = libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len());
+        libc::close(fd);
+        if n <= 0 {
+            return false;
+        }
+        let mut killed_any = false;
+        let mut cur: libc::pid_t = 0;
+        let mut in_num = false;
+        for &b in &buf[..n as usize] {
+            if b.is_ascii_digit() {
+                cur = cur.saturating_mul(10).saturating_add((b - b'0') as libc::pid_t);
+                in_num = true;
+            } else if in_num {
+                if cur > 0 {
+                    libc::kill(cur, libc::SIGKILL);
+                    killed_any = true;
+                }
+                cur = 0;
+                in_num = false;
+            }
+        }
+        if in_num && cur > 0 {
+            libc::kill(cur, libc::SIGKILL);
+            killed_any = true;
+        }
+        killed_any
+    }
+
+    unsafe fn reap_and_kill_adopted(y_pid: libc::pid_t, h_pid: libc::pid_t) {
+        loop {
+            let mut status: libc::c_int = 0;
+            let rc = libc::waitpid(y_pid, &mut status, 0);
+            if rc >= 0 {
+                break;
+            }
+            if *libc::__errno_location() != libc::EINTR {
+                break;
+            }
+        }
+        for _ in 0..5 {
+            loop {
+                let mut status: libc::c_int = 0;
+                if libc::waitpid(-1, &mut status, libc::WNOHANG) <= 0 {
+                    break;
+                }
+            }
+            if !kill_adopted_children(h_pid) {
+                break;
+            }
+            let req = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 10_000_000,
+            };
+            libc::nanosleep(&req, std::ptr::null_mut());
+        }
+    }
+
+    unsafe fn reap_helper_sync(helper_pid: libc::pid_t) {
+        loop {
+            let mut status: libc::c_int = 0;
+            let rc = libc::waitpid(helper_pid, &mut status, 0);
+            if rc >= 0 || *libc::__errno_location() != libc::EINTR {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn spawn(
+        binary_path: &Path,
+        args: &[String],
+        csrf_token: &str,
+        force_file_token_storage: bool,
+        profile_home_dir: Option<&Path>,
+    ) -> CoreResult<(
+        ServerChild,
+        tokio::net::unix::pipe::Receiver,
+        tokio::net::unix::pipe::Receiver,
+        u32,
+    )> {
+        let prog = cstring_from_bytes(binary_path.as_os_str().as_bytes(), "binary path")?;
+        let mut argv_cstrs = Vec::with_capacity(args.len() + 1);
+        argv_cstrs.push(prog.clone());
+        for arg in args {
+            argv_cstrs.push(cstring_from_bytes(arg.as_bytes(), "server arg")?);
+        }
+        let mut argv_ptrs: Vec<*const libc::c_char> =
+            argv_cstrs.iter().map(|s| s.as_ptr()).collect();
+        argv_ptrs.push(std::ptr::null());
+
+        let mut env_map: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        env_map.insert(
+            OsString::from("ANTIGRAVITY_SERVER_CSRF_TOKEN"),
+            OsString::from(csrf_token),
+        );
+        env_map.insert(
+            OsString::from("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP"),
+            OsString::from("1"),
+        );
+        if force_file_token_storage {
+            env_map.insert(
+                OsString::from("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+                OsString::from("1"),
+            );
+        }
+        if let Some(home_dir) = profile_home_dir {
+            env_map.insert(OsString::from("HOME"), home_dir.as_os_str().to_owned());
+        }
+        let mut env_cstrs = Vec::with_capacity(env_map.len());
+        for (k, v) in env_map {
+            let mut entry = Vec::with_capacity(k.as_bytes().len() + 1 + v.as_bytes().len());
+            entry.extend_from_slice(k.as_bytes());
+            entry.push(b'=');
+            entry.extend_from_slice(v.as_bytes());
+            env_cstrs.push(cstring_from_bytes(&entry, "server env")?);
+        }
+        let mut env_ptrs: Vec<*const libc::c_char> =
+            env_cstrs.iter().map(|s| s.as_ptr()).collect();
+        env_ptrs.push(std::ptr::null());
+
+        let devnull_raw = unsafe {
+            libc::open(
+                c"/dev/null".as_ptr(),
+                libc::O_RDWR | libc::O_CLOEXEC,
+            )
+        };
+        if devnull_raw < 0 {
+            return Err(CoreError::Io(std::io::Error::last_os_error()));
+        }
+        let devnull = unsafe { OwnedFd::from_raw_fd(devnull_raw) };
+
+        let (stdout_r, stdout_w) = make_cloexec_pipe()?;
+        let (stderr_r, stderr_w) = make_cloexec_pipe()?;
+        let (life_r, life_w) = make_cloexec_pipe()?;
+        let (ready_r, ready_w) = make_cloexec_pipe()?;
+        let (exec_err_r, exec_err_w) = make_cloexec_pipe()?;
+
+        let raw_stdout_r = stdout_r.as_raw_fd();
+        let raw_stderr_r = stderr_r.as_raw_fd();
+        let raw_life_w = life_w.as_raw_fd();
+        let raw_ready_r = ready_r.as_raw_fd();
+        let raw_exec_err_r = exec_err_r.as_raw_fd();
+
+        let raw_devnull = devnull.as_raw_fd();
+        let raw_stdout_w = stdout_w.as_raw_fd();
+        let raw_stderr_w = stderr_w.as_raw_fd();
+        let raw_life_r = life_r.as_raw_fd();
+        let raw_ready_w = ready_w.as_raw_fd();
+        let raw_exec_err_w = exec_err_w.as_raw_fd();
+
+        let prog_ptr = prog.as_ptr();
+        let argv_ptr = argv_ptrs.as_ptr();
+        let env_ptr = env_ptrs.as_ptr();
+
+        let h_pid = unsafe { libc::fork() };
+        if h_pid < 0 {
+            return Err(CoreError::Transport(format!(
+                "failed to fork supervisor for {}: {}",
+                binary_path.to_string_lossy(),
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        if h_pid == 0 {
+            unsafe {
+                // Async-signal-safe helper process only (no allocations, no mutexes, no Rust drop).
+                libc::close(raw_stdout_r);
+                libc::close(raw_stderr_r);
+                libc::close(raw_life_w);
+                libc::close(raw_ready_r);
+                libc::close(raw_exec_err_r);
+
+                libc::setpgid(0, 0);
+                libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong, 0, 0, 0);
+
+                let mut chld_mask: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut chld_mask);
+                libc::sigaddset(&mut chld_mask, libc::SIGCHLD);
+                let mut orig_mask: libc::sigset_t = std::mem::zeroed();
+                libc::sigprocmask(libc::SIG_BLOCK, &chld_mask, &mut orig_mask);
+                let sfd = libc::signalfd(-1, &chld_mask, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC);
+                if sfd < 0 {
+                    let err = -(*libc::__errno_location());
+                    write_all_raw(raw_ready_w, &err.to_le_bytes());
+                    libc::_exit(1);
+                }
+
+                let my_pid = libc::getpid();
+                let y_pid = libc::fork();
+                if y_pid < 0 {
+                    let err = -(*libc::__errno_location());
+                    write_all_raw(raw_ready_w, &err.to_le_bytes());
+                    libc::_exit(1);
+                }
+                if y_pid == 0 {
+                    libc::setpgid(0, 0);
+                    if libc::prctl(
+                        libc::PR_SET_PDEATHSIG,
+                        libc::SIGKILL as libc::c_ulong,
+                        0,
+                        0,
+                        0,
+                    ) == -1
+                    {
+                        let err = *libc::__errno_location();
+                        write_all_raw(raw_exec_err_w, &err.to_le_bytes());
+                        libc::_exit(127);
+                    }
+                    if libc::getppid() != my_pid {
+                        libc::_exit(127);
+                    }
+                    libc::sigprocmask(libc::SIG_SETMASK, &orig_mask, std::ptr::null_mut());
+
+                    let dn = lift_above(raw_devnull, 3);
+                    let ow = lift_above(raw_stdout_w, 3);
+                    let ew = lift_above(raw_stderr_w, 3);
+                    let _ = lift_above(raw_exec_err_w, 3);
+                    libc::dup2(dn, 0);
+                    libc::dup2(ow, 1);
+                    libc::dup2(ew, 2);
+                    libc::close(raw_life_r);
+                    libc::close(raw_ready_w);
+                    libc::close(sfd);
+
+                    libc::execve(prog_ptr, argv_ptr, env_ptr);
+                    let err = *libc::__errno_location();
+                    write_all_raw(raw_exec_err_w, &err.to_le_bytes());
+                    libc::_exit(127);
+                }
+
+                // Helper parent of language_server (`y_pid`).
+                libc::setpgid(y_pid, y_pid);
+                write_all_raw(raw_ready_w, &y_pid.to_le_bytes());
+                libc::close(raw_stdout_w);
+                libc::close(raw_stderr_w);
+                libc::close(raw_exec_err_w);
+                libc::close(raw_ready_w);
+
+                let dn_hi = lift_above(raw_devnull, 5);
+                let life_hi = lift_above(raw_life_r, 5);
+                let sfd_hi = lift_above(sfd, 5);
+                libc::dup2(dn_hi, 0);
+                libc::dup2(dn_hi, 1);
+                libc::dup2(dn_hi, 2);
+                libc::dup2(life_hi, 3);
+                libc::dup2(sfd_hi, 4);
+                close_fds_from(5);
+
+                let mut pfds = [
+                    libc::pollfd {
+                        fd: 3,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: 4,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                loop {
+                    let rc = libc::poll(pfds.as_mut_ptr(), 2, -1);
+                    if rc < 0 {
+                        if *libc::__errno_location() == libc::EINTR {
+                            continue;
+                        }
+                        break;
+                    }
+                    if pfds[0].revents != 0 {
+                        let mut buf = [0u8; 16];
+                        let n = libc::read(3, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len());
+                        if n <= 0 {
+                            libc::kill(-y_pid, libc::SIGKILL);
+                            reap_and_kill_adopted(y_pid, my_pid);
+                            libc::_exit(0);
+                        }
+                    }
+                    if pfds[1].revents != 0 {
+                        let mut siginfo = [0u8; 128];
+                        while libc::read(4, siginfo.as_mut_ptr().cast::<libc::c_void>(), siginfo.len()) > 0 {}
+                        loop {
+                            let mut status: libc::c_int = 0;
+                            let reaped = libc::waitpid(-1, &mut status, libc::WNOHANG);
+                            if reaped <= 0 {
+                                break;
+                            }
+                            if reaped == y_pid {
+                                if libc::WIFEXITED(status) {
+                                    libc::_exit(libc::WEXITSTATUS(status));
+                                }
+                                if libc::WIFSIGNALED(status) {
+                                    let sig = libc::WTERMSIG(status);
+                                    libc::signal(sig, libc::SIG_DFL);
+                                    libc::sigprocmask(
+                                        libc::SIG_SETMASK,
+                                        &orig_mask,
+                                        std::ptr::null_mut(),
+                                    );
+                                    libc::raise(sig);
+                                    libc::_exit(128 + sig);
+                                }
+                                libc::_exit(1);
+                            }
+                        }
+                    }
+                }
+                libc::_exit(1);
+            }
+        }
+
+        // Parent process: close child ends immediately.
+        drop(devnull);
+        drop(stdout_w);
+        drop(stderr_w);
+        drop(life_r);
+        drop(ready_w);
+        drop(exec_err_w);
+
+        let mut ready_buf = [0u8; 4];
+        let ready_n = read_up_to(ready_r.as_raw_fd(), &mut ready_buf);
+        drop(ready_r);
+        if ready_n != 4 {
+            drop(life_w);
+            unsafe { reap_helper_sync(h_pid) };
+            return Err(CoreError::Transport(format!(
+                "failed to spawn {}: supervisor did not report child pid",
+                binary_path.to_string_lossy()
+            )));
+        }
+        let y_pid = i32::from_le_bytes(ready_buf);
+        if y_pid <= 0 {
+            drop(life_w);
+            unsafe { reap_helper_sync(h_pid) };
+            let os_err = std::io::Error::from_raw_os_error(-y_pid);
+            return Err(CoreError::Transport(format!(
+                "failed to spawn {}: {os_err}",
+                binary_path.to_string_lossy()
+            )));
+        }
+
+        let mut err_buf = [0u8; 4];
+        let err_n = read_up_to(exec_err_r.as_raw_fd(), &mut err_buf);
+        drop(exec_err_r);
+        if err_n == 4 {
+            drop(life_w);
+            unsafe { reap_helper_sync(h_pid) };
+            let errno = i32::from_le_bytes(err_buf);
+            let os_err = std::io::Error::from_raw_os_error(errno);
+            return Err(CoreError::Transport(format!(
+                "failed to spawn {}: {os_err}",
+                binary_path.to_string_lossy()
+            )));
+        }
+
+        set_nonblock(&stdout_r)?;
+        set_nonblock(&stderr_r)?;
+        let stdout = tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r)?;
+        let stderr = tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r)?;
+
+        let pidfd_raw =
+            unsafe { libc::syscall(libc::SYS_pidfd_open, h_pid, 0 as libc::c_uint) } as libc::c_int;
+        let pidfd = if pidfd_raw >= 0 {
+            let owned = unsafe { OwnedFd::from_raw_fd(pidfd_raw) };
+            if set_nonblock(&owned).is_ok() {
+                // SAFETY: `owned` is a freshly created, exclusively owned pidfd.
+                unsafe {
+                    tokio::io::unix::AsyncFd::register_with_interest(
+                        owned,
+                        tokio::io::Interest::READABLE,
+                    )
+                }
+                .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let supervisor = LinuxSupervisor {
+            helper_pid: h_pid,
+            child_pid: y_pid,
+            exit: None,
+            pidfd,
+            life_write: Some(life_w),
+            fallback_sleep: None,
+        };
+        Ok((ServerChild::Supervised(supervisor), stdout, stderr, y_pid as u32))
     }
 }
 
@@ -712,98 +1529,172 @@ where
         }
     }
 
-    let mut cmd = Command::new(&binary_path);
-    cmd.args(&args)
-        .env("ANTIGRAVITY_SERVER_CSRF_TOKEN", &csrf_token)
-        .env("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if force_file_token_storage {
-        cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
-    }
-    if let Some(ref home_dir) = profile_home_dir {
+    struct SpawnParts {
+        child: ServerChild,
+        pid: Option<u32>,
+        stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        stderr: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        #[cfg(unix)]
+        process_group: Option<ProcessGroup>,
         #[cfg(target_os = "windows")]
-        {
-            cmd.env("USERPROFILE", home_dir);
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            cmd.env("HOME", home_dir);
-        }
+        job_guard: Option<WinJobGuard>,
+        #[cfg(target_os = "windows")]
+        process_handle: Option<OwnedHandle>,
     }
-
-    #[cfg(unix)]
-    cmd.process_group(0);
 
     #[cfg(target_os = "linux")]
-    unsafe {
-        let parent_pid = libc::getpid();
-        cmd.pre_exec(move || {
-            let unused: libc::c_ulong = 0;
-            if libc::prctl(
-                libc::PR_SET_PDEATHSIG,
-                libc::SIGKILL as libc::c_ulong,
-                unused,
-                unused,
-                unused,
-            ) == -1
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent_pid {
-                libc::_exit(1);
-            }
-            Ok(())
-        });
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-
-    // queue_server_start polls this on a long-lived Tokio worker. Keep spawn off
-    // spawn_blocking: Linux delivers PDEATHSIG when the forking thread exits.
-    let mut child = cmd.spawn().map_err(|e| {
-        CoreError::Transport(format!(
-            "failed to spawn {}: {e}",
-            binary_path.to_string_lossy()
-        ))
-    })?;
-
-    let pid = child.id();
-    #[cfg(target_os = "windows")]
-    let process_handle = retain_process_handle(&child);
-    #[cfg(unix)]
-    let mut process_group = pid.and_then(ProcessGroup::new);
-
-    #[cfg(target_os = "windows")]
-    let job_guard = if kill_on_exit_job {
-        pid.and_then(attach_kill_on_close_job)
-    } else {
-        None
+    let parts = {
+        let _ = kill_on_exit_job;
+        let (child, stdout, stderr, y_pid) = linux_supervisor::spawn(
+            &binary_path,
+            &args,
+            &csrf_token,
+            force_file_token_storage,
+            profile_home_dir.as_deref(),
+        )?;
+        SpawnParts {
+            child,
+            pid: Some(y_pid),
+            stdout: Box::new(stdout),
+            stderr: Box::new(stderr),
+            process_group: ProcessGroup::new(y_pid),
+        }
     };
-    #[cfg(not(target_os = "windows"))]
-    let _ = kill_on_exit_job;
 
-    // Desktop local mode: close stdin immediately so language_server does not block waiting for stdin metadata.
-    drop(child.stdin.take());
-
-    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        terminate_child(
-            &mut child,
+    #[cfg(not(target_os = "linux"))]
+    let parts = {
+        let mut cmd = Command::new(&binary_path);
+        cmd.args(&args)
+            .env("ANTIGRAVITY_SERVER_CSRF_TOKEN", &csrf_token)
+            .env("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if force_file_token_storage {
+            cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+        }
+        if let Some(ref home_dir) = profile_home_dir {
             #[cfg(target_os = "windows")]
-            pid.filter(|_| process_handle.is_some()),
+            {
+                cmd.env("USERPROFILE", home_dir);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                cmd.env("HOME", home_dir);
+            }
+        }
+
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const CREATE_SUSPENDED: u32 = 0x0000_0004;
+            let flags = if kill_on_exit_job {
+                CREATE_NO_WINDOW | CREATE_SUSPENDED
+            } else {
+                CREATE_NO_WINDOW
+            };
+            cmd.creation_flags(flags);
+        }
+
+        let mut raw_child = cmd.spawn().map_err(|e| {
+            CoreError::Transport(format!(
+                "failed to spawn {}: {e}",
+                binary_path.to_string_lossy()
+            ))
+        })?;
+
+        let pid = raw_child.id();
+        #[cfg(target_os = "windows")]
+        let process_handle = retain_process_handle(&raw_child);
+        #[cfg(unix)]
+        let mut process_group = pid.and_then(ProcessGroup::new);
+
+        #[cfg(target_os = "windows")]
+        let job_guard = if kill_on_exit_job {
+            let assigned = match (pid, raw_child.raw_handle()) {
+                (Some(p), Some(handle)) => attach_kill_on_close_job(handle, p),
+                _ => {
+                    crate::diag_log::log_line(
+                        "WARN",
+                        "SERVER",
+                        &format!(
+                            "cannot attach language server (pid={pid:?}) to kill-on-close Job Object: missing process handle"
+                        ),
+                    );
+                    None
+                }
+            };
+            let resume_res = match pid {
+                Some(p) => resume_process_main_thread(p),
+                None => Err("missing child pid for suspended process".to_string()),
+            };
+            if let Err(err) = resume_res {
+                crate::diag_log::log_line(
+                    "ERROR",
+                    "SERVER",
+                    &format!("failed to resume suspended language server (pid={pid:?}): {err}"),
+                );
+                let mut wrapped = ServerChild::Tokio(raw_child);
+                terminate_child(&mut wrapped, pid.filter(|_| process_handle.is_some())).await;
+                return Err(CoreError::Transport(format!(
+                    "failed to resume suspended language server: {err}"
+                )));
+            }
+            assigned
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "windows"))]
+        let _ = kill_on_exit_job;
+
+        // Desktop local mode: close stdin immediately so language_server does not block waiting for stdin metadata.
+        drop(raw_child.stdin.take());
+
+        let (Some(stdout), Some(stderr)) = (raw_child.stdout.take(), raw_child.stderr.take()) else {
+            let mut wrapped = ServerChild::Tokio(raw_child);
+            terminate_child(
+                &mut wrapped,
+                #[cfg(target_os = "windows")]
+                pid.filter(|_| process_handle.is_some()),
+                #[cfg(unix)]
+                &mut process_group,
+            )
+            .await;
+            return Err(CoreError::Transport(
+                "failed to capture server output".to_string(),
+            ));
+        };
+
+        SpawnParts {
+            child: ServerChild::Tokio(raw_child),
+            pid,
+            stdout: Box::new(stdout),
+            stderr: Box::new(stderr),
             #[cfg(unix)]
-            &mut process_group,
-        )
-        .await;
-        return Err(CoreError::Transport(
-            "failed to capture server output".to_string(),
-        ));
+            process_group,
+            #[cfg(target_os = "windows")]
+            job_guard,
+            #[cfg(target_os = "windows")]
+            process_handle,
+        }
     };
+
+    let SpawnParts {
+        mut child,
+        pid,
+        stdout: stdout_box,
+        stderr: stderr_box,
+        #[cfg(unix)]
+        mut process_group,
+        #[cfg(target_os = "windows")]
+        job_guard,
+        #[cfg(target_os = "windows")]
+        process_handle,
+    } = parts;
 
     let (port_tx, port_rx) = oneshot::channel::<ListeningEndpoint>();
     let port_tx = Arc::new(Mutex::new(Some(port_tx)));
@@ -841,14 +1732,14 @@ where
 
     let mut readers = PipeReaders(vec![
         spawn_reader(
-            Box::new(stdout),
+            stdout_box,
             Arc::clone(&port_tx),
             Arc::clone(&on_event),
             None,
             csrf_token.clone(),
         ),
         spawn_reader(
-            Box::new(stderr),
+            stderr_box,
             port_tx,
             on_event,
             Some(Arc::clone(&stderr_tail)),
@@ -954,18 +1845,20 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn termination_closes_pipe_held_by_sidecar_that_ignores_term() {
-        let mut child = Command::new("sh")
-            .args([
-                "-c",
-                "sh -c 'trap \"\" TERM; echo ready; exec sleep 30' & wait",
-            ])
-            .process_group(0)
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut child = ServerChild::Tokio(
+            Command::new("sh")
+                .args([
+                    "-c",
+                    "sh -c 'trap \"\" TERM; echo ready; exec sleep 30' & wait",
+                ])
+                .process_group(0)
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+        );
         let mut group = child.id().and_then(ProcessGroup::new);
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut lines = BufReader::new(child.take_stdout().unwrap()).lines();
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), lines.next_line())
                 .await
@@ -988,11 +1881,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn early_process_exit_does_not_wait_for_port() {
-        let mut child = Command::new("sh")
-            .args(["-c", "exit 7"])
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut child = ServerChild::Tokio(
+            Command::new("sh")
+                .args(["-c", "exit 7"])
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+        );
         let (_port_tx, port_rx) = oneshot::channel();
         let result =
             tokio::time::timeout(Duration::from_secs(2), wait_for_port(&mut child, port_rx))
@@ -1007,11 +1902,13 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let client = ConnectClient::new(port, "test".to_string()).unwrap();
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut child = ServerChild::Tokio(
+            Command::new("sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+        );
         let result = tokio::time::timeout(
             Duration::from_secs(2),
             wait_for_readiness(&mut child, &client, Duration::from_millis(100)),
@@ -1019,7 +1916,8 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(result, Err(CoreError::ReadinessTimeout(_))));
-        child.kill().await.unwrap();
+        let mut group = child.id().and_then(ProcessGroup::new);
+        terminate_child(&mut child, &mut group).await;
     }
 
     #[test]
@@ -1226,5 +2124,199 @@ mod tests {
             output.len()
         );
         assert!(output.starts_with('🦀'));
+    }
+
+    #[test]
+    fn oauth_url_capture_trims_trailing_punctuation_and_open_url_requires_https() {
+        assert_eq!(
+            extract_open_url(
+                r#"Visit https://accounts.google.com/o/oauth2/auth?client_id=abc&state=123"')].,;>"#
+            ),
+            Some("https://accounts.google.com/o/oauth2/auth?client_id=abc&state=123".to_string())
+        );
+        assert_eq!(
+            extract_open_url("See (https://accounts.google.com/o/oauth2/auth?client_id=abc]."),
+            Some("https://accounts.google.com/o/oauth2/auth?client_id=abc".to_string())
+        );
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: https://example.com/auth?x=1),"),
+            Some("https://example.com/auth?x=1".to_string())
+        );
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: http://example.com/auth?x=1"),
+            None
+        );
+        assert_eq!(
+            extract_open_url(
+                "ANTIGRAVITY_OPEN_URL: http://evil.example/?next=https://accounts.google.com/o/oauth2/auth?x=1"
+            ),
+            None
+        );
+        assert_eq!(extract_open_url("ANTIGRAVITY_OPEN_URL: https://"), None);
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: https://[bad-url"),
+            None
+        );
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sidecars_die_with_the_client() {
+        use std::os::unix::fs::PermissionsExt;
+
+        fn is_gone(pid: i32) -> bool {
+            if unsafe { libc::kill(pid, 0) } == -1 {
+                return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            }
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if let Some(after_comm) = stat.rsplit_once(") ").map(|(_, rest)| rest) {
+                    return after_comm.starts_with("Z ");
+                }
+            }
+            false
+        }
+
+        fn wait_for_file(path: &std::path::Path, timeout: Duration) -> String {
+            let deadline = std::time::Instant::now() + timeout;
+            loop {
+                if let Ok(content) = std::fs::read_to_string(path) {
+                    let trimmed = content.trim().to_string();
+                    if !trimmed.is_empty() {
+                        return trimmed;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {}",
+                    path.display()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        if let Some(dir) = std::env::var_os("AGY_TEST_SIDECAR_CLIENT_DIR") {
+            let dir = PathBuf::from(dir);
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .worker_threads(2)
+                .build()
+                .unwrap();
+            let _running = rt.block_on(async {
+                spawn_language_server_cancellable(
+                    dir.join("fake-ls.sh"),
+                    None,
+                    None,
+                    false,
+                    false,
+                    true,
+                    false,
+                    None,
+                    Arc::new(|_| {}),
+                    std::future::pending(),
+                )
+                .await
+                .unwrap()
+            });
+            std::fs::write(dir.join("client.ready"), "ready").unwrap();
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+
+        struct Cleanup {
+            pids: Vec<i32>,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for &pid in &self.pids {
+                    if pid > 0 {
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                    }
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let ls_pid_path = dir.path().join("ls.pid");
+        let sidecar_pid_path = dir.path().join("sidecar.pid");
+        let fake_ls = dir.path().join("fake-ls.sh");
+        let script = r#"#!/bin/sh
+printf '%s\n' "$$" > "$LS_PID_FILE"
+sh -c 'trap "" TERM; printf "%s\n" "$$" > "$1"; exec sleep 60' sh "$SIDECAR_PID_FILE" &
+exec python3 -c '
+import socket, sys, time
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+srv.listen(4)
+port = srv.getsockname()[1]
+sys.stdout.write(f"listening on tcp port at {port} for HTTP\n")
+sys.stdout.flush()
+while True:
+    conn, _ = srv.accept()
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+    conn.close()
+'
+"#;
+        std::fs::write(&fake_ls, script).unwrap();
+        std::fs::set_permissions(&fake_ls, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut client = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "server::tests::sidecars_die_with_the_client",
+                "--nocapture",
+            ])
+            .env("AGY_TEST_SIDECAR_CLIENT_DIR", dir.path())
+            .env("LS_PID_FILE", &ls_pid_path)
+            .env("SIDECAR_PID_FILE", &sidecar_pid_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let client_pid = client.id() as i32;
+        let mut cleanup = Cleanup {
+            pids: vec![client_pid],
+        };
+
+        let _ = wait_for_file(&dir.path().join("client.ready"), Duration::from_secs(10));
+        let ls_pid: i32 = wait_for_file(&ls_pid_path, Duration::from_secs(5))
+            .parse()
+            .unwrap();
+        let sidecar_pid: i32 = wait_for_file(&sidecar_pid_path, Duration::from_secs(5))
+            .parse()
+            .unwrap();
+        cleanup.pids.push(ls_pid);
+        cleanup.pids.push(sidecar_pid);
+        assert!(!is_gone(ls_pid));
+        assert!(!is_gone(sidecar_pid));
+
+        unsafe {
+            assert_eq!(libc::kill(client_pid, libc::SIGKILL), 0);
+        }
+        let _ = client.wait();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !(is_gone(ls_pid) && is_gone(sidecar_pid)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ls_gone={} sidecar_gone={} after client SIGKILL",
+                is_gone(ls_pid),
+                is_gone(sidecar_pid)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

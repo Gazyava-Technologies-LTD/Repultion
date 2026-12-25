@@ -44,12 +44,6 @@ class _ProfileBackend extends FakeNativeBackend {
   }
 
   @override
-  ServerStatus stopServer() {
-    serverState = 'stopped';
-    return const ServerStatus(state: 'stopped');
-  }
-
-  @override
   List<CoreEvent> pollEvents() {
     pollCalls++;
     final results = [...super.pollEvents(), ...events];

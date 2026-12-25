@@ -254,16 +254,6 @@ pub unsafe extern "C" fn agy_core_cancel_rpc(request_id: *const c_char) -> *mut 
 }
 
 #[no_mangle]
-pub extern "C" fn agy_core_stop_server() -> *mut c_char {
-    ffi_boundary("agy_core_stop_server", err_json, || {
-        match get_service().and_then(|s| s.stop_server().map_err(|e| e.to_string())) {
-            Ok(status) => ok_json(status),
-            Err(e) => err_json(e),
-        }
-    })
-}
-
-#[no_mangle]
 pub extern "C" fn agy_core_stop_server_async() -> *mut c_char {
     ffi_boundary("agy_core_stop_server_async", err_json, || {
         match get_service() {

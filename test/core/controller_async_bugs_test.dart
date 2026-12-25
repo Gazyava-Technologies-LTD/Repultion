@@ -96,7 +96,6 @@ void main() {
 
       controller.stopServer();
       expect(backend.stopServerAsyncCalls, 1);
-      expect(backend.stopServerCalls, 0);
       expect(backend.getServerStatus().state, 'stopped');
       expect(backend.shutdownCalls, 0);
 

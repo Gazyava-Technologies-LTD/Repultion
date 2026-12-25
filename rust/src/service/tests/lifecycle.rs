@@ -148,7 +148,7 @@ fn lifecycle_async_stop_returns_before_reaping_the_backend() {
         use std::os::windows::io::BorrowedHandle;
         use tokio::io::AsyncBufReadExt;
 
-        let stdout = running.child.stdout.take().unwrap();
+        let stdout = running.child.take_stdout().unwrap();
         let ready = service.rt.block_on(async {
             let mut lines = tokio::io::BufReader::new(stdout).lines();
             tokio::time::timeout(Duration::from_secs(10), lines.next_line())
@@ -717,7 +717,7 @@ fn graceful_stop_waits_up_to_three_seconds() {
     service.rt.block_on(async {
         use tokio::io::AsyncBufReadExt;
 
-        let stdout = running.child.stdout.take().unwrap();
+        let stdout = running.child.take_stdout().unwrap();
         let mut lines = tokio::io::BufReader::new(stdout).lines();
         let ready = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
             .await

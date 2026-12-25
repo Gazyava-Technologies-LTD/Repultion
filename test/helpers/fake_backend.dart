@@ -40,7 +40,6 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   VoidCallback? eventWakeup;
   ClientSettings _storedSettings;
   int startServerCalls = 0;
-  int stopServerCalls = 0;
   int stopServerAsyncCalls = 0;
   String? lastStartedBinaryPath;
   String? initializedDataDir;
@@ -93,13 +92,6 @@ class FakeNativeBackend extends MockAgyCoreBackend {
         port: serverState == 'running' ? 7671 : 0,
         pid: serverState == 'running' ? 4242 : null,
       );
-
-  @override
-  ServerStatus stopServer() {
-    stopServerCalls++;
-    serverState = 'stopped';
-    return getServerStatus();
-  }
 
   @override
   ServerStatus stopServerAsync() {

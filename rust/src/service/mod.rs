@@ -84,6 +84,14 @@ impl Drop for ProcessLease {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedStartOptions {
+    binary_path: PathBuf,
+    app_data_dir: String,
+    isolated: bool,
+    disable_sidecars: bool,
+}
+
 #[derive(Default)]
 struct ServerState {
     pool_profile: Option<String>,
@@ -91,6 +99,7 @@ struct ServerState {
     next_subscription: u64,
     subscriptions: HashMap<String, Subscription>,
     status: ServerStatus,
+    start_options: Option<ResolvedStartOptions>,
     starting: Option<PendingStart>,
     running: Option<RunningServer>,
     stop_monitor: Option<oneshot::Sender<()>>,

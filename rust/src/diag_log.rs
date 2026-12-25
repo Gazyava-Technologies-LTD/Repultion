@@ -604,10 +604,7 @@ pub struct FfiCallGuard {
 impl FfiCallGuard {
     pub fn enter(fn_name: &'static str) -> Self {
         let started_ms = mono_ms();
-        let track_slow = !matches!(
-            fn_name,
-            "agy_core_free_string" | "agy_core_stop_server" | "agy_core_shutdown"
-        );
+        let track_slow = !matches!(fn_name, "agy_core_free_string" | "agy_core_shutdown");
         if fn_name != "agy_core_free_string" {
             if let Ok(mut guard) = ACTIVE_FFI.try_lock() {
                 *guard = Some((fn_name, started_ms));

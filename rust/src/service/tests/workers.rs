@@ -313,3 +313,96 @@ fn pool_start_worker_requires_non_empty_profile_id() {
         .unwrap_err();
     assert!(err.to_string().contains("profileId"));
 }
+
+#[cfg(unix)]
+#[test]
+fn pool_start_with_different_options_restarts_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let (path_a, mut opts) = stalled_backend(&dir, "worker-opt-a");
+    let (path_b, _) = stalled_backend(&dir, "worker-opt-b");
+    opts.profile_id = Some("default".to_owned());
+    opts.disable_sidecars = true;
+    opts.isolated = false;
+
+    let read_pid = |path: &std::path::Path, prev: Option<i32>| {
+        until(|| {
+            let pid = std::fs::read_to_string(path.with_extension("pid"))
+                .ok()?
+                .trim()
+                .parse::<i32>()
+                .ok()?;
+            (prev != Some(pid)).then_some(pid)
+        })
+    };
+    let assert_reaped = |old_pid: i32| {
+        until(|| {
+            (unsafe { libc::kill(old_pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+            .then_some(())
+        });
+    };
+    let worker_generation = || {
+        let worker = lock_or_recover(&service.pool)
+            .get("default")
+            .cloned()
+            .unwrap();
+        let generation = lock_or_recover(&worker).generation;
+        generation
+    };
+
+    service.pool_start_worker_async(opts.clone()).unwrap();
+    let pid_1 = read_pid(&path_a, None);
+    let gen_1 = worker_generation();
+
+    // Same options keep the existing worker alive without restarting.
+    service.pool_start_worker_async(opts.clone()).unwrap();
+    assert_eq!(worker_generation(), gen_1);
+    assert_eq!(unsafe { libc::kill(pid_1, 0) }, 0);
+
+    // Changing disable_sidecars restarts the worker.
+    let mut no_probe = opts.clone();
+    no_probe.disable_sidecars = false;
+    service.pool_start_worker_async(no_probe.clone()).unwrap();
+    let gen_2 = worker_generation();
+    assert_ne!(gen_2, gen_1, "disable_sidecars change must restart worker");
+    assert_reaped(pid_1);
+    let pid_2 = read_pid(&path_a, Some(pid_1));
+    assert_ne!(pid_2, pid_1);
+
+    // Changing binary_path restarts the worker.
+    let mut other_bin = no_probe.clone();
+    other_bin.binary_path = Some(path_b.to_string_lossy().into_owned());
+    service.pool_start_worker_async(other_bin.clone()).unwrap();
+    let gen_3 = worker_generation();
+    assert_ne!(gen_3, gen_2, "binary_path change must restart worker");
+    assert_reaped(pid_2);
+    let pid_3 = read_pid(&path_b, None);
+    assert_ne!(pid_3, pid_2);
+
+    // Changing isolated restarts the worker.
+    let mut isolated_opts = other_bin.clone();
+    isolated_opts.isolated = true;
+    service
+        .pool_start_worker_async(isolated_opts.clone())
+        .unwrap();
+    let gen_4 = worker_generation();
+    assert_ne!(gen_4, gen_3, "isolated change must restart worker");
+    assert_reaped(pid_3);
+    let pid_4 = read_pid(&path_b, Some(pid_3));
+    assert_ne!(pid_4, pid_3);
+
+    // Changing app_data_dir restarts the worker.
+    let mut other_data = isolated_opts;
+    other_data.app_data_dir = Some("other-app".to_owned());
+    service.pool_start_worker_async(other_data).unwrap();
+    let gen_5 = worker_generation();
+    assert_ne!(gen_5, gen_4, "app_data_dir change must restart worker");
+    assert_reaped(pid_4);
+
+    for mut waiter in service.pool_stop_all() {
+        service.rt.block_on(async {
+            let _ = waiter.wait_for(|done| *done).await;
+        });
+    }
+}

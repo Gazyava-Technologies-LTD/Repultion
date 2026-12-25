@@ -18,6 +18,7 @@ impl ServerState {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn abort_streams(&mut self) -> Vec<String> {
         self.take_aborted_streams()
             .into_iter()
@@ -217,6 +218,7 @@ impl AgyService {
         }
     }
 
+    #[cfg(test)]
     pub fn stop_all_streams(&self) {
         let _lifecycle = lock_or_recover(&self.lifecycle);
         let mut current = lock_or_recover(&self.server);

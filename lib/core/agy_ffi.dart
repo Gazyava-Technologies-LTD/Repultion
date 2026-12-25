@@ -26,7 +26,6 @@ abstract class AgyCoreBackend {
     String? profileId,
     bool isolated = false,
   });
-  ServerStatus stopServer();
   ServerStatus stopServerAsync();
   ServerStatus getServerStatus();
   List<String> getServerLogs();
@@ -139,7 +138,6 @@ class AgyCoreFfi extends AgyCoreBackend {
     _init = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_init');
     _discoverBinary = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_discover_binary');
     _startServerAsync = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_start_server_async');
-    _stopServer = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_stop_server');
     _stopServerAsync = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
       'agy_core_stop_server_async',
     );
@@ -226,7 +224,6 @@ class AgyCoreFfi extends AgyCoreBackend {
   late final _Str1Dart _init;
   late final _NoArgDart _discoverBinary;
   late final _Str1Dart _startServerAsync;
-  late final _NoArgDart _stopServer;
   late final _NoArgDart _stopServerAsync;
   late final _NoArgDart _serverStatus;
   late final _NoArgDart _serverLogs;
@@ -382,12 +379,6 @@ class AgyCoreFfi extends AgyCoreBackend {
         'isolated': isolated,
       }),
     );
-  }
-
-  @override
-  ServerStatus stopServer() {
-    final data = _consume(_stopServer());
-    return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
   }
 
   @override
@@ -818,13 +809,10 @@ class MockAgyCoreBackend extends AgyCoreBackend {
   }
 
   @override
-  ServerStatus stopServer() {
+  ServerStatus stopServerAsync() {
     _status = const ServerStatus(state: 'stopped');
     return _status;
   }
-
-  @override
-  ServerStatus stopServerAsync() => stopServer();
 
   @override
   ServerStatus getServerStatus() => _status;

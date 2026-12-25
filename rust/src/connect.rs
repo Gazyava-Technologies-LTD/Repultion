@@ -106,10 +106,13 @@ pub struct ConnectClient {
     csrf_token: String,
 }
 
+const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
 struct StreamTimeouts {
     headers: Duration,
     error_body: Duration,
     partial_frame: Duration,
+    idle: Duration,
 }
 
 impl Default for StreamTimeouts {
@@ -118,8 +121,24 @@ impl Default for StreamTimeouts {
             headers: Duration::from_secs(30),
             error_body: Duration::from_secs(15),
             partial_frame: Duration::from_secs(30),
+            idle: DEFAULT_STREAM_IDLE_TIMEOUT,
         }
     }
+}
+
+fn build_http_client() -> CoreResult<reqwest::Client> {
+    // Mirrors official `setupLocalCertTrust` / `mendelFlagSync`: strictly loopback 127.0.0.1
+    // with the server's bundled self-signed cert, authenticated via x-codeium-csrf-token.
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .connect_timeout(Duration::from_secs(5))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| CoreError::Transport(e.to_string()))
 }
 
 fn reject_redirect(status: reqwest::StatusCode, method: &str) -> CoreResult<()> {
@@ -171,27 +190,8 @@ impl ConnectClient {
     }
 
     fn with_base_url(base_url: String, csrf_token: String) -> CoreResult<Self> {
-        // Mirrors official `setupLocalCertTrust` / `mendelFlagSync`: strictly loopback 127.0.0.1
-        // with the server's bundled self-signed cert, authenticated via x-codeium-csrf-token.
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .danger_accept_invalid_certs(true)
-            .connect_timeout(Duration::from_secs(5))
-            .http2_keep_alive_interval(Some(Duration::from_secs(15)))
-            .http2_keep_alive_timeout(Duration::from_secs(10))
-            .no_proxy()
-            .build()
-            .map_err(|e| CoreError::Transport(e.to_string()))?;
-
-        let stream_http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .danger_accept_invalid_certs(true)
-            .connect_timeout(Duration::from_secs(5))
-            .http2_keep_alive_interval(Some(Duration::from_secs(15)))
-            .http2_keep_alive_timeout(Duration::from_secs(10))
-            .no_proxy()
-            .build()
-            .map_err(|e| CoreError::Transport(e.to_string()))?;
+        let http = build_http_client()?;
+        let stream_http = build_http_client()?;
 
         Ok(Self {
             http,
@@ -379,6 +379,7 @@ impl ConnectClient {
             resp.bytes_stream(),
             method,
             timeouts.partial_frame,
+            timeouts.idle,
             on_message,
         )
         .await
@@ -417,6 +418,7 @@ async fn read_connect_stream<E, F, Fut>(
     chunks: impl Stream<Item = Result<Bytes, E>>,
     method: &str,
     partial_timeout: Duration,
+    idle_timeout: Duration,
     mut on_message: F,
 ) -> CoreResult<()>
 where
@@ -425,20 +427,29 @@ where
     Fut: Future<Output = CoreResult<()>>,
 {
     let mut decoder = ConnectFrameDecoder::new();
-    let mut partial_deadline = None;
+    let mut partial_deadline: Option<tokio::time::Instant> = None;
+    let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
     futures_util::pin_mut!(chunks);
     loop {
-        let chunk = match partial_deadline {
-            None => chunks.next().await,
-            Some(deadline) => tokio::time::timeout_at(deadline, chunks.next())
-                .await
-                .map_err(|_| {
+        let (deadline, is_partial) = match partial_deadline {
+            Some(pd) if pd <= idle_deadline => (pd, true),
+            _ => (idle_deadline, false),
+        };
+        let chunk = tokio::time::timeout_at(deadline, chunks.next())
+            .await
+            .map_err(|_| {
+                if is_partial {
                     CoreError::Transport(format!(
                         "{method} stream: timed out reading incomplete Connect frame after {}",
                         format_timeout(partial_timeout)
                     ))
-                })?,
-        };
+                } else {
+                    CoreError::Transport(format!(
+                        "{method} stream: timed out waiting for Connect frame (idle after {})",
+                        format_timeout(idle_timeout)
+                    ))
+                }
+            })?;
         let Some(chunk) = chunk else { break };
         let chunk =
             chunk.map_err(|e| CoreError::Transport(format!("{method} stream read: {e}")))?;
@@ -481,6 +492,7 @@ where
                 drop(frame);
                 on_message(message, size).await?;
             }
+            idle_deadline = tokio::time::Instant::now() + idle_timeout;
         }
         if !decoder.is_empty() && partial_deadline.is_none() {
             partial_deadline = Some(tokio::time::Instant::now() + partial_timeout);
@@ -536,6 +548,7 @@ mod tests {
             futures_util::stream::iter(bytes.into_iter().map(Ok::<_, std::io::Error>)),
             "Subscribe",
             StreamTimeouts::default().partial_frame,
+            StreamTimeouts::default().idle,
             |message, _| {
                 messages.push(serde_json::from_str(message.get()).unwrap());
                 ready(Ok(()))
@@ -1038,6 +1051,63 @@ mod tests {
             "invalid utf-8 unary response must return Transport error, got: {utf8_err:?}"
         );
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_stream_without_frames_errors_after_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ConnectClient::new_with_scheme(
+            listener.local_addr().unwrap().port(),
+            false,
+            "test-token".to_string(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            let frame = encode_connect_frame(0, br#"{"update":1}"#).unwrap();
+            let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/connect+json\r\nTransfer-Encoding: chunked\r\n\r\n";
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket
+                .write_all(format!("{:x}\r\n", frame.len()).as_bytes())
+                .await
+                .unwrap();
+            socket.write_all(&frame).await.unwrap();
+            socket.write_all(b"\r\n").await.unwrap();
+            socket.flush().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let mut messages = Vec::new();
+        let start = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_millis(400),
+            client.call_server_stream_with_timeouts(
+                "svc",
+                "Stream",
+                &serde_json::json!({}),
+                StreamTimeouts {
+                    idle: Duration::from_millis(60),
+                    ..StreamTimeouts::default()
+                },
+                |message, _| {
+                    messages.push(serde_json::from_str::<Value>(message.get()).unwrap());
+                    ready(Ok(()))
+                },
+            ),
+        )
+        .await;
+        server.abort();
+        let error = result
+            .expect("idle stream must fail after idle timeout instead of hanging")
+            .unwrap_err();
+        assert_eq!(messages, [serde_json::json!({"update": 1})]);
+        assert!(start.elapsed() < Duration::from_millis(400));
+        assert!(
+            error.to_string().contains("timed out") && error.to_string().contains("idle"),
+            "expected idle timeout error, got: {error}"
+        );
     }
 }
 

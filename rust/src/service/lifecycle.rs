@@ -1,9 +1,12 @@
 use super::events::{EventOwner, EventQueue, QueuedEvent, WakeupCallback};
 use super::rpc::RpcRegistry;
-use super::{AgyService, CoreEvent, PendingStart, ProcessLease, ServerState, StartServerOptions};
+use super::{
+    AgyService, CoreEvent, PendingStart, ProcessLease, ResolvedStartOptions, ServerState,
+    StartServerOptions,
+};
 use crate::config::{
     acquire_profile_lease, apply_prevent_sleep, discover_language_server_binary_in,
-    profile_gemini_dir, resolve_data_dir,
+    profile_gemini_dir, resolve_data_dir, DEFAULT_APP_DATA_DIR_NAME,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
@@ -84,6 +87,7 @@ impl StartupCompletion {
                 return;
             }
             current.starting = None;
+            current.start_options = None;
             let status = ServerStatus {
                 state: "error".to_owned(),
                 binary_path: current.status.binary_path.clone(),
@@ -310,6 +314,7 @@ impl AgyService {
             server.prune_terminating();
             return (status, server.terminating.clone());
         }
+        server.start_options = None;
         let close_wakeup =
             server.advance_generation(&self.events, &self.rpcs, self.new_generation());
         let update = server.set_status(&self.events, status.clone());
@@ -361,13 +366,12 @@ impl AgyService {
         lock
     }
 
-    pub(super) fn queue_start(
+    pub(super) fn resolve_start_options(
         &self,
-        server: Arc<Mutex<ServerState>>,
-        profile_lock: Arc<AsyncMutex<()>>,
+        opts: &StartServerOptions,
         profile_id: &str,
-        opts: StartServerOptions,
-    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        is_primary: bool,
+    ) -> (CoreResult<PathBuf>, Option<ResolvedStartOptions>) {
         let settings = self.get_settings();
         let binary = if let Some(path) = opts
             .binary_path
@@ -391,6 +395,43 @@ impl AgyService {
                 }))
             })
         };
+        let resolved = binary.as_ref().ok().map(|path| ResolvedStartOptions {
+            binary_path: path.clone(),
+            app_data_dir: opts
+                .app_data_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_APP_DATA_DIR_NAME)
+                .to_owned(),
+            isolated: opts.isolated || (!is_primary && profile_id != "default"),
+            disable_sidecars: opts.disable_sidecars,
+        });
+        (binary, resolved)
+    }
+
+    pub(super) fn queue_start(
+        &self,
+        server: Arc<Mutex<ServerState>>,
+        profile_lock: Arc<AsyncMutex<()>>,
+        profile_id: &str,
+        opts: StartServerOptions,
+    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        let is_primary = lock_or_recover(&server).pool_profile.is_none();
+        let (binary, resolved_opts) = self.resolve_start_options(&opts, profile_id, is_primary);
+        self.queue_start_resolved(server, profile_lock, profile_id, opts, binary, resolved_opts)
+    }
+
+    pub(super) fn queue_start_resolved(
+        &self,
+        server: Arc<Mutex<ServerState>>,
+        profile_lock: Arc<AsyncMutex<()>>,
+        profile_id: &str,
+        opts: StartServerOptions,
+        binary: CoreResult<PathBuf>,
+        resolved_opts: Option<ResolvedStartOptions>,
+    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        let settings = self.get_settings();
         let initial_status = match &binary {
             Ok(path) => ServerStatus {
                 state: "starting".to_string(),
@@ -414,6 +455,9 @@ impl AgyService {
             let terminating = current.terminate_previous(self.rt.handle());
             if binary.is_ok() {
                 current.starting = Some(PendingStart { cancel, done });
+                current.start_options = resolved_opts;
+            } else {
+                current.start_options = None;
             }
             (terminating, current.pool_profile.is_none(), close_wakeup, update)
         };
@@ -524,7 +568,6 @@ impl AgyService {
                     return;
                 }
                 let event = match event {
-                    ServerEvent::StatusChanged(status) => current.status_event(status),
                     ServerEvent::OpenExternalUrl(url) if is_primary => CoreEvent::OpenExternalUrl { url },
                     ServerEvent::LogLine(line) => {
                         if is_primary {
@@ -717,6 +760,7 @@ impl AgyService {
                 last_error: Some(error.to_string()),
                 ..ServerStatus::default()
             };
+            current.start_options = None;
             let close_wakeup = current.advance_generation(
                 &events,
                 &rpcs,

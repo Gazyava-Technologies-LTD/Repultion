@@ -102,9 +102,13 @@ impl AgyService {
                 }))
             }))
         };
+        let (binary, requested_opts) = self.resolve_start_options(&opts, &profile_id, false);
         {
             let current = lock_or_recover(&worker);
-            if matches!(current.status.state.as_str(), "running" | "starting") {
+            if matches!(current.status.state.as_str(), "running" | "starting")
+                && requested_opts.is_some()
+                && current.start_options == requested_opts
+            {
                 let status = current.status.clone();
                 let wakeup = lock_or_recover(&self.events)
                     .push_owned(current.owner(), current.status_event(status.clone()));
@@ -114,7 +118,9 @@ impl AgyService {
             }
         }
         let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
-        Ok(self.queue_start(worker, profile_lock, &profile_id, opts).0)
+        Ok(self
+            .queue_start_resolved(worker, profile_lock, &profile_id, opts, binary, requested_opts)
+            .0)
     }
 
     pub fn pool_stop_worker(&self, profile_id: &str) -> ServerStatus {
