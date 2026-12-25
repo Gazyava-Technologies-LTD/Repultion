@@ -172,63 +172,319 @@ List<MentionCandidate> _rankMentions(
   return ranked.take(limit).map((e) => e.item).toList();
 }
 
+const int _kMaxMentionSymbolScanLines = 5000;
+const int _kMaxTerminalSnippetLines = 40;
+const int _kMaxTerminalSnippetChars = 64 * 1024;
+final RegExp _mentionSymbolRe = RegExp(
+  r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
+);
+
+final Expando<_MentionCache> _mentionCaches = Expando<_MentionCache>(
+  'mentionCandidatesCache',
+);
+int _mentionCacheGeneration = 0;
+int _debugLastMentionSymbolLinesScanned = 0;
+
+@visibleForTesting
+int get debugLastMentionSymbolLinesScanned =>
+    _debugLastMentionSymbolLinesScanned;
+
+@visibleForTesting
+void resetMentionCandidatesCache() {
+  _mentionCacheGeneration++;
+  _debugLastMentionSymbolLinesScanned = 0;
+}
+
+class _MentionCache {
+  _MentionCache(this.generation);
+
+  final int generation;
+
+  String? openedFileUri;
+  String openedFileContent = '';
+  bool hasSymbols = false;
+  List<MentionCandidate> symbols = const [];
+
+  String? termId;
+  String? termTitle;
+  String termOutput = '';
+  bool hasTermSnippet = false;
+  String termSnippet = '';
+
+  bool hasBaseItems = false;
+  List<MentionCandidate>? baseSymbolsRef;
+  String? baseTermId;
+  String? baseTermTitle;
+  String baseTermOutput = '';
+  VcsState? baseVcsState;
+  String baseVcsCurrentRef = '';
+  List<VcsChangeItem>? baseVcsStaged;
+  int baseVcsStagedLen = 0;
+  List<VcsChangeItem>? baseVcsWorking;
+  int baseVcsWorkingLen = 0;
+  List<WorkspaceEntry>? baseDirEntries;
+  int baseDirEntriesLen = 0;
+  List<String>? baseWorkspaceFiles;
+  int baseWorkspaceFilesLen = 0;
+  List<FileDiffItem>? baseActiveDiffs;
+  int baseActiveDiffsLen = 0;
+  List<ConversationSummary>? baseConversations;
+  int baseConversationsLen = 0;
+  String? baseActiveCascadeId;
+  List<CustomizationItem>? baseRules;
+  int baseRulesLen = 0;
+  List<CustomizationItem>? baseSkills;
+  int baseSkillsLen = 0;
+  List<McpServerItem>? baseMcpServers;
+  int baseMcpServersLen = 0;
+  List<MentionCandidate> baseItems = const [];
+
+  String? lastQuery;
+  List<MentionCandidate> lastResult = const [];
+}
+
+_MentionCache _cacheForController(AgyController ctrl) {
+  final existing = _mentionCaches[ctrl];
+  if (existing != null && existing.generation == _mentionCacheGeneration) {
+    return existing;
+  }
+  final created = _MentionCache(_mentionCacheGeneration);
+  _mentionCaches[ctrl] = created;
+  return created;
+}
+
+bool _isWhitespaceCodeUnit(int c) {
+  if (c <= 0x20) {
+    return c == 0x20 ||
+        c == 0x09 ||
+        c == 0x0A ||
+        c == 0x0D ||
+        c == 0x0C ||
+        c == 0x0B;
+  }
+  if (c < 0x80) return false;
+  return String.fromCharCode(c).trim().isEmpty;
+}
+
+String _extractTerminalTailSnippet(String output) {
+  var end = output.length;
+  while (end > 0 && _isWhitespaceCodeUnit(output.codeUnitAt(end - 1))) {
+    end--;
+  }
+  if (end == 0) return '';
+
+  var start = 0;
+  var lineCount = 0;
+  var searchFrom = end - 1;
+  while (searchFrom >= 0) {
+    final nl = output.lastIndexOf('\n', searchFrom);
+    if (nl == -1) {
+      start = 0;
+      break;
+    }
+    lineCount++;
+    if (lineCount >= _kMaxTerminalSnippetLines ||
+        end - nl > _kMaxTerminalSnippetChars) {
+      start = nl + 1;
+      break;
+    }
+    searchFrom = nl - 1;
+  }
+  if (start == 0) {
+    while (start < end && _isWhitespaceCodeUnit(output.codeUnitAt(start))) {
+      start++;
+    }
+  }
+  if (end - start > _kMaxTerminalSnippetChars) {
+    start = end - _kMaxTerminalSnippetChars;
+  }
+  return output.substring(start, end);
+}
+
+bool _hasValidSymbolsCache(_MentionCache cache, AgyController ctrl) =>
+    cache.hasSymbols &&
+    cache.openedFileUri == ctrl.openedFileUri &&
+    identical(cache.openedFileContent, ctrl.openedFileContent);
+
+bool _hasValidBaseCache(
+  _MentionCache cache,
+  AgyController ctrl,
+  List<MentionCandidate> symbols,
+  List<String> workspaceFiles,
+) {
+  if (!cache.hasBaseItems || !identical(cache.baseSymbolsRef, symbols)) {
+    return false;
+  }
+  final activeTerm = ctrl.activeTerminal;
+  final termId = activeTerm?.terminalId;
+  final termTitle = activeTerm?.title;
+  final termOutput = activeTerm?.output ?? '';
+  if (cache.baseTermId != termId ||
+      cache.baseTermTitle != termTitle ||
+      !identical(cache.baseTermOutput, termOutput)) {
+    return false;
+  }
+  final vcs = ctrl.vcsState;
+  if (!identical(cache.baseVcsState, vcs) ||
+      cache.baseVcsCurrentRef != vcs.currentRef ||
+      !identical(cache.baseVcsStaged, vcs.stagedChanges) ||
+      cache.baseVcsStagedLen != vcs.stagedChanges.length ||
+      !identical(cache.baseVcsWorking, vcs.workingChanges) ||
+      cache.baseVcsWorkingLen != vcs.workingChanges.length) {
+    return false;
+  }
+  final dirEntries = ctrl.dirEntries;
+  if (!identical(cache.baseDirEntries, dirEntries) ||
+      cache.baseDirEntriesLen != dirEntries.length) {
+    return false;
+  }
+  if (!identical(cache.baseWorkspaceFiles, workspaceFiles) ||
+      cache.baseWorkspaceFilesLen != workspaceFiles.length) {
+    return false;
+  }
+  final activeDiffs = ctrl.activeDiffs;
+  if (!identical(cache.baseActiveDiffs, activeDiffs) ||
+      cache.baseActiveDiffsLen != activeDiffs.length) {
+    return false;
+  }
+  final conversations = ctrl.conversations;
+  if (!identical(cache.baseConversations, conversations) ||
+      cache.baseConversationsLen != conversations.length ||
+      cache.baseActiveCascadeId != ctrl.activeCascadeId) {
+    return false;
+  }
+  final rules = ctrl.rules;
+  if (!identical(cache.baseRules, rules) ||
+      cache.baseRulesLen != rules.length) {
+    return false;
+  }
+  final skills = ctrl.skills;
+  if (!identical(cache.baseSkills, skills) ||
+      cache.baseSkillsLen != skills.length) {
+    return false;
+  }
+  final mcpServers = ctrl.mcpServers;
+  return identical(cache.baseMcpServers, mcpServers) &&
+      cache.baseMcpServersLen == mcpServers.length;
+}
+
+List<MentionCandidate> _scanOpenedFileSymbols(String? uri, String content) {
+  if (uri == null || content.isEmpty) return const [];
+  final fsPath = mentionFilePathFromUri(uri);
+  final mentionPath = formatMentionPath(fsPath);
+  final baseName = p.basename(fsPath);
+  final symbolItems = <MentionCandidate>[];
+  var lineStart = 0;
+  var li = 0;
+  while (li < _kMaxMentionSymbolScanLines && lineStart < content.length) {
+    final nl = content.indexOf('\n', lineStart);
+    final lineEnd = nl == -1 ? content.length : nl;
+    _debugLastMentionSymbolLinesScanned++;
+    final line = content.substring(lineStart, lineEnd);
+    final m = _mentionSymbolRe.firstMatch(line);
+    if (m != null) {
+      final symName = m.group(1)!;
+      symbolItems.add(
+        MentionCandidate(
+          category: 'Symbol',
+          label: symName,
+          subtitle: '$baseName:${li + 1}',
+          insertText: '$mentionPath#L${li + 1} $symName',
+          icon: Icons.data_object_rounded,
+        ),
+      );
+    }
+    if (nl == -1) break;
+    lineStart = nl + 1;
+    li++;
+  }
+  return symbolItems;
+}
+
+bool isMentionCandidatesCacheValid(
+  AgyController ctrl,
+  String? q, {
+  List<String> workspaceFiles = const [],
+}) {
+  if (q == null) return false;
+  final cache = _mentionCaches[ctrl];
+  if (cache == null || cache.generation != _mentionCacheGeneration) {
+    return false;
+  }
+  final query = q.toLowerCase();
+  if (cache.lastQuery != query) return false;
+  if (!_hasValidSymbolsCache(cache, ctrl)) return false;
+  if (query.startsWith('symbol:')) return true;
+  return _hasValidBaseCache(cache, ctrl, cache.symbols, workspaceFiles);
+}
+
 List<MentionCandidate> matchingMentions(
   AgyController ctrl,
   String? q, {
   List<String> workspaceFiles = const [],
 }) {
+  _debugLastMentionSymbolLinesScanned = 0;
   if (q == null) return const [];
   final query = q.toLowerCase();
   final isSymbolPrefix = query.startsWith('symbol:');
-  final symbolItems = <MentionCandidate>[];
+  final cache = _cacheForController(ctrl);
 
-  // Surface symbols from the currently opened file. When filtering with @symbol:,
-  // scan the whole file so matches after the first 12 declarations are reachable.
-  if (ctrl.openedFileUri != null && ctrl.openedFileContent.isNotEmpty) {
-    final symRe = RegExp(
-      r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
-      multiLine: true,
-    );
-    final fsPath = mentionFilePathFromUri(ctrl.openedFileUri!);
-    final mentionPath = formatMentionPath(fsPath);
-    final lines = ctrl.openedFileContent.split('\n');
-    for (var li = 0; li < lines.length; li++) {
-      if (!isSymbolPrefix && symbolItems.length >= 12) break;
-      final m = symRe.firstMatch(lines[li]);
-      if (m != null) {
-        final symName = m.group(1)!;
-        symbolItems.add(
-          MentionCandidate(
-            category: 'Symbol',
-            label: symName,
-            subtitle: '${p.basename(fsPath)}:${li + 1}',
-            insertText: '$mentionPath#L${li + 1} $symName',
-            icon: Icons.data_object_rounded,
-          ),
-        );
-      }
-    }
+  // Surface symbols from the currently opened file, capped at the first 5000
+  // lines without splitting the entire file content.
+  if (!_hasValidSymbolsCache(cache, ctrl)) {
+    final uri = ctrl.openedFileUri;
+    final content = ctrl.openedFileContent;
+    cache.openedFileUri = uri;
+    cache.openedFileContent = content;
+    cache.symbols = _scanOpenedFileSymbols(uri, content);
+    cache.hasSymbols = true;
+    cache.hasBaseItems = false;
+    cache.lastQuery = null;
+    cache.lastResult = const [];
   }
 
+  final symbolItems = cache.symbols;
   if (isSymbolPrefix) {
+    if (cache.lastQuery == query) return cache.lastResult;
     final symQuery = query.substring('symbol:'.length);
-    return _rankMentions(symbolItems, symQuery);
+    final result = List<MentionCandidate>.unmodifiable(
+      _rankMentions(symbolItems, symQuery),
+    );
+    cache.lastQuery = query;
+    cache.lastResult = result;
+    return result;
+  }
+
+  if (_hasValidBaseCache(cache, ctrl, symbolItems, workspaceFiles)) {
+    if (cache.lastQuery == query) return cache.lastResult;
+    final result = List<MentionCandidate>.unmodifiable(
+      _rankMentions(cache.baseItems, query),
+    );
+    cache.lastQuery = query;
+    cache.lastResult = result;
+    return result;
   }
 
   final items = <MentionCandidate>[];
 
   // Context providers: @terminal, @git, @symbol
   final activeTerm = ctrl.activeTerminal;
-  final termSnippet = activeTerm != null && activeTerm.output.trim().isNotEmpty
-      ? activeTerm.output
-            .trim()
-            .split('\n')
-            .reversed
-            .take(40)
-            .toList()
-            .reversed
-            .join('\n')
-      : '';
+  final termId = activeTerm?.terminalId;
+  final termTitle = activeTerm?.title;
+  final termOutput = activeTerm?.output ?? '';
+  if (!cache.hasTermSnippet ||
+      cache.termId != termId ||
+      cache.termTitle != termTitle ||
+      !identical(cache.termOutput, termOutput)) {
+    cache.termId = termId;
+    cache.termTitle = termTitle;
+    cache.termOutput = termOutput;
+    cache.termSnippet = activeTerm != null && termOutput.isNotEmpty
+        ? _extractTerminalTailSnippet(termOutput)
+        : '';
+    cache.hasTermSnippet = true;
+  }
+  final termSnippet = cache.termSnippet;
   items.add(
     MentionCandidate(
       category: 'Context',
@@ -266,7 +522,7 @@ List<MentionCandidate> matchingMentions(
       icon: Icons.data_object_rounded,
     ),
   );
-  items.addAll(symbolItems);
+  items.addAll(symbolItems.take(12));
 
   // Workspace files & directories from current folder
   final seenPaths = <String>{};
@@ -368,7 +624,48 @@ List<MentionCandidate> matchingMentions(
     );
   }
 
-  return _rankMentions(items, query);
+  final activeDiffs = ctrl.activeDiffs;
+  final conversations = ctrl.conversations;
+  final activeCascadeId = ctrl.activeCascadeId;
+  final rules = ctrl.rules;
+  final skills = ctrl.skills;
+  final mcpServers = ctrl.mcpServers;
+  final dirEntries = ctrl.dirEntries;
+
+  cache.baseSymbolsRef = symbolItems;
+  cache.baseTermId = termId;
+  cache.baseTermTitle = termTitle;
+  cache.baseTermOutput = termOutput;
+  cache.baseVcsState = vcs;
+  cache.baseVcsCurrentRef = vcs.currentRef;
+  cache.baseVcsStaged = vcs.stagedChanges;
+  cache.baseVcsStagedLen = vcs.stagedChanges.length;
+  cache.baseVcsWorking = vcs.workingChanges;
+  cache.baseVcsWorkingLen = vcs.workingChanges.length;
+  cache.baseDirEntries = dirEntries;
+  cache.baseDirEntriesLen = dirEntries.length;
+  cache.baseWorkspaceFiles = workspaceFiles;
+  cache.baseWorkspaceFilesLen = workspaceFiles.length;
+  cache.baseActiveDiffs = activeDiffs;
+  cache.baseActiveDiffsLen = activeDiffs.length;
+  cache.baseConversations = conversations;
+  cache.baseConversationsLen = conversations.length;
+  cache.baseActiveCascadeId = activeCascadeId;
+  cache.baseRules = rules;
+  cache.baseRulesLen = rules.length;
+  cache.baseSkills = skills;
+  cache.baseSkillsLen = skills.length;
+  cache.baseMcpServers = mcpServers;
+  cache.baseMcpServersLen = mcpServers.length;
+  cache.baseItems = items;
+  cache.hasBaseItems = true;
+
+  final result = List<MentionCandidate>.unmodifiable(
+    _rankMentions(items, query),
+  );
+  cache.lastQuery = query;
+  cache.lastResult = result;
+  return result;
 }
 
 Map<String, SlashCommandItem> allSlashCommands(AgyController ctrl) {

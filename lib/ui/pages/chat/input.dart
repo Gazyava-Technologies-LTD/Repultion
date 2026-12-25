@@ -69,6 +69,11 @@ class ChatComposerState extends State<ChatComposer> {
   String? _mentionSearchWorkspaceUri;
   List<String> _mentionWorkspaceFiles = const [];
   final Map<(int, String, String), List<String>> _mentionSearchCache = {};
+  AgyController? _lastMentionController;
+  String? _lastMentionQuery;
+  List<String> _lastMentionWorkspaceFiles = const [];
+  int _lastMentionWorkspaceFilesLen = 0;
+  List<MentionCandidate> _lastMentionMatches = const [];
   bool _hasInput = false;
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
@@ -471,11 +476,7 @@ class ChatComposerState extends State<ChatComposer> {
     }
 
     // Keyboard navigation when the @ mention popover is open.
-    final mentionMatches = matchingMentions(
-      widget.controller,
-      _mentionDismissed ? null : _mentionQuery,
-      workspaceFiles: _mentionWorkspaceFiles,
-    );
+    final mentionMatches = _resolveMentionMatches(widget.controller);
     if (mentionMatches.isNotEmpty) {
       if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
           event.logicalKey == LogicalKeyboardKey.arrowUp) {
@@ -809,9 +810,40 @@ class ChatComposerState extends State<ChatComposer> {
     }
   }
 
+  List<MentionCandidate> _resolveMentionMatches(AgyController ctrl) {
+    final query = _mentionDismissed ? null : _mentionQuery;
+    if (query == null) return const [];
+    if (identical(_lastMentionController, ctrl) &&
+        _lastMentionQuery == query &&
+        identical(_lastMentionWorkspaceFiles, _mentionWorkspaceFiles) &&
+        _lastMentionWorkspaceFilesLen == _mentionWorkspaceFiles.length &&
+        isMentionCandidatesCacheValid(
+          ctrl,
+          query,
+          workspaceFiles: _mentionWorkspaceFiles,
+        )) {
+      return _lastMentionMatches;
+    }
+    final matches = matchingMentions(
+      ctrl,
+      query,
+      workspaceFiles: _mentionWorkspaceFiles,
+    );
+    _lastMentionController = ctrl;
+    _lastMentionQuery = query;
+    _lastMentionWorkspaceFiles = _mentionWorkspaceFiles;
+    _lastMentionWorkspaceFilesLen = _mentionWorkspaceFiles.length;
+    _lastMentionMatches = matches;
+    return matches;
+  }
+
   @override
   void dispose() {
     _mentionSearchTimer?.cancel();
+    _lastMentionController = null;
+    _lastMentionWorkspaceFiles = const [];
+    _lastMentionWorkspaceFilesLen = 0;
+    _lastMentionMatches = const [];
     _unregisterVoiceHandler?.call();
     _unregisterVoiceHandler = null;
     _dropChannel.setMethodCallHandler(null);
@@ -1055,11 +1087,17 @@ class ChatComposerState extends State<ChatComposer> {
       ctrl,
       _slashDismissed ? '' : _slashQuery,
     );
+    final effectiveMentionQuery = _mentionDismissed ? null : _mentionQuery;
     final mentionMatches = matchingMentions(
       ctrl,
-      _mentionDismissed ? null : _mentionQuery,
+      effectiveMentionQuery,
       workspaceFiles: _mentionWorkspaceFiles,
     );
+    _lastMentionController = ctrl;
+    _lastMentionQuery = effectiveMentionQuery;
+    _lastMentionWorkspaceFiles = _mentionWorkspaceFiles;
+    _lastMentionWorkspaceFilesLen = _mentionWorkspaceFiles.length;
+    _lastMentionMatches = mentionMatches;
     final hasSuggestions = slashMatches.isNotEmpty || mentionMatches.isNotEmpty;
     final hasStatus =
         (!isEmptyDraft && ctrl.showOpenElsewhereBanner) ||
