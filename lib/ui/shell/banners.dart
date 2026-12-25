@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -6,6 +8,7 @@ import '../design/design.dart';
 import '../widgets/agy_animated_size.dart';
 import '../widgets/app_update_dialog.dart';
 import '../widgets/dialog_lifecycle.dart';
+import 'navigation.dart';
 
 class ShellBanner extends StatelessWidget {
   const ShellBanner(this.ctrl, {super.key});
@@ -18,6 +21,22 @@ class ShellBanner extends StatelessWidget {
   static String? visibleError(AgyController ctrl) =>
       _showsBackendInstall(ctrl) ? null : ctrl.lastError;
 
+  static VoidCallback? _resolveOpenSettings(BuildContext context) {
+    VoidCallback? resolved;
+    context.visitAncestorElements((element) {
+      if (element is StatefulElement) {
+        if (element.state case final ShellNavigation nav) {
+          resolved = () {
+            if (element.mounted) unawaited(nav.openSettings());
+          };
+          return false;
+        }
+      }
+      return true;
+    });
+    return resolved;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -27,6 +46,9 @@ class ShellBanner extends StatelessWidget {
         final appUpdateState = ctrl.appUpdater.state;
         final appUpdateLatest = appUpdateState.result?.latestVersion ?? '';
         final error = visibleError(ctrl);
+        final openSettings = appUpdateState.showErrorBanner
+            ? _resolveOpenSettings(context)
+            : null;
         return AgyAnimatedSize(
           alignment: Alignment.topCenter,
           duration: ExpressiveMotion.durationFast,
@@ -52,6 +74,24 @@ class ShellBanner extends StatelessWidget {
                   message: error,
                   title: 'Error details',
                   onDismiss: ctrl.clearError,
+                )
+              : appUpdateState.showErrorBanner
+              ? _ShellMessageBanner(
+                  key: const ValueKey('shell_app_update_error_banner'),
+                  color: scheme.error,
+                  icon: Icons.error_outline_rounded,
+                  message: appUpdateState.errorMessage!,
+                  title: 'App update error',
+                  extraAction: openSettings != null
+                      ? TextButton(
+                          key: const ValueKey(
+                            'shell_app_update_error_settings_button',
+                          ),
+                          onPressed: openSettings,
+                          child: const Text('Settings'),
+                        )
+                      : null,
+                  onDismiss: ctrl.appUpdater.dismissBanner,
                 )
               : ctrl.inAppNotice != null
               ? _ShellMessageBanner(
@@ -138,10 +178,12 @@ class ShellBanner extends StatelessWidget {
 
 class _ShellMessageBanner extends StatelessWidget {
   const _ShellMessageBanner({
+    super.key,
     required this.color,
     required this.icon,
     required this.message,
     required this.title,
+    this.extraAction,
     this.onDismiss,
     this.progress,
   });
@@ -150,6 +192,7 @@ class _ShellMessageBanner extends StatelessWidget {
   final IconData icon;
   final String message;
   final String title;
+  final Widget? extraAction;
   final VoidCallback? onDismiss;
   final Widget? progress;
 
@@ -167,6 +210,7 @@ class _ShellMessageBanner extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           ?progress,
+          ?extraAction,
           TextButton(
             onPressed: () => Clipboard.setData(ClipboardData(text: message)),
             child: const Text('Copy'),

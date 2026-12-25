@@ -524,7 +524,10 @@ List<HubReleaseInfo> changelogBetweenVersions(
 typedef HubPackageIntegrity = ({String sha256, int? size});
 
 HubPackageIntegrity _extractPackageIntegrity(Map<String, dynamic> item) {
-  final rawHash = (item['sha256'] ?? item['sha_256'])?.toString().trim() ?? '';
+  final primaryHash = item['sha256']?.toString().trim() ?? '';
+  final rawHash = primaryHash.isNotEmpty
+      ? primaryHash
+      : (item['sha_256']?.toString().trim() ?? '');
   final String sha256;
   if (rawHash.isEmpty) {
     sha256 = '';

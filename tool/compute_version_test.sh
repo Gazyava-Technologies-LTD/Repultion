@@ -241,12 +241,12 @@ STUB
 chmod +x "$FAKE_BIN/gh"
 
 rm -f "$GH_LOG"
-(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v0.2.10 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=0.2 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v0.2.10 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
 assert_file_contains "$GH_LOG" "release create v0.2.10" "publish creates new tag v0.2.10"
 
 git -C "$PUB_REPO" tag v0.2.10 "$PUB_C2"
 rm -f "$GH_LOG"
-PUB_OUT="$(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C1" FAKE_MAIN_SHA="$PUB_C1" RELEASE_TAG=v0.2.12 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT")"
+PUB_OUT="$(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=0.2 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C1" FAKE_MAIN_SHA="$PUB_C1" RELEASE_TAG=v0.2.12 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT")"
 if [[ -f "$GH_LOG" ]] && grep -Fq "release create" "$GH_LOG"; then
   fail "publish must skip ancestor commit covered by newer tag v0.2.10"
 fi
@@ -254,9 +254,15 @@ printf '%s\n' "$PUB_OUT" > "$TMP_DIR/pub_out"
 assert_file_contains "$TMP_DIR/pub_out" "already includes this commit" "publish hits merge-base ancestor guard"
 
 rm -f "$GH_LOG"
-(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v0.2.9 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=0.2 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v0.2.9 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
 if [[ -f "$GH_LOG" ]] && grep -Fq "release create" "$GH_LOG"; then
   fail "publish must skip stale tag when latest tag already points to main HEAD"
 fi
+
+# Verify DESKTOP_SERIES regex escapes dots in publish (decoy v1a0.99 must not match series 1.0).
+git -C "$PUB_REPO" tag v1a0.99 "$PUB_C2"
+rm -f "$GH_LOG"
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=1.0 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v1.0.1 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+assert_file_contains "$GH_LOG" "release create v1.0.1" "publish series 1.0 ignores decoy v1a0.99"
 
 echo "OK: compute_version_test.sh passed"

@@ -755,4 +755,101 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets(
+    'Shell banner surfaces previous update failure error with Settings and Dismiss',
+    (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('repultion_ui_upd_err_');
+      addTearDown(() => deleteTempDir(tmp));
+
+      File('${tmp.path}/last_update_result.json').writeAsStringSync(
+        jsonEncode({
+          'ok': false,
+          'code': 2,
+          'message': 'disk full',
+          'version': '0.2.9',
+        }),
+      );
+
+      tester.view.physicalSize = const Size(1340, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final updater = AppUpdateController(
+        currentVersion: '0.2.0',
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxPortable,
+        dataDirResolver: () async => tmp,
+      );
+      addTearDown(updater.dispose);
+
+      final ctrl = createHermeticController(
+        backend: FakeNativeBackend(
+          initialSettings: const ClientSettings(autoStartServer: false),
+        ),
+        appUpdater: updater,
+      );
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(_wrapApp(AgyAppShell(controller: ctrl)));
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() => updater.readLastUpdateResult());
+      await tester.pumpAndSettle();
+
+      final banner = find.byKey(const ValueKey('shell_app_update_error_banner'));
+      expect(banner, findsOneWidget);
+      expect(
+        find.descendant(
+          of: banner,
+          matching: find.textContaining('Previous update failed (v0.2.9): disk full'),
+        ),
+        findsOneWidget,
+      );
+
+      final settingsButton = find.byKey(
+        const ValueKey('shell_app_update_error_settings_button'),
+      );
+      expect(settingsButton, findsOneWidget);
+      await tester.tap(settingsButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close settings (Esc)'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsNothing);
+
+      await tester.tap(
+        find.descendant(of: banner, matching: find.text('Dismiss')),
+      );
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+
+      // A subsequent failed update result re-surfaces the error banner.
+      File('${tmp.path}/last_update_result.json').writeAsStringSync(
+        jsonEncode({
+          'ok': false,
+          'code': 5,
+          'message': 'permission denied',
+          'version': '0.2.10',
+        }),
+      );
+      await tester.runAsync(() => updater.readLastUpdateResult());
+      await tester.pumpAndSettle();
+      expect(banner, findsOneWidget);
+      expect(
+        find.descendant(
+          of: banner,
+          matching: find.textContaining('permission denied'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
 }

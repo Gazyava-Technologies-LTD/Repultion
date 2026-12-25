@@ -9,6 +9,8 @@ import 'package:agy_client/core/update_checker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import '../helpers/test_controller.dart' show hermeticGitEnvironment;
+
 class _FakeHeaders implements HttpHeaders {
   final Map<String, String> values = {};
 
@@ -375,16 +377,16 @@ exit 1
 
       Future<String> makeRepo(String name) async {
         final repo = Directory(p.join(tmp.path, name))..createSync();
+        const gitEnv = {
+          ...hermeticGitEnvironment,
+          'GIT_AUTHOR_NAME': 'Test',
+          'GIT_AUTHOR_EMAIL': 'test@example.com',
+          'GIT_COMMITTER_NAME': 'Test',
+          'GIT_COMMITTER_EMAIL': 'test@example.com',
+        };
         Future<void> git(List<String> args) async {
           final res = await Process.run('git', args, workingDirectory: repo.path,
-              environment: {
-                'GIT_CONFIG_GLOBAL': '/dev/null',
-                'GIT_CONFIG_NOSYSTEM': '1',
-                'GIT_AUTHOR_NAME': 'Test',
-                'GIT_AUTHOR_EMAIL': 'test@example.com',
-                'GIT_COMMITTER_NAME': 'Test',
-                'GIT_COMMITTER_EMAIL': 'test@example.com',
-              });
+              environment: gitEnv);
           expect(res.exitCode, 0, reason: 'git $args failed: ${res.stderr}');
         }
 
@@ -394,7 +396,8 @@ exit 1
         await git(['commit', '-m', 'c1']);
         await git(['tag', 'v0.2.9']);
         final c1 = (await Process.run('git', ['rev-parse', 'HEAD'],
-                workingDirectory: repo.path))
+                workingDirectory: repo.path,
+                environment: hermeticGitEnvironment))
             .stdout
             .toString()
             .trim();
@@ -403,7 +406,8 @@ exit 1
         await git(['add', 'a.txt']);
         await git(['commit', '-m', 'c2']);
         final c2 = (await Process.run('git', ['rev-parse', 'HEAD'],
-                workingDirectory: repo.path))
+                workingDirectory: repo.path,
+                environment: hermeticGitEnvironment))
             .stdout
             .toString()
             .trim();
@@ -433,6 +437,7 @@ exit 1
           workingDirectory: repoPath,
           environment: {
             'PATH': '${fakeBin.path}:${Platform.environment['PATH'] ?? '/usr/bin:/bin'}',
+            'DESKTOP_SERIES': '0.2',
             'GITHUB_REPOSITORY': 'owner/repo',
             'GITHUB_SHA': githubSha,
             'FAKE_MAIN_SHA': mainSha,
@@ -463,7 +468,8 @@ exit 1
       expect(okRes.gh, contains('release create v0.2.10'));
 
       // 2. Latest tag v0.2.10 already points to main HEAD, stale tag v0.2.9 must skip.
-      await Process.run('git', ['tag', 'v0.2.10', c2], workingDirectory: repo1);
+      await Process.run('git', ['tag', 'v0.2.10', c2],
+          workingDirectory: repo1, environment: hermeticGitEnvironment);
       final sameHeadRes = await runPublish(
         repoPath: repo1,
         mainSha: c2,
@@ -474,20 +480,21 @@ exit 1
 
       // 3. Descendant commit tagged v0.2.11 includes c1, higher tag v0.2.12 on ancestor must hit merge-base guard.
       await Process.run('git', ['checkout', '-b', 'other', c2],
-          workingDirectory: repo1);
+          workingDirectory: repo1, environment: hermeticGitEnvironment);
       File(p.join(repo1, 'b.txt')).writeAsStringSync('3');
-      await Process.run('git', ['add', 'b.txt'], workingDirectory: repo1);
+      await Process.run('git', ['add', 'b.txt'],
+          workingDirectory: repo1, environment: hermeticGitEnvironment);
       await Process.run('git', ['commit', '-m', 'c3'],
           workingDirectory: repo1,
           environment: {
-            'GIT_CONFIG_GLOBAL': '/dev/null',
-            'GIT_CONFIG_NOSYSTEM': '1',
+            ...hermeticGitEnvironment,
             'GIT_AUTHOR_NAME': 'Test',
             'GIT_AUTHOR_EMAIL': 'test@example.com',
             'GIT_COMMITTER_NAME': 'Test',
             'GIT_COMMITTER_EMAIL': 'test@example.com',
           });
-      await Process.run('git', ['tag', 'v0.2.11'], workingDirectory: repo1);
+      await Process.run('git', ['tag', 'v0.2.11'],
+          workingDirectory: repo1, environment: hermeticGitEnvironment);
       final descRes = await runPublish(
         repoPath: repo1,
         mainSha: c1,
@@ -498,21 +505,23 @@ exit 1
       expect(descRes.stdout, contains('already includes this commit'));
 
       // 4. Higher tag v0.2.11 on another commit blocks older tag v0.2.10.
-      await Process.run('git', ['checkout', 'main'], workingDirectory: repo1);
+      await Process.run('git', ['checkout', 'main'],
+          workingDirectory: repo1, environment: hermeticGitEnvironment);
       File(p.join(repo1, 'c.txt')).writeAsStringSync('4');
-      await Process.run('git', ['add', 'c.txt'], workingDirectory: repo1);
+      await Process.run('git', ['add', 'c.txt'],
+          workingDirectory: repo1, environment: hermeticGitEnvironment);
       await Process.run('git', ['commit', '-m', 'c4'],
           workingDirectory: repo1,
           environment: {
-            'GIT_CONFIG_GLOBAL': '/dev/null',
-            'GIT_CONFIG_NOSYSTEM': '1',
+            ...hermeticGitEnvironment,
             'GIT_AUTHOR_NAME': 'Test',
             'GIT_AUTHOR_EMAIL': 'test@example.com',
             'GIT_COMMITTER_NAME': 'Test',
             'GIT_COMMITTER_EMAIL': 'test@example.com',
           });
       final c4 = (await Process.run('git', ['rev-parse', 'HEAD'],
-              workingDirectory: repo1))
+              workingDirectory: repo1,
+              environment: hermeticGitEnvironment))
           .stdout
           .toString()
           .trim();
@@ -820,12 +829,19 @@ exit 1
             'version': '2.1.2',
             'size': 12.7,
           },
+          {
+            'product': 'hub',
+            'version': '2.1.3',
+            'sha256': '   ',
+            'sha_256': goodHash.toUpperCase(),
+          },
         ],
       });
       expect(invalidFeedStatus.releaseByVersion('2.1.0')!.packageSha256, isEmpty);
       expect(invalidFeedStatus.releaseByVersion('2.1.0')!.packageSize, isNull);
       expect(invalidFeedStatus.releaseByVersion('2.1.1')!.packageSize, isNull);
       expect(invalidFeedStatus.releaseByVersion('2.1.2')!.packageSize, isNull);
+      expect(invalidFeedStatus.releaseByVersion('2.1.3')!.packageSha256, goodHash);
       expect(
         recorded.any(
           (e) =>

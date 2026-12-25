@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../diag_reporter.dart';
 import 'discovery.dart';
+import 'handoff.dart' show AppUpdateHandoff;
 
 typedef SignatureCommandRunner = Future<ProcessResult> Function(
   String executable,
@@ -143,13 +144,9 @@ Future<void> verifyLanguageServerSignature(
   SignatureCommandRunner runCommand = Process.run,
 }) async {
   if (operatingSystem == 'windows') {
-    final systemRoot = Platform.environment['SystemRoot'];
-    final powershell = systemRoot == null
-        ? 'powershell.exe'
-        : p.windows.join(
-            systemRoot,
-            r'System32\WindowsPowerShell\v1.0\powershell.exe',
-          );
+    final powershell = AppUpdateHandoff.resolveWindowsPowerShellPath(
+      Platform.environment,
+    );
     final ProcessResult result;
     try {
       result = await runCommand(
@@ -284,6 +281,7 @@ bool _hasGoogleOrganization(String subject) {
 
 final RegExp _kStrictBase64 = RegExp(r'^[A-Za-z0-9+/]+={0,2}$');
 const String _kUntrustedCommentPrefix = 'untrusted comment:';
+const String _kSigUntrustedCommentPrefix = 'untrusted comment: ';
 const String _kTrustedCommentPrefix = 'trusted comment: ';
 const int _kMinisignPubKeyBytes = 42;
 const int _kMinisignSigBytes = 74;
@@ -373,7 +371,7 @@ Future<bool> verifyMinisign(
 
     final sigLines = _splitMinisignLines(signature);
     if (sigLines == null || sigLines.length != 4) return false;
-    if (!sigLines[0].startsWith(_kUntrustedCommentPrefix)) return false;
+    if (!sigLines[0].startsWith(_kSigUntrustedCommentPrefix)) return false;
     if (!sigLines[2].startsWith(_kTrustedCommentPrefix)) return false;
 
     final sigDecoded = _decodeStrictBase64(sigLines[1]);

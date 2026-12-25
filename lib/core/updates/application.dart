@@ -24,6 +24,16 @@ const Duration kAppUpdateAutoInterval = Duration(hours: 6);
 
 const Duration _kLeftoverRetention = Duration(minutes: 10);
 
+/// Returns true when [releaseVersion] requires a `SHA256SUMS.minisig`
+/// signature for [cutoverVersion], failing closed on empty or non-semver tags.
+@visibleForTesting
+bool requiresUpdateSignature(String releaseVersion, String cutoverVersion) {
+  final trimmed = releaseVersion.trim();
+  return trimmed.isEmpty ||
+      !isStableReleaseTag(trimmed) ||
+      compareSemver(trimmed, cutoverVersion) >= 0;
+}
+
 /// Self-contained controller for Repultion in-app OTA update checks, verified
 /// downloads, persistence, and platform-native installer handoff.
 class AppUpdateController extends ChangeNotifier {
@@ -218,6 +228,7 @@ class AppUpdateController extends ChangeNotifier {
           phase: AppUpdatePhase.error,
           stageMessage: '',
           errorMessage: errorText,
+          bannerDismissed: false,
         ),
       );
     }
@@ -610,6 +621,7 @@ class AppUpdateController extends ChangeNotifier {
           phase: AppUpdatePhase.error,
           stageMessage: '',
           errorMessage: _formatError(e),
+          bannerDismissed: false,
         ),
       );
       return null;
@@ -703,12 +715,16 @@ class AppUpdateController extends ChangeNotifier {
     if (configuredPublicKey.isNotEmpty) {
       final sumsSigAsset = release.sumsSignatureAsset;
       if (sumsSigAsset == null) {
-        if (compareSemver(release.version, _signatureCutoverVersion) >= 0) {
+        if (requiresUpdateSignature(
+          release.version,
+          _signatureCutoverVersion,
+        )) {
           _emit(
             _state.copyWith(
               phase: AppUpdatePhase.error,
               errorMessage:
                   'Release ${release.tagName} does not include SHA256SUMS.minisig; refusing unsigned update.',
+              bannerDismissed: false,
             ),
           );
           return false;

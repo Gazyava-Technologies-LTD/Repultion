@@ -44,7 +44,6 @@
         cargoLock.lockFile = ./rust/Cargo.lock;
         # Tests run in CI; skip them during user builds to avoid flaky deadlines.
         doCheck = false;
-        nativeCheckInputs = [ pkgs.python3 ];
         postInstall = ''
           test -s "$out/lib/libagy_core.so"
         '';

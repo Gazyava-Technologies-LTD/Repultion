@@ -233,7 +233,7 @@ class SingleInstanceGuard {
       }
       ::CloseHandle(mutex_);
       mutex_ = nullptr;
-      if (last_send_failed) {
+      if (last_send_failed && !ExtractWorkspaceArg(args).empty()) {
         // DT-25: Primary still holds the mutex but failed to accept handoff
         // within the retry/time budget (likely hung). Launch without mutex_ or
         // shared_state_ so --workspace is not silently dropped.

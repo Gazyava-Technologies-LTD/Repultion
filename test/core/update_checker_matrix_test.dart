@@ -159,7 +159,7 @@ void main() {
           path,
           operatingSystem: 'windows',
           runCommand: (executable, args, {environment}) async {
-            expect(p.basename(executable), 'powershell.exe');
+            expect(p.windows.basename(executable), 'powershell.exe');
             expect(args.take(3), ['-NoProfile', '-NonInteractive', '-Command']);
             expect(args.last, contains(r'-LiteralPath $env:AGY_VERIFY_PATH'));
             expect(args.last, isNot(contains(path)));

@@ -37,10 +37,10 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repult
 | Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./repultion` |
 
 - **Windows** — Install [Git for Windows](https://git-scm.com/downloads/win) for Git operations. If the app reports a missing MSVC runtime, install the [Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-- **Ubuntu 24.04** — Install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
+- **Ubuntu 24.04** — Install the base runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git` (in the [Nix package](flake.nix), `git` is included via `extraWrapProgramArgs` and `libglvnd` for OpenGL via `runtimeDependencies`).
   - **Optional for features**:
-    - **Bundled in the [Nix package](flake.nix):** `extraWrapProgramArgs` — `git`, `xdg-utils` (`xdg-open`, opening links and files), `wl-clipboard` (`wl-paste` on Wayland) and `xclip` (on X11, pasting images and files with `Ctrl+V`), `gnutar` (`tar`) and `bzip2` (extracting `sherpa-onnx` voice models and runtime); `runtimeDependencies` — `libglvnd` (OpenGL), `libpulseaudio` (`libpulse-simple.so.0`) and `alsa-lib` (`libasound.so.2`) for microphone capture.
-    - **System CLI fallbacks (not bundled in `flake.nix`):** `pw-record` (`pipewire`), `parec` / `pactl` (`pulseaudio`), and `arecord` (`alsa-utils`).
+    - **Bundled in the [Nix package](flake.nix):** `extraWrapProgramArgs` — `xdg-utils` (`xdg-open`, opening links and files), `wl-clipboard` (`wl-paste` on Wayland) and `xclip` (on X11, pasting images and files with `Ctrl+V`), `gnutar` (`tar`) and `bzip2` (extracting `sherpa-onnx` voice models and runtime); `runtimeDependencies` — `libpulseaudio` (`libpulse-simple.so.0`) and `alsa-lib` (`libasound.so.2`) for microphone capture.
+    - **System CLI fallbacks (not bundled in `flake.nix`):** `pw-record` (`pipewire-bin`), `parec` / `pactl` (`pulseaudio-utils`), and `arecord` (`alsa-utils`).
 
 Each release includes `SHA256SUMS`. Check the downloaded file with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
 
@@ -122,7 +122,7 @@ From the repository root, run the following commands.
 ```sh
 cargo build --release --locked --manifest-path rust/Cargo.toml
 flutter pub get --enforce-lockfile
-flutter run -d linux
+flutter run -d linux --no-pub
 ```
 
 The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` in `rust/target/release` when you launch from the repository root.
@@ -227,7 +227,7 @@ The connection to the server is local. Signing in and using hosted models still 
 
 ## Development
 
-The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`) and their SHA-256 checksums. The current release series starts at `v0.2`. Subsequent tags increment the latest published `v0.2.x` tag by one. Reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.2.x` tag already covers the commit.
+The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`) and their SHA-256 checksums. The current release series starts at `v0.2`. Subsequent tags increment the latest published `v0.2.x` tag by one. Do not rerun older workflow runs on `main`: reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.2.x` tag already covers the commit.
 
 After a change to `pubspec.lock`, regenerate the Nix dependency snapshot with [yq v4](https://github.com/mikefarah/yq):
 
@@ -240,8 +240,8 @@ Run the checks from the repository root after installing the dependencies.
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml
 cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
-flutter analyze
-flutter test
+flutter analyze --no-pub
+flutter test --no-pub
 ```
 
 ## Documentation

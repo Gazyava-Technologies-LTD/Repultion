@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../diag_reporter.dart';
 
+import 'handoff.dart' show AppUpdateHandoff;
 import 'releases.dart';
 
 /// Normalizes and compares two Windows directory paths case-insensitively,
@@ -143,7 +144,7 @@ Future<List<String>> _queryWindowsInnoInstallLocations({
       '}';
   try {
     final result = await runProcess(
-      'powershell.exe',
+      AppUpdateHandoff.resolveWindowsPowerShellPath(Platform.environment),
       ['-NoProfile', '-NonInteractive', '-Command', cmd],
       stdoutEncoding: utf8,
     );
@@ -483,7 +484,9 @@ if (-not $hasValidParent) {
     if (-not [string]::IsNullOrWhiteSpace($Version)) {
       $elevatedArgs += @('-Version', (Format-CliArg $Version))
     }
-    $elevatedProc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList $elevatedArgs
+    $sysRoot = if ([string]::IsNullOrWhiteSpace($env:SystemRoot)) { 'C:\Windows' } else { $env:SystemRoot.Trim() }
+    $psExe = Join-Path $sysRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $elevatedProc = Start-Process -FilePath $psExe -Verb RunAs -Wait -PassThru -ArgumentList $elevatedArgs
     $delegatedToElevated = $true
     $skipCopy = $true
     if ($null -ne $elevatedProc -and $null -ne $elevatedProc.ExitCode) {

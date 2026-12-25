@@ -14,6 +14,9 @@ concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  DESKTOP_SERIES: '0.2'
+
 jobs:
   desktop:
     name: Build ${{ matrix.platform }} x64
@@ -40,7 +43,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bash tool/compute_version.sh 0.2 "$EVENT_NAME" "$PR_NUMBER"
+        run: bash tool/compute_version.sh "$DESKTOP_SERIES" "$EVENT_NAME" "$PR_NUMBER"
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -177,7 +180,9 @@ jobs:
             exit 0
           fi
           tag="${{ needs.desktop.outputs.tag }}"
-          latest_tag=$(git tag -l 'v0.2' 'v0.2.*' --sort=-v:refname | awk '/^v0\.2(\.[0-9]+)?$/ && !seen { print; seen=1 }')
+          series="${DESKTOP_SERIES:?}"
+          series_re="${series//./\\.}"
+          latest_tag=$(SERIES_RE="^v${series_re}(\\.[0-9]+)?$" git tag -l "v${series}" "v${series}.*" --sort=-v:refname | awk '$0 ~ ENVIRON["SERIES_RE"] && !seen { print; seen=1 }')
           if [[ -n "$latest_tag" && "$latest_tag" != "$tag" ]]; then
             latest_commit=$(git rev-list -1 "$latest_tag")
             if [[ "$latest_commit" == "$head" ]]; then

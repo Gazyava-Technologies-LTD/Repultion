@@ -525,10 +525,20 @@ void main() {
         executionId: 'exec-perf',
       );
       final chunkProgressEvents = <double?>[];
+      var elapsedReads = 0;
+      Duration fakeElapsed() {
+        // Call 0 initializes lastProgressAt at 0 ms; each chunk advances 2 ms so
+        // 100 chunks span 200 ms and emit only at ~100 ms plus completion (1.0).
+        final ms = elapsedReads == 0 ? 0 : elapsedReads * 2;
+        elapsedReads++;
+        return Duration(milliseconds: ms);
+      }
+
       final installed = await HttpOverrides.runZoned(
         () => installLanguageServerVersion(
           release,
           managedRootOverride: root,
+          elapsedOverride: fakeElapsed,
           onProgress: (stage, progress) {
             if (stage.startsWith('Downloading v')) {
               chunkProgressEvents.add(progress);
@@ -538,6 +548,7 @@ void main() {
         createHttpClient: (_) => _ChunkedArchiveClient(bytes, chunks: 100),
       );
       expect(File(installed).existsSync(), isTrue);
+      expect(elapsedReads, greaterThan(50));
       expect(
         chunkProgressEvents.length,
         lessThanOrEqualTo(3),

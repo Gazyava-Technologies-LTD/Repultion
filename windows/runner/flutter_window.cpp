@@ -373,17 +373,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return FALSE;
       }
       std::string workspace(static_cast<const char*>(cds->lpData), cds->cbData);
-      if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, workspace.data(),
+      if (workspace.find('\0') != std::string::npos ||
+          MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, workspace.data(),
                               static_cast<int>(workspace.size()), nullptr,
                               0) <= 0) {
         return FALSE;
       }
       ShowFromTray();
-      if (!workspace.empty()) {
-        tray_channel_->InvokeMethod(
-            "onOpenWorkspace",
-            std::make_unique<flutter::EncodableValue>(workspace));
-      }
+      tray_channel_->InvokeMethod(
+          "onOpenWorkspace",
+          std::make_unique<flutter::EncodableValue>(workspace));
       return TRUE;
     }
   }

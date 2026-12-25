@@ -486,6 +486,22 @@ void main() {
     expect(
       await verifyMinisign(
         sumsBytes,
+        ['untrusted comment:no-space', lines[1], lines[2], lines[3]].join('\n'),
+        pub,
+      ),
+      isFalse,
+    );
+    expect(
+      await verifyMinisign(
+        sumsBytes,
+        ['untrusted comment:', lines[1], lines[2], lines[3]].join('\n'),
+        pub,
+      ),
+      isFalse,
+    );
+    expect(
+      await verifyMinisign(
+        sumsBytes,
         [lines[0], 'not-base64!!!', lines[2], lines[3]].join('\n'),
         pub,
       ),
@@ -871,4 +887,15 @@ void main() {
       );
     },
   );
+
+  test('requiresUpdateSignature fails closed on empty or non-semver versions', () {
+    expect(requiresUpdateSignature('', '0.2.10'), isTrue);
+    expect(requiresUpdateSignature('   ', '0.2.10'), isTrue);
+    expect(requiresUpdateSignature('not-a-version', '0.2.10'), isTrue);
+    expect(requiresUpdateSignature('v', '0.2.10'), isTrue);
+    expect(requiresUpdateSignature('0.2.9-beta.1', '0.2.10'), isTrue);
+    expect(requiresUpdateSignature('0.2.9', '0.2.10'), isFalse);
+    expect(requiresUpdateSignature('0.2.10', '0.2.10'), isTrue);
+    expect(requiresUpdateSignature('0.2.11', '0.2.10'), isTrue);
+  });
 }

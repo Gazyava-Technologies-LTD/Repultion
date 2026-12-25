@@ -55,6 +55,11 @@ class AppUpdateState {
 
   bool get showBanner => hasUpdate && !bannerDismissed && !isSkipped && !isBusy;
 
+  bool get showErrorBanner =>
+      phase == AppUpdatePhase.error &&
+      !bannerDismissed &&
+      (errorMessage?.trim().isNotEmpty ?? false);
+
   double? get progress =>
       totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
 

@@ -109,11 +109,11 @@ diff -u <(yq -o=json '.' pubspec.lock | jq -S .) <(jq -S . nix/pubspec.lock.json
    - Пока `MINISIGN_SECRET_KEY` не задан, джоба `publish` в `.github/workflows/release.yml` публикует релиз с предупреждением без `SHA256SUMS.minisig`. После настройки секрета джоба автоматически ставит `minisign`, подписывает `SHA256SUMS` и прикладывает `SHA256SUMS.minisig` к релизу.
 
 3. **Настройка публичного ключа в клиенте**:
-   - Содержимое `repultion.pub` (2 строки `.pub` или только вторая строка `<base64>`) передаётся при сборке:
-     ```bash
-     flutter build linux --release --no-pub --dart-define=APP_UPDATE_PUBLIC_KEY="$(cat repultion.pub)"
+   - Передайте вторую строку `<base64>` из `repultion.pub` (переносимый однострочный вариант; 2-строчный формат `.pub` также поддерживается):
+     ```sh
+     flutter build linux --release --no-pub --dart-define=APP_UPDATE_PUBLIC_KEY="<base64-из-2-й-строки-repultion.pub>"
      ```
-     либо закрепляется в значении `defaultValue` константы `kRepultionUpdatePublicKey` в `lib/core/updates/releases.dart`.
+     (в Bash/sh вторую строку можно получить через `sed -n '2p' repultion.pub`, в PowerShell — через `(Get-Content repultion.pub)[1]`) либо закрепите её в значении `defaultValue` константы `kRepultionUpdatePublicKey` в `lib/core/updates/releases.dart`.
    - При необходимости обновите границу принудительной проверки `kRepultionUpdateSignatureCutoverVersion` (по умолчанию `'0.2.10'`, переопределяется через `--dart-define=APP_UPDATE_SIGNATURE_CUTOVER_VERSION=...`) на первую версию релиза, выпущенную с `SHA256SUMS.minisig`.
 
 4. **Ротация ключа**:

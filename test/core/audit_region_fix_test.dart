@@ -719,6 +719,7 @@ void main() {
         );
       },
       skip: !Platform.isLinux ? 'Requires Linux ELF executable fixture' : false,
+      tags: const ['system'],
     );
   }
 
@@ -759,5 +760,6 @@ void main() {
       expect(await linkedVersion.target(), external.path);
     },
     skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
+    tags: const ['system'],
   );
 }

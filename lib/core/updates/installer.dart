@@ -387,6 +387,7 @@ Future<String> installLanguageServerVersion(
   Directory? managedRootOverride,
   Directory? tempDirOverride,
   DateTime? now,
+  Duration Function()? elapsedOverride,
   String? reinstallBinaryPath,
   SignatureCommandRunner signatureCommandRunner = Process.run,
 }) async {
@@ -460,6 +461,7 @@ Future<String> installLanguageServerVersion(
     const idleTimeout = Duration(seconds: 30);
     const deadline = Duration(minutes: 15);
     final elapsed = Stopwatch()..start();
+    final readElapsed = elapsedOverride ?? () => elapsed.elapsed;
     final req = await client.getUrl(uri).timeout(idleTimeout);
     req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
     final resp = await req.close().timeout(idleTimeout);
@@ -486,7 +488,7 @@ Future<String> installLanguageServerVersion(
       );
     }
     var receivedBytes = 0;
-    var lastProgressAt = elapsed.elapsed;
+    var lastProgressAt = readElapsed();
     int? lastProgressPercent = totalBytes > 0 ? 0 : null;
     final archive = await archiveFile.open(mode: FileMode.write);
     try {
@@ -500,17 +502,18 @@ Future<String> installLanguageServerVersion(
       )) {
         await archive.writeFrom(chunk);
         receivedBytes += chunk.length;
-        final now = elapsed.elapsed;
+        final progressAt = readElapsed();
         if (totalBytes > 0) {
           final progress = (receivedBytes / totalBytes).clamp(0.0, 1.0);
           final percent = (progress * 100).floor();
           final isComplete = receivedBytes >= totalBytes;
           if (!isComplete &&
               (percent == lastProgressPercent ||
-                  now - lastProgressAt < const Duration(milliseconds: 100))) {
+                  progressAt - lastProgressAt <
+                      const Duration(milliseconds: 100))) {
             continue;
           }
-          lastProgressAt = now;
+          lastProgressAt = progressAt;
           lastProgressPercent = percent;
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
           final mbTotal = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
@@ -519,10 +522,10 @@ Future<String> installLanguageServerVersion(
             progress,
           );
         } else {
-          if (now - lastProgressAt < const Duration(milliseconds: 100)) {
+          if (progressAt - lastProgressAt < const Duration(milliseconds: 100)) {
             continue;
           }
-          lastProgressAt = now;
+          lastProgressAt = progressAt;
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
           onProgress?.call(
             'Downloading v${release.version} ($mbDone MB)…',
