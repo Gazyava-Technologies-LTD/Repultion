@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
@@ -980,12 +981,23 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                   corner: 10,
                   color: Theme.of(context).colorScheme.surfaceContainerLow,
                   padding: const EdgeInsets.all(14),
-                  child: AgyMarkdownView(
-                    data: plugin.readme,
-                    controller: ctrl,
-                    onOpenFile: widget.onOpenFile,
-                    onOpenCustomization: widget.onOpenCustomization,
-                    onOpenSidecar: widget.onOpenSidecar,
+                  child: Builder(
+                    builder: (_) {
+                      final pluginPath = plugin.path.trim();
+                      final allowedImageBaseDir =
+                          pluginPath.isNotEmpty &&
+                              p.isAbsolute(pluginPath) &&
+                              (p.style != p.Style.windows ||
+                                  !p.isRootRelative(pluginPath))
+                          ? pluginPath
+                          : null;
+                      return AgyMarkdownView(
+                        data: plugin.readme,
+                        controller: ctrl,
+                        untrustedReadme: true,
+                        allowedImageBaseDir: allowedImageBaseDir,
+                      );
+                    },
                   ),
                 ),
               ],

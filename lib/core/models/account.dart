@@ -77,6 +77,31 @@ class AccountProfile {
         'label': label,
         'isolated': isolated,
       };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AccountProfile &&
+          id == other.id &&
+          appDataDir == other.appDataDir &&
+          email == other.email &&
+          userName == other.userName &&
+          planName == other.planName &&
+          isPro == other.isPro &&
+          label == other.label &&
+          isolated == other.isolated;
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        appDataDir,
+        email,
+        userName,
+        planName,
+        isPro,
+        label,
+        isolated,
+      );
 }
 
 class AuthStatus {

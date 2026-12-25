@@ -226,6 +226,9 @@ class _FakeHttpResponse extends Fake implements HttpClientResponse {
   int get statusCode => HttpStatus.ok;
 
   @override
+  int get contentLength => -1;
+
+  @override
   Stream<S> transform<S>(StreamTransformer<List<int>, S> streamTransformer) =>
       Stream<List<int>>.value(utf8.encode(_body)).transform(streamTransformer);
 
@@ -267,6 +270,9 @@ class _FakeHttpClient extends Fake implements HttpClient {
 
   @override
   Duration? connectionTimeout;
+
+  @override
+  set findProxy(String Function(Uri url)? f) {}
 
   @override
   Future<HttpClientRequest> getUrl(Uri url) async => _FakeHttpRequest(_body);

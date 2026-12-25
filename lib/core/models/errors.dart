@@ -41,8 +41,14 @@ bool isCancelledError(Object error) =>
 /// Formats [error] for user-facing messages without Dart's `Bad state:` prefix
 /// or raw `TimeoutException after 0:10:00.000000:` formatting.
 String userMessage(Object error) {
-  if (error is RpcError) return error.message;
-  if (error is StateError) return error.message;
+  if (error is RpcError) {
+    if (error.message.trim().isNotEmpty) return error.message;
+    final code = error.code?.trim() ?? '';
+    return code.isNotEmpty ? 'RPC error ($code)' : 'Request failed';
+  }
+  if (error is StateError) {
+    return error.message.trim().isNotEmpty ? error.message : 'Unexpected error';
+  }
   if (error is TimeoutException) {
     final msg = error.message?.trim();
     final duration = error.duration;
@@ -54,14 +60,21 @@ String userMessage(Object error) {
 }
 
 String _formatTimeout(Duration d) {
-  if (d.inMinutes >= 1 && d.inSeconds % 60 == 0) {
-    return '${d.inMinutes}m';
+  if (d <= Duration.zero || d.inMicroseconds % 1000 != 0) {
+    return d.toString();
   }
-  if (d.inSeconds >= 1 && d.inMilliseconds % 1000 == 0) {
-    return '${d.inSeconds}s';
-  }
-  if (d.inMilliseconds >= 1) {
-    return '${d.inMilliseconds}ms';
-  }
-  return d.toString();
+  final totalMs = d.inMilliseconds;
+  final ms = totalMs % 1000;
+  final totalSeconds = totalMs ~/ 1000;
+  final seconds = totalSeconds % 60;
+  final totalMinutes = totalSeconds ~/ 60;
+  final minutes = totalMinutes % 60;
+  final hours = totalMinutes ~/ 60;
+  final parts = <String>[
+    if (hours > 0) '${hours}h',
+    if (minutes > 0) '${minutes}m',
+    if (seconds > 0) '${seconds}s',
+    if (ms > 0) '${ms}ms',
+  ];
+  return parts.join(' ');
 }

@@ -63,6 +63,7 @@ class SettingsController {
   bool _writingClientSettings = false;
   Future<void>? _clientSettingsWrite;
   bool _reloadPending = false;
+  int _geminiSettingsEpoch = 0;
   final _stopSettingsWatches = <void Function()>[];
 
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
@@ -126,11 +127,12 @@ class SettingsController {
   }
 
   Future<void> loadGeminiUserSettings() async {
+    final epoch = _geminiSettingsEpoch;
     try {
       final file = geminiConfigFile();
       if (file == null) return;
       final config = await _loadGeminiConfig(file);
-      if (_session.disposed) return;
+      if (_session.disposed || epoch != _geminiSettingsEpoch) return;
       _adoptGeminiUserSettings(
         GeminiUserSettings.fromJson(
           config['userSettings'] as Map<String, dynamic>? ?? const {},
@@ -145,6 +147,7 @@ class SettingsController {
       Isolate.run(() => _readGeminiConfig(file));
 
   void _adoptGeminiUserSettings(GeminiUserSettings settings) {
+    if (_session.disposed) return;
     if (jsonEquals(settings.toJsonPatch(), geminiUserSettings.toJsonPatch())) {
       return;
     }
@@ -161,6 +164,7 @@ class SettingsController {
       ...after.keys,
     }.where((key) => !jsonEquals(previous[key], after[key])).toList();
     if (edited.isEmpty) return Future.value();
+    _geminiSettingsEpoch++;
     final queued =
         _queuedGeminiSettings ??
         (
@@ -204,7 +208,10 @@ class SettingsController {
         edited,
         homeDir: geminiConfigHomeDir(),
       );
-      if (!_session.disposed) _adoptGeminiUserSettings(saved);
+      if (!_session.disposed) {
+        _geminiSettingsEpoch++;
+        _adoptGeminiUserSettings(saved);
+      }
     } catch (e) {
       final error = sanitizeConfigError(e);
       _reportCaught('GEMINI_CONFIG', error);
@@ -502,7 +509,7 @@ class SettingsController {
       status.isError,
       _readManagedBackendsOverrideDir(),
     );
-    if (_queuedClientSettings != null) return;
+    if (_session.disposed || _queuedClientSettings != null) return;
     _updates.applySettingsBackendSnapshot(
       alphaRead,
       discoveredPath: local.discovered,
@@ -552,10 +559,13 @@ class SettingsController {
     var stopped = false;
 
     void fallback() {
-      if (stopped || polling != null) return;
+      if (stopped || _session.disposed || polling != null) return;
       unawaited(subscription?.cancel());
       debounce?.cancel();
-      polling = Timer.periodic(const Duration(seconds: 5), (_) => reload());
+      polling = Timer.periodic(const Duration(seconds: 5), (_) {
+        if (stopped || _session.disposed) return;
+        reload();
+      });
     }
 
     _stopSettingsWatches.add(() {
@@ -568,7 +578,7 @@ class SettingsController {
       final stream = debugSettingsWatcher?.call(parent) ?? parent.watch();
       subscription = stream.listen(
         (event) {
-          if (stopped || polling != null) return;
+          if (stopped || _session.disposed || polling != null) return;
           if (p.equals(event.path, parent.path) &&
               (event is FileSystemDeleteEvent ||
                   event is FileSystemMoveEvent)) {
@@ -582,7 +592,10 @@ class SettingsController {
             return;
           }
           debounce?.cancel();
-          debounce = Timer(const Duration(milliseconds: 250), reload);
+          debounce = Timer(const Duration(milliseconds: 250), () {
+            if (stopped || _session.disposed) return;
+            reload();
+          });
         },
         onError: (Object _) => fallback(),
         onDone: fallback,
@@ -619,6 +632,7 @@ class SettingsController {
     bool refreshBackends = true,
     bool refreshSlashOnModelChange = false,
   }) {
+    if (_session.disposed) return;
     final selectedId = localContext.activeAccountId;
     final knownSelected = localContext.accounts
         .where((profile) => profile.id == selectedId)
@@ -776,10 +790,13 @@ class SettingsController {
 
   void loadUiPreferences(String? dataDir, {String? homeDir}) {
     if (_session.disposed) return;
-    final file = uiPreferencesFile(dataDir);
+    final file = File(p.normalize(uiPreferencesFile(dataDir).absolute.path));
     final sameFile =
         _uiPreferencesFile != null &&
-        p.equals(_uiPreferencesFile!.path, file.path);
+        p.equals(
+          p.normalize(_uiPreferencesFile!.absolute.path),
+          file.path,
+        );
     if (sameFile && _uiPreferencesWrite != null) {
       return;
     }

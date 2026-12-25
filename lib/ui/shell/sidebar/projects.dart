@@ -32,16 +32,26 @@ class SidebarProjects extends StatefulWidget {
 class _SidebarProjectsState extends State<SidebarProjects> {
   static const int _initialConversationLimit = 15;
   final Set<String> _expandedProjectLists = {};
+  String? _lastAccountId;
 
   @override
   void initState() {
     super.initState();
+    _lastAccountId = widget.ctrl.activeAccount.id;
     _initProjectExpansionIfNeeded();
   }
 
   @override
   void didUpdateWidget(covariant SidebarProjects oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final accountId = widget.ctrl.activeAccount.id;
+    if (oldWidget.ctrl != widget.ctrl || accountId != _lastAccountId) {
+      _lastAccountId = accountId;
+      _expandedProjectLists.clear();
+    } else if (widget.ctrl.projects.isNotEmpty) {
+      final liveIds = {for (final proj in widget.ctrl.projects) proj.id};
+      _expandedProjectLists.retainAll(liveIds);
+    }
     _initProjectExpansionIfNeeded();
   }
 

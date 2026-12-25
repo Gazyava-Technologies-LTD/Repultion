@@ -105,7 +105,9 @@ Widget _buildMcpRow(
             const SizedBox(width: 8),
             if (srv.needsAuth) ...[
               FilledButton.tonal(
-                onPressed: ctrl.isMcpServerSigningIn(srv.name)
+                onPressed:
+                    !ctrl.serverStatus.isRunning ||
+                        ctrl.isMcpServerSigningIn(srv.name)
                     ? null
                     : () => unawaited(ctrl.startMcpOAuthSignIn(srv)),
                 child: const Text('Sign in'),

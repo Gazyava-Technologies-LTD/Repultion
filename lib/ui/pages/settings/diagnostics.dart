@@ -95,7 +95,7 @@ final RegExp _supportLogQueryParamPattern = RegExp(
   caseSensitive: false,
 );
 final RegExp _supportLogQuotedPasswordEscapedDqPattern = RegExp(
-  r'''(\b(?:password|passphrase|pass|pwd)\\?"[ \t]*[:=][ \t]*\\")((?:\\\\|\\[^"]|[^"\\\r\n])*)(\\"|[\r\n]|$)''',
+  r'''(\b(?:password|passphrase|pass|pwd)\\?"[ \t]*[:=][ \t]*\\")((?:\\\\\\\\|\\\\\\"|\\\\|\\[^"\\\r\n]|[^"\\\r\n])*)(\\"|[\r\n]|$)''',
   caseSensitive: false,
 );
 final RegExp _supportLogQuotedPasswordDqPattern = RegExp(

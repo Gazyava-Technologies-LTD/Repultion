@@ -188,7 +188,9 @@ Widget buildMcpServersSection(
                     children: [
                       if (live != null && live.needsAuth)
                         FilledButton.tonal(
-                          onPressed: ctrl.isMcpServerSigningIn(live.name)
+                          onPressed:
+                              !ctrl.serverStatus.isRunning ||
+                                  ctrl.isMcpServerSigningIn(live.name)
                               ? null
                               : () => unawaited(ctrl.startMcpOAuthSignIn(live)),
                           child: const Text('Sign in'),
@@ -388,18 +390,24 @@ Widget buildThemesSection(
                       ),
                     ),
                   const SizedBox(width: 6),
-                  Text(
-                    t.label.isNotEmpty ? t.label : t.id,
-                    style: textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      t.label.isNotEmpty ? t.label : t.id,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   if (t.mode.isNotEmpty) ...[
                     const SizedBox(width: 6),
-                    BadgeChip(
-                      t.mode,
-                      background: scheme.surfaceContainerHigh,
-                      foreground: scheme.onSurfaceVariant,
+                    Flexible(
+                      child: BadgeChip(
+                        t.mode,
+                        background: scheme.surfaceContainerHigh,
+                        foreground: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ],

@@ -1044,7 +1044,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Mixed Project'), findsWidgets);
-      expect(find.text('1 conversations'), findsOneWidget);
+      expect(find.text('1 conversation'), findsOneWidget);
       expect(find.text('0 conversations'), findsOneWidget);
     },
   );

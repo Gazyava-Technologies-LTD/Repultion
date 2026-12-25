@@ -1,11 +1,14 @@
+import 'package:path/path.dart' as p;
+
 import 'parsing.dart';
 
 /// Returns true if [pathOrName] refers to an internal Antigravity/plugin/sidecar
 /// directory or synthetic workspace that should never appear as a user project
 /// or conversation in the sidebar.
 bool isInternalAntigravityPath(String pathOrName) {
-  final norm = safeDecodeUri(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
-  if (norm.isEmpty) return false;
+  final raw = safeDecodeUri(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
+  if (raw.isEmpty) return false;
+  final norm = p.posix.normalize(raw);
   if (norm.contains('/.gemini/config/plugins/') ||
       norm.contains('/.gemini/antigravity/builtin/') ||
       norm.contains('/.gemini/antigravity/brain/') ||
@@ -96,9 +99,14 @@ class ProjectItem {
   }
 }
 
+final RegExp _kUriSchemePrefix = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]+://');
+final RegExp _kWindowsDrivePrefix = RegExp(r'^[A-Za-z]:(?:[/\\]|$)');
+
 bool _hasUriScheme(String value) {
+  if (_kWindowsDrivePrefix.hasMatch(value)) return false;
   final scheme = Uri.tryParse(value)?.scheme ?? '';
-  return scheme.length > 1;
+  if (scheme.length > 1) return true;
+  return _kUriSchemePrefix.hasMatch(value);
 }
 
 void _collectUris(Object node, List<String> out) {
@@ -106,10 +114,14 @@ void _collectUris(Object node, List<String> out) {
     for (final entry in node.entries) {
       final k = entry.key.toString().toLowerCase();
       final v = entry.value;
-      if (v is String && (k.contains('uri') || k.contains('path')) && v.isNotEmpty) {
-        final uri = v.startsWith('file://') || _hasUriScheme(v)
-            ? v
-            : pathToFileUri(v);
+      if (v is String && (k.contains('uri') || k.contains('path'))) {
+        final trimmed = v.trim();
+        if (trimmed.isEmpty || trimmed.contains('\u0000')) continue;
+        final uri =
+            trimmed.toLowerCase().startsWith('file://') ||
+                _hasUriScheme(trimmed)
+            ? trimmed
+            : pathToFileUri(trimmed);
         if (!out.contains(uri)) out.add(uri);
       } else if (v != null) {
         _collectUris(v, out);

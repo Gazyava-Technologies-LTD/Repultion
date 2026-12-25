@@ -80,13 +80,15 @@ class AccountController {
   final MessageQueue _queue;
   final Future<void> Function() _callRefreshAuthAndProfile;
   final Future<void> Function() _callRefreshModels;
-  final Future<void> Function() _refreshSlashCommands;
+  final Future<void> Function({bool force, bool clearOnError})
+  _refreshSlashCommands;
   final Future<void> Function(String) _launchExternalUrl;
   final Future<void> Function() _refreshOnConnect;
   final Future<bool> Function(String) _removeProfileDir;
   final bool Function()? _isClusterRunActive;
   Timer? _modelsRetryTimer;
   int _modelsRetryAttempts = 0;
+  int _modelsRequestSeq = 0;
   int profileSwitchRequest = 0;
 
   AuthStatus authStatus = const AuthStatus();
@@ -219,6 +221,7 @@ class AccountController {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     final profileId = _session.serverProfileId;
+    final modelsSeq = _modelsRequestSeq;
     if (profileId == null) return;
     try {
       // Query auth and user status in parallel so the UI updates immediately without
@@ -311,7 +314,9 @@ class AccountController {
         planName: plan,
         isPro: isPro,
       );
-      if (embeddedModelConfig != null && models.isEmpty) {
+      if (embeddedModelConfig != null &&
+          models.isEmpty &&
+          modelsSeq == _modelsRequestSeq) {
         if (_applyModelConfigData(embeddedModelConfig)) {
           cancelModelsRetry();
           _notify({ChangeSlice.settings});
@@ -407,12 +412,39 @@ class AccountController {
     );
   }
 
-  static bool _sameAccountIds(List<AccountProfile> a, List<AccountProfile> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].id != b[i].id) return false;
+  static ClientSettings? _revertAccountDelta(
+    ClientSettings current,
+    ClientSettings attempted,
+    ClientSettings revertSettings, {
+    bool revertActiveId = true,
+  }) {
+    final attemptedIds = {for (final a in attempted.accounts) a.id};
+    final revertIds = {for (final a in revertSettings.accounts) a.id};
+    final addedIds = attemptedIds.difference(revertIds);
+    final removedIds = revertIds.difference(attemptedIds);
+
+    final nextAccounts = List<AccountProfile>.from(current.accounts)
+      ..removeWhere((a) => addedIds.contains(a.id));
+    var accountsChanged = nextAccounts.length != current.accounts.length;
+
+    for (var i = 0; i < revertSettings.accounts.length; i++) {
+      final prev = revertSettings.accounts[i];
+      if (!removedIds.contains(prev.id)) continue;
+      if (nextAccounts.any((a) => a.id == prev.id)) continue;
+      nextAccounts.insert(i.clamp(0, nextAccounts.length), prev);
+      accountsChanged = true;
     }
-    return true;
+
+    final activeChanged =
+        revertActiveId &&
+        current.activeAccountId != revertSettings.activeAccountId;
+    if (!activeChanged && !accountsChanged) return null;
+    return current.copyWith(
+      activeAccountId: revertActiveId
+          ? revertSettings.activeAccountId
+          : current.activeAccountId,
+      accounts: accountsChanged ? nextAccounts : current.accounts,
+    );
   }
 
   Future<bool> _switchProfile(
@@ -435,19 +467,11 @@ class AccountController {
       if (_isClusterRunActive?.call() == true) {
         final ClientSettings? revertTarget;
         if (revertSettings != null) {
-          final changed =
-              _session.settings.activeAccountId !=
-                  revertSettings.activeAccountId ||
-              !_sameAccountIds(
-                _session.settings.accounts,
-                revertSettings.accounts,
-              );
-          revertTarget = changed
-              ? _session.settings.copyWith(
-                  activeAccountId: revertSettings.activeAccountId,
-                  accounts: revertSettings.accounts,
-                )
-              : null;
+          revertTarget = _revertAccountDelta(
+            _session.settings,
+            next,
+            revertSettings,
+          );
         } else if (requestedProfileSaved &&
             _session.settings.activeAccountId != previousActiveId) {
           revertTarget = _session.settings.copyWith(
@@ -601,9 +625,15 @@ class AccountController {
       final saved = await _saveClientSettings(next);
       if (_session.disposed || !saved) return;
       if (_isClusterRunActive?.call() == true) {
-        final reverted = await _saveClientSettings(
-          _session.settings.copyWith(accounts: previousSettings.accounts),
+        final revertTarget = _revertAccountDelta(
+          _session.settings,
+          next,
+          previousSettings,
+          revertActiveId: false,
         );
+        final reverted = revertTarget == null
+            ? true
+            : await _saveClientSettings(revertTarget);
         if (!reverted) {
           _reportCaught(
             'PROFILE_REMOVE_REVERT',
@@ -787,10 +817,12 @@ class AccountController {
       await _rpc('AuthLogout');
       if (_session.disposed || context != _session.serverContext) return;
       cancelModelsRetry();
+      _modelsRequestSeq++;
       _quota.forgetActiveQuota();
       authStatus = const AuthStatus();
       models = const [];
       modelModes = const [];
+      unawaited(_refreshSlashCommands(clearOnError: true));
       final activeId = _session.serverProfileId ?? _readActiveAccount().id;
       final list = List<AccountProfile>.from(_session.settings.accounts);
       final idx = list.indexWhere((a) => a.id == activeId);
@@ -849,17 +881,22 @@ class AccountController {
   Future<void> refreshModels() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
+    final request = ++_modelsRequestSeq;
+    bool isCurrent() =>
+        !_session.disposed &&
+        context == _session.serverContext &&
+        request == _modelsRequestSeq;
     var loaded = false;
     try {
       final resp = await _rpc('GetCascadeModelConfigData');
-      if (_session.disposed || context != _session.serverContext) return;
+      if (!isCurrent()) return;
       loaded = _applyModelConfigData(resp);
       if (loaded) _notify({ChangeSlice.settings});
     } catch (_) {
-      if (_session.disposed || context != _session.serverContext) return;
+      if (!isCurrent()) return;
       try {
         final fallback = await _rpc('GetCascadeModelConfigs');
-        if (_session.disposed || context != _session.serverContext) return;
+        if (!isCurrent()) return;
         loaded = _applyModelConfigData(fallback);
         if (loaded) _notify({ChangeSlice.settings});
       } catch (e) {
@@ -867,10 +904,10 @@ class AccountController {
       }
     }
 
-    if (!loaded && !_session.disposed && context == _session.serverContext) {
+    if (!loaded && isCurrent()) {
       try {
         final userResp = await _rpc('GetUserStatus');
-        if (_session.disposed || context != _session.serverContext) return;
+        if (!isCurrent()) return;
         final us = userResp['userStatus'] as Map<String, dynamic>?;
         final embedded = us?['cascadeModelConfigData'];
         if (embedded is Map<String, dynamic>) {
@@ -882,7 +919,7 @@ class AccountController {
       }
     }
 
-    if (_session.disposed || context != _session.serverContext) return;
+    if (!isCurrent()) return;
     if (loaded || models.isNotEmpty) {
       cancelModelsRetry();
       if (selectedModelOption?.id != null) {
@@ -907,6 +944,7 @@ class AccountController {
   }
 
   void resetProfile() {
+    _modelsRequestSeq++;
     authStatus = const AuthStatus();
     authChecked = false;
     loginUrl = null;

@@ -48,20 +48,29 @@ bool isWindowsBatchScript(String executable) {
 
 bool hasUnsafeCmdMetaChars(String value) => _cmdMetaCharRe.hasMatch(value);
 
+bool _hasTrailingBackslash(String value) => value.endsWith(r'\');
+
+bool _isWindowsDriveRoot(String value) =>
+    RegExp(r'^[A-Za-z]:\\$').hasMatch(value);
+
 String? _validateBatchInvocation(
   String executable,
   List<String> arguments,
   String? workingDirectory,
 ) {
-  if (hasUnsafeCmdMetaChars(executable)) {
+  if (hasUnsafeCmdMetaChars(executable) ||
+      _hasTrailingBackslash(executable)) {
     return 'Refusing to run batch script with unsafe characters in executable path.';
   }
   for (final arg in arguments) {
-    if (hasUnsafeCmdMetaChars(arg)) {
+    if (hasUnsafeCmdMetaChars(arg) || _hasTrailingBackslash(arg)) {
       return 'Refusing to run batch script with unsafe characters in arguments.';
     }
   }
-  if (workingDirectory != null && hasUnsafeCmdMetaChars(workingDirectory)) {
+  if (workingDirectory != null &&
+      (hasUnsafeCmdMetaChars(workingDirectory) ||
+          (_hasTrailingBackslash(workingDirectory) &&
+              !_isWindowsDriveRoot(workingDirectory)))) {
     return 'Refusing to run batch script with unsafe characters in working directory.';
   }
   return null;
@@ -126,7 +135,11 @@ class ProcessRunner {
     if (!pathCtx.isAbsolute(candidate)) return true;
     if (isWindows && pathCtx.isRootRelative(candidate)) return true;
     final cwd = currentDirectory.trim();
-    if (cwd.isEmpty || !pathCtx.isAbsolute(cwd)) return false;
+    if (cwd.isEmpty ||
+        !pathCtx.isAbsolute(cwd) ||
+        (isWindows && pathCtx.isRootRelative(cwd))) {
+      return false;
+    }
     return pathCtx.equals(pathCtx.dirname(candidate), cwd);
   }
 
@@ -164,7 +177,11 @@ class ProcessRunner {
 
     for (final sdkVar in const ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
       final sdkRoot = environment[sdkVar]?.trim() ?? '';
-      if (sdkRoot.isEmpty || !pathCtx.isAbsolute(sdkRoot)) continue;
+      if (sdkRoot.isEmpty ||
+          !pathCtx.isAbsolute(sdkRoot) ||
+          (isWindows && pathCtx.isRootRelative(sdkRoot))) {
+        continue;
+      }
       for (final rel in sdkCandidates) {
         if (isCancelled?.call() == true) return null;
         final full = pathCtx.normalize(
@@ -184,7 +201,9 @@ class ProcessRunner {
     if (isWindows) {
       final sysRoot = (environment['SystemRoot'] ?? environment['WINDIR'] ?? '')
           .trim();
-      if (sysRoot.isEmpty || !pathCtx.isAbsolute(sysRoot)) {
+      if (sysRoot.isEmpty ||
+          !pathCtx.isAbsolute(sysRoot) ||
+          pathCtx.isRootRelative(sysRoot)) {
         return null;
       }
       lookupExec = pathCtx.join(sysRoot, 'System32', 'where.exe');

@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import '../agy_ffi.dart';
 import '../models.dart';
 import '../services/desktop.dart';
 import '../session.dart';
+import '../updates/transfer.dart' show createUpdateHttpClient;
 import 'responses.dart';
 
 class PluginMarketplace {
   static const Duration installTimeout = Duration(minutes: 3);
+  static const int maxMarketplaceResponseBytes = 4 * 1024 * 1024;
 
   PluginMarketplace({
     required this._session,
@@ -346,21 +349,28 @@ class PluginMarketplace {
         }
       }
       const timeout = Duration(seconds: 12);
-      client = HttpClient();
-      client.connectionTimeout = timeout;
-      final req = await client
-          .getUrl(Uri.parse('https://antigravity.google/api/marketplace'))
-          .timeout(timeout);
+      final uri = Uri.parse('https://antigravity.google/api/marketplace');
+      client = createUpdateHttpClient()..connectionTimeout = timeout;
+      final req = await client.getUrl(uri).timeout(timeout);
       if (!isCurrent()) return;
       req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
       final resp = await req.close().timeout(timeout);
       if (!isCurrent()) return;
       if (resp.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${resp.statusCode}');
+        throw HttpException('HTTP ${resp.statusCode}', uri: uri);
       }
-      final body = await resp.transform(utf8.decoder).join().timeout(timeout);
-      if (!isCurrent()) return;
-      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final body = await _readResponseBodyCapped(
+        resp,
+        uri: uri,
+        maxBytes: maxMarketplaceResponseBytes,
+        timeout: timeout,
+        isCurrent: isCurrent,
+      );
+      if (body == null || !isCurrent()) return;
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Marketplace response must be a JSON object');
+      }
       _adoptMarketplaceResults(
         decoded,
         filterQuery: query.trim().toLowerCase(),
@@ -383,6 +393,88 @@ class PluginMarketplace {
         _notify({ChangeSlice.extensions});
       }
     }
+  }
+
+  static Future<String?> _readResponseBodyCapped(
+    HttpClientResponse response, {
+    required Uri uri,
+    required int maxBytes,
+    required Duration timeout,
+    required bool Function() isCurrent,
+  }) {
+    if (response.contentLength > maxBytes) {
+      return Future.error(
+        HttpException(
+          'Marketplace response exceeds $maxBytes bytes',
+          uri: uri,
+        ),
+      );
+    }
+    final completer = Completer<String?>();
+    final builder = BytesBuilder(copy: false);
+    StreamSubscription<List<int>>? sub;
+    var done = false;
+
+    void finishValue(String? value) {
+      if (done) return;
+      done = true;
+      unawaited(sub?.cancel());
+      if (!completer.isCompleted) completer.complete(value);
+    }
+
+    void finishError(Object error, [StackTrace? stackTrace]) {
+      if (done) return;
+      done = true;
+      unawaited(sub?.cancel());
+      if (!completer.isCompleted) completer.completeError(error, stackTrace);
+    }
+
+    sub = response.listen(
+      (chunk) {
+        if (done) return;
+        if (!isCurrent()) {
+          finishValue(null);
+          return;
+        }
+        if (chunk.length > maxBytes - builder.length) {
+          finishError(
+            HttpException(
+              'Marketplace response exceeds $maxBytes bytes',
+              uri: uri,
+            ),
+          );
+          return;
+        }
+        builder.add(chunk);
+      },
+      onError: finishError,
+      onDone: () {
+        if (done) return;
+        done = true;
+        if (!isCurrent()) {
+          completer.complete(null);
+          return;
+        }
+        try {
+          completer.complete(utf8.decode(builder.takeBytes()));
+        } catch (e, st) {
+          completer.completeError(e, st);
+        }
+      },
+      cancelOnError: true,
+    );
+    if (done) {
+      unawaited(sub.cancel());
+    }
+
+    return completer.future.timeout(
+      timeout,
+      onTimeout: () {
+        done = true;
+        unawaited(sub?.cancel());
+        throw TimeoutException('Marketplace request timed out', timeout);
+      },
+    );
   }
 
   Future<({MarketplaceItem? item, PluginItem? previewPlugin})>

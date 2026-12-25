@@ -507,6 +507,11 @@ ColorScheme _applyPluginTheme(
             : _ensureReadableOn(primary, base.onPrimary, Colors.white))
       : base.onPrimary;
 
+  final error = errArgb != null ? _opaque(errArgb) : base.error;
+  final onError = errArgb != null
+      ? _ensureReadableOn(error, base.onError, Colors.white)
+      : base.onError;
+
   return base.copyWith(
     primary: primary,
     onPrimary: onPrimary,
@@ -522,6 +527,7 @@ ColorScheme _applyPluginTheme(
     onSurfaceVariant: onSurfaceVariant,
     outline: outline,
     outlineVariant: outlineVariant,
-    error: errArgb != null ? _opaque(errArgb) : base.error,
+    error: error,
+    onError: onError,
   );
 }

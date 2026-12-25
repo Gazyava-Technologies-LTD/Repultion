@@ -1018,6 +1018,12 @@ class PluginController {
     _sidecarRefreshSeq++;
     _lastSlashConfigKey = null;
     _inFlightSlashConfigKey = null;
+    _slashCommands = const [];
+    _skills = const [];
+    _rules = const [];
+    _workflows = const [];
+    _customizationTokenBase = const CustomizationTokenBase();
+    _triggers = const [];
     _plugins = const [];
     _pluginsLoading = true;
     _sidecars = const [];

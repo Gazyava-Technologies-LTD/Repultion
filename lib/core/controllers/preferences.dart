@@ -34,7 +34,8 @@ class ServerPreferences {
 
   String _confirmedGlobalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
-  ({int request, String? cascadeId, String? preset})? _pendingLocalRollback;
+  ({int request, String? cascadeId, int selectionRevision, String? preset})?
+  _pendingLocalRollback;
   int _permissionPresetRequest = 0;
   Map<String, dynamic> _permissionSettingsRaw = const {};
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
@@ -89,13 +90,22 @@ class ServerPreferences {
       return;
     }
     final cascadeId = _state.activeCascadeId;
+    final selectionRevision = _state.activeSelectionRevision;
     final pending = _pendingLocalRollback;
-    final baseLocal = (pending != null && pending.cascadeId == cascadeId)
+    final baseLocal =
+        (pending != null &&
+            pending.cascadeId == cascadeId &&
+            pending.selectionRevision == selectionRevision)
         ? pending.preset
         : _state.localPermissionPreset;
     final request = ++_permissionPresetRequest;
     _pendingLocalRollback = _session.serverStatus.isRunning
-        ? (request: request, cascadeId: cascadeId, preset: baseLocal)
+        ? (
+            request: request,
+            cascadeId: cascadeId,
+            selectionRevision: selectionRevision,
+            preset: baseLocal,
+          )
         : null;
     _state.localPermissionPreset = preset;
     _globalPermissionPreset = preset;
@@ -129,6 +139,7 @@ class ServerPreferences {
         }
         if (shouldRollbackLocal &&
             _state.activeCascadeId == cascadeId &&
+            _state.activeSelectionRevision == selectionRevision &&
             _state.localPermissionPreset == preset) {
           _state.localPermissionPreset = rollbackLocal;
         }
@@ -187,15 +198,18 @@ class ServerPreferences {
   Future<void> refreshServerSettings() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
+    final presetRequest = _permissionPresetRequest;
     unawaited(loadGeminiUserSettings());
     try {
       final ps = await rpc('GetPermissionSettings');
       if (_session.disposed || context != _session.serverContext) return;
-      _permissionSettingsRaw = ps;
-      final gp = _permissionSettingsRaw['globalPreset']?.toString() ?? '';
-      if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
-        _confirmedGlobalPermissionPreset = gp;
-        _globalPermissionPreset = gp;
+      if (presetRequest == _permissionPresetRequest) {
+        _permissionSettingsRaw = ps;
+        final gp = _permissionSettingsRaw['globalPreset']?.toString() ?? '';
+        if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+          _confirmedGlobalPermissionPreset = gp;
+          _globalPermissionPreset = gp;
+        }
       }
     } catch (e) {
       _reportCaught('PERMISSIONS', e, null, 'DEBUG');

@@ -179,18 +179,22 @@ class GeneralSettings extends StatelessWidget {
         title: 'Command allowlist',
         subtitle: 'Commands always permitted without confirmation.',
         items: gus.commandAllowlist,
+        readItems: () => ctrl.geminiUserSettings.commandAllowlist,
         hintText: 'e.g. git status, cargo test',
-        onChanged: (next) =>
-            ctrl.updateGeminiUserSettings(gus.copyWith(commandAllowlist: next)),
+        onChanged: (next) => ctrl.updateGeminiUserSettings(
+          ctrl.geminiUserSettings.copyWith(commandAllowlist: next),
+        ),
       ),
       _buildCommandListTile(
         context,
         title: 'Command denylist',
         subtitle: 'Commands always blocked from execution.',
         items: gus.commandDenylist,
+        readItems: () => ctrl.geminiUserSettings.commandDenylist,
         hintText: 'e.g. rm -rf, format',
-        onChanged: (next) =>
-            ctrl.updateGeminiUserSettings(gus.copyWith(commandDenylist: next)),
+        onChanged: (next) => ctrl.updateGeminiUserSettings(
+          ctrl.geminiUserSettings.copyWith(commandDenylist: next),
+        ),
       ),
       settingTile(
         context,
@@ -398,41 +402,47 @@ class GeneralSettings extends StatelessWidget {
     required String title,
     required String subtitle,
     required List<String> items,
+    required List<String> Function() readItems,
     required String hintText,
     required ValueChanged<List<String>> onChanged,
   }) {
     final textTheme = Theme.of(context).textTheme;
 
     Future<void> promptAdd() async {
-      final ctrl = TextEditingController();
-      final added = await showManagedDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Add to $title'),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: agyFieldDecoration(ctx, hintText: hintText),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+      final textCtrl = TextEditingController();
+      String? added;
+      try {
+        added = await showManagedDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Add to $title'),
+            content: TextField(
+              controller: textCtrl,
+              autofocus: true,
+              decoration: agyFieldDecoration(ctx, hintText: hintText),
+              onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(textCtrl.text.trim()),
+                child: const Text('Add'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-              child: const Text('Add'),
-            ),
-          ],
-        ),
-      );
-      ctrl.dispose();
+        );
+      } finally {
+        textCtrl.dispose();
+      }
+      final currentItems = readItems();
       if (context.mounted &&
           added != null &&
           added.isNotEmpty &&
-          !items.contains(added)) {
-        onChanged([...items, added]);
+          !currentItems.contains(added)) {
+        onChanged([...currentItems, added]);
       }
     }
 

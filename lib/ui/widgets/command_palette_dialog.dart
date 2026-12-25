@@ -409,7 +409,9 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       final action = _PaletteAction(
         category: 'Project',
         title: proj.name,
-        subtitle: '$visibleCount conversations',
+        subtitle: visibleCount == 1
+            ? '1 conversation'
+            : '$visibleCount conversations',
         icon: proj.isCloud
             ? Icons.cloud_queue_rounded
             : Icons.folder_outlined,
