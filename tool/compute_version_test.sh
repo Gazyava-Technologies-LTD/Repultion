@@ -265,4 +265,16 @@ rm -f "$GH_LOG"
 (cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=1.0 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v1.0.1 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
 assert_file_contains "$GH_LOG" "release create v1.0.1" "publish series 1.0 ignores decoy v1a0.99"
 
+# Direct check of the SERIES_RE + awk filter extracted from PUBLISH_SCRIPT
+# (git tag -l would otherwise drop v1a0.99 before awk runs).
+series_re_line="$(grep -F 'series_re=' "$PUBLISH_SCRIPT")"
+awk_line="$(grep -F 'SERIES_RE=' "$PUBLISH_SCRIPT")"
+test -n "$series_re_line" || fail "Could not find series_re line in publish script"
+test -n "$awk_line" || fail "Could not find SERIES_RE line in publish script"
+awk_cmd="$(printf 'series="$DESKTOP_SERIES"\n%s\n%s\nprintf "%%s\\n" "$latest_tag"\n' "$series_re_line" "$awk_line")"
+FILTERED_DECOY="$(printf 'v1a0.99\n' | DESKTOP_SERIES=1.0 bash -euo pipefail -c 'git() { cat; }; eval "$1"' _ "$awk_cmd")"
+assert_eq "$FILTERED_DECOY" "" "SERIES_RE awk rejects decoy v1a0.99"
+FILTERED_MATCH="$(printf 'v1a0.99\nv1.0.1\n' | DESKTOP_SERIES=1.0 bash -euo pipefail -c 'git() { cat; }; eval "$1"' _ "$awk_cmd")"
+assert_eq "$FILTERED_MATCH" "v1.0.1" "SERIES_RE awk accepts v1.0.1 and rejects v1a0.99"
+
 echo "OK: compute_version_test.sh passed"

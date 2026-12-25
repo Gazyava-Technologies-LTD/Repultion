@@ -444,6 +444,37 @@ void main() {
       expect(ctrl.state.errorMessage, contains('rate limit'));
     });
 
+    test('silent check failure hides error banner while forced failure shows it', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_ota_bg_err_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final ctrl = AppUpdateController(
+        currentVersion: '0.2.0',
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxPortable,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          return _FakeResponse(
+            statusCode: 503,
+            stream: const Stream<List<int>>.empty(),
+          );
+        }),
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.checkForUpdates(force: false);
+      expect(ctrl.state.phase, AppUpdatePhase.error);
+      expect(ctrl.state.errorMessage, isNotNull);
+      expect(ctrl.state.bannerDismissed, isTrue);
+      expect(ctrl.state.showErrorBanner, isFalse);
+
+      await ctrl.checkForUpdates(force: true);
+      expect(ctrl.state.phase, AppUpdatePhase.error);
+      expect(ctrl.state.errorMessage, isNotNull);
+      expect(ctrl.state.bannerDismissed, isFalse);
+      expect(ctrl.state.showErrorBanner, isTrue);
+    });
+
     test('persists skippedVersion across controller instances', () async {
       final tmp = await Directory.systemTemp.createTemp('repultion_ota_persist_');
       addTearDown(() => tmp.delete(recursive: true));
@@ -533,6 +564,58 @@ void main() {
           .where((e) => p.basename(e.path).startsWith(kRepultionOtaTempPrefix))
           .toList();
       expect(leftovers, isEmpty);
+    });
+
+    test('downloadAndInstall error resets dismissed banner so error surfaces', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_ota_err_unhide_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final payloadBytes = utf8.encode('fake-installer-binary');
+      final wrongSha = '0' * 64;
+      final sumsBytes = utf8.encode(
+        '$wrongSha  Repultion-windows-x64-setup.exe\n',
+      );
+
+      final ctrl = AppUpdateController(
+        currentVersion: '0.2.0',
+        operatingSystem: 'windows',
+        installKindDetector: () async => AppInstallKind.windowsInstaller,
+        dataDirResolver: () async => tmp,
+        tempDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          if (uri.host == 'api.github.com') {
+            final body = utf8.encode(jsonEncode([_releaseJson(tag: 'v0.2.2')]));
+            return _FakeResponse(
+              statusCode: 200,
+              contentLength: body.length,
+              stream: Stream.value(body),
+            );
+          }
+          if (uri.path.endsWith('SHA256SUMS')) {
+            return _FakeResponse(
+              statusCode: 200,
+              contentLength: sumsBytes.length,
+              stream: Stream.value(sumsBytes),
+            );
+          }
+          return _FakeResponse(
+            statusCode: 200,
+            contentLength: payloadBytes.length,
+            stream: Stream.value(payloadBytes),
+          );
+        }),
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.checkForUpdates(force: true);
+      ctrl.dismissBanner();
+      expect(ctrl.state.bannerDismissed, isTrue);
+      expect(ctrl.state.showBanner, isFalse);
+
+      expect(await ctrl.downloadAndInstall(), isFalse);
+      expect(ctrl.state.phase, AppUpdatePhase.error);
+      expect(ctrl.state.bannerDismissed, isFalse);
+      expect(ctrl.state.showErrorBanner, isTrue);
     });
 
     test('fails closed when SHA256SUMS asset is missing from release', () async {

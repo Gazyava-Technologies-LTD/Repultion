@@ -436,6 +436,7 @@ exit 1
           [scriptFile.path],
           workingDirectory: repoPath,
           environment: {
+            ...hermeticGitEnvironment,
             'PATH': '${fakeBin.path}:${Platform.environment['PATH'] ?? '/usr/bin:/bin'}',
             'DESKTOP_SERIES': '0.2',
             'GITHUB_REPOSITORY': 'owner/repo',

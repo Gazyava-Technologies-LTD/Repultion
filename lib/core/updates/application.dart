@@ -621,7 +621,7 @@ class AppUpdateController extends ChangeNotifier {
           phase: AppUpdatePhase.error,
           stageMessage: '',
           errorMessage: _formatError(e),
-          bannerDismissed: false,
+          bannerDismissed: !force,
         ),
       );
       return null;
@@ -636,6 +636,7 @@ class AppUpdateController extends ChangeNotifier {
         _state.copyWith(
           phase: AppUpdatePhase.error,
           errorMessage: 'Refusing to open an invalid release URL.',
+          bannerDismissed: false,
         ),
       );
       return false;
@@ -648,6 +649,7 @@ class AppUpdateController extends ChangeNotifier {
         _state.copyWith(
           phase: AppUpdatePhase.error,
           errorMessage: 'Could not open release page: ${_formatError(e)}',
+          bannerDismissed: false,
         ),
       );
       return false;
@@ -696,6 +698,7 @@ class AppUpdateController extends ChangeNotifier {
         _state.copyWith(
           phase: AppUpdatePhase.error,
           errorMessage: 'Refusing to download from an invalid asset URL.',
+          bannerDismissed: false,
         ),
       );
       return false;
@@ -707,6 +710,7 @@ class AppUpdateController extends ChangeNotifier {
           phase: AppUpdatePhase.error,
           errorMessage:
               'Release ${release.tagName} does not include SHA256SUMS; refusing unverified update.',
+          bannerDismissed: false,
         ),
       );
       return false;
@@ -735,6 +739,7 @@ class AppUpdateController extends ChangeNotifier {
             phase: AppUpdatePhase.error,
             errorMessage:
                 'Refusing to download SHA256SUMS.minisig from an invalid signature URL.',
+            bannerDismissed: false,
           ),
         );
         return false;
@@ -921,6 +926,7 @@ class AppUpdateController extends ChangeNotifier {
             phase: AppUpdatePhase.error,
             stageMessage: '',
             errorMessage: _formatError(e),
+            bannerDismissed: false,
           ),
         );
       }

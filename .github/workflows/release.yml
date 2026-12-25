@@ -182,7 +182,7 @@ jobs:
           tag="${{ needs.desktop.outputs.tag }}"
           series="${DESKTOP_SERIES:?}"
           series_re="${series//./\\.}"
-          latest_tag=$(SERIES_RE="^v${series_re}(\\.[0-9]+)?$" git tag -l "v${series}" "v${series}.*" --sort=-v:refname | awk '$0 ~ ENVIRON["SERIES_RE"] && !seen { print; seen=1 }')
+          latest_tag=$(git tag -l "v${series}" "v${series}.*" --sort=-v:refname | SERIES_RE="^v${series_re}(\\.[0-9]+)?$" awk '$0 ~ ENVIRON["SERIES_RE"] && !seen { print; seen=1 }')
           if [[ -n "$latest_tag" && "$latest_tag" != "$tag" ]]; then
             latest_commit=$(git rev-list -1 "$latest_tag")
             if [[ "$latest_commit" == "$head" ]]; then
