@@ -264,9 +264,7 @@ class AccountSettings extends StatelessWidget {
                 ? scheme.primaryContainer
                 : scheme.surfaceContainerHighest,
             child: Text(
-              acct.displayTitle.isNotEmpty
-                  ? acct.displayTitle.substring(0, 1).toUpperCase()
-                  : 'A',
+              acct.displayTitle.characters.firstOrNull?.toUpperCase() ?? 'A',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: active

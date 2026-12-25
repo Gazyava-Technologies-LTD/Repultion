@@ -831,14 +831,24 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                 child: Text(isCancelling ? 'Cancelling…' : 'Cancel'),
               ),
             ),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: progress ?? (reduceMotion ? 0.35 : null),
-                minHeight: 5,
-                backgroundColor: scheme.surfaceContainerHighest,
+            if (progress == null && reduceMotion)
+              Text(
+                isCancelling
+                    ? 'Cancellation in progress…'
+                    : 'Progress unavailable while reduced motion is enabled.',
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              )
+            else
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 5,
+                  backgroundColor: scheme.surfaceContainerHighest,
+                ),
               ),
-            ),
           ],
         ),
       );

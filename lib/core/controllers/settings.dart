@@ -675,6 +675,57 @@ class SettingsController {
     }
   }
 
+  double? _inspectorWidth;
+  File? _uiPreferencesFile;
+  Future<void> _uiPreferencesWrite = Future.value();
+
+  double? get inspectorWidth => _inspectorWidth;
+
+  File uiPreferencesFile(String? dataDir) =>
+      File(p.join(clientSettingsFile(dataDir).parent.path, 'ui_preferences.json'));
+
+  void loadUiPreferences(String? dataDir) {
+    final file = uiPreferencesFile(dataDir);
+    _uiPreferencesFile = file;
+    try {
+      if (!file.existsSync() || file.lengthSync() > 16384) return;
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<String, dynamic>) return;
+      final raw = decoded['inspectorWidth'];
+      final parsed = raw is num && raw.isFinite && raw > 0
+          ? raw.toDouble()
+          : null;
+      if (_session.disposed || _inspectorWidth == parsed) return;
+      _inspectorWidth = parsed;
+      _notify({ChangeSlice.settings});
+    } catch (e, stack) {
+      _reportCaught('UI_PREFS', e, stack, 'DEBUG');
+    }
+  }
+
+  void setInspectorWidth(double? width) {
+    final normalized =
+        width != null && width.isFinite && width > 0 ? width : null;
+    if (_inspectorWidth == normalized) return;
+    _inspectorWidth = normalized;
+    _notify({ChangeSlice.settings});
+    final file = _uiPreferencesFile;
+    if (file == null) return;
+    _uiPreferencesWrite = _uiPreferencesWrite.then((_) async {
+      try {
+        await file.parent.create(recursive: true);
+        final payload = jsonEncode({
+          'inspectorWidth': ?normalized,
+        });
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(payload);
+        await tmp.rename(file.path);
+      } catch (e, stack) {
+        _reportCaught('UI_PREFS', e, stack, 'DEBUG');
+      }
+    });
+  }
+
   void stopWatching() {
     for (final stop in _stopSettingsWatches) {
       stop();

@@ -369,13 +369,16 @@ Widget switchTile(
   required bool value,
   required ValueChanged<bool>? onChanged,
 }) {
-  return SettingsTile(
-    child: Row(
-      children: [
-        Expanded(child: settingLabel(context, title, subtitle)),
-        const SizedBox(width: 12),
-        Switch(value: value, onChanged: onChanged),
-      ],
+  return MergeSemantics(
+    child: SettingsTile(
+      onTap: onChanged == null ? null : () => onChanged(!value),
+      child: Row(
+        children: [
+          Expanded(child: settingLabel(context, title, subtitle)),
+          const SizedBox(width: 12),
+          ExcludeFocus(child: Switch(value: value, onChanged: onChanged)),
+        ],
+      ),
     ),
   );
 }

@@ -154,6 +154,7 @@ class AgyController extends ControllerNotifications
       _session.settings = _backend.init(dataDir: dataDir);
       initSucceeded = true;
       quotaService.loadPersistedQuotas();
+      settingsController.loadUiPreferences(dataDir);
       _tray.markReady();
       _events.registerWakeup();
       _session.discoveredBinaryPath = _backend.discoverBinary();

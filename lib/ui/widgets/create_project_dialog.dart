@@ -100,6 +100,11 @@ class _CreateProjectDialog extends StatefulWidget {
 
 enum _CreateProjectTarget { local, ssh, remote }
 
+final RegExp _kControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
+
+bool _isValidAbsolutePosixPath(String path) =>
+    path.startsWith('/') && !_kControlCharRe.hasMatch(path);
+
 class _CreateProjectDialogState extends State<_CreateProjectDialog> {
   late _CreateProjectTarget _target = widget.initialRemote
       ? _CreateProjectTarget.remote
@@ -107,14 +112,22 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             ? _CreateProjectTarget.ssh
             : _CreateProjectTarget.local);
   final List<String> _folders = [];
-  final TextEditingController _nameCtrl = TextEditingController();
+  final Map<_CreateProjectTarget, TextEditingController> _nameCtrls = {
+    for (final t in _CreateProjectTarget.values) t: TextEditingController(),
+  };
+  final Map<_CreateProjectTarget, bool> _nameEditedByTarget = {
+    for (final t in _CreateProjectTarget.values) t: false,
+  };
   final TextEditingController _sshPathCtrl = TextEditingController();
-  bool _nameEdited = false;
   bool _picking = false;
   bool _submitting = false;
   String? _error;
   ProjectItem? _createdProject;
   bool _createdPendingRefresh = false;
+
+  TextEditingController get _nameCtrl => _nameCtrls[_target]!;
+  bool get _nameEdited => _nameEditedByTarget[_target]!;
+  set _nameEdited(bool value) => _nameEditedByTarget[_target] = value;
 
   bool get _isRemote => _target == _CreateProjectTarget.remote;
   bool get _isSsh => _target == _CreateProjectTarget.ssh;
@@ -134,7 +147,9 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
 
   @override
   void dispose() {
-    _nameCtrl.dispose();
+    for (final ctrl in _nameCtrls.values) {
+      ctrl.dispose();
+    }
     _sshPathCtrl.dispose();
     super.dispose();
   }
@@ -178,8 +193,10 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
 
     setState(() {
       _folders.add(fsPath);
-      if (!_nameEdited && _nameCtrl.text.trim().isEmpty) {
-        _nameCtrl.text = _folderLabel(fsPath);
+      final localNameCtrl = _nameCtrls[_CreateProjectTarget.local]!;
+      if (!_nameEditedByTarget[_CreateProjectTarget.local]! &&
+          localNameCtrl.text.trim().isEmpty) {
+        localNameCtrl.text = _folderLabel(fsPath);
       }
       _error = null;
     });
@@ -190,8 +207,10 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     final removedLabel = _folderLabel(_folders[index]);
     setState(() {
       _folders.removeAt(index);
-      if (!_nameEdited && _nameCtrl.text.trim() == removedLabel) {
-        _nameCtrl.text =
+      final localNameCtrl = _nameCtrls[_CreateProjectTarget.local]!;
+      if (!_nameEditedByTarget[_CreateProjectTarget.local]! &&
+          localNameCtrl.text.trim() == removedLabel) {
+        localNameCtrl.text =
             _folders.isNotEmpty ? _folderLabel(_folders.first) : '';
       }
     });
@@ -214,6 +233,12 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
         setState(() => _error = 'Enter a remote folder path on the SSH host.');
         return;
       }
+      if (!_isValidAbsolutePosixPath(trimmedSshPath)) {
+        setState(
+          () => _error = 'Enter an absolute POSIX path (starting with /).',
+        );
+        return;
+      }
     }
     if (!_isRemote && !_isSsh && _folders.isEmpty) return;
 
@@ -230,6 +255,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       folderPathsOrUris: foldersToSend,
       name: trimmedName.isEmpty ? null : trimmedName,
       isRemote: _isRemote,
+      reportError: false,
     );
     if (!mounted) return;
     final project = result.project;
@@ -263,7 +289,13 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !_submitting,
-    child: _buildDialog(context),
+    child: ListenableBuilder(
+      listenable: Listenable.merge([
+        widget.controller.serverChanges,
+        widget.controller.workspaceChanges,
+      ]),
+      builder: (context, _) => _buildDialog(context),
+    ),
   );
 
   Widget _buildDialog(BuildContext context) {

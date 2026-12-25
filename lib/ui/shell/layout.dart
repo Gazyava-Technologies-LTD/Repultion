@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
+
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -5,6 +8,13 @@ Duration motionDuration(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context)
     ? Duration.zero
     : ExpressiveMotion.durationFast;
+
+String openFolderLabel([TargetPlatform? platform]) =>
+    switch (platform ?? defaultTargetPlatform) {
+      TargetPlatform.windows => 'Open Folder in Explorer',
+      TargetPlatform.macOS => 'Reveal in Finder',
+      _ => 'Open Folder in File Manager',
+    };
 
 typedef WorkspaceWidths = ({double sidebar, double split, double inspector});
 

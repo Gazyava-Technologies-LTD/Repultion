@@ -11,16 +11,11 @@ final RegExp _kSshDestinationPattern = RegExp(
   r'^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?$',
 );
 
-/// Normalizes a user-entered SSH destination (`user@host`, `host:2222`,
-/// `~/.ssh/config` alias, or `ssh://...`) into a `remoteMultiHop` URL expected
-/// by `exa.remoting.RemotingService/ConnectRemote`.
-String? normalizeSshMultiHop(String raw) {
+/// Parses and validates a bare SSH destination (`user@host`, `host:2222`,
+/// `[::1]:22`, or `~/.ssh/config` alias) without an `ssh://` scheme prefix.
+({String destination, String? port})? parseSshDestination(String raw) {
   if (_kSshControlChars.hasMatch(raw)) return null;
-  var trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  if (trimmed.toLowerCase().startsWith('ssh://')) {
-    trimmed = trimmed.substring(6).trim();
-  }
+  final trimmed = raw.trim();
   if (trimmed.isEmpty || trimmed.startsWith('-') || trimmed.contains('/')) {
     return null;
   }
@@ -34,7 +29,22 @@ String? normalizeSshMultiHop(String raw) {
     final port = int.tryParse(portStr);
     if (port == null || port < 1 || port > 65535) return null;
   }
-  return 'ssh://$trimmed';
+  return (destination: trimmed, port: portStr);
+}
+
+/// Normalizes a user-entered SSH destination (`user@host`, `host:2222`,
+/// `~/.ssh/config` alias, or `ssh://...`) into a `remoteMultiHop` URL expected
+/// by `exa.remoting.RemotingService/ConnectRemote`.
+String? normalizeSshMultiHop(String raw) {
+  if (_kSshControlChars.hasMatch(raw)) return null;
+  var trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed.toLowerCase().startsWith('ssh://')) {
+    trimmed = trimmed.substring(6).trim();
+  }
+  final parsed = parseSshDestination(trimmed);
+  if (parsed == null) return null;
+  return 'ssh://${parsed.destination}';
 }
 
 /// Extracts the human-readable `user@host[:port]` target from a `remoteMultiHop`.

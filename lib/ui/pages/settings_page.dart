@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../shell/layout.dart' show openFolderLabel;
 import '../widgets/dialog_lifecycle.dart';
 
 import 'settings/controls.dart';
@@ -19,7 +20,7 @@ import 'settings/conversations.dart';
 import 'settings/account.dart';
 
 export 'settings/diagnostics.dart' show redactSupportLogLine, formatSupportDiagnostics, exportSupportDiagnostics;
-export 'settings/ssh.dart' show isValidSshDestination, parseSshConfigHosts, escapeAppleScriptString, buildSshLaunchCommand;
+export 'settings/ssh.dart' show isValidSshDestination, parseSshConfigHosts, escapeAppleScriptString, buildSshLaunchCandidates, buildSshLaunchCommand, kMissingLinuxTerminalMessage;
 
 /// Navigation stays visible while individual settings pages scroll.
 class SettingsPage extends StatefulWidget {
@@ -304,7 +305,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   children: [
                     const Icon(Icons.folder_open_rounded, size: 18),
                     const SizedBox(width: 12),
-                    const Expanded(child: Text('Open Folder in Explorer')),
+                    Expanded(child: Text(openFolderLabel())),
                     Icon(
                       Icons.open_in_new_rounded,
                       size: 16,

@@ -442,6 +442,9 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
 
   String _alphaGateSubtitle(AgyController ctrl, ClientSettings settings) {
     final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
+    final binaryName = defaultTargetPlatform == TargetPlatform.windows
+        ? 'language_server.exe'
+        : 'language_server';
     return switch (ctrl.alphaGateState) {
       'read_only' =>
         'Unavailable in this build. Repultion leaves the server executable unchanged.',
@@ -454,9 +457,9 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       'unpatched' when settings.alphaChannelOverride =>
         'Inactive on disk (0) — $actionVerb server to apply region fix (1).',
       'unpatched' =>
-        'Inactive on disk (0) — applies region fix (1) to language_server.exe before launch.',
+        'Inactive on disk (0) — applies region fix (1) to $binaryName before launch.',
       _ =>
-        'Region fix pattern not found on current language_server.exe.',
+        'Region fix pattern not found on current $binaryName.',
     };
   }
 
@@ -541,8 +544,11 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   Future<void> _launchSshSession(BuildContext context, String host) async {
     final trimmed = host.trim();
     if (trimmed.isEmpty) return;
-    final cmd = buildSshLaunchCommand(trimmed);
-    if (cmd == null) {
+    final candidates = buildSshLaunchCandidates(
+      trimmed,
+      environment: Platform.environment,
+    );
+    if (candidates.isEmpty) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Invalid SSH host or destination.')),
@@ -550,14 +556,30 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       }
       return;
     }
-    try {
-      await Process.start(cmd.executable, cmd.arguments);
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('SSH launch failed: $e')),
-        );
+    ProcessException? lastProcessError;
+    for (final cmd in candidates) {
+      try {
+        await Process.start(cmd.executable, cmd.arguments);
+        return;
+      } on ProcessException catch (e) {
+        lastProcessError = e;
+        reportCaughtError('SSH_LAUNCH', e, null, 'DEBUG');
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('SSH launch failed: $e')),
+          );
+        }
+        return;
       }
+    }
+    if (context.mounted) {
+      final message = defaultTargetPlatform == TargetPlatform.linux
+          ? kMissingLinuxTerminalMessage
+          : 'SSH launch failed: $lastProcessError';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
     }
   }
 
@@ -567,16 +589,19 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     ColorScheme scheme,
   ) {
     final hosts = _sshHosts ?? const [];
+    final hostsLabel = _sshHosts == null
+        ? 'Loading SSH hosts…'
+        : hosts.isEmpty
+        ? 'No hosts in ~/.ssh/config'
+        : hosts.length > 8
+        ? 'Showing 8 of ${hosts.length} SSH hosts configured'
+        : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured';
     return SettingsGroup(
       children: [
         SettingsTile(
           child: settingsActionRow(
             label: Text(
-              _sshHosts == null
-                  ? 'Loading SSH hosts…'
-                  : hosts.isEmpty
-                  ? 'No hosts in ~/.ssh/config'
-                  : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
+              hostsLabel,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),

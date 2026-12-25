@@ -148,6 +148,7 @@ class ChatController {
     List<String> folderPathsOrUris = const [],
     String? name,
     bool isRemote = false,
+    bool reportError = true,
   }) async {
     if (!_session.serverStatus.isRunning) {
       return (
@@ -233,7 +234,7 @@ class ChatController {
         'PROJECT',
         'CreateProject failed name=$projectName remote=$isRemote folders=${uris.length} err=$e',
       );
-      if (!_session.disposed && context == _session.serverContext) {
+      if (reportError && !_session.disposed && context == _session.serverContext) {
         _session.lastError = 'Failed to create project: $e';
         _notify({ChangeSlice.server}, shellVisible: true);
       }

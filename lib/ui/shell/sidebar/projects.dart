@@ -34,6 +34,31 @@ class _SidebarProjectsState extends State<SidebarProjects> {
   final Set<String> _expandedProjectLists = {};
 
   @override
+  void initState() {
+    super.initState();
+    _initProjectExpansionIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant SidebarProjects oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _initProjectExpansionIfNeeded();
+  }
+
+  void _initProjectExpansionIfNeeded() {
+    final shell = widget.shell;
+    final ctrl = widget.ctrl;
+    if (!shell.initializedProjectExpansion && ctrl.projects.isNotEmpty) {
+      shell.initializedProjectExpansion = true;
+      for (final p in ctrl.projects.take(3)) {
+        if (p.conversationIds.isNotEmpty) {
+          shell.expandedProjects.add(p.id);
+        }
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final shell = widget.shell;
     final ctrl = widget.ctrl;
@@ -181,15 +206,6 @@ class _SidebarProjectsState extends State<SidebarProjects> {
       return const [];
     }
 
-    if (!shell.initializedProjectExpansion && ctrl.projects.isNotEmpty) {
-      shell.initializedProjectExpansion = true;
-      for (final p in ctrl.projects.take(3)) {
-        if (p.conversationIds.isNotEmpty) {
-          shell.expandedProjects.add(p.id);
-        }
-      }
-    }
-
     final expanded =
         query.isNotEmpty || shell.expandedProjects.contains(proj.id);
     final showAll = _expandedProjectLists.contains(proj.id);
@@ -206,14 +222,15 @@ class _SidebarProjectsState extends State<SidebarProjects> {
         expanded: expanded,
         conversationCount: matchingConvs.length,
         onToggleExpand: () {
+          final willExpand = !shell.expandedProjects.contains(proj.id);
           shell.updateShell(() {
-            if (shell.expandedProjects.contains(proj.id)) {
-              shell.expandedProjects.remove(proj.id);
-            } else {
+            if (willExpand) {
               shell.expandedProjects.add(proj.id);
+            } else {
+              shell.expandedProjects.remove(proj.id);
             }
           });
-          if (proj.workspaceUris.isNotEmpty) {
+          if (willExpand && proj.workspaceUris.isNotEmpty) {
             ctrl.openWorkspace(proj.workspaceUris.first);
           }
         },

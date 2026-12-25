@@ -39,7 +39,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       SettingsPageId.application, Icons.apps_rounded,
       'Application',
       'prevent sleep auto-start language_server remote control version server logs updates '
-          'check for updates app update ota notifications wsl ssh connect host backends folder binary path',
+          'check for updates app update ota region fix wsl ssh connect host backends folder binary path',
     ),
     (
       SettingsPageId.appearance, Icons.palette_outlined,
@@ -113,6 +113,9 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
     final showNotInProject = matches(
       'conversations customizations skills rules workflows',
     );
+    final showAccountInSearch =
+        q.isNotEmpty &&
+        matches('account accounts authentication google pro sign in sign out');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -126,7 +129,10 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
         Expanded(
           child: ListView(
             children: [
-              if (filteredNav.isEmpty && filteredProjects.isEmpty && !showNotInProject)
+              if (filteredNav.isEmpty &&
+                  filteredProjects.isEmpty &&
+                  !showNotInProject &&
+                  !showAccountInSearch)
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Text(
@@ -135,7 +141,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                         ?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
-              if (filteredNav.isNotEmpty) ...[
+              if (filteredNav.isNotEmpty || showAccountInSearch) ...[
                 _navSectionTitle(context, 'Settings'),
                 for (final entry in filteredNav)
                   _leftNavItem(
@@ -145,9 +151,18 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                     selected: widget.activePage == entry.$1,
                     onTap: () => widget.onSelect(entry.$1),
                   ),
+                if (showAccountInSearch)
+                  _leftNavItem(
+                    context,
+                    icon: Icons.person_outline_rounded,
+                    label: 'Account',
+                    selected: widget.activePage == SettingsPageId.account,
+                    onTap: () => widget.onSelect(SettingsPageId.account),
+                  ),
               ],
               if (filteredProjects.isNotEmpty) ...[
-                if (filteredNav.isNotEmpty) const SizedBox(height: 12),
+                if (filteredNav.isNotEmpty || showAccountInSearch)
+                  const SizedBox(height: 12),
                 _navSectionTitle(context, 'Projects'),
                 for (final proj in filteredProjects)
                   _leftNavItem(

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -5,6 +6,14 @@ import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
 import '../layout.dart';
+
+class _RenameConversationIntent extends Intent {
+  const _RenameConversationIntent();
+}
+
+class _OpenConversationMenuIntent extends Intent {
+  const _OpenConversationMenuIntent();
+}
 
 class SidebarConversationTile extends StatefulWidget {
   const SidebarConversationTile({
@@ -39,6 +48,13 @@ class SidebarConversationTile extends StatefulWidget {
 
 class _SidebarConversationTileState extends State<SidebarConversationTile> {
   bool hovered = false;
+  bool focused = false;
+
+  void _openMenuFromKeyboard() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    openContextMenu(box.localToGlobal(Offset(box.size.width - 26, box.size.height)));
+  }
 
   Future<void> openContextMenu(Offset globalPos) async {
     final target = widget;
@@ -152,9 +168,36 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
     final secondary = widget.selected
         ? scheme.onSecondaryContainer
         : scheme.onSurfaceVariant;
-    return MouseRegion(
-      onEnter: (_) => setState(() => hovered = true),
-      onExit: (_) => setState(() => hovered = false),
+    final showActions = hovered || focused;
+    return FocusableActionDetector(
+      onShowHoverHighlight: (v) {
+        if (hovered != v) setState(() => hovered = v);
+      },
+      onFocusChange: (v) {
+        if (focused != v) setState(() => focused = v);
+      },
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.f2): _RenameConversationIntent(),
+        SingleActivator(LogicalKeyboardKey.contextMenu):
+            _OpenConversationMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            _OpenConversationMenuIntent(),
+      },
+      actions: {
+        _RenameConversationIntent: CallbackAction<_RenameConversationIntent>(
+          onInvoke: (_) {
+            widget.onRename();
+            return null;
+          },
+        ),
+        _OpenConversationMenuIntent:
+            CallbackAction<_OpenConversationMenuIntent>(
+              onInvoke: (_) {
+                _openMenuFromKeyboard();
+                return null;
+              },
+            ),
+      },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
@@ -169,7 +212,6 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: widget.onTap,
-              onDoubleTap: widget.onRename,
               child: Container(
                 constraints: const BoxConstraints(minHeight: 32),
                 padding: const EdgeInsets.symmetric(
@@ -217,7 +259,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    if (hovered)
+                    if (showActions)
                       Builder(
                         builder: (btnCtx) => Tooltip(
                           message: 'Conversation actions',

@@ -174,10 +174,12 @@ mixin ChatApi {
     List<String> folderPathsOrUris = const [],
     String? name,
     bool isRemote = false,
+    bool reportError = true,
   }) => chatController.createProject(
     folderPathsOrUris: folderPathsOrUris,
     name: name,
     isRemote: isRemote,
+    reportError: reportError,
   );
 
   bool Function() captureConversationContext() =>

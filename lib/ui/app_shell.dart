@@ -39,6 +39,12 @@ class AgyAppShell extends StatefulWidget {
   State<AgyAppShell> createState() => _AgyAppShellState();
 }
 
+class _InspectorResizeIntent extends Intent {
+  const _InspectorResizeIntent(this.delta);
+
+  final double delta;
+}
+
 class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   static const _sidebarWidth = 278.0;
   static const _chatMin = 270.0;
@@ -58,11 +64,41 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   // Null follows the available space until the user chooses a layout.
   bool? _sidebarCollapsedPreference;
 
-  final ValueNotifier<double?> _inspectorWidthNotifier = ValueNotifier(null);
-  final ValueNotifier<({bool hover, bool dragging})> _inspectorHandleNotifier =
-      ValueNotifier((hover: false, dragging: false));
+  late final ValueNotifier<double?> _inspectorWidthNotifier = ValueNotifier(
+    widget.controller.inspectorWidth,
+  );
+  final ValueNotifier<({bool hover, bool dragging, bool focused})>
+  _inspectorHandleNotifier = ValueNotifier((
+    hover: false,
+    dragging: false,
+    focused: false,
+  ));
 
   double? _lastLayoutWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.settingsChanges.addListener(_syncInspectorWidth);
+  }
+
+  @override
+  void didUpdateWidget(covariant AgyAppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.settingsChanges.removeListener(_syncInspectorWidth);
+      widget.controller.settingsChanges.addListener(_syncInspectorWidth);
+      _syncInspectorWidth();
+    }
+  }
+
+  void _syncInspectorWidth() {
+    if (_inspectorHandleNotifier.value.dragging) return;
+    final saved = widget.controller.inspectorWidth;
+    if (_inspectorWidthNotifier.value != saved) {
+      _inspectorWidthNotifier.value = saved;
+    }
+  }
 
 
   @override
@@ -94,6 +130,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       widget.controller.clearError();
     } else if (searchOpen) {
       toggleSidebarSearch();
+    } else if (overviewOpen && section == ShellSection.chat) {
+      setState(() => overviewOpen = false);
     } else if (section != ShellSection.chat) {
       setState(() => section = ShellSection.chat);
     } else {
@@ -186,20 +224,23 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             const SingleActivator(LogicalKeyboardKey.comma, control: true):
                 close,
           },
-          child: Dialog(
-            insetPadding: const EdgeInsets.all(24),
-            constraints: const BoxConstraints(maxWidth: 1020, maxHeight: 740),
-            backgroundColor: scheme.surfaceContainerLowest,
-            elevation: 20,
-            shadowColor: Colors.black.withValues(alpha: 0.55),
-            shape: RoundedRectangleBorder(
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: SettingsPage(
-              controller: widget.controller,
-              initialOpenAccount: openAccount,
-              onBackToChat: close,
+          child: Focus(
+            autofocus: true,
+            child: Dialog(
+              insetPadding: const EdgeInsets.all(24),
+              constraints: const BoxConstraints(maxWidth: 1020, maxHeight: 740),
+              backgroundColor: scheme.surfaceContainerLowest,
+              elevation: 20,
+              shadowColor: Colors.black.withValues(alpha: 0.55),
+              shape: RoundedRectangleBorder(
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SettingsPage(
+                controller: widget.controller,
+                initialOpenAccount: openAccount,
+                onBackToChat: close,
+              ),
             ),
           ),
         );
@@ -210,6 +251,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
 
   @override
   void dispose() {
+    widget.controller.settingsChanges.removeListener(_syncInspectorWidth);
     searchCtrl.dispose();
     sidebarSearchFocus.dispose();
     _inspectorWidthNotifier.dispose();
@@ -709,77 +751,116 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     double width, {
     bool quietIdle = false,
   }) {
+    const step = 24.0;
     final scheme = Theme.of(context).colorScheme;
-    return MouseRegion(
-      cursor: SystemMouseCursors.resizeColumn,
-      onEnter: (_) {
-        final cur = _inspectorHandleNotifier.value;
-        if (!cur.hover) {
-          _inspectorHandleNotifier.value = (
-            hover: true,
-            dragging: cur.dragging,
-          );
-        }
-      },
-      onExit: (_) {
-        final cur = _inspectorHandleNotifier.value;
-        if (cur.hover) {
-          _inspectorHandleNotifier.value = (
-            hover: false,
-            dragging: cur.dragging,
-          );
-        }
-      },
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onDoubleTap: () {
-          _inspectorWidthNotifier.value = null;
-          if (inspectorExpanded) {
-            setState(() => inspectorExpanded = false);
-          }
+    void setHandleState({bool? hover, bool? dragging, bool? focused}) {
+      final cur = _inspectorHandleNotifier.value;
+      final next = (
+        hover: hover ?? cur.hover,
+        dragging: dragging ?? cur.dragging,
+        focused: focused ?? cur.focused,
+      );
+      if (next != cur) {
+        _inspectorHandleNotifier.value = next;
+      }
+    }
+
+    void adjustWidth(double delta) {
+      final base = _inspectorWidthNotifier.value ?? effectiveW;
+      final next = (base + delta).clamp(minW, maxW);
+      _inspectorWidthNotifier.value = next;
+      widget.controller.setInspectorWidth(next);
+      if (inspectorExpanded) {
+        setState(() => inspectorExpanded = false);
+      }
+    }
+
+    return Semantics(
+      slider: true,
+      label: 'Inspector panel width',
+      value: '${effectiveW.round()} pixels',
+      increasedValue: '${(effectiveW + step).clamp(minW, maxW).round()} pixels',
+      decreasedValue: '${(effectiveW - step).clamp(minW, maxW).round()} pixels',
+      onIncrease: () => adjustWidth(step),
+      onDecrease: () => adjustWidth(-step),
+      child: FocusableActionDetector(
+        onFocusChange: (focused) => setHandleState(focused: focused),
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.arrowLeft):
+              _InspectorResizeIntent(step),
+          SingleActivator(LogicalKeyboardKey.arrowRight):
+              _InspectorResizeIntent(-step),
         },
-        onHorizontalDragStart: (_) {
-          final cur = _inspectorHandleNotifier.value;
-          _inspectorHandleNotifier.value = (hover: cur.hover, dragging: true);
-          _inspectorWidthNotifier.value = effectiveW;
-          if (inspectorExpanded) {
-            setState(() => inspectorExpanded = false);
-          }
+        actions: {
+          _InspectorResizeIntent: CallbackAction<_InspectorResizeIntent>(
+            onInvoke: (intent) {
+              adjustWidth(intent.delta);
+              return null;
+            },
+          ),
         },
-        onHorizontalDragUpdate: (details) {
-          final base = _inspectorWidthNotifier.value ?? effectiveW;
-          _inspectorWidthNotifier.value = (base - details.delta.dx).clamp(
-            minW,
-            maxW,
-          );
-        },
-        onHorizontalDragEnd: (_) {
-          final cur = _inspectorHandleNotifier.value;
-          _inspectorHandleNotifier.value = (hover: cur.hover, dragging: false);
-        },
-        onHorizontalDragCancel: () {
-          final cur = _inspectorHandleNotifier.value;
-          _inspectorHandleNotifier.value = (hover: cur.hover, dragging: false);
-        },
-        child: SizedBox(
-          width: width,
-          child: Center(
-            child: ValueListenableBuilder<({bool hover, bool dragging})>(
-              valueListenable: _inspectorHandleNotifier,
-              builder: (context, hs, _) => AnimatedContainer(
-                duration: motionDuration(context),
-                curve: ExpressiveMotion.emphasizedDecelerate,
-                width: hs.hover || hs.dragging ? 4 : 2,
-                height: hs.hover || hs.dragging ? 48 : 32,
-                decoration: BoxDecoration(
-                  color: hs.dragging
-                      ? scheme.primary
-                      : (hs.hover
-                            ? scheme.primary.withValues(alpha: 0.75)
-                            : (quietIdle
-                                  ? Colors.transparent
-                                  : scheme.outlineVariant)),
-                  borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.resizeColumn,
+          onEnter: (_) => setHandleState(hover: true),
+          onExit: (_) => setHandleState(hover: false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onDoubleTap: () {
+              _inspectorWidthNotifier.value = null;
+              widget.controller.setInspectorWidth(null);
+              if (inspectorExpanded) {
+                setState(() => inspectorExpanded = false);
+              }
+            },
+            onHorizontalDragStart: (_) {
+              setHandleState(dragging: true);
+              _inspectorWidthNotifier.value = effectiveW;
+              if (inspectorExpanded) {
+                setState(() => inspectorExpanded = false);
+              }
+            },
+            onHorizontalDragUpdate: (details) {
+              final base = _inspectorWidthNotifier.value ?? effectiveW;
+              _inspectorWidthNotifier.value = (base - details.delta.dx).clamp(
+                minW,
+                maxW,
+              );
+            },
+            onHorizontalDragEnd: (_) {
+              setHandleState(dragging: false);
+              widget.controller.setInspectorWidth(
+                _inspectorWidthNotifier.value,
+              );
+            },
+            onHorizontalDragCancel: () => setHandleState(dragging: false),
+            child: SizedBox(
+              width: width,
+              child: Center(
+                child: ValueListenableBuilder<
+                  ({bool hover, bool dragging, bool focused})
+                >(
+                  valueListenable: _inspectorHandleNotifier,
+                  builder: (context, hs, _) {
+                    final active = hs.hover || hs.dragging || hs.focused;
+                    return AnimatedContainer(
+                      duration: motionDuration(context),
+                      curve: ExpressiveMotion.emphasizedDecelerate,
+                      width: active ? 4 : 2,
+                      height: active ? 48 : 32,
+                      decoration: BoxDecoration(
+                        color: hs.dragging || hs.focused
+                            ? scheme.primary
+                            : (hs.hover
+                                  ? scheme.primary.withValues(alpha: 0.75)
+                                  : (quietIdle
+                                        ? Colors.transparent
+                                        : scheme.outlineVariant)),
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.full,
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ),

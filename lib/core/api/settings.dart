@@ -60,6 +60,11 @@ mixin SettingsApi {
   void updateClientSettings(ClientSettings next) =>
       settingsController.updateClientSettings(next);
 
+  double? get inspectorWidth => settingsController.inspectorWidth;
+
+  void setInspectorWidth(double? width) =>
+      settingsController.setInspectorWidth(width);
+
   String? get cloudUnavailableReason =>
       serverPreferences.cloudUnavailableReason;
 

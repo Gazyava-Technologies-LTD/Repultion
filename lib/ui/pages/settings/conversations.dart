@@ -182,7 +182,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final safeBudget = budget > 0 ? budget : 1;
-    final frac = (tokens / safeBudget).clamp(0.0, 1.0);
+    final rawPct = (tokens / safeBudget) * 100;
     final prefix = exact ? '' : '~';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -195,7 +195,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
           action: Text(
-            '$prefix${formatCommaInt(tokens)} / ${formatCommaInt(budget)} tokens (${(frac * 100).toStringAsFixed(1)}%)',
+            '$prefix${formatCommaInt(tokens)} / ${formatCommaInt(budget)} tokens (${rawPct.toStringAsFixed(1)}%)',
             textAlign: TextAlign.right,
             style: Theme.of(context).textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,

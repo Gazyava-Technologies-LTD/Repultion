@@ -27,6 +27,7 @@ class _Controller extends LayoutSweepController {
     List<String> folderPathsOrUris = const [],
     String? name,
     bool isRemote = false,
+    bool reportError = true,
   }) => creation.future;
 
   @override

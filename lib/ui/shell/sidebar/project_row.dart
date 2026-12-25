@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -5,6 +6,10 @@ import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
 import '../layout.dart';
+
+class _OpenProjectMenuIntent extends Intent {
+  const _OpenProjectMenuIntent();
+}
 
 class SidebarProjectRow extends StatefulWidget {
   const SidebarProjectRow({
@@ -36,6 +41,13 @@ class SidebarProjectRow extends StatefulWidget {
 
 class _SidebarProjectRowState extends State<SidebarProjectRow> {
   bool hovered = false;
+  bool focused = false;
+
+  void _openMenuFromKeyboard() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    openContextMenu(box.localToGlobal(Offset(box.size.width - 26, box.size.height)));
+  }
 
   Future<void> openContextMenu(Offset globalPos) async {
     final target = widget;
@@ -84,15 +96,15 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
             ),
           ),
         if (target.onRevealInExplorer != null)
-          const PopupMenuItem(
+          PopupMenuItem(
             value: 'explorer',
             child: Row(
               children: [
-                Icon(Icons.open_in_new_rounded, size: 16),
-                SizedBox(width: 8),
+                const Icon(Icons.open_in_new_rounded, size: 16),
+                const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    'Open Folder in Explorer',
+                    openFolderLabel(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -132,9 +144,28 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return MouseRegion(
-      onEnter: (_) => setState(() => hovered = true),
-      onExit: (_) => setState(() => hovered = false),
+    final showActions = hovered || focused;
+    return FocusableActionDetector(
+      onShowHoverHighlight: (v) {
+        if (hovered != v) setState(() => hovered = v);
+      },
+      onFocusChange: (v) {
+        if (focused != v) setState(() => focused = v);
+      },
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.contextMenu):
+            _OpenProjectMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            _OpenProjectMenuIntent(),
+      },
+      actions: {
+        _OpenProjectMenuIntent: CallbackAction<_OpenProjectMenuIntent>(
+          onInvoke: (_) {
+            _openMenuFromKeyboard();
+            return null;
+          },
+        ),
+      },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
@@ -181,7 +212,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                       style: Theme.of(context).textTheme.labelLarge,
                     ),
                   ),
-                  if (hovered) ...[
+                  if (showActions) ...[
                     Builder(
                       builder: (btnCtx) => Tooltip(
                         message: 'Project actions',

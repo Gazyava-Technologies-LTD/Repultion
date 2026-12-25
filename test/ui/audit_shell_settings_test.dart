@@ -60,6 +60,7 @@ class _ShellSettingsController extends HermeticTestController {
     List<String> folderPathsOrUris = const [],
     String? name,
     bool isRemote = false,
+    bool reportError = true,
   }) async {
     createCalls++;
     return createResult;
