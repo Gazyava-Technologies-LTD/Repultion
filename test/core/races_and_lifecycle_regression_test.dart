@@ -323,6 +323,7 @@ void main() {
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       final controller = _TestRaceController(_RaceBackend());
+      var disposed = false;
       try {
         await controller.initialize();
         const channel = MethodChannel('agy_client/tray');
@@ -335,6 +336,7 @@ void main() {
           isNotNull,
         );
         expect(controller.isInTray, isTrue);
+        disposed = true;
         controller.dispose();
         controller.setInTray(false);
         expect(controller.isInTray, isTrue);
@@ -343,7 +345,7 @@ void main() {
           isNull,
         );
       } finally {
-        controller.dispose();
+        if (!disposed) controller.dispose();
         debugDefaultTargetPlatformOverride = null;
       }
     },

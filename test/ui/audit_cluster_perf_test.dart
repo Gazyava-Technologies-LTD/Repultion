@@ -546,7 +546,8 @@ void main() {
       );
       expect(chunkProgressEvents.last, 1.0);
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and /bin/true' : false,
+    tags: const ['system'],
   );
 
   test(

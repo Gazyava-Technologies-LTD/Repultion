@@ -330,7 +330,8 @@ void main() {
         reason: 'stages=$stages',
       );
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and /bin/true' : false,
+    tags: const ['system'],
   );
 
   test(
@@ -533,6 +534,7 @@ exit 1
       expect(staleHeadRes.gh, isNot(contains('release create')));
     },
     testOn: 'linux',
+    tags: const ['system'],
   );
 
   test(
@@ -589,6 +591,7 @@ exit 1
       expect(victim.readAsStringSync(), 'keep');
     },
     testOn: 'linux',
+    tags: const ['system'],
   );
 
   test(
@@ -701,6 +704,7 @@ exit 1
       expect(freshStaging.existsSync(), isTrue);
     },
     testOn: 'linux',
+    tags: const ['system'],
   );
 
   test(
@@ -922,7 +926,8 @@ exit 1
       );
       expect(stages.any((s) => s.startsWith('Publishing verified ')), isTrue);
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and /bin/true' : false,
+    tags: const ['system'],
   );
 
   test(

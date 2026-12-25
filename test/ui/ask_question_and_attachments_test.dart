@@ -832,6 +832,7 @@ void main() {
 
     testWidgets(
       'file and folder pickers fall back to Linux GTK channel when portal fails',
+      // testWidgets accepts only bool? skip; requires Linux GTK file picker channel.
       skip: !Platform.isLinux,
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync('repultion_lpick_');

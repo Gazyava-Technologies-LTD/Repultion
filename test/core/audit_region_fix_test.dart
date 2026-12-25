@@ -580,7 +580,7 @@ void main() {
     expect(controller.lastError, contains('Authenticode signature is invalid'));
     expect(controller.settings.languageServerPath, isNull);
     expect(backend.startServerCalls, 0);
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows ? 'Requires Windows Authenticode verifier path' : false);
 
   test(
     'reinstall keeps the prior installation until a new package verifies',
@@ -655,7 +655,7 @@ void main() {
       expect(await notes.readAsString(), 'user data');
       expect(await neighborFile.readAsString(), '2.0.6');
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux ELF executable fixture' : false,
   );
 
   for (final reinstall in [true, false]) {
@@ -718,7 +718,7 @@ void main() {
           _release.version,
         );
       },
-      skip: !Platform.isLinux,
+      skip: !Platform.isLinux ? 'Requires Linux ELF executable fixture' : false,
     );
   }
 
@@ -758,6 +758,6 @@ void main() {
       expect(await original.readAsString(), 'external fixture');
       expect(await linkedVersion.target(), external.path);
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 }

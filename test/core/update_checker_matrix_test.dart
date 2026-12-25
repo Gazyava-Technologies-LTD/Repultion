@@ -128,7 +128,7 @@ void main() {
           List.filled(trusted && Platform.isMacOS ? 2 : 1, bin.path),
         );
       },
-      skip: !Platform.isWindows && !Platform.isMacOS,
+      skip: !Platform.isWindows && !Platform.isMacOS ? 'Requires Windows or macOS signature verifier' : false,
     );
   }
 

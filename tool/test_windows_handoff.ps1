@@ -89,7 +89,7 @@ try {
   if (Test-Path -LiteralPath (Join-Path $installDir 'stale.txt')) {
     throw 'Expected stale.txt to be removed after atomic swap'
   }
-  $leftovers = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter '.repultion_ota_*')
+  $leftovers = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Force -Filter '.repultion_ota_*')
   if ($leftovers.Count -ne 0) {
     throw "Expected no leftover OTA directories, found: $($leftovers.Name -join ', ')"
   }
@@ -122,14 +122,20 @@ try {
   $staleWorkDir = Join-Path $tempRoot 'work_stale'
   New-Item -ItemType Directory -Path $staleWorkDir | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $staleWorkDir 'started'), 'stale')
+  $preservedExe = Join-Path $installDir 'repultion.exe'
+  [System.IO.File]::WriteAllText($preservedExe, 'stale-marker-preserved')
   & $psExe -NoProfile -ExecutionPolicy Bypass -File $scriptPath `
     -StagedDir $stagedDir `
     -InstallDir $installDir `
-    -AppExecutable (Join-Path $installDir 'repultion.exe') `
+    -AppExecutable $preservedExe `
     -ParentPid 999999999 `
     -WorkDir $staleWorkDir
   if ($LASTEXITCODE -ne 1) {
     throw "Expected stale marker check to exit with 1, got $LASTEXITCODE"
+  }
+  $afterStale = [System.IO.File]::ReadAllText($preservedExe)
+  if ($afterStale -ne 'stale-marker-preserved') {
+    throw "Expected installDir to remain untouched on stale marker, got '$afterStale'"
   }
 
   Write-Host 'Windows portable handoff script tests passed.'

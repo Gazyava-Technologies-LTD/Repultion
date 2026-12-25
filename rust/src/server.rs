@@ -2654,13 +2654,19 @@ while True:
     fn attach_kill_on_close_job_attaches_child_and_rejects_null_handle() {
         assert!(attach_kill_on_close_job(std::ptr::null_mut(), 0).is_none());
 
+        let temp = tempfile::tempdir().expect("tempdir");
+        let marker = temp.path().join("completed.marker");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         rt.block_on(async {
             let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            cmd.current_dir(temp.path())
+                .args([
+                    "/C",
+                    "ping -n 30 127.0.0.1 >nul && type nul > completed.marker",
+                ])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             let mut child = cmd.spawn().expect("spawn cmd.exe");
@@ -2670,13 +2676,29 @@ while True:
 
             let job = attach_kill_on_close_job(raw, pid)
                 .expect("attach_kill_on_close_job should succeed for a fresh child");
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before job handle was dropped"
+            );
             drop(job);
 
-            let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-                .await
-                .expect("closing kill-on-close job should terminate child")
-                .unwrap();
-            assert!(!status.success(), "expected terminated exit status, got {status:?}");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut exited = false;
+            while std::time::Instant::now() < deadline {
+                if child.try_wait().expect("try_wait").is_some() {
+                    exited = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                exited,
+                "closing kill-on-close job should terminate child within 10s"
+            );
+            assert!(
+                !marker.exists(),
+                "child should be terminated before reaching marker write"
+            );
         });
     }
 }

@@ -8,7 +8,7 @@ void main() {
     final rustSource = File('rust/src/lib.rs').readAsStringSync();
 
     final dartLookupRe = RegExp(
-      r"""lookupFunction<[^>]+>\(\s*'(agy_core_[a-z0-9_]+)'\s*(?:,[^)]*)?\)""",
+      r"""lookupFunction<.*?>\(\s*'(agy_core_[a-z0-9_]+)'\s*(?:,[^)]*)?\)""",
       dotAll: true,
     );
     final rustExportRe = RegExp(

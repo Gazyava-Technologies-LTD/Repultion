@@ -228,7 +228,7 @@ void main() {
 
   test('late directory reads and previous watchers cannot replace the active workspace', () async {
     backend.publishVcs(backend.watches.last.id, a);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await pumpUntil(() => controller.vcsState.repoPath == a.path);
     final oldSnapshot = controller.vcsState;
     expect(oldSnapshot.repoPath, a.path);
     final oldWatch = backend.watches.last.id;
@@ -415,7 +415,7 @@ void main() {
       expect(first.readAsStringSync(), 'same');
       expect(second.readAsStringSync(), 'same');
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   test('server-only files are checked against the current server bytes before Save', () async {
@@ -687,7 +687,7 @@ void main() {
       );
       expect(diff, isNull);
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   testWidgets(

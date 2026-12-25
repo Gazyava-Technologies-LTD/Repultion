@@ -94,6 +94,7 @@ void main() {
         expect(decoded['message'], isA<String>());
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
 
     test(
@@ -171,6 +172,7 @@ exit 17
         expect((decoded['message'] as String), isNotEmpty);
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
     test(
       'rollback restores old bundle when promoting staged dir fails',
@@ -247,6 +249,7 @@ exec /bin/mv "\$@"
         expect(decoded['message'], contains('rolled back'));
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
 
     test(
@@ -328,6 +331,7 @@ exec /bin/mv "\$@"
         );
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
 
     test(
@@ -375,6 +379,7 @@ exec /bin/mv "\$@"
         expect(decoded['version'], payload);
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
 
     test(
@@ -430,6 +435,7 @@ exec /bin/mv "\$@"
         expect(decoded['ok'], isTrue);
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
   });
 

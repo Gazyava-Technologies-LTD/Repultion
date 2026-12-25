@@ -522,6 +522,7 @@ void main() {
         );
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
 
     test(
@@ -646,6 +647,7 @@ void main() {
         expect(ctrl.state.errorMessage, isNull);
       },
       testOn: 'linux',
+      tags: const ['system'],
     );
   });
 }
