@@ -1184,7 +1184,9 @@ mod linux {
             })
             .map_err(CoreError::Io)?;
 
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+        // Covers probing plus up to 3 CLI candidates waiting CLI_FIRST_DATA_TIMEOUT + kill_child_group grace.
+        const LINUX_READY_TIMEOUT: Duration = Duration::from_secs(8);
+        match ready_rx.recv_timeout(LINUX_READY_TIMEOUT) {
             Ok(Ok(())) => Ok(CaptureHandle {
                 stop,
                 cancel,
@@ -1728,12 +1730,15 @@ mod linux {
                         if slice.is_empty() {
                             continue;
                         }
+                        let prev_len = samples.len();
+                        decode_pcm16_le_bytes(slice, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
                         if !got_first_data {
+                            if samples.is_empty() {
+                                continue;
+                            }
                             got_first_data = true;
                             let _ = ready_tx.send(Ok(()));
                         }
-                        let prev_len = samples.len();
-                        decode_pcm16_le_bytes(slice, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
                         if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len
                         {
                             on_progress(
@@ -2436,11 +2441,22 @@ plughw:CARD=Mic,DEV=0
         )
         .unwrap();
 
+        let odd_byte_path = dir.path().join("odd.wav");
+        std::fs::write(
+            &odd_byte_path,
+            &build_extensible_wav_with_chunks(&samples)[..hdr_len + 1],
+        )
+        .unwrap();
+
         let slow_fail = write_script("slow_fail.sh", "#!/bin/sh\nsleep 0.12\nexit 1\n");
         let silent_hang = write_script("silent_hang.sh", "#!/bin/sh\nexec sleep 30\n");
         let hdr_only = write_script(
             "hdr_only.sh",
             &format!("#!/bin/sh\ncat \"{}\"\nexit 1\n", header_only_path.display()),
+        );
+        let odd_byte = write_script(
+            "odd_byte.sh",
+            &format!("#!/bin/sh\ncat \"{}\"\nexit 1\n", odd_byte_path.display()),
         );
         let working = write_script(
             "working.sh",
@@ -2453,6 +2469,7 @@ plughw:CARD=Mic,DEV=0
         let candidates = vec![
             (slow_fail, Vec::new()),
             (hdr_only, Vec::new()),
+            (odd_byte, Vec::new()),
             (silent_hang, Vec::new()),
             (working, Vec::new()),
         ];

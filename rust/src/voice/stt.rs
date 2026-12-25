@@ -303,6 +303,22 @@ fn is_local_or_private_host(host: Host<&str>) -> bool {
     }
 }
 
+fn url_is_local_or_private(url: &Url) -> bool {
+    url.host().is_some_and(|host| match host {
+        Host::Domain(d) => {
+            if let Ok(ip) = d.parse::<IpAddr>() {
+                match ip {
+                    IpAddr::V4(v4) => is_local_or_private_host(Host::Ipv4(v4)),
+                    IpAddr::V6(v6) => is_local_or_private_host(Host::Ipv6(v6)),
+                }
+            } else {
+                is_local_or_private_host(Host::Domain(d))
+            }
+        }
+        other => is_local_or_private_host(other),
+    })
+}
+
 pub fn validate_api_url(raw: &str) -> CoreResult<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -321,20 +337,7 @@ pub fn validate_api_url(raw: &str) -> CoreResult<Url> {
     match url.scheme() {
         "https" => {}
         "http" => {
-            let allowed = url.host().is_some_and(|host| match host {
-                Host::Domain(d) => {
-                    if let Ok(ip) = d.parse::<IpAddr>() {
-                        match ip {
-                            IpAddr::V4(v4) => is_local_or_private_host(Host::Ipv4(v4)),
-                            IpAddr::V6(v6) => is_local_or_private_host(Host::Ipv6(v6)),
-                        }
-                    } else {
-                        is_local_or_private_host(Host::Domain(d))
-                    }
-                }
-                other => is_local_or_private_host(other),
-            });
-            if !allowed {
+            if !url_is_local_or_private(&url) {
                 return Err(CoreError::InvalidInput(
                     "HTTP is only allowed for localhost or private LAN endpoints; use HTTPS for remote APIs."
                         .to_string(),
@@ -451,16 +454,33 @@ pub fn parse_api_response_body(body: &str) -> String {
 
 const MAX_STT_REDIRECTS: usize = 10;
 
+fn validate_stt_redirect(previous: &[Url], next: &Url) -> Result<(), String> {
+    validate_api_url(next.as_str()).map_err(|err| match err {
+        CoreError::InvalidInput(msg) => msg,
+        other => other.to_string(),
+    })?;
+    if previous.iter().any(|u| u.scheme() == "https") && next.scheme() != "https" {
+        return Err(
+            "Transcription API redirect must not downgrade from HTTPS to HTTP.".to_string(),
+        );
+    }
+    if let Some(origin) = previous.first() {
+        if !url_is_local_or_private(origin) && url_is_local_or_private(next) {
+            return Err(
+                "Transcription API redirect from a remote host must not target a local or private endpoint."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn stt_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= MAX_STT_REDIRECTS {
             return attempt.error("too many redirects");
         }
-        if let Err(err) = validate_api_url(attempt.url().as_str()) {
-            let reason = match err {
-                CoreError::InvalidInput(msg) => msg,
-                other => other.to_string(),
-            };
+        if let Err(reason) = validate_stt_redirect(attempt.previous(), attempt.url()) {
             return attempt.error(reason);
         }
         attempt.follow()
@@ -836,8 +856,56 @@ not json diagnostic line
         }
     }
 
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+
+        const MAX_REQ_BYTES: usize = 256 * 1024;
+        let mut buf = Vec::with_capacity(4096);
+        let mut tmp = [0u8; 4096];
+        let mut header_end: Option<usize> = None;
+        let mut content_length: usize = 0;
+
+        loop {
+            if buf.len() >= MAX_REQ_BYTES {
+                break;
+            }
+            let Ok(n) = socket.read(&mut tmp).await else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            let keep = n.min(MAX_REQ_BYTES - buf.len());
+            buf.extend_from_slice(&tmp[..keep]);
+
+            if header_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines() {
+                        if let Some((name, val)) = line.split_once(':') {
+                            if name.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = val
+                                    .trim()
+                                    .parse::<usize>()
+                                    .unwrap_or(0)
+                                    .min(MAX_REQ_BYTES.saturating_sub(end));
+                            }
+                        }
+                    }
+                    header_end = Some(end);
+                }
+            }
+            if let Some(end) = header_end {
+                if buf.len() >= end.saturating_add(content_length) {
+                    break;
+                }
+            }
+        }
+    }
+
     async fn spawn_one_shot_http_server(
-        response: &'static str,
+        response: String,
     ) -> (
         u16,
         std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -845,7 +913,7 @@ not json diagnostic line
     ) {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -854,12 +922,55 @@ not json diagnostic line
         let handle = tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
                 hit_task.store(true, Ordering::Release);
-                let mut buf = [0u8; 4096];
-                let _ = socket.read(&mut buf).await;
+                read_http_request(&mut socket).await;
                 let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.flush().await;
             }
         });
         (port, hit, handle)
+    }
+
+    #[test]
+    fn validate_stt_redirect_blocks_downgrade_and_cross_zone_ssrf() {
+        let remote_https = Url::parse("https://remote.example.com/v1/audio/transcriptions").unwrap();
+        let remote_cdn = Url::parse("https://cdn.example.com/v1/audio/transcriptions").unwrap();
+        let local_http = Url::parse("http://127.0.0.1:8080/v1/audio/transcriptions").unwrap();
+        let local_http_2 = Url::parse("http://127.0.0.1:9090/ok").unwrap();
+
+        // Negative cases: HTTPS downgrade, cross-zone SSRF, remote plain HTTP.
+        for bad in [
+            "http://127.0.0.1:8080/leak",
+            "http://192.168.1.10:8080/leak",
+            "http://169.254.169.254/latest/meta-data",
+            "https://127.0.0.1:8080/leak",
+            "https://192.168.1.10:8080/leak",
+            "https://169.254.169.254/latest/meta-data",
+            "https://[::1]:8080/leak",
+            "https://localhost/leak",
+            "http://remote.example.com/leak",
+        ] {
+            let next = Url::parse(bad).unwrap();
+            assert!(
+                validate_stt_redirect(std::slice::from_ref(&remote_https), &next).is_err(),
+                "expected redirect {remote_https} -> {next} to be refused"
+            );
+        }
+
+        // Multi-hop: downgrade after an intermediate HTTPS hop or SSRF from remote origin.
+        assert!(validate_stt_redirect(
+            &[local_http.clone(), remote_https.clone()],
+            &local_http_2,
+        )
+        .is_err());
+        assert!(validate_stt_redirect(
+            &[remote_https.clone(), remote_cdn.clone()],
+            &Url::parse("https://127.0.0.1:8443/leak").unwrap(),
+        )
+        .is_err());
+
+        // Positive cases.
+        assert!(validate_stt_redirect(std::slice::from_ref(&remote_https), &remote_cdn).is_ok());
+        assert!(validate_stt_redirect(std::slice::from_ref(&local_http), &local_http_2).is_ok());
     }
 
     #[tokio::test]
@@ -870,7 +981,7 @@ not json diagnostic line
 
         // 1) 307 redirect from loopback HTTP to remote plain HTTP must be refused by validate_api_url.
         let (redir_http_port, redir_http_hit, redir_http_task) = spawn_one_shot_http_server(
-            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://198.51.100.1:9/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://198.51.100.1:9/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
         )
         .await;
         let (_tx1, rx1) = watch::channel(false);
@@ -899,21 +1010,15 @@ not json diagnostic line
 
         // 2) 308 redirect carrying embedded credentials must be refused before connecting to target.
         let (sink_port, sink_hit, sink_task) = spawn_one_shot_http_server(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"text\":\"bad\"}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"text\":\"bad\"}".to_string(),
         )
         .await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let redir_cred_port = listener.local_addr().unwrap().port();
-        let redir_cred_task = tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = socket.read(&mut buf).await;
-            let resp = format!(
+        let (redir_cred_port, redir_cred_hit, redir_cred_task) = spawn_one_shot_http_server(
+            format!(
                 "HTTP/1.1 308 Permanent Redirect\r\nLocation: http://user:pass@127.0.0.1:{sink_port}/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            let _ = socket.write_all(resp.as_bytes()).await;
-        });
+            ),
+        )
+        .await;
         let (_tx2, rx2) = watch::channel(false);
         let cred_err = tokio::time::timeout(
             Duration::from_secs(10),
@@ -929,6 +1034,7 @@ not json diagnostic line
         .await
         .expect("credentialed redirect refusal should not hang")
         .expect_err("redirect with embedded credentials must be refused");
+        assert!(redir_cred_hit.load(Ordering::Acquire));
         redir_cred_task.await.unwrap();
         sink_task.abort();
         assert!(
@@ -942,21 +1048,13 @@ not json diagnostic line
 
         // 3) Valid 307 redirect to loopback HTTP still succeeds.
         let (ok_port, ok_hit, ok_task) = spawn_one_shot_http_server(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"text\":\"good\"}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"text\":\"good\"}".to_string(),
         )
         .await;
-        let ok_redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let ok_redir_port = ok_redir_listener.local_addr().unwrap().port();
-        let ok_redir_task = tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let (mut socket, _) = ok_redir_listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = socket.read(&mut buf).await;
-            let resp = format!(
-                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{ok_port}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            let _ = socket.write_all(resp.as_bytes()).await;
-        });
+        let (ok_redir_port, ok_redir_hit, ok_redir_task) = spawn_one_shot_http_server(format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{ok_port}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
         let (_tx3, rx3) = watch::channel(false);
         let transcript = tokio::time::timeout(
             Duration::from_secs(10),
@@ -972,6 +1070,7 @@ not json diagnostic line
         .await
         .expect("valid local redirect should not hang")
         .expect("valid local redirect must succeed");
+        assert!(ok_redir_hit.load(Ordering::Acquire));
         ok_redir_task.await.unwrap();
         ok_task.await.unwrap();
         assert!(ok_hit.load(Ordering::Acquire));
