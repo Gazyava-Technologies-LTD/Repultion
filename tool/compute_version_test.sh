@@ -198,4 +198,64 @@ fi
 # Inno Setup strips +build metadata for numeric VersionInfoVersion.
 assert_file_contains "$REPO_ROOT/windows/installer/repultion.iss" '#elif Pos("+", AppVersion) > 0' "repultion.iss strips +build"
 
+# Extract and execute the Publish the tested main commit script from release.yml.
+PUBLISH_SCRIPT="$TMP_DIR/ci_publish_step.sh"
+awk '
+  /- name: Publish the tested main commit$/ { in_step=1; next }
+  in_step && /^        run: \|$/ { in_run=1; next }
+  in_run && /^          / { sub(/^          /, ""); print; next }
+  in_run { exit }
+' "$RELEASE_YML" | sed 's|\${{ needs\.desktop\.outputs\.tag }}|$RELEASE_TAG|g' > "$PUBLISH_SCRIPT"
+test -s "$PUBLISH_SCRIPT" || fail "Could not extract Publish the tested main commit run script from release.yml"
+
+PUB_REPO="$TMP_DIR/pub_repo"
+mkdir -p "$PUB_REPO/dist"
+git -C "$PUB_REPO" init -b main >/dev/null
+echo "one" > "$PUB_REPO/a.txt"
+git -C "$PUB_REPO" add a.txt
+git -C "$PUB_REPO" commit -m "c1" >/dev/null
+git -C "$PUB_REPO" tag v0.2.9
+PUB_C1="$(git -C "$PUB_REPO" rev-parse HEAD)"
+echo "two" > "$PUB_REPO/a.txt"
+git -C "$PUB_REPO" add a.txt
+git -C "$PUB_REPO" commit -m "c2" >/dev/null
+PUB_C2="$(git -C "$PUB_REPO" rev-parse HEAD)"
+for asset in Repultion-linux-x64.tar.gz Repultion-windows-x64.zip Repultion-windows-x64-setup.exe; do
+  echo "data" > "$PUB_REPO/dist/$asset"
+done
+
+GH_LOG="$TMP_DIR/gh.log"
+cat > "$FAKE_BIN/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$GH_LOG"
+if [[ "$1" == "api" ]]; then
+  echo "$FAKE_MAIN_SHA"
+  exit 0
+fi
+if [[ "$1" == "release" && "$2" == "view" ]]; then
+  exit 1
+fi
+exit 0
+STUB
+chmod +x "$FAKE_BIN/gh"
+
+rm -f "$GH_LOG"
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v0.2.10 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+assert_file_contains "$GH_LOG" "release create v0.2.10" "publish creates new tag v0.2.10"
+
+git -C "$PUB_REPO" tag v0.2.10 "$PUB_C2"
+rm -f "$GH_LOG"
+PUB_OUT="$(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C1" FAKE_MAIN_SHA="$PUB_C1" RELEASE_TAG=v0.2.12 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT")"
+if [[ -f "$GH_LOG" ]] && grep -Fq "release create" "$GH_LOG"; then
+  fail "publish must skip ancestor commit covered by newer tag v0.2.10"
+fi
+printf '%s\n' "$PUB_OUT" > "$TMP_DIR/pub_out"
+assert_file_contains "$TMP_DIR/pub_out" "already includes this commit" "publish hits merge-base ancestor guard"
+
+rm -f "$GH_LOG"
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v0.2.9 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+if [[ -f "$GH_LOG" ]] && grep -Fq "release create" "$GH_LOG"; then
+  fail "publish must skip stale tag when latest tag already points to main HEAD"
+fi
+
 echo "OK: compute_version_test.sh passed"

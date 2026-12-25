@@ -523,16 +523,36 @@ List<HubReleaseInfo> changelogBetweenVersions(
 
 typedef HubPackageIntegrity = ({String sha256, int? size});
 
-final _sha256HexRe = RegExp(r'^[a-fA-F0-9]{64}$');
-
 HubPackageIntegrity _extractPackageIntegrity(Map<String, dynamic> item) {
   final rawHash = (item['sha256'] ?? item['sha_256'])?.toString().trim() ?? '';
-  final sha256 = _sha256HexRe.hasMatch(rawHash) ? rawHash.toLowerCase() : '';
+  final String sha256;
+  if (rawHash.isEmpty) {
+    sha256 = '';
+  } else if (isValidSha256Hex(rawHash)) {
+    sha256 = rawHash.toLowerCase();
+  } else {
+    reportCaughtError(
+      'UPDATE_EXEC_IDS',
+      FormatException(
+        'Ignoring invalid package SHA-256 for v${item['version'] ?? ''}',
+      ),
+      null,
+      'WARN',
+    );
+    sha256 = '';
+  }
   final rawSize = item['size'];
   final int? parsedSize;
-  if (rawSize is num) {
-    final v = rawSize.toInt();
-    parsedSize = v > 0 ? v : null;
+  if (rawSize is int) {
+    parsedSize = rawSize > 0 ? rawSize : null;
+  } else if (rawSize is num) {
+    parsedSize =
+        rawSize.isFinite &&
+            rawSize == rawSize.truncateToDouble() &&
+            rawSize > 0 &&
+            rawSize <= 9007199254740991
+        ? rawSize.toInt()
+        : null;
   } else if (rawSize is String) {
     final v = int.tryParse(rawSize.trim());
     parsedSize = v != null && v > 0 ? v : null;

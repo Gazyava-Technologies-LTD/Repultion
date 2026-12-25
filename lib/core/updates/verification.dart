@@ -215,22 +215,40 @@ Future<void> verifyLanguageServerSignature(
           'codesign could not inspect the language_server signer',
         );
       }
-      final detailLines = const LineSplitter().convert(
-        '${details.stdout}\n${details.stderr}',
+      final stderrText = '${details.stderr}';
+      final stdoutText = '${details.stdout}';
+      final rawDetails =
+          (stderrText.contains('Authority=') ||
+              stderrText.contains('TeamIdentifier='))
+          ? stderrText
+          : stdoutText;
+      final detailLines = const LineSplitter().convert(rawDetails);
+      final hasExecutablePrefix = detailLines.any(
+        (line) => line.startsWith('Executable='),
       );
-      final authority = detailLines
+      final metadataStart = hasExecutablePrefix
+          ? detailLines.lastIndexWhere(
+              (line) =>
+                  line.startsWith('Format=') ||
+                  line.startsWith('CodeDirectory '),
+            )
+          : 0;
+      final metadataLines = metadataStart >= 0
+          ? detailLines.sublist(metadataStart)
+          : const <String>[];
+      final authority = metadataLines
           .where((line) => line.startsWith('Authority='))
           .firstOrNull;
-      final teamId = detailLines
+      final teamId = metadataLines
           .where((line) => line.startsWith('TeamIdentifier='))
-          .firstOrNull;
+          .lastOrNull;
       if (authority == null ||
           !RegExp(
             r'^Authority=Developer ID Application: Google LLC(?: \(' +
                 kGoogleMacOsTeamId +
                 r'\))?$',
           ).hasMatch(authority) ||
-          (teamId != null && teamId != 'TeamIdentifier=$kGoogleMacOsTeamId')) {
+          teamId != 'TeamIdentifier=$kGoogleMacOsTeamId') {
         throw const FormatException(
           'The language_server signer must be Google LLC',
         );

@@ -200,6 +200,83 @@ void main() {
         ),
       ),
     );
+
+    // Missing TeamIdentifier must fail closed.
+    await expectLater(
+      verifyLanguageServerSignature(
+        path,
+        operatingSystem: 'macos',
+        runCommand: (executable, args, {environment}) async {
+          if (args.first == '--verify') return ProcessResult(0, 0, '', '');
+          return ProcessResult(
+            0,
+            0,
+            '',
+            'Authority=Developer ID Application: Google LLC\n',
+          );
+        },
+      ),
+      throwsA(
+        isFormatException.having(
+          (e) => e.message,
+          'message',
+          contains('Google LLC'),
+        ),
+      ),
+    );
+
+    // Newline-injected Authority/TeamIdentifier inside Executable= path must be ignored.
+    await expectLater(
+      verifyLanguageServerSignature(
+        path,
+        operatingSystem: 'macos',
+        runCommand: (executable, args, {environment}) async {
+          if (args.first == '--verify') return ProcessResult(0, 0, '', '');
+          return ProcessResult(
+            0,
+            0,
+            '',
+            'Executable=/tmp/evil\n'
+                'Authority=Developer ID Application: Google LLC (EQHXZ8M8AV)\n'
+                'TeamIdentifier=EQHXZ8M8AV\n'
+                'Identifier=spoofed\n'
+                'Format=Mach-O thin (arm64)\n'
+                'CodeDirectory v=20500 size=100\n'
+                'Authority=Developer ID Application: Other Corp\n'
+                'Authority=Developer ID Certification Authority\n'
+                'TeamIdentifier=OTHER12345\n',
+          );
+        },
+      ),
+      throwsA(
+        isFormatException.having(
+          (e) => e.message,
+          'message',
+          contains('Google LLC'),
+        ),
+      ),
+    );
+
+    // Valid stderr output with Executable= header still passes.
+    await verifyLanguageServerSignature(
+      path,
+      operatingSystem: 'macos',
+      runCommand: (executable, args, {environment}) async {
+        if (args.first == '--verify') return ProcessResult(0, 0, '', '');
+        return ProcessResult(
+          0,
+          0,
+          'Authority=Other Corp\nTeamIdentifier=OTHER12345\n',
+          'Executable=$path\n'
+              'Identifier=language_server\n'
+              'Format=Mach-O thin (arm64)\n'
+              'CodeDirectory v=20500 size=100\n'
+              'Authority=Developer ID Application: Google LLC (EQHXZ8M8AV)\n'
+              'Authority=Developer ID Certification Authority\n'
+              'TeamIdentifier=EQHXZ8M8AV\n',
+        );
+      },
+    );
   });
 
   test(
@@ -341,7 +418,7 @@ exit 1
         return '$c1|$c2|${repo.path}';
       }
 
-      Future<String> runPublish({
+      Future<({String gh, String stdout})> runPublish({
         required String repoPath,
         required String mainSha,
         required String githubSha,
@@ -364,7 +441,10 @@ exit 1
           },
         );
         expect(res.exitCode, 0, reason: 'stdout=${res.stdout} stderr=${res.stderr}');
-        return ghLog.existsSync() ? ghLog.readAsStringSync() : '';
+        return (
+          gh: ghLog.existsSync() ? ghLog.readAsStringSync() : '',
+          stdout: '${res.stdout}',
+        );
       }
 
       final parts = (await makeRepo('repo1')).split('|');
@@ -373,25 +453,25 @@ exit 1
       final repo1 = parts[2];
 
       // 1. Normal new release v0.2.10 on c2 when latest tag is v0.2.9 on c1.
-      final okLog = await runPublish(
+      final okRes = await runPublish(
         repoPath: repo1,
         mainSha: c2,
         githubSha: c2,
         releaseTag: 'v0.2.10',
       );
-      expect(okLog, contains('release create v0.2.10'));
+      expect(okRes.gh, contains('release create v0.2.10'));
 
       // 2. Latest tag v0.2.10 already points to main HEAD, stale tag v0.2.9 must skip.
       await Process.run('git', ['tag', 'v0.2.10', c2], workingDirectory: repo1);
-      final sameHeadLog = await runPublish(
+      final sameHeadRes = await runPublish(
         repoPath: repo1,
         mainSha: c2,
         githubSha: c2,
         releaseTag: 'v0.2.9',
       );
-      expect(sameHeadLog, isNot(contains('release create')));
+      expect(sameHeadRes.gh, isNot(contains('release create')));
 
-      // 3. Descendant commit tagged v0.2.11 includes c1, stale tag v0.2.10 must skip.
+      // 3. Descendant commit tagged v0.2.11 includes c1, higher tag v0.2.12 on ancestor must hit merge-base guard.
       await Process.run('git', ['checkout', '-b', 'other', c2],
           workingDirectory: repo1);
       File(p.join(repo1, 'b.txt')).writeAsStringSync('3');
@@ -407,13 +487,14 @@ exit 1
             'GIT_COMMITTER_EMAIL': 'test@example.com',
           });
       await Process.run('git', ['tag', 'v0.2.11'], workingDirectory: repo1);
-      final descLog = await runPublish(
+      final descRes = await runPublish(
         repoPath: repo1,
         mainSha: c1,
         githubSha: c1,
-        releaseTag: 'v0.2.10',
+        releaseTag: 'v0.2.12',
       );
-      expect(descLog, isNot(contains('release create')));
+      expect(descRes.gh, isNot(contains('release create')));
+      expect(descRes.stdout, contains('already includes this commit'));
 
       // 4. Higher tag v0.2.11 on another commit blocks older tag v0.2.10.
       await Process.run('git', ['checkout', 'main'], workingDirectory: repo1);
@@ -434,22 +515,22 @@ exit 1
           .stdout
           .toString()
           .trim();
-      final olderTagLog = await runPublish(
+      final olderTagRes = await runPublish(
         repoPath: repo1,
         mainSha: c4,
         githubSha: c4,
         releaseTag: 'v0.2.10',
       );
-      expect(olderTagLog, isNot(contains('release create')));
+      expect(olderTagRes.gh, isNot(contains('release create')));
 
       // 5. Newer commit on main skips older GITHUB_SHA even for a higher tag.
-      final staleHeadLog = await runPublish(
+      final staleHeadRes = await runPublish(
         repoPath: repo1,
         mainSha: c4,
         githubSha: c2,
         releaseTag: 'v0.2.12',
       );
-      expect(staleHeadLog, isNot(contains('release create')));
+      expect(staleHeadRes.gh, isNot(contains('release create')));
     },
     testOn: 'linux',
   );
@@ -583,6 +664,41 @@ exit 1
       expect(versionDir.existsSync(), isTrue);
       expect(linkStaging.existsSync(), isTrue);
       expect(victimManaged.readAsStringSync(), 'managed-keep');
+
+      // Also verify installLanguageServerVersion sweeps leftovers before creating temp dir.
+      final preInstallOldTemp = Directory(
+        p.join(fakeTemp.path, 'agy_ls_install_pre'),
+      )..createSync();
+      final preInstallOldStaging = Directory(
+        p.join(managedRoot.path, '.agy-backend-pre'),
+      )..createSync();
+      await Process.run('touch', [
+        '-d',
+        '65 minutes ago',
+        preInstallOldTemp.path,
+        preInstallOldStaging.path,
+      ]);
+      await expectLater(
+        HttpOverrides.runWithHttpOverrides(
+          () => installLanguageServerVersion(
+            const HubReleaseInfo(version: '2.9.9', executionId: 'exec-sweep'),
+            managedRootOverride: managedRoot,
+            tempDirOverride: fakeTemp,
+            now: now,
+          ),
+          _RoutingHttpOverrides(
+            (_) async => _FakeResponse(
+              statusCode: 503,
+              stream: const Stream<List<int>>.empty(),
+            ),
+          ),
+        ),
+        throwsA(isA<HttpException>()),
+      );
+      expect(preInstallOldTemp.existsSync(), isFalse);
+      expect(preInstallOldStaging.existsSync(), isFalse);
+      expect(freshTemp.existsSync(), isTrue);
+      expect(freshStaging.existsSync(), isTrue);
     },
     testOn: 'linux',
   );
@@ -660,7 +776,62 @@ exit 1
       );
       final parsedRelease = parsed.releaseByVersion('2.1.0')!;
       expect(parsedRelease.packageSha256, goodHash);
+      expect(parsedRelease.hasPackageSha256, isTrue);
       expect(parsedRelease.packageSize, bytes.length);
+      expect(
+        const HubReleaseInfo(
+          version: '2.1.0',
+          packageSha256: 'not-a-sha256',
+        ).hasPackageSha256,
+        isFalse,
+      );
+
+      // Malformed sha256 warns instead of silently falling back; non-finite/fractional sizes are rejected.
+      final recorded = <(String, String, String)>[];
+      void sink(String level, String tag, String message) {
+        recorded.add((level, tag, message));
+      }
+
+      registerDiagLogSink(sink);
+      addTearDown(() => unregisterDiagLogSink(sink));
+
+      final invalidFeedStatus = parseHubReleaseFromApi({
+        'latest': {
+          'hub': {'version': '2.1.0'},
+        },
+        'releases': [
+          {
+            'product': 'hub',
+            'version': '2.1.0',
+            'sha256': 'bad-hash',
+            'size': double.nan,
+          },
+          {
+            'product': 'hub',
+            'version': '2.1.1',
+            'size': double.infinity,
+          },
+          {
+            'product': 'hub',
+            'version': '2.1.2',
+            'size': 12.7,
+          },
+        ],
+      });
+      expect(invalidFeedStatus.releaseByVersion('2.1.0')!.packageSha256, isEmpty);
+      expect(invalidFeedStatus.releaseByVersion('2.1.0')!.packageSize, isNull);
+      expect(invalidFeedStatus.releaseByVersion('2.1.1')!.packageSize, isNull);
+      expect(invalidFeedStatus.releaseByVersion('2.1.2')!.packageSize, isNull);
+      expect(
+        recorded.any(
+          (e) =>
+              e.$1 == 'WARN' &&
+              e.$2 == 'UPDATE_EXEC_IDS' &&
+              e.$3.contains('invalid package SHA-256'),
+        ),
+        isTrue,
+        reason: 'recorded=$recorded',
+      );
       expect(
         languageServerCheckLabel(
           operatingSystem: 'linux',

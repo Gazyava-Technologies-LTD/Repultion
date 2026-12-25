@@ -385,6 +385,8 @@ Future<String> installLanguageServerVersion(
   HubReleaseInfo release, {
   void Function(String stage, double? progress)? onProgress,
   Directory? managedRootOverride,
+  Directory? tempDirOverride,
+  DateTime? now,
   String? reinstallBinaryPath,
   SignatureCommandRunner signatureCommandRunner = Process.run,
 }) async {
@@ -435,7 +437,13 @@ Future<String> installLanguageServerVersion(
     );
   }
 
-  final tmpDir = await Directory.systemTemp.createTemp('agy_ls_install_');
+  final installTempRoot = tempDirOverride ?? Directory.systemTemp;
+  await sweepStaleBackendLeftovers(
+    managedRoot: root,
+    tempDir: installTempRoot,
+    now: now,
+  );
+  final tmpDir = await installTempRoot.createTemp('agy_ls_install_');
   final uri = Uri.parse(packageUrl);
   final archiveName = p.basename(uri.path);
   final archiveFile = File(p.join(tmpDir.path, archiveName));
@@ -465,8 +473,7 @@ Future<String> installLanguageServerVersion(
     final totalBytes = resp.contentLength;
     final expectedSize = release.packageSize;
     final expectedSha256 = release.packageSha256.trim().toLowerCase();
-    if (expectedSha256.isNotEmpty &&
-        !RegExp(r'^[a-f0-9]{64}$').hasMatch(expectedSha256)) {
+    if (expectedSha256.isNotEmpty && !isValidSha256Hex(expectedSha256)) {
       throw const FormatException('Invalid Antigravity package SHA-256 metadata');
     }
     if (expectedSize != null &&

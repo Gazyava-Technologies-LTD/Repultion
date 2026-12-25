@@ -99,7 +99,8 @@ void main() {
                 0,
                 0,
                 '',
-                'Authority=Developer ID Application: Google LLC',
+                'Authority=Developer ID Application: Google LLC\n'
+                    'TeamIdentifier=EQHXZ8M8AV\n',
               );
             },
           ),
