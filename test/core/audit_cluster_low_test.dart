@@ -1363,6 +1363,14 @@ void main() {
       expect(find.text('Board (500+)'), findsOneWidget);
 
       await tester.tap(find.text('Timeline (1)'));
+      await tester.runAsync(() async {
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        while (find.byType(Image).evaluate().isEmpty &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+        }
+      });
       await tester.pumpAndSettle();
 
       final img = tester.widget<Image>(find.byType(Image).first);

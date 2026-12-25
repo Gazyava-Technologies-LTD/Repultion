@@ -361,6 +361,44 @@
 
 ## Раунд 1
 
+Проверены все 341 находки аудита по 5 срезам (база `8d4778c`, исходная точка `87f2076` после фазы 5): 0 `critical`, 0 `high`, 0 `REGRESSED`.
+
+| Срез | Зоны | Находок | Итоги ревью |
+| --- | --- | --- | --- |
+| 1 | RC, RP, DB, X-2, X-3 | 62 | `RC-6`/`RP-20`/`X-2` `NOT_FIXED` (`blocked: 0.1`), `RP-1` `CONFIRMED_NOT_A_BUG`, 10 `PARTIAL`, 3 `medium` (`R1-1-1`, `R1-1-2`, `R1-1-5`), 11 `low` |
+| 2 | CH, UC, UR, X-4 | 80 | 9 `PARTIAL` (`CH-4`, `CH-15`, `CH-25`, `UC-11`, `UC-13`, `UC-16`, `UC-25`, `UR-12`, `UR-24`), 1 `medium` (`R1-2-1`), 17 `low` |
+| 3 | AC, PL, US, X-1, X-7 | 83 | 78 `CLOSED`, 5 `PARTIAL` (`AC-21`, `AC-22`, `PL-11`, `PL-13`, `PL-27`), 3 `medium` (`R1-3-1`, `R1-3-2`, `R1-3-3`), 11 `low` |
+| 4 | WS, CL, X-8 | 58 | 56 `CLOSED`, 2 `PARTIAL` (`CL-6`, `CL-28`), 3 `medium` (`R1-4-1`, `R1-4-2`, `R1-4-3` дубль `R1-1-1`), 16 `low` |
+| 5 | UP, DT, X-5, X-6, X-9 | 58 | 52 `CLOSED`, 6 `PARTIAL` (`DT-10`, `DT-18`, `DT-32`, `UP-2` `blocked: 0.1`, `UP-11`, `X-5`), 0 `medium`, 14 `low` |
+
+Верификация спорных находок (шаблон D и прямая проверка кода):
+- Подтверждены: `R1-1-1`/`R1-4-3`, `R1-1-2`, `R1-1-5`, `R1-3-1`, `R1-3-3`, `R1-2-2`, `R1-4-6`, `R1-2-12(b,c)`, `R1-4-2`, `R1-4-14`.
+- Опровергнута: `R1-3-10` (`disconnectRemote` на `AgyController` уже защищён `RpcService.completeRpc` и `clearPendingRpcs`, исключена из `R1.4`).
+
+Слитые пакеты исправлений раунда 1 (все прошли ревью шаблон B и перебазированы на `fix/audit-2026-12-22`):
+- `R1.1` (`1f810b2`, `ac15735`, 2 цикла ревью): Rust-ядро (`config.rs`, `diag_log.rs`, `server.rs`, `events.rs`, `lifecycle.rs`, `mod.rs`, `rpc.rs`, `streams.rs`, `workers.rs`, `voice/*`, `Cargo.toml` — `miniz_oxide` в `[target.'cfg(windows)'.dependencies]` без правки `Cargo.lock`). В цикле 2 закрыты лок `apply_prevent_sleep` в `read_settings()`, накопление `drop_logs: Vec<String>` в `EventNotice::merge` и отказ от лишнего спавна потока при `!enabled` и `SendError`.
+- `R1.5` (`217b151`, `510127e`, 2 цикла ревью): апдейтер, CI, доки и Windows-раннер (`application.dart`, `verification.dart`, `discovery.dart`, `installation.dart`, `installer.dart`, `state.dart`, `banners.dart`, `windows/runner/*`, `flake.nix`, `README.md`, `docs/*`, `release.yml`, `compute_version_test.sh`). В цикле 2 закрыты `bannerDismissed: !force` при тихом сбое, `bannerDismissed: false` во всех 9 переходах в `AppUpdatePhase.error`, `hermeticGitEnvironment` в `runPublish` и пойман реальный баг в `.github/workflows/release.yml:185` (`SERIES_RE` стоял перед `git`, а не перед `awk`).
+- `R1.3` (`5760c4f`, `beb4b7e`, 2 цикла ревью): чат, модели, markdown и рендереры (`models/{chat,conversation,model}.dart`, `chat/{drafts,history,interaction_decision,queue,state,trajectory}.dart`, `controllers/chat.dart`, `chat/{candidates,input}.dart`, `widgets/{ansi_terminal_view,chat_timeline_view,editor_tools,markdown_view,rich_renderers,swarm_panel}.dart`, `widgets/diff/line.dart`). В цикле 2 `AgyMarkdownView` сделан fail-closed при `untrustedReadme: true` без `allowedImageBaseDir`, закрыты `customization://`/`conversation://`/`file://`, добавлена асинхронная проверка symlink в `SwarmPanel`, доработан regex OSC и исправлен тест `R1-2-12c` (подтверждён RED против `87f2076`).
+- `R1.2` (`3f15d32`, `5847a7d`, `bf45a8a`, 3 цикла ревью): ядро, кластер, потоки и git-сервис (`agy_controller.dart`, `agy_ffi.dart`, `cluster/*`, `controllers/{server,voice,workspace}.dart`, `services/{events,git,quota,stream}.dart`, `audit_accounts_test.dart`). В цикле 2 закрыты `waitingEpoch` до мутаций в `turns.dart`, удаление `.tmp.*` в `finally` в `quota.dart`, `cancelPipe` в `git.dart` и закрытие стримов при рестарте воркера в `workers.dart`. В цикле 3 исправлена `high`-регрессия `'Worker restarted'` -> `'Server restarted'` в `workers.dart:94`, восстанавливающая `isFailoverEligibleError == true`.
+- `R1.4` (`ce560f7`, `902cafe`, 2 цикла ревью): плагины, настройки, аккаунты и UI (`controllers/{account,plugin,preferences,settings}.dart`, `models/{account,errors,project}.dart`, `plugins/marketplace.dart`, `services/android_sidecar.dart`, `ui/pages/{extensions/*,plugin_detail_view,settings/{diagnostics,general},chat/mcp}.dart`, `ui/shell/sidebar/projects.dart`, `ui/theme.dart`, `ui/widgets/{command_palette_dialog,sidecar_panel}.dart`). В цикле 2 закрыта регрессия `file://` и trailing `/` в `isInternalAntigravityPath` (`project.dart`), защита `Sign in` в `chat/mcp.dart`, `.cancel().ignore()` в `marketplace.dart`, `readItems()` в `InputChip.onDeleted`, сброс `_expandedProjectLists` при пустом списке и `ellipsis` в `BadgeChip`.
+
+Интеграционная правка после слияния всех 5 пакетов:
+- `test/core/security_uri_ssh_test.dart`: добавлен сеттер `findProxy` на заглушку `_MarketplaceClient` (совместимость с `createUpdateHttpClient()` из `R1.4`).
+- `test/core/audit_cluster_low_test.dart`: ожидание асинхронного `FutureBuilder` миниатюры `SwarmPanel` в тесте `CL-28` (совместимость с `R1.3` цикл 2).
+
+Полные локальные ворота раунда 1 (после всех 5 слияний и интеграционной правки):
+- `flutter pub get --offline --enforce-lockfile`: OK
+- `flutter analyze --no-pub`: 0 issues
+- `test/core`: `+754 ~3` (`+752 ~3 -2` до интеграционной правки, оба исправленных файла пройдены `+20`)
+- `test/ui test/widget_test.dart`: `+690` (всего Flutter `+1444 ~3`)
+- `cargo test --locked`: `194 + 1 ignored` (`174 + 4 + 16`)
+- Linux & Windows Clippy (`--all-targets -- -D warnings`): 0 warnings
+- `tool/compute_version_test.sh`: OK
+- `tool/check_doc_links.sh`: 24/24 OK
+- Nix lock parity (`yq '.' pubspec.lock | jq -S .` vs `nix/pubspec.lock.json`): OK
+- Диск: `21G/98G (22%)`, AI/co-author меток нет
+- `cargo-audit`: не установлен на VM (проверка отмечена для отчёта раунда 3)
+
 ## Раунд 2
 
 ## Раунд 3
@@ -368,3 +406,6 @@
 ## Отложено
 
 - Часть 0.1 (X-2, RC-6, RP-20 и остаток UP-2) заблокирована. Доработка обхода региональной авторизации исключена проверкой безопасности. Механизм не удалён, гарантии неизменности оригинала при его работе нет. Вошли только независимые защитные изменения 0.1-safe. Технический риск прежнего механизма остаётся.
+- Живые проверки против реального `language_server` (`CH-4`, `RC-15`, `RP-21`) отложены на ручной прогон владельцем (в среде нет локального бинарника `language_server`).
+- Протокольные и UI-расширения без готового контракта (`R1-1-6` retry UI, `R1-1-3` Linux focus notifications, `CL-28` file watcher для swarm, `UP-11` отдельный workflow, `CH-15`/`UC-13` протокольные/UI-фичи, `R1-2-17` старый формат side-question, `RC-4` stream request `Value`, `RC-13` opt-in idle, `X-3` кэш `alpha_patch.rs`, `R1-1-2` flock для ротации логов, `R1-1-9` тег `POOL[{profile_id}]`) отложены как требующие новых решений или отдельного объёма.
+- Два `low` из ревью `R1.2` (`retryNode`/`approvePlanAndExecute` без проверки `_isSwitchingProfile`, т.к. `audit_accounts_test.dart` проверяет post-save guard через `retryNode`, и `loadOrMock()` в `agy_ffi.dart:748`) оставлены без изменений в раунде 1 и подлежат оценке в раунде 2.

@@ -24,6 +24,9 @@ class _MarketplaceClient implements HttpClient {
   set connectionTimeout(Duration? value) {}
 
   @override
+  set findProxy(String Function(Uri url)? f) {}
+
+  @override
   Future<HttpClientRequest> getUrl(Uri url) async =>
       _MarketplaceRequest(payload, _headers);
 
