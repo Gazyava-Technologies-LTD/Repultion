@@ -277,7 +277,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       ctrl.getDraftText('main-chat'),
-      '@[Side question (conversation sq-42): Cluster Architecture] ',
+      '@[Cluster Architecture](conversation://sq-42) ',
     );
   });
 
@@ -302,7 +302,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final field = find.byType(TextField);
-      // 1. Mid-input slash autocomplete preserves prefix text.
+      // 1. Mid-input slash autocomplete via explicit Actions preserves prefix text.
+      await tester.enterText(field, 'please run');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Add context'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Actions'));
+      await tester.pumpAndSettle();
       await tester.enterText(field, 'please run /pl');
       await tester.pumpAndSettle();
       expect(find.text('plan'), findsOneWidget);

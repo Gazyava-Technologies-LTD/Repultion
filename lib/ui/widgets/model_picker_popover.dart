@@ -542,6 +542,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               Semantics(
                 button: true,
                 enabled: !disabled,
+                selected: isSelectedFamily,
                 child: InkWell(
                   onTap: disabled
                       ? null

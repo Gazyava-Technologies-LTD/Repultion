@@ -81,8 +81,11 @@ class _ComposerSuggestionRow extends StatelessWidget {
             type: MaterialType.transparency,
             child: MouseRegion(
               onHover: (_) => onHover(),
-              child: InkWell(
-                onTap: onTap,
+              child: Semantics(
+                selected: selected,
+                liveRegion: selected,
+                child: InkWell(
+                  onTap: onTap,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -175,6 +178,7 @@ class _ComposerSuggestionRow extends StatelessWidget {
                     ],
                   ),
                 ),
+              ),
               ),
             ),
           ),

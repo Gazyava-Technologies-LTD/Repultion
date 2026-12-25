@@ -1,10 +1,13 @@
+import 'dart:math' as math;
+
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 class TimelineEmptyState extends StatelessWidget {
-  const TimelineEmptyState({super.key, required this.loading});
+  const TimelineEmptyState({super.key, required this.loading, this.message});
 
   final bool loading;
+  final String? message;
 
   @override
   Widget build(BuildContext context) {
@@ -21,9 +24,10 @@ class TimelineEmptyState extends StatelessWidget {
               const SizedBox(height: 12),
             ],
             Text(
-              loading
-                  ? 'Loading conversation…'
-                  : 'Send a message to start this conversation.',
+              message ??
+                  (loading
+                      ? 'Loading conversation…'
+                      : 'Send a message to start this conversation.'),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
@@ -81,8 +85,30 @@ class ConversationTurnNavigator extends StatefulWidget {
 }
 
 class _ConversationTurnNavigatorState extends State<ConversationTurnNavigator> {
-  bool _railHovered = false;
   int? _hoveredIndex;
+  int? _focusedIndex;
+
+  Color _dotColor(ColorScheme scheme, {required bool active}) {
+    final surface = scheme.surface.computeLuminance();
+    double contrast(Color color) {
+      final luminance = color.computeLuminance();
+      return (math.max(surface, luminance) + 0.05) /
+          (math.min(surface, luminance) + 0.05);
+    }
+
+    if (active) {
+      if (contrast(scheme.onSurface) >= 3) return scheme.onSurface;
+      return contrast(Colors.black) > contrast(Colors.white)
+          ? Colors.black
+          : Colors.white;
+    }
+    final blended = Color.lerp(scheme.surface, scheme.onSurfaceVariant, 0.78)!;
+    if (contrast(blended) >= 3) return blended;
+    if (contrast(scheme.onSurface) >= 3) return scheme.onSurface;
+    return contrast(Colors.black) > contrast(Colors.white)
+        ? Colors.black
+        : Colors.white;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -99,27 +125,16 @@ class _ConversationTurnNavigatorState extends State<ConversationTurnNavigator> {
       bottom: 0,
       width: 24,
       child: Center(
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _railHovered = true),
-          onExit: (_) => setState(() {
-            _railHovered = false;
-            _hoveredIndex = null;
-          }),
-          child: AnimatedOpacity(
-            duration: duration,
-            opacity: _railHovered ? 1.0 : 0.55,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 380),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (var i = 0; i < total; i++)
-                      _buildDot(context, scheme, i, total, duration),
-                  ],
-                ),
-              ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 380),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < total; i++)
+                  _buildDot(context, scheme, i, total, duration),
+              ],
             ),
           ),
         ),
@@ -135,35 +150,50 @@ class _ConversationTurnNavigatorState extends State<ConversationTurnNavigator> {
     Duration duration,
   ) {
     final turn = widget.turns[index];
-    final hovered = _hoveredIndex == index;
+    final active = _hoveredIndex == index || _focusedIndex == index;
     final tooltip = turn.preview.isNotEmpty
         ? 'Turn ${turn.turnNumber} of $total: ${turn.preview}'
         : 'Turn ${turn.turnNumber} of $total';
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hoveredIndex = index),
-      onExit: (_) {
-        if (_hoveredIndex == index) setState(() => _hoveredIndex = null);
-      },
+    return Semantics(
+      button: true,
       child: Tooltip(
         message: tooltip,
         waitDuration: const Duration(milliseconds: 220),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => widget.onSelectTurn(turn.entryId),
-          child: SizedBox(
-            width: 24,
-            height: 12,
-            child: Center(
-              child: AnimatedContainer(
-                duration: duration,
-                width: hovered ? 8 : 6,
-                height: hovered ? 8 : 6,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: hovered
-                      ? scheme.onSurface.withValues(alpha: 0.78)
-                      : scheme.onSurfaceVariant.withValues(alpha: 0.42),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onHover: (hovering) {
+              if (hovering) {
+                if (_hoveredIndex != index) {
+                  setState(() => _hoveredIndex = index);
+                }
+              } else if (_hoveredIndex == index) {
+                setState(() => _hoveredIndex = null);
+              }
+            },
+            onFocusChange: (focused) {
+              if (focused) {
+                if (_focusedIndex != index) {
+                  setState(() => _focusedIndex = index);
+                }
+              } else if (_focusedIndex == index) {
+                setState(() => _focusedIndex = null);
+              }
+            },
+            onTap: () => widget.onSelectTurn(turn.entryId),
+            child: SizedBox(
+              width: 24,
+              height: 12,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: duration,
+                  width: active ? 8 : 6,
+                  height: active ? 8 : 6,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _dotColor(scheme, active: active),
+                  ),
                 ),
               ),
             ),

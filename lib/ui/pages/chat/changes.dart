@@ -54,8 +54,10 @@ class TurnFilesChangedCard extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: InkWell(
-                  onTap: onToggle,
+                child: Semantics(
+                  expanded: expanded,
+                  child: InkWell(
+                    onTap: onToggle,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
                     child: Wrap(
@@ -113,6 +115,7 @@ class TurnFilesChangedCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                ),
                 ),
               ),
               Padding(

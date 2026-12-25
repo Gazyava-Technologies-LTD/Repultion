@@ -165,11 +165,10 @@ class _SplitHeader extends StatelessWidget {
               tooltip: 'Insert to main conversation',
               visualDensity: VisualDensity.compact,
               onPressed: () {
-                final mention = ctrl.splitIsSideQuestion
-                    ? '@[Side question (conversation $cid): $title] '
-                    : '@[$title](conversation://$cid) ';
-                ctrl.appendToChatDraft(mention);
-                if (context.mounted) {
+                final inserted = ctrl.appendToChatDraft(
+                  '@[$title](conversation://$cid) ',
+                );
+                if (inserted && context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                       content: Text('Inserted into main conversation'),
@@ -340,8 +339,8 @@ class _SplitHistoryState extends State<_SplitHistory> {
                         .split('\n')
                         .map((l) => '> $l')
                         .join('\n');
-                    ctrl.appendToChatDraft('$quoted\n\n');
-                    if (context.mounted) {
+                    final inserted = ctrl.appendToChatDraft('$quoted\n\n');
+                    if (inserted && context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text('Inserted into main conversation'),
@@ -409,10 +408,10 @@ class _SplitInsertBanner extends StatelessWidget {
           alignment: AlignmentDirectional.centerStart,
           child: OutlinedButton.icon(
             onPressed: () {
-              ctrl.appendToChatDraft(
-                '@[Side question (conversation $cid): $title] ',
+              final inserted = ctrl.appendToChatDraft(
+                '@[$title](conversation://$cid) ',
               );
-              if (context.mounted) {
+              if (inserted && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
                     content: Text('Inserted into main conversation'),
@@ -649,6 +648,13 @@ class _SplitComposerState extends State<_SplitComposer> {
         return KeyEventResult.handled;
       }
     }
+    if (isChatSendKeyRepeat(
+      event,
+      widget.controller.settings.sendKeyMode,
+      value: _inputCtrl.value,
+    )) {
+      return KeyEventResult.handled;
+    }
     if (!isChatSendKey(
       event,
       widget.controller.settings.sendKeyMode,
@@ -677,7 +683,8 @@ class _SplitComposerState extends State<_SplitComposer> {
     if (id == null ||
         id != ctrl.splitCascadeId ||
         text.isEmpty ||
-        !ctrl.serverStatus.isRunning) {
+        !ctrl.serverStatus.isRunning ||
+        isImeComposing(_inputCtrl.value)) {
       return;
     }
     ctrl.clearDraft(id, split: true);
@@ -739,7 +746,7 @@ class _SplitComposerState extends State<_SplitComposer> {
                 focusNode: _inputFocusNode,
                 minLines: 1,
                 maxLines: 5,
-                enabled: ctrl.serverStatus.isRunning,
+                enabled: true,
                 style: style,
                 decoration: InputDecoration(
                   hintText: ctrl.splitIsSideQuestion

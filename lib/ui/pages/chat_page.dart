@@ -397,6 +397,12 @@ class _ChatPageState extends State<_ChatPageContent> {
   }) {
     final contentWidth = ctrl.settings.conversationMaxWidth;
     final showSearch = _chatSearchOpen && !isEmptyDraft;
+    final entries = isEmptyDraft || steps.isEmpty
+        ? const <ChatTimelineEntry>[]
+        : _timeline.entries(steps, ctrl.activeSteps, _chatSearchQuery);
+    final matchCountLabel = entries.isEmpty
+        ? '0 matches'
+        : '${entries.length} ${entries.length == 1 ? 'match' : 'matches'}';
     return Column(
       children: [
         _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
@@ -427,6 +433,25 @@ class _ChatPageState extends State<_ChatPageContent> {
                               }),
                             ),
                           ),
+                          if (_chatSearchQuery.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                matchCountLabel,
+                                maxLines: 1,
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 4),
                           IconButton(
                             tooltip: 'Close search (Esc)',
@@ -447,6 +472,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                   context,
                   ctrl,
                   steps,
+                  entries,
                   horizontalInset,
                   math.min(
                     contentWidth,
@@ -760,11 +786,16 @@ class _ChatPageState extends State<_ChatPageContent> {
     BuildContext context,
     AgyController ctrl,
     List<ChatStep> steps,
+    List<ChatTimelineEntry> entries,
     double horizontalInset,
     double contentWidth,
   ) {
     if (steps.isEmpty) {
       return TimelineEmptyState(loading: ctrl.loadingConversation);
+    }
+
+    if (_chatSearchQuery.isNotEmpty && entries.isEmpty) {
+      return const TimelineEmptyState(loading: false, message: 'No matches');
     }
 
     void openFile(String uri) {
@@ -774,11 +805,6 @@ class _ChatPageState extends State<_ChatPageContent> {
       }
     }
 
-    final entries = _timeline.entries(
-      steps,
-      ctrl.activeSteps,
-      _chatSearchQuery,
-    );
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     bool isFinalTurnResponse(int entryIndex) =>
         entries[entryIndex].step?.kind == ChatStepKind.plannerResponse &&
@@ -945,7 +971,8 @@ class _ChatPageState extends State<_ChatPageContent> {
           builder: (context, show, child) =>
               show ? child! : const SizedBox.shrink(),
         ),
-        if (contentWidth >= 420) _buildTurnNavigator(entries),
+        if (contentWidth >= 420 && _chatSearchQuery.isEmpty)
+          _buildTurnNavigator(entries),
       ],
     );
   }

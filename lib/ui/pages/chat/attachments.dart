@@ -302,58 +302,74 @@ class ComposerAttachments extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final ext = p.extension(att.name).replaceFirst('.', '').toUpperCase();
 
-    return Tooltip(
-      message: att.isImage ? '${att.name} (click to preview)' : att.name,
-      child: SizedBox.square(
-        dimension: size,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fill(
-              top: 4,
-              right: 4,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(11),
-                child: att.isImage
-                    ? Builder(
-                        builder: (context) {
-                          final imgBytes = decodeAttachmentBase64Cached(att);
-                          if (imgBytes == null) {
-                            return Container(
+    return SizedBox.square(
+      dimension: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            top: 4,
+            right: 4,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(11),
+              child: att.isImage
+                  ? Builder(
+                      builder: (context) {
+                        final imgBytes = decodeAttachmentBase64Cached(att);
+                        if (imgBytes == null) {
+                          return Tooltip(
+                            message: att.name,
+                            child: Container(
                               color: scheme.surfaceContainerHigh,
                               child: Icon(
                                 Icons.broken_image_outlined,
                                 size: 18,
                                 color: scheme.onSurfaceVariant,
                               ),
-                            );
-                          }
-                          return MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              onTap: () => onPreview(context, att),
-                              child: Image.memory(
-                                imgBytes,
-                                fit: BoxFit.cover,
-                                cacheHeight: boundedImageCachePxForDpr(
-                                  size - 4,
-                                  MediaQuery.devicePixelRatioOf(context),
-                                ),
-                                gaplessPlayback: true,
-                                errorBuilder: (_, _, _) => Container(
-                                  color: scheme.surfaceContainerHigh,
-                                  child: Icon(
-                                    Icons.broken_image_outlined,
-                                    size: 18,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
                             ),
                           );
-                        },
-                      )
-                    : Container(
+                        }
+                        return Semantics(
+                          button: true,
+                          child: Tooltip(
+                            message: 'Preview ${att.name}',
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image.memory(
+                                  imgBytes,
+                                  fit: BoxFit.cover,
+                                  cacheHeight: boundedImageCachePxForDpr(
+                                    size - 4,
+                                    MediaQuery.devicePixelRatioOf(context),
+                                  ),
+                                  gaplessPlayback: true,
+                                  errorBuilder: (_, _, _) => Container(
+                                    color: scheme.surfaceContainerHigh,
+                                    child: Icon(
+                                      Icons.broken_image_outlined,
+                                      size: 18,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                Positioned.fill(
+                                  child: Material(
+                                    type: MaterialType.transparency,
+                                    child: InkWell(
+                                      onTap: () => onPreview(context, att),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    )
+                  : Tooltip(
+                      message: att.name,
+                      child: Container(
                         color: scheme.surfaceContainerHigh,
                         padding: const EdgeInsets.all(4),
                         child: Column(
@@ -377,31 +393,37 @@ class ComposerAttachments extends StatelessWidget {
                           ],
                         ),
                       ),
-              ),
+                    ),
             ),
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Material(
-                color: scheme.surfaceContainerHighest,
-                shape: const CircleBorder(),
-                elevation: 2,
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: onRemove,
-                  child: Padding(
-                    padding: const EdgeInsets.all(2.5),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 11,
-                      color: scheme.onSurface,
+          ),
+          Positioned(
+            top: 0,
+            right: 0,
+            child: Semantics(
+              button: true,
+              child: Tooltip(
+                message: 'Remove ${att.name}',
+                child: Material(
+                  color: scheme.surfaceContainerHighest,
+                  shape: const CircleBorder(),
+                  elevation: 2,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: onRemove,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 12,
+                        color: scheme.onSurface,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

@@ -59,6 +59,8 @@ class ChatComposerState extends State<ChatComposer> {
   int _slashStartOffset = -1;
   int _slashSelectedIndex = 0;
   bool _slashDismissed = false;
+  bool _slashOpenedExplicitly = false;
+  bool _slashNavigated = false;
   String? _mentionQuery; // non-null when typing @...
   int _mentionStartOffset = -1;
   int _mentionSelectedIndex = 0;
@@ -80,6 +82,7 @@ class ChatComposerState extends State<ChatComposer> {
   bool _syncingDraft = false;
   bool _pasteInFlight = false;
   VoidCallback? _unregisterVoiceHandler;
+  static ChatComposerState? _dropHandlerOwner;
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
   static const MethodChannel _linuxFilePickerChannel = MethodChannel(
     'agy_client/file_picker',
@@ -107,6 +110,7 @@ class ChatComposerState extends State<ChatComposer> {
       'main',
       _insertVoiceTranscript,
     );
+    _dropHandlerOwner = this;
     _dropChannel.setMethodCallHandler(_handleNativeDrop);
   }
 
@@ -521,12 +525,17 @@ class ChatComposerState extends State<ChatComposer> {
         setState(() {
           _slashSelectedIndex =
               (_slashSelectedIndex + direction) % slashMatches.length;
+          _slashNavigated = true;
         });
         _revealSuggestion(_slashScrollCtrl, _slashSelectedIndex);
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(() => _slashDismissed = true);
+        setState(() {
+          _slashDismissed = true;
+          _slashOpenedExplicitly = false;
+          _slashNavigated = false;
+        });
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.tab) {
@@ -535,7 +544,7 @@ class ChatComposerState extends State<ChatComposer> {
         _applySlashCommand(chosen);
         return KeyEventResult.handled;
       }
-      if (isPlainEnter) {
+      if (isPlainEnter && (_slashQuery.length > 1 || _slashNavigated)) {
         final chosen =
             slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
         final text = _inputCtrl.text;
@@ -571,6 +580,13 @@ class ChatComposerState extends State<ChatComposer> {
       value: _inputCtrl.value,
     )) {
       _submit();
+      return KeyEventResult.handled;
+    }
+    if (isChatSendKeyRepeat(
+      event,
+      widget.controller.settings.sendKeyMode,
+      value: _inputCtrl.value,
+    )) {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -647,6 +663,8 @@ class ChatComposerState extends State<ChatComposer> {
       _slashStartOffset = -1;
       _slashSelectedIndex = 0;
       _slashDismissed = false;
+      _slashOpenedExplicitly = false;
+      _slashNavigated = false;
     });
     _inputFocusNode.requestFocus();
   }
@@ -658,7 +676,15 @@ class ChatComposerState extends State<ChatComposer> {
         ? _mentionStartOffset
         : cursor;
     final keepOpen = item.insertText.endsWith(':');
-    final replacement = keepOpen ? item.insertText : '${item.insertText} ';
+    final isFence = item.insertText.startsWith('```');
+    final needsLeadingNewline =
+        isFence && start > 0 && text.codeUnitAt(start - 1) != 0x0A;
+    final after = text.substring(cursor);
+    final replacement = keepOpen
+        ? item.insertText
+        : isFence
+        ? '${needsLeadingNewline ? '\n' : ''}${item.insertText}${after.startsWith('\n') ? '' : '\n'}'
+        : '${item.insertText} ';
     final next = text.replaceRange(start, cursor, replacement);
     final nextQuery = keepOpen
         ? item.insertText.replaceFirst('@', '').toLowerCase()
@@ -750,17 +776,24 @@ class ChatComposerState extends State<ChatComposer> {
         ? rawCursor.clamp(0, text.length)
         : text.length;
 
-    // Detect active /command token at cursor anywhere in the input
-    // (preceded by start-of-string or whitespace).
+    // Detect active /command token only at the start of the message or after
+    // explicit action insertion so trailing "/" in prose does not hijack Enter.
     var next = '';
     var nextSlashStart = -1;
     if (cursor >= 1 && cursor <= text.length) {
       final before = text.substring(0, cursor);
-      final sm = RegExp(r'(?:^|\s)/([^\s/]*)$').firstMatch(before);
+      final pattern = _slashOpenedExplicitly
+          ? RegExp(r'(?:^|\s)/([^\s/]*)$')
+          : RegExp(r'^\s*/([^\s/]*)$');
+      final sm = pattern.firstMatch(before);
       if (sm != null) {
         next = '/${(sm.group(1) ?? '').toLowerCase()}';
         nextSlashStart = before.lastIndexOf('/');
+      } else {
+        _slashOpenedExplicitly = false;
       }
+    } else {
+      _slashOpenedExplicitly = false;
     }
 
     // Detect active @mention token at cursor (preceded by start-of-string or whitespace).
@@ -795,6 +828,7 @@ class ChatComposerState extends State<ChatComposer> {
           _slashStartOffset = nextSlashStart;
           _slashSelectedIndex = 0;
           _slashDismissed = false;
+          _slashNavigated = false;
         }
         if (mentionChanged) {
           _mentionQuery = nextMention;
@@ -846,7 +880,10 @@ class ChatComposerState extends State<ChatComposer> {
     _lastMentionMatches = const [];
     _unregisterVoiceHandler?.call();
     _unregisterVoiceHandler = null;
-    _dropChannel.setMethodCallHandler(null);
+    if (identical(_dropHandlerOwner, this)) {
+      _dropHandlerOwner = null;
+      _dropChannel.setMethodCallHandler(null);
+    }
     widget.controller.mainConversationChanges.removeListener(_syncDraft);
     widget.controller.draftChanges.removeListener(_syncDraft);
     _inputCtrl.removeListener(_onInputChanged);
@@ -935,8 +972,13 @@ class ChatComposerState extends State<ChatComposer> {
     final next = cur.isEmpty || cur.endsWith(' ') || cur.endsWith('\n')
         ? '$cur$snippet'
         : '$cur $snippet';
-    _inputCtrl.text = next;
-    _inputCtrl.selection = TextSelection.collapsed(offset: next.length);
+    if (snippet == '/') {
+      _slashOpenedExplicitly = true;
+    }
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
     _inputFocusNode.requestFocus();
   }
 
@@ -1302,8 +1344,11 @@ class ChatComposerState extends State<ChatComposer> {
             scrollController: _slashScrollCtrl,
             onSelected: _applySlashCommand,
             onHoverIndex: (index) {
-              if (_slashSelectedIndex != index) {
-                setState(() => _slashSelectedIndex = index);
+              if (_slashSelectedIndex != index || !_slashNavigated) {
+                setState(() {
+                  _slashSelectedIndex = index;
+                  _slashNavigated = true;
+                });
               }
             },
           ),
@@ -1361,7 +1406,7 @@ class ChatComposerState extends State<ChatComposer> {
             ComposerInput(
               controller: _inputCtrl,
               focusNode: _inputFocusNode,
-              enabled: ctrl.serverStatus.isRunning,
+              enabled: true,
             ),
             const SizedBox(height: 8),
             LayoutBuilder(

@@ -176,11 +176,9 @@ class ComposerVoiceButton extends StatelessWidget {
           icon = const Icon(Icons.mic_none_rounded, size: 18);
         }
 
-        return Tooltip(
-          message: tooltip,
-          child: Semantics(
-            button: true,
-            label: tooltip,
+        return MergeSemantics(
+          child: Tooltip(
+            message: tooltip,
             child: FilledButton(
               onPressed: onPressed,
               style: FilledButton.styleFrom(

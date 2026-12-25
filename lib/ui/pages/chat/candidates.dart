@@ -174,7 +174,12 @@ List<MentionCandidate> _rankMentions(
 
 const int _kMaxMentionSymbolScanLines = 5000;
 const int _kMaxTerminalSnippetLines = 40;
-const int _kMaxTerminalSnippetChars = 64 * 1024;
+const int _kMaxTerminalSnippetBytes = 64 * 1024;
+const int _kMaxTerminalAnsiScanChars = 256 * 1024;
+const int _kMaxAnsiPrefixLookback = 128;
+final RegExp _terminalAnsiRe = RegExp(
+  r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B[@-Z\\-_]',
+);
 final RegExp _mentionSymbolRe = RegExp(
   r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
 );
@@ -279,6 +284,57 @@ bool _allWhitespace(String text, int start, int end) {
   return true;
 }
 
+int _utf8ByteLengthForRune(int rune) {
+  if (rune <= 0x7F) return 1;
+  if (rune <= 0x7FF) return 2;
+  if (rune <= 0xFFFF) return 3;
+  return 4;
+}
+
+String _trimToTrailingUtf8Bytes(String text, int maxBytes) {
+  var bytes = 0;
+  var start = text.length;
+  while (start > 0) {
+    final unit = text.codeUnitAt(start - 1);
+    if (_isLowSurrogate(unit) &&
+        start >= 2 &&
+        _isHighSurrogate(text.codeUnitAt(start - 2))) {
+      if (bytes + 4 > maxBytes) break;
+      bytes += 4;
+      start -= 2;
+    } else {
+      final charBytes = _utf8ByteLengthForRune(unit);
+      if (bytes + charBytes > maxBytes) break;
+      bytes += charBytes;
+      start -= 1;
+    }
+  }
+  return start == 0 ? text : text.substring(start);
+}
+
+int _adjustSurrogateStart(String text, int index, int end) {
+  if (index > 0 &&
+      index < end &&
+      _isLowSurrogate(text.codeUnitAt(index)) &&
+      _isHighSurrogate(text.codeUnitAt(index - 1))) {
+    return index + 1;
+  }
+  return index;
+}
+
+int _trailingLinesStart(String text, int end, int maxLines) {
+  var lineCount = 0;
+  var searchFrom = end - 1;
+  while (searchFrom >= 0) {
+    final nl = text.lastIndexOf('\n', searchFrom);
+    if (nl == -1) return 0;
+    lineCount++;
+    if (lineCount >= maxLines) return nl + 1;
+    searchFrom = nl - 1;
+  }
+  return 0;
+}
+
 String _extractTerminalTailSnippet(String output) {
   var end = output.length;
   while (end > 0 && _isWhitespaceCodeUnit(output.codeUnitAt(end - 1))) {
@@ -286,36 +342,64 @@ String _extractTerminalTailSnippet(String output) {
   }
   if (end == 0) return '';
 
-  // Restrict backward newline scanning to the trailing 64 KiB window so a
+  // Restrict backward scanning to the trailing 64 KiB window so a
   // multi-megabyte single line is never scanned back to index 0.
-  var windowStart = end > _kMaxTerminalSnippetChars
-      ? end - _kMaxTerminalSnippetChars
+  var windowStart = end > _kMaxTerminalSnippetBytes
+      ? end - _kMaxTerminalSnippetBytes
       : 0;
-  if (windowStart > 0 &&
-      windowStart < end &&
-      _isLowSurrogate(output.codeUnitAt(windowStart)) &&
-      _isHighSurrogate(output.codeUnitAt(windowStart - 1))) {
-    windowStart++;
-  }
-  final tail = output.substring(windowStart, end);
+  windowStart = _adjustSurrogateStart(output, windowStart, end);
+  final rawTail = output.substring(windowStart, end);
 
-  var startInTail = 0;
-  var lineCount = 0;
-  var searchFrom = tail.length - 1;
-  while (searchFrom >= 0) {
-    final nl = tail.lastIndexOf('\n', searchFrom);
-    if (nl == -1) {
-      startInTail = 0;
-      break;
+  if (rawTail.contains('\x1b')) {
+    var scanStart = end > _kMaxTerminalAnsiScanChars
+        ? end - _kMaxTerminalAnsiScanChars
+        : 0;
+    if (scanStart > 0) {
+      final lookbackStart = scanStart > _kMaxAnsiPrefixLookback
+          ? scanStart - _kMaxAnsiPrefixLookback
+          : 0;
+      final escBefore = output.indexOf('\x1b', lookbackStart);
+      if (escBefore != -1 && escBefore < scanStart) {
+        scanStart = escBefore;
+      } else {
+        scanStart = _adjustSurrogateStart(output, scanStart, end);
+      }
     }
-    lineCount++;
-    if (lineCount >= _kMaxTerminalSnippetLines) {
-      startInTail = nl + 1;
-      break;
+    final cleaned = output
+        .substring(scanStart, end)
+        .replaceAll(_terminalAnsiRe, '');
+    var cleanedEnd = cleaned.length;
+    while (cleanedEnd > 0 &&
+        _isWhitespaceCodeUnit(cleaned.codeUnitAt(cleanedEnd - 1))) {
+      cleanedEnd--;
     }
-    searchFrom = nl - 1;
+    if (cleanedEnd == 0) return '';
+    final lineStart = _trailingLinesStart(
+      cleaned,
+      cleanedEnd,
+      _kMaxTerminalSnippetLines,
+    );
+    var start = lineStart;
+    final prefixAllWs =
+        _allWhitespace(output, 0, scanStart) &&
+        _allWhitespace(cleaned, 0, lineStart);
+    if (prefixAllWs) {
+      while (start < cleanedEnd &&
+          _isWhitespaceCodeUnit(cleaned.codeUnitAt(start))) {
+        start++;
+      }
+    }
+    return _trimToTrailingUtf8Bytes(
+      cleaned.substring(start, cleanedEnd),
+      _kMaxTerminalSnippetBytes,
+    );
   }
 
+  final startInTail = _trailingLinesStart(
+    rawTail,
+    rawTail.length,
+    _kMaxTerminalSnippetLines,
+  );
   var start = windowStart + startInTail;
   // Match `output.trim().split('\n')`: trim leading whitespace at `start`
   // only when everything before `start` is whitespace.
@@ -324,10 +408,8 @@ String _extractTerminalTailSnippet(String output) {
       start++;
     }
   }
-  if (start == windowStart) {
-    return tail;
-  }
-  return output.substring(start, end);
+  final sliced = start == windowStart ? rawTail : output.substring(start, end);
+  return _trimToTrailingUtf8Bytes(sliced, _kMaxTerminalSnippetBytes);
 }
 
 bool _hasValidSymbolsCache(_MentionCache cache, AgyController ctrl) =>
@@ -530,7 +612,7 @@ List<MentionCandidate> matchingMentions(
   final vcs = ctrl.vcsState;
   final gitSummary = vcs.currentRef.isNotEmpty
       ? 'Branch: ${vcs.currentRef} (staged: ${vcs.stagedChanges.length}, modified: ${vcs.workingChanges.length})'
-      : 'Current git status & branch';
+      : 'Insert @git reference';
   items.add(
     MentionCandidate(
       category: 'Context',

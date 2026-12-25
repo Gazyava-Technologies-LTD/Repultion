@@ -59,21 +59,28 @@ class _AddContextButtonState extends State<AddContextButton> {
         onDismiss: _close,
         child: _buildOverlay(context, layoutInfo),
       ),
-      child: Material(
-        color: _portalCtrl.isShowing
-            ? scheme.surfaceContainerHigh
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: widget.enabled ? _toggle : null,
-          child: SizedBox.square(
-            dimension: 32,
-            child: Center(
-              child: Icon(
-                Icons.add_rounded,
-                size: 18,
-                color: scheme.onSurfaceVariant,
+      child: Semantics(
+        button: true,
+        enabled: widget.enabled,
+        child: Tooltip(
+          message: 'Add context',
+          child: Material(
+            color: _portalCtrl.isShowing
+                ? scheme.surfaceContainerHigh
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: widget.enabled ? _toggle : null,
+              child: SizedBox.square(
+                dimension: 32,
+                child: Center(
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
               ),
             ),
           ),
