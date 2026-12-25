@@ -61,6 +61,7 @@ class SettingsController {
   _queuedClientSettings;
 
   bool _writingClientSettings = false;
+  Future<void>? _clientSettingsWrite;
   bool _reloadPending = false;
   final _stopSettingsWatches = <void Function()>[];
 
@@ -367,7 +368,15 @@ class SettingsController {
         notify: notify,
         refreshBackends: false,
       );
-      if (startWriter) unawaited(_drainClientSettingsWrites(previous, persist));
+      if (startWriter) {
+        late final Future<void> drain;
+        drain = _drainClientSettingsWrites(previous, persist).whenComplete(() {
+          if (identical(_clientSettingsWrite, drain)) {
+            _clientSettingsWrite = null;
+          }
+        });
+        _clientSettingsWrite = drain;
+      }
       return done.future;
     }
     try {
@@ -686,6 +695,12 @@ class SettingsController {
 
   @visibleForTesting
   Future<void> flushUiPreferences() => _uiPreferencesWrite ?? Future.value();
+
+  Future<void> flushPendingWrites() => Future.wait([
+    _uiPreferencesWrite ?? Future.value(),
+    geminiSettingsWrite,
+    _clientSettingsWrite ?? Future.value(),
+  ]);
 
   File uiPreferencesFile(String? dataDir) => File(
     p.join(clientSettingsFile(dataDir).parent.path, 'ui_preferences.json'),

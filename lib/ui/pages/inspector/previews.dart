@@ -11,7 +11,10 @@ import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/code_syntax.dart';
+import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/markdown_view.dart';
+
+enum _ExternalOpenAction { cancel, reveal, run }
 
 class FilePreviews {
   FilePreviews(this.readController);
@@ -31,17 +34,59 @@ class FilePreviews {
     final cmd = buildRevealInFileManagerCommand(fsPath, isDirectory: false);
     if (cmd == null) return;
     try {
-      await Process.start(cmd.executable, cmd.arguments);
+      await startDetachedProcess(cmd.executable, cmd.arguments);
     } catch (e) {
       reportCaughtError('REVEAL_FILE', e);
     }
   }
 
-  Future<void> _openExternally(String fsPath) async {
+  Future<void> _openExternally(BuildContext context, String fsPath) async {
+    if (isExecutableFilePath(fsPath)) {
+      final fileName = p.basename(fsPath);
+      final action = await showManagedDialog<_ExternalOpenAction>(
+        context: context,
+        builder: (dialogContext) {
+          final scheme = Theme.of(dialogContext).colorScheme;
+          return AlertDialog(
+            scrollable: true,
+            title: const Text('Open executable file?'),
+            content: Text(
+              '"$fileName" is an executable file or script. Opening it externally may run arbitrary code on your computer.\n\n$fsPath',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(_ExternalOpenAction.cancel),
+                child: const Text('Cancel'),
+              ),
+              FilledButton.tonal(
+                autofocus: true,
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(_ExternalOpenAction.reveal),
+                child: const Text('Reveal in folder'),
+              ),
+              TextButton(
+                autofocus: false,
+                style: TextButton.styleFrom(foregroundColor: scheme.error),
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(_ExternalOpenAction.run),
+                child: const Text('Run anyway'),
+              ),
+            ],
+          );
+        },
+      );
+      if (action == _ExternalOpenAction.reveal) {
+        await _revealInFileManager(fsPath);
+      }
+      if (action != _ExternalOpenAction.run) {
+        return;
+      }
+    }
     final cmd = buildExternalFileOpenCommand(fsPath);
     if (cmd == null) return;
     try {
-      await Process.start(cmd.executable, cmd.arguments);
+      await startDetachedProcess(cmd.executable, cmd.arguments);
     } catch (e) {
       reportCaughtError('OPEN_EXTERNAL', e);
     }
@@ -114,7 +159,7 @@ class FilePreviews {
               ),
               const SizedBox(width: 4),
               FilledButton.tonalIcon(
-                onPressed: () => _openExternally(fsPath),
+                onPressed: () => _openExternally(context, fsPath),
                 icon: const Icon(Icons.open_in_new_rounded, size: 15),
                 label: const Text('Open'),
                 style: FilledButton.styleFrom(
@@ -196,7 +241,7 @@ class FilePreviews {
                     label: const Text('Reveal in File Manager'),
                   ),
                   FilledButton.tonalIcon(
-                    onPressed: () => _openExternally(fsPath),
+                    onPressed: () => _openExternally(context, fsPath),
                     icon: const Icon(Icons.open_in_new_rounded, size: 16),
                     label: const Text('Open Externally'),
                   ),

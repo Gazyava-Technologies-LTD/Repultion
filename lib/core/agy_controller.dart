@@ -59,7 +59,11 @@ export 'services/desktop.dart'
         buildExternalFileOpenCommand,
         buildRevealInFileManagerCommand,
         isSafeWslDistroName,
-        buildWslTerminalCommand;
+        buildWslTerminalCommand,
+        kExecutableFileExtensions,
+        isExecutableFilePath,
+        debugExternalProcessStarter,
+        startDetachedProcess;
 
 /// Coordinates feature lifetimes and notifications. The API mixins delegate
 /// public calls to the same instances used by the rest of the application.
@@ -142,12 +146,16 @@ class AgyController extends ControllerNotifications
 
   late final _tray = TrayLifecycle(_backend, _session, _reportCaught);
 
+  Future<void>? _exitFuture;
+  bool _coreShutdownCalled = false;
+
   Future<void> initialize({String? dataDir}) async {
     if (_session.disposed) return;
     _initializedDataDir = dataDir;
     _tray.attach(
       setInTray,
       onOpenWorkspace: (uri) => unawaited(openWorkspace(uri)),
+      onQuitRequested: prepareForExit,
     );
     var initSucceeded = false;
     try {
@@ -212,6 +220,46 @@ class AgyController extends ControllerNotifications
     }
   }
 
+  /// Flushes debounced quota cache and pending settings writes (bounded by
+  /// [flushTimeout]) and shuts the native core down without disposing UI
+  /// listenables while the widget tree may still be mounted.
+  Future<void> prepareForExit({
+    Duration flushTimeout = const Duration(seconds: 2),
+  }) {
+    if (_session.disposed) return Future.value();
+    return _exitFuture ??= _runExitSequence(flushTimeout);
+  }
+
+  Future<void> _runExitSequence(Duration flushTimeout) async {
+    _events.cancelPoll();
+    _tray.stopHeartbeat();
+    _streams.clearWatches();
+    _trajectory.cancelCloudSync();
+    settingsController.stopWatching();
+    quotaService.cancelQuotaRefreshTimer();
+    quotaService.flushPersistedQuotasSync();
+    _appUpdater.pauseAutoChecks();
+    desktopService.cancelNotice();
+    try {
+      await settingsController.flushPendingWrites().timeout(flushTimeout);
+    } on TimeoutException catch (e, st) {
+      _reportCaught('EXIT_FLUSH_TIMEOUT', e, st);
+    } catch (e, st) {
+      _reportCaught('EXIT_FLUSH', e, st);
+    }
+    _shutdownBackendOnce('EXIT_SHUTDOWN');
+  }
+
+  void _shutdownBackendOnce([String scope = 'CORE_SHUTDOWN']) {
+    if (_coreShutdownCalled) return;
+    _coreShutdownCalled = true;
+    try {
+      _backend.shutdown();
+    } catch (e, st) {
+      _reportCaught(scope, e, st);
+    }
+  }
+
   @override
   void dispose() {
     if (_session.disposed) return;
@@ -242,7 +290,7 @@ class AgyController extends ControllerNotifications
     harness.dispose();
     voiceController.dispose();
     unregisterDiagLogSink(_diagSink);
-    _backend.shutdown();
+    _shutdownBackendOnce('CORE_SHUTDOWN');
     super.dispose();
   }
 
@@ -259,11 +307,7 @@ class AgyController extends ControllerNotifications
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
     _appUpdater.pauseAutoChecks();
-    try {
-      _backend.shutdown();
-    } catch (e, st) {
-      _reportCaught('APP_UPDATER_SHUTDOWN', e, st);
-    }
+    _shutdownBackendOnce('APP_UPDATER_SHUTDOWN');
   }
 
   Future<void> _exitForAppRestart() async {
@@ -1002,6 +1046,8 @@ class AgyController extends ControllerNotifications
     settings: settingsController,
     reportCaught: _reportCaught,
     reportUserError: _reportUserError,
+    readInTray: () => _tray.inTray,
+    showTrayNotification: _tray.showNotification,
   );
 
   @protected

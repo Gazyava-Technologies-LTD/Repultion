@@ -1126,11 +1126,11 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     if (fsPath.isEmpty) return;
     try {
       if (Platform.isWindows) {
-        await Process.start('explorer.exe', [fsPath]);
+        await startDetachedProcess('explorer.exe', [fsPath]);
       } else if (Platform.isMacOS) {
-        await Process.start('open', [fsPath]);
+        await startDetachedProcess('open', [fsPath]);
       } else {
-        await Process.start('xdg-open', [fsPath]);
+        await startDetachedProcess('xdg-open', [fsPath]);
       }
     } catch (e) {
       reportCaughtError('REVEAL_FILE', e);

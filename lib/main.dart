@@ -86,6 +86,7 @@ class AgyClientApp extends StatefulWidget {
 
 class _AgyClientAppState extends State<AgyClientApp>
     with WidgetsBindingObserver {
+  late final AppLifecycleListener _lifecycleListener;
   late String _themeMode;
   late int _seedColorArgb;
   late bool _useDynamicColor;
@@ -118,10 +119,18 @@ class _AgyClientAppState extends State<AgyClientApp>
     unawaited(widget.controller.setTrayThemeMode(_resolveEffectiveThemeMode()));
   }
 
+  Future<AppExitResponse> _onExitRequested() async {
+    await widget.controller.prepareForExit();
+    return AppExitResponse.exit;
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: _onExitRequested,
+    );
     final s = widget.controller.settings;
     _themeMode = s.themeMode;
     _seedColorArgb = s.seedColorArgb;
@@ -211,6 +220,7 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   @override
   void dispose() {
+    _lifecycleListener.dispose();
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
     widget.controller.removeListener(_onControllerChanged);

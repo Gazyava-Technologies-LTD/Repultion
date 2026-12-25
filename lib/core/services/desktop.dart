@@ -162,10 +162,57 @@ bool isSafeWslDistroName(String distro) {
   );
 }
 
+const Set<String> kExecutableFileExtensions = {
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.lnk',
+  '.desktop',
+  '.sh',
+  '.msi',
+  '.com',
+  '.scr',
+};
+
+/// Returns true when [rawPath] resolves to an executable or script extension
+/// that should ask for user confirmation before opening externally.
+bool isExecutableFilePath(String rawPath, {bool? isWindows}) {
+  final win = isWindows ?? (defaultTargetPlatform == TargetPlatform.windows);
+  final trimmed = rawPath.trim();
+  if (trimmed.isEmpty) return false;
+  final ctx = win ? p.windows : p.posix;
+  var base = ctx.basename(trimmed);
+  if (win) {
+    // Windows ignores trailing dots and spaces when matching file extensions.
+    base = base.replaceFirst(RegExp(r'[. ]+$'), '');
+  }
+  final ext = ctx.extension(base).toLowerCase();
+  return kExecutableFileExtensions.contains(ext);
+}
+
 typedef ProcessStarter = Future<void> Function(
   String executable,
   List<String> arguments, {
   ProcessStartMode mode,
+});
+
+@visibleForTesting
+ProcessStarter? debugExternalProcessStarter;
+
+/// Launches an external opener process detached so it does not inherit pipes.
+Future<void> startDetachedProcess(
+  String executable,
+  List<String> arguments, {
+  ProcessStarter? starter,
+}) {
+  final fn = starter ?? debugExternalProcessStarter ?? Process.start;
+  return fn(executable, arguments, mode: ProcessStartMode.detached);
+}
+
+typedef SystemNotificationSender = Future<void> Function({
+  required String title,
+  required String body,
 });
 
 class DesktopService {
@@ -176,7 +223,9 @@ class DesktopService {
     required this._settings,
     required this._reportCaught,
     required this._reportUserError,
-    this._processStarter = Process.start,
+    this._processStarter,
+    this._readInTray,
+    this._showTrayNotification,
   });
 
   final AgyCoreBackend _backend;
@@ -185,13 +234,18 @@ class DesktopService {
   final SettingsController _settings;
   final ReportCaught _reportCaught;
   final void Function(String, String, Object, [StackTrace?]) _reportUserError;
-  final ProcessStarter _processStarter;
+  final ProcessStarter? _processStarter;
+  final bool Function()? _readInTray;
+  final SystemNotificationSender? _showTrayNotification;
   List<String> _wslDistros = const [];
   String? _inAppNotice;
   Timer? _noticeTimer;
   List<String> get wslDistros => _wslDistros;
 
   String? get inAppNotice => _inAppNotice;
+
+  Future<void> _startDetached(String executable, List<String> arguments) =>
+      startDetachedProcess(executable, arguments, starter: _processStarter);
 
   Future<Map<String, dynamic>> readClipboardMedia() =>
       _backend.readClipboardMediaAsync();
@@ -232,6 +286,12 @@ class DesktopService {
         _settings.geminiUserSettings.enableSoundsForSpecialEvents) {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
+    if (!_session.disposed && _readInTray?.call() == true) {
+      final title = isPermission
+          ? 'Repultion — Confirmation needed'
+          : 'Repultion';
+      unawaited(_sendSystemNotification(title: title, body: message));
+    }
     _inAppNotice = message;
     _noticeTimer?.cancel();
     _noticeTimer = Timer(const Duration(seconds: 6), () {
@@ -241,6 +301,31 @@ class DesktopService {
       }
     });
     _notify({}, shellVisible: true);
+  }
+
+  Future<void> _sendSystemNotification({
+    required String title,
+    required String body,
+  }) async {
+    try {
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        final sender = _showTrayNotification;
+        if (sender != null) {
+          await sender(title: title, body: body);
+        }
+      } else if (defaultTargetPlatform == TargetPlatform.linux) {
+        await _startDetached('notify-send', [
+          '--app-name=Repultion',
+          '--',
+          title,
+          body,
+        ]);
+      }
+    } on ProcessException catch (e) {
+      _reportCaught('NOTIFY_SEND', e, null, 'DEBUG');
+    } catch (e, st) {
+      _reportCaught('SYSTEM_NOTIFY', e, st, 'DEBUG');
+    }
   }
 
   void triggerTestNotification() {
@@ -260,7 +345,7 @@ class DesktopService {
   }
 
   Future<void> refreshWslDistros() async {
-    if (!Platform.isWindows) return;
+    if (defaultTargetPlatform != TargetPlatform.windows) return;
     try {
       final res = await Process.run(
         'wsl.exe',
@@ -288,7 +373,9 @@ class DesktopService {
   }
 
   Future<void> openWslTerminal(String distro) async {
-    if (!Platform.isWindows || distro.isEmpty) return;
+    if (defaultTargetPlatform != TargetPlatform.windows || distro.isEmpty) {
+      return;
+    }
     final wtCmd = buildWslTerminalCommand(distro, useWindowsTerminal: true);
     final fallbackCmd = buildWslTerminalCommand(
       distro,
@@ -300,10 +387,11 @@ class DesktopService {
       return;
     }
     try {
-      await Process.start(wtCmd.executable, wtCmd.arguments);
-    } catch (_) {
+      await _startDetached(wtCmd.executable, wtCmd.arguments);
+    } catch (wtError) {
+      _reportCaught('WSL_TERMINAL', wtError, null, 'DEBUG');
       try {
-        await Process.start(fallbackCmd.executable, fallbackCmd.arguments);
+        await _startDetached(fallbackCmd.executable, fallbackCmd.arguments);
       } catch (e) {
         _session.lastError = 'Could not launch WSL terminal for $distro: $e';
         _notify({});
@@ -312,9 +400,12 @@ class DesktopService {
   }
 
   Future<void> openWslFiles(String distro) async {
-    if (!Platform.isWindows || !isSafeWslDistroName(distro)) return;
+    if (defaultTargetPlatform != TargetPlatform.windows ||
+        !isSafeWslDistroName(distro)) {
+      return;
+    }
     try {
-      await Process.start('explorer.exe', ['\\\\wsl.localhost\\$distro']);
+      await _startDetached('explorer.exe', ['\\\\wsl.localhost\\$distro']);
     } catch (e) {
       _session.lastError = 'Could not open WSL folder for $distro: $e';
       _notify({});
@@ -322,15 +413,17 @@ class DesktopService {
   }
 
   Future<void> openSystemNotificationSettings() async {
+    if (defaultTargetPlatform == TargetPlatform.linux) {
+      // settings://notifications is not a valid URI scheme on Linux desktop.
+      return;
+    }
     try {
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', ['ms-settings:notifications']);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        await _startDetached('explorer.exe', ['ms-settings:notifications']);
+      } else if (defaultTargetPlatform == TargetPlatform.macOS) {
+        await _startDetached('open', [
           'x-apple.systempreferences:com.apple.preference.notifications',
         ]);
-      } else {
-        await Process.start('xdg-open', ['settings://notifications']);
       }
     } catch (e) {
       _reportUserError(
@@ -351,10 +444,14 @@ class DesktopService {
     if (await launchSafeExternalUri(uri)) return;
     if (_session.disposed || context != _session.serverContext) return;
     if (debugExternalUriLauncher != null) return;
-    final fallback = buildExternalUrlFallbackCommand(uri);
+    final fallback = buildExternalUrlFallbackCommand(
+      uri,
+      isWindows: defaultTargetPlatform == TargetPlatform.windows,
+      isMacOS: defaultTargetPlatform == TargetPlatform.macOS,
+    );
     if (fallback == null) return;
     try {
-      await Process.start(fallback.executable, fallback.arguments);
+      await _startDetached(fallback.executable, fallback.arguments);
     } catch (e) {
       if (_session.disposed || context != _session.serverContext) {
         _reportCaught('OPEN_URL', e);
@@ -377,7 +474,7 @@ class DesktopService {
           workspaceUri,
         ],
       ];
-      await _processStarter(exe, args, mode: ProcessStartMode.detached);
+      await _startDetached(exe, args);
     } catch (e) {
       _session.lastError = 'Failed to open new window: $e';
       _notify({});

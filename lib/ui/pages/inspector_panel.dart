@@ -467,7 +467,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       );
       if (cmd == null) return;
       try {
-        await Process.start(cmd.executable, cmd.arguments);
+        await startDetachedProcess(cmd.executable, cmd.arguments);
       } catch (e) {
         reportCaughtError('REVEAL_FILE', e);
       }

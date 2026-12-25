@@ -220,6 +220,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   }
 
   List<Widget> _buildNotifications(BuildContext context) {
+    final isLinux = defaultTargetPlatform == TargetPlatform.linux;
     return [
       const SettingsHeading('Notifications'),
       SettingsGroup(
@@ -227,14 +228,18 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
           settingTile(
             context,
             title: 'Notification settings',
-            subtitle: 'Open your operating system\'s notification preferences.',
-            action: FilledButton.tonal(
-              onPressed: ctrl.openSystemNotificationSettings,
-              child: const Text(
-                'Open System Preferences',
-                textAlign: TextAlign.center,
-              ),
-            ),
+            subtitle: isLinux
+                ? 'Manage notification preferences in your desktop environment settings.'
+                : 'Open your operating system\'s notification preferences.',
+            action: isLinux
+                ? const SizedBox.shrink()
+                : FilledButton.tonal(
+                    onPressed: ctrl.openSystemNotificationSettings,
+                    child: const Text(
+                      'Open System Preferences',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
           ),
         ],
       ),
@@ -560,7 +565,11 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     ProcessException? lastNonEnoentError;
     for (final cmd in candidates) {
       try {
-        await Process.start(cmd.executable, cmd.arguments);
+        await Process.start(
+          cmd.executable,
+          cmd.arguments,
+          mode: ProcessStartMode.detached,
+        );
         return;
       } on ProcessException catch (e) {
         lastProcessError = e;

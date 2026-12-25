@@ -1,0 +1,802 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' show AppExitResponse;
+
+import 'package:agy_client/core/agy_ffi.dart';
+import 'package:agy_client/core/controllers/settings.dart';
+import 'package:agy_client/core/models.dart';
+import 'package:agy_client/core/services/desktop.dart';
+import 'package:agy_client/core/session.dart';
+import 'package:agy_client/main.dart' show AgyClientApp;
+import 'package:agy_client/ui/pages/inspector/previews.dart';
+import 'package:agy_client/ui/pages/settings/application.dart';
+import 'package:agy_client/ui/pages/settings_page.dart';
+import 'package:agy_client/ui/shell/layout.dart' show openFolderLabel;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
+
+class _DesktopAuditBackend extends FakeNativeBackend {
+  _DesktopAuditBackend({
+    super.serverState = 'stopped',
+  }) : super(
+         nativeLoaded: false,
+         supportsEventWakeup: true,
+         initialSettings: const ClientSettings(autoStartServer: false),
+       );
+
+  int shutdownCalls = 0;
+
+  @override
+  void shutdown() {
+    shutdownCalls++;
+  }
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    enqueueEvent(
+      CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': requestId,
+          'ok': true,
+          'data': const <String, dynamic>{},
+        },
+      ),
+    );
+  }
+
+  void emitAgentRunState(String cascadeId, {required bool fullyIdle}) {
+    enqueueEvent(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': 'agent_state',
+          'payload': {
+            'update': {
+              'conversationId': cascadeId,
+              'mainTrajectoryUpdate': {
+                'fullyIdle': fullyIdle,
+                'status': fullyIdle
+                    ? 'CASCADE_RUN_STATUS_IDLE'
+                    : 'CASCADE_RUN_STATUS_RUNNING',
+              },
+            },
+          },
+        },
+      ),
+    );
+  }
+}
+
+class _DesktopAuditController extends HermeticTestController {
+  _DesktopAuditController({
+    required _DesktopAuditBackend backend,
+    super.quotaCacheFile,
+  }) : super(backend: backend);
+
+  void setActiveCascadeId(String id) {
+    conversationState.activeCascadeId = id;
+  }
+
+  void markActiveQuotaDirty() {
+    quotaService.markAccountQuotaDirty(activeAccount);
+  }
+
+  @override
+  List<ProjectItem> projects = const [];
+
+  @override
+  List<ProjectItem> get visibleProjects => projects;
+
+  @override
+  Future<void> refreshConversations() async {}
+
+  @override
+  Future<void> refreshServerSettings() async {}
+
+  @override
+  Future<void> refreshAuthAndProfile() async {}
+
+  @override
+  Future<void> refreshModels() async {}
+
+  @override
+  Future<void> refreshWorkspaces() async {}
+
+  @override
+  Future<void> refreshMcpServers() async {}
+
+  @override
+  Future<void> refreshCustomizations() async {}
+
+  @override
+  Future<void> refreshPlugins() async {}
+
+  @override
+  Future<void> refreshTerminals() async {}
+
+  @override
+  Future<void> refreshTriggersAndSidecars() async {}
+
+  @override
+  Future<void> refreshRemotes() async {}
+
+  @override
+  Future<void> refreshPluginUpdates() async {}
+
+  @override
+  Future<void> checkBackendUpdates({bool silent = false}) async {}
+
+  @override
+  Future<void> refreshActiveDiffs() async {}
+}
+
+class _FakeSettingsController extends Fake implements SettingsController {
+  @override
+  GeminiUserSettings geminiUserSettings = const GeminiUserSettings();
+}
+
+typedef _RecordedProcess = ({
+  String executable,
+  List<String> arguments,
+  ProcessStartMode mode,
+});
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    debugExternalProcessStarter = null;
+    debugExternalUriLauncher = null;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('agy_client/tray'),
+      null,
+    );
+  });
+
+  group('DB-11: system notifications and Linux settings button', () {
+    testWidgets(
+      'completed turn while in tray shows a system notification on Linux via notify-send',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final spawned = <_RecordedProcess>[];
+        debugExternalProcessStarter = (
+          String executable,
+          List<String> arguments, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          spawned.add((
+            executable: executable,
+            arguments: List<String>.of(arguments),
+            mode: mode,
+          ));
+        };
+
+        final backend = _DesktopAuditBackend(serverState: 'running');
+        final ctrl = _DesktopAuditController(backend: backend);
+        try {
+          await ctrl.initialize();
+          ctrl.setActiveCascadeId('conv-1');
+          ctrl.setInTray(true);
+
+          backend.emitAgentRunState('conv-1', fullyIdle: false);
+          await tester.pump();
+          expect(spawned, isEmpty);
+
+          backend.emitAgentRunState('conv-1', fullyIdle: true);
+          await tester.pump();
+          await pumpUntil(
+            () => spawned.any((call) => call.executable == 'notify-send'),
+          );
+
+          final call = spawned.singleWhere((c) => c.executable == 'notify-send');
+          expect(call.mode, ProcessStartMode.detached);
+          expect(
+            call.arguments,
+            containsAllInOrder(['--', 'Repultion', 'Agent completed response']),
+          );
+          expect(ctrl.lastError, isNull);
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+
+    testWidgets(
+      'completed turn while visible does not spawn notify-send',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final spawned = <_RecordedProcess>[];
+        debugExternalProcessStarter = (
+          String executable,
+          List<String> arguments, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          spawned.add((
+            executable: executable,
+            arguments: List<String>.of(arguments),
+            mode: mode,
+          ));
+        };
+
+        final backend = _DesktopAuditBackend(serverState: 'running');
+        final ctrl = _DesktopAuditController(backend: backend);
+        try {
+          await ctrl.initialize();
+          ctrl.setActiveCascadeId('conv-1');
+          expect(ctrl.isInTray, isFalse);
+
+          backend.emitAgentRunState('conv-1', fullyIdle: false);
+          await tester.pump();
+          backend.emitAgentRunState('conv-1', fullyIdle: true);
+          await tester.pump();
+
+          expect(spawned.where((c) => c.executable == 'notify-send'), isEmpty);
+          expect(ctrl.inAppNotice, 'Agent completed response');
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+
+    test(
+      'missing notify-send (ENOENT) is handled without surfacing lastError',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final session = ServerSession()
+          ..settings = const ClientSettings(notifyTaskComplete: true);
+        final desktop = DesktopService(
+          backend: MockAgyCoreBackend(),
+          session: session,
+          notify: (_, {bool shellVisible = false}) {},
+          settings: _FakeSettingsController(),
+          reportCaught: (_, _, [_, _ = '']) {},
+          reportUserError: (scope, msg, err, [_]) {
+            session.lastError = '$msg: $err';
+          },
+          readInTray: () => true,
+          processStarter: (
+            String executable,
+            List<String> arguments, {
+            ProcessStartMode mode = ProcessStartMode.normal,
+          }) async {
+            throw const ProcessException(
+              'notify-send',
+              ['--', 'Repultion', 'Done'],
+              'No such file or directory',
+              2,
+            );
+          },
+        );
+        addTearDown(desktop.cancelNotice);
+
+        desktop.triggerNotification(
+          isPermission: false,
+          message: 'Agent completed response',
+        );
+        await pumpEventQueue();
+
+        expect(session.lastError, isNull);
+        expect(desktop.inAppNotice, 'Agent completed response');
+      },
+    );
+
+    testWidgets(
+      'completed turn while in tray sends showNotification over Windows tray channel',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        const channel = MethodChannel('agy_client/tray');
+        final trayCalls = <MethodCall>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          (call) async {
+            trayCalls.add(call);
+            return null;
+          },
+        );
+
+        final backend = _DesktopAuditBackend(serverState: 'running');
+        final ctrl = _DesktopAuditController(backend: backend);
+        try {
+          await ctrl.initialize();
+          ctrl.setActiveCascadeId('conv-1');
+          ctrl.setInTray(true);
+
+          backend.emitAgentRunState('conv-1', fullyIdle: false);
+          await tester.pump();
+          backend.emitAgentRunState('conv-1', fullyIdle: true);
+          await tester.pump();
+          await pumpUntil(
+            () => trayCalls.any((c) => c.method == 'showNotification'),
+          );
+
+          final call = trayCalls.singleWhere(
+            (c) => c.method == 'showNotification',
+          );
+          expect(call.arguments, {
+            'title': 'Repultion',
+            'body': 'Agent completed response',
+          });
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+
+    testWidgets(
+      'Open System Preferences button is hidden on Linux and shown on Windows',
+      (tester) async {
+        final ctrl = _DesktopAuditController(backend: _DesktopAuditBackend());
+        try {
+          await ctrl.initialize();
+
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ApplicationSettings(ctrl, ApplicationDraft()),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(find.text('Notification settings'), findsOneWidget);
+          expect(find.text('Open System Preferences'), findsNothing);
+
+          debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+          await tester.pumpWidget(
+            MaterialApp(
+              key: const ValueKey('win'),
+              home: Scaffold(
+                body: ApplicationSettings(ctrl, ApplicationDraft()),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(find.text('Notification settings'), findsOneWidget);
+          expect(find.text('Open System Preferences'), findsOneWidget);
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+
+    test('openSystemNotificationSettings is a no-op on Linux', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      final calls = <_RecordedProcess>[];
+      final session = ServerSession();
+      final desktop = DesktopService(
+        backend: MockAgyCoreBackend(),
+        session: session,
+        notify: (_, {bool shellVisible = false}) {},
+        settings: _FakeSettingsController(),
+        reportCaught: (_, _, [_, _ = '']) {},
+        reportUserError: (_, msg, err, [_]) {
+          session.lastError = '$msg: $err';
+        },
+        processStarter: (
+          String executable,
+          List<String> arguments, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          calls.add((
+            executable: executable,
+            arguments: List<String>.of(arguments),
+            mode: mode,
+          ));
+        },
+      );
+
+      await desktop.openSystemNotificationSettings();
+
+      expect(calls, isEmpty);
+      expect(session.lastError, isNull);
+    });
+  });
+
+  group('DB-12: external opener processes start detached', () {
+    test('DesktopService external openers use ProcessStartMode.detached', () async {
+      final calls = <_RecordedProcess>[];
+      var failFirstWt = true;
+      final session = ServerSession();
+      final desktop = DesktopService(
+        backend: MockAgyCoreBackend(),
+        session: session,
+        notify: (_, {bool shellVisible = false}) {},
+        settings: _FakeSettingsController(),
+        reportCaught: (_, _, [_, _ = '']) {},
+        reportUserError: (_, _, _, [_]) {},
+        processStarter: (
+          String executable,
+          List<String> arguments, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          calls.add((
+            executable: executable,
+            arguments: List<String>.of(arguments),
+            mode: mode,
+          ));
+          if (failFirstWt && executable == 'wt.exe') {
+            failFirstWt = false;
+            throw const ProcessException('wt.exe', [], 'not found', 2);
+          }
+        },
+      );
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await desktop.openWslTerminal('Ubuntu-24.04');
+      await desktop.openWslFiles('Ubuntu-24.04');
+      await desktop.openSystemNotificationSettings();
+      await desktop.launchExternalUrl('https://example.com');
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      await desktop.openSystemNotificationSettings();
+
+      expect(calls, isNotEmpty);
+      expect(
+        calls.map((c) => c.executable).toList(),
+        [
+          'wt.exe',
+          'cmd.exe',
+          'explorer.exe',
+          'explorer.exe',
+          'rundll32.exe',
+          'open',
+        ],
+      );
+      for (final call in calls) {
+        expect(
+          call.mode,
+          ProcessStartMode.detached,
+          reason: '${call.executable} ${call.arguments} must start detached',
+        );
+      }
+    });
+
+    testWidgets(
+      'FilePreviews Reveal and SettingsPage open folder start detached',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final calls = <_RecordedProcess>[];
+        debugExternalProcessStarter = (
+          String executable,
+          List<String> arguments, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          calls.add((
+            executable: executable,
+            arguments: List<String>.of(arguments),
+            mode: mode,
+          ));
+        };
+
+        final tmp = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('agy_db12_'),
+        );
+        addTearDown(() {
+          if (tmp != null && tmp.existsSync()) {
+            tmp.deleteSync(recursive: true);
+          }
+        });
+        final samplePdf = p.join(tmp!.path, 'report.pdf');
+        final ctrl = _DesktopAuditController(backend: _DesktopAuditBackend())
+          ..projects = [
+            ProjectItem(
+              id: 'proj-1',
+              name: 'Demo',
+              workspaceUris: [Uri.directory(tmp.path).toString()],
+            ),
+          ];
+        try {
+          final previews = FilePreviews(() => ctrl);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) =>
+                      previews.buildBinaryFileCard(context, samplePdf, 1024),
+                ),
+              ),
+            ),
+          );
+
+          await tester.tap(find.text('Reveal in File Manager'));
+          await tester.pump();
+          await tester.tap(find.text('Open Externally'));
+          await tester.pump();
+
+          expect(calls, hasLength(2));
+          expect(calls[0].mode, ProcessStartMode.detached);
+          expect(calls[1].mode, ProcessStartMode.detached);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SettingsPage(controller: ctrl, onBackToChat: () {}),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Demo'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(openFolderLabel()));
+          await tester.pump();
+
+          expect(calls, hasLength(3));
+          expect(calls[2].mode, ProcessStartMode.detached);
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  });
+
+  group('DB-13: open externally asks before running executables', () {
+    test(
+      'isExecutableFilePath checks required extensions case-insensitively and Windows trailing dots/spaces',
+      () {
+        const extensions = [
+          '.exe',
+          '.bat',
+          '.cmd',
+          '.ps1',
+          '.lnk',
+          '.desktop',
+          '.sh',
+          '.msi',
+          '.com',
+          '.scr',
+        ];
+        for (final ext in extensions) {
+          expect(
+            isExecutableFilePath('/tmp/payload$ext', isWindows: false),
+            isTrue,
+            reason: 'POSIX $ext should be treated as executable',
+          );
+          expect(
+            isExecutableFilePath(
+              'C:\\work\\PAYLOAD${ext.toUpperCase()}',
+              isWindows: true,
+            ),
+            isTrue,
+            reason: 'Windows ${ext.toUpperCase()} should be treated as executable',
+          );
+        }
+        expect(
+          isExecutableFilePath(r'C:\work\run.BAT. .', isWindows: true),
+          isTrue,
+        );
+        expect(
+          isExecutableFilePath('/tmp/run.sh.', isWindows: false),
+          isFalse,
+        );
+        expect(
+          isExecutableFilePath('/tmp/archive.zip', isWindows: false),
+          isFalse,
+        );
+        expect(
+          isExecutableFilePath(r'C:\work\readme.txt', isWindows: true),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'FilePreviews asks before running executables: Cancel aborts, Enter is safe, Reveal reveals, Run anyway launches detached',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final calls = <_RecordedProcess>[];
+        debugExternalProcessStarter = (
+          String executable,
+          List<String> arguments, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          calls.add((
+            executable: executable,
+            arguments: List<String>.of(arguments),
+            mode: mode,
+          ));
+        };
+
+        final ctrl = _DesktopAuditController(backend: _DesktopAuditBackend());
+        try {
+          final previews = FilePreviews(() => ctrl);
+          const scriptPath = '/tmp/project/run.sh';
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) =>
+                      previews.buildBinaryFileCard(context, scriptPath, 64),
+                ),
+              ),
+            ),
+          );
+
+          // Cancel leaves no process launched.
+          await tester.tap(find.text('Open Externally'));
+          await tester.pumpAndSettle();
+          expect(find.text('Open executable file?'), findsOneWidget);
+          final runButton = tester.widget<TextButton>(
+            find.widgetWithText(TextButton, 'Run anyway'),
+          );
+          expect(runButton.autofocus, isFalse);
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+          expect(calls, isEmpty);
+
+          // Accidental Enter must not execute the file.
+          await tester.tap(find.text('Open Externally'));
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          for (final call in calls) {
+            expect(
+              call.arguments,
+              isNot(contains(scriptPath)),
+              reason: 'Pressing Enter must not execute the file directly',
+            );
+          }
+          calls.clear();
+
+          // Reveal opens the containing folder.
+          await tester.tap(find.text('Open Externally'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Reveal in folder'));
+          await tester.pumpAndSettle();
+          expect(calls, hasLength(1));
+          expect(calls.single.mode, ProcessStartMode.detached);
+          expect(calls.single.arguments, ['/tmp/project']);
+
+          // Run anyway explicitly launches the file detached.
+          await tester.tap(find.text('Open Externally'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Run anyway'));
+          await tester.pumpAndSettle();
+          expect(calls, hasLength(2));
+          expect(calls.last.mode, ProcessStartMode.detached);
+          expect(calls.last.arguments, [scriptPath]);
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  });
+
+  group('DB-15: exit request flushes quota cache and shuts the core down', () {
+    testWidgets(
+      'exit request flushes pending quota cache and ui prefs and shuts core down',
+      (tester) async {
+        final tmp = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('agy_db15_'),
+        );
+        addTearDown(() {
+          if (tmp != null && tmp.existsSync()) {
+            tmp.deleteSync(recursive: true);
+          }
+        });
+        final cacheFile = File(p.join(tmp!.path, 'quotas.json'));
+        final backend = _DesktopAuditBackend();
+        final ctrl = _DesktopAuditController(
+          backend: backend,
+          quotaCacheFile: cacheFile,
+        );
+        try {
+          await ctrl.initialize(dataDir: tmp.path);
+          ctrl.markActiveQuotaDirty();
+          await tester.runAsync(() async { ctrl.setInspectorWidth(420); });
+          // Debounce is 250ms, so the cache file must not exist yet.
+          expect(cacheFile.existsSync(), isFalse);
+
+          await tester.pumpWidget(AgyClientApp(controller: ctrl));
+          await tester.pump();
+
+          final response = await tester.runAsync(
+            () => tester.binding.handleRequestAppExit(),
+          );
+          expect(response, AppExitResponse.exit);
+          expect(backend.shutdownCalls, 1);
+          expect(cacheFile.existsSync(), isTrue);
+          final decoded =
+              jsonDecode(cacheFile.readAsStringSync()) as Map<String, dynamic>;
+          expect(decoded['version'], 1);
+
+          final prefsFile = File(p.join(tmp.path, 'ui_preferences.json'));
+          expect(prefsFile.existsSync(), isTrue);
+
+          // Subsequent controller dispose must not shut down the backend a second time.
+          ctrl.dispose();
+          expect(backend.shutdownCalls, 1);
+        } finally {
+          ctrl.dispose();
+        }
+      },
+    );
+
+    test('prepareForExit times out hanging settings flush and shuts core down', () async {
+      final hang = Completer<ClientSettings>();
+      final backend = _DesktopAuditBackend();
+      final ctrl = _DesktopAuditController(backend: backend);
+      addTearDown(ctrl.dispose);
+      ctrl.debugPersistClientSettings = (_, _) => hang.future;
+
+      await ctrl.initialize();
+      ctrl.updateClientSettings(
+        ctrl.settings.copyWith(sendKeyMode: 'ctrl_enter'),
+      );
+
+      await ctrl.prepareForExit(flushTimeout: const Duration(milliseconds: 50));
+      expect(backend.shutdownCalls, 1);
+      if (!hang.isCompleted) {
+        hang.complete(ctrl.settings);
+      }
+      await pumpEventQueue();
+    });
+
+    testWidgets(
+      'Windows tray onQuitRequested flushes quota cache and shuts core down',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        final tmp = Directory.systemTemp.createTempSync('agy_db15_win_');
+        addTearDown(() {
+          if (tmp.existsSync()) {
+            tmp.deleteSync(recursive: true);
+          }
+        });
+        final cacheFile = File(p.join(tmp.path, 'quotas.json'));
+        final backend = _DesktopAuditBackend();
+        final ctrl = _DesktopAuditController(
+          backend: backend,
+          quotaCacheFile: cacheFile,
+        );
+        try {
+          await ctrl.initialize(dataDir: tmp.path);
+          ctrl.markActiveQuotaDirty();
+          expect(cacheFile.existsSync(), isFalse);
+
+          const channel = MethodChannel('agy_client/tray');
+          final message = channel.codec.encodeMethodCall(
+            const MethodCall('onQuitRequested'),
+          );
+          final messenger = tester.binding.defaultBinaryMessenger;
+          final reply = await tester.runAsync(
+            () => messenger.handlePlatformMessage(
+              channel.name,
+              message,
+              null,
+            ),
+          );
+          expect(reply, isNotNull);
+          expect(cacheFile.existsSync(), isTrue);
+          expect(backend.shutdownCalls, 1);
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  });
+}

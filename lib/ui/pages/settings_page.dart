@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -73,7 +72,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final cmd = buildExternalFileOpenCommand(fsPath);
     if (cmd == null) return;
     try {
-      await Process.start(cmd.executable, cmd.arguments);
+      await startDetachedProcess(cmd.executable, cmd.arguments);
     } catch (e) {
       reportCaughtError('OPEN_EXTERNAL', e);
     }

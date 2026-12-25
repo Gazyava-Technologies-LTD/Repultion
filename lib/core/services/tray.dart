@@ -30,6 +30,7 @@ class TrayLifecycle {
   void attach(
     void Function(bool) setInTray, {
     void Function(String)? onOpenWorkspace,
+    Future<void> Function()? onQuitRequested,
   }) {
     if (defaultTargetPlatform == TargetPlatform.windows) {
       try {
@@ -42,6 +43,10 @@ class TrayLifecycle {
                 : '';
             if (uri.isNotEmpty) {
               onOpenWorkspace?.call(uri);
+            }
+          } else if (call.method == 'onQuitRequested') {
+            if (onQuitRequested != null) {
+              await onQuitRequested();
             }
           }
         });
@@ -90,6 +95,11 @@ class TrayLifecycle {
 
   Future<void> hideToTray() => _invoke('hideToTray');
   Future<void> quitApp() => _invoke('quitApp');
+
+  Future<void> showNotification({
+    required String title,
+    required String body,
+  }) => _invoke('showNotification', {'title': title, 'body': body});
 
   Future<void> setThemeMode(String mode) async {
     if (_session.disposed) return;

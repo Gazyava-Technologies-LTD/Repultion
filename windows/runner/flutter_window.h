@@ -47,6 +47,9 @@ class FlutterWindow : public Win32Window {
   void HideToTray();
   void ShowFromTray();
   void ShowTrayContextMenu();
+  bool ShowTrayNotification(const std::string& title, const std::string& body);
+  void RequestQuitFromTray();
+  void ForceDestroyWindow();
 
   // The project to run.
   flutter::DartProject project_;
@@ -63,7 +66,9 @@ class FlutterWindow : public Win32Window {
   NOTIFYICONDATAW tray_icon_{};
   bool tray_icon_added_ = false;
   bool force_quit_ = false;
+  bool quit_requested_ = false;
   bool in_tray_ = false;
+  std::shared_ptr<bool> alive_;
   UINT activate_instance_message_ = 0;
 };
 
