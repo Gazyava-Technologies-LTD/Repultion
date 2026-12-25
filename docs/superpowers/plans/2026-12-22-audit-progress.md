@@ -64,7 +64,7 @@
 | 3.1 | UC-3, UR-9, UC-5, CH-12 | review | medium | `fix/3.1` |  | 1 |  |
 | 3.2 | UR-10, CH-13 | review | medium | `fix/3.2` |  | 1 |  |
 | 3.3 | UC-4 | queued | medium | `fix/3.3` | | 0 | |
-| 3.4 | WS-14, WS-15 | running | medium | `fix/3.4` |  | 0 |  |
+| 3.4 | WS-14, WS-15 | merged | medium | `fix/3.4` | `4c8b728` | 2 | `CodeEditingController` переведён на собственный постранично-построчный кэш (правка 1 символа в 2000-строчном файле токенизирует 1 строку, отдельное от общего LRU, пороги `2048`/`10000`/`512 KiB`, `WS-14`); `grepWorkspaceFiles` переведён на изолированный потоковый `startGitProcess` (`git grep -n -I --untracked -z -F -e <query> --`, `exit 1` не утекает в fallback) и `Isolate.run` вне git-репозитория со стабильной сортировкой `definitionsOnly` (`WS-15`). Во 2-м цикле: ранний выход на `\n`/`\r`/`\x00`, дедлайн 15 с в `_grepWorkspaceInIsolate`, правка ветки таймаута в `_grepWithGit`, убрана мёртвая переменная `cancelled`, `p.isAbsolute(rel)` в `parseGitGrepLine`, расширены тесты. Ревью: RED на базе и ц.2, APPROVE на `4c8b728` (44+1 Flutter, `analyze` чистый). |
 | 3.5 | CL-25, UP-14 | queued | medium | `fix/3.5` | | 0 | |
 | 4.1 | CH-11, CH-15, CH-21, CH-22, CH-26 | queued | medium | `fix/4.1` | | 0 | |
 | 4.2 | UR-15, UR-16, UR-17, UR-18, UR-19, UR-20, UR-21, UR-22, UR-23, UR-24, UR-25, UR-26 | queued | medium | `fix/4.2` | | 0 | |
@@ -306,6 +306,8 @@
 - N-45, RC-8 / DT-11. В контейнерах без процесса init при завершении тестового сервера задерживается освобождение группы из-за завершившегося дочернего sleep. Сценарий подтверждён локально. При 5.3 и во втором раунде проверить поведение тестового процесса в такой среде. Не путать с N-12.
 
 - N-46, PLAUSIBLE, CL-6. В lib/core/cluster/run_worktrees.dart:216–225 в _reconcileInFlight сохраняется результат future.whenComplete(), при завершении сравнивается с исходным future. При разных экземплярах повторный reconcile может вернуть завершившуюся сверку и не заметить изменения на диске. Проверить двумя последовательными сверками с разными результатами Git в раунде 1, срез 4.
+
+- N-47, low/nit, WS-14 / WS-15 (из 3.4). `test/ui/audit_editor_perf_test.dart:241-256` (смена `Brightness` и `clearRenderCache()` не изолированы); `lib/ui/widgets/editor_tools.dart:948-950,1001-1003` (признак таймаута `_grepWorkspaceInIsolate` не добавляется при 16 накопленных ошибках и логируется с `DEBUG` вместо `WARN`); `editor_tools.dart:772-778` (`stderrBytes` считает code units UTF-16); `audit_editor_perf_test.dart:179` (автовыход из degraded `bigDoc -> small` не проверен до `clearRenderCache()`); `editor_tools.dart:892` (`dir.list().toList()` ждёт полного листинга до проверки `isExpired()`). Проверить в раунде 1, срез 4/5.
 
 ## Раунд 1
 
