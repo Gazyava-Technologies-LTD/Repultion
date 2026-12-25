@@ -16,11 +16,11 @@
 
 ### Linux
 - На Debian и Ubuntu для сборки и тестов установите `clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev`. Заголовки GTK 3, X11 и Xi нужны хуку нативной сборки `cnativeapi`, от которого зависит `window_manager`.
-- Опциональные зависимости во время выполнения (в Nix-пакете `flake.nix` уже подключены):
-  - `xdg-utils` (`xdg-open`) — открытие ссылок и файлов во внешних приложениях;
-  - `wl-clipboard` (`wl-paste`) для Wayland или `xclip` для X11 — вставка изображений и файлов из буфера обмена по `Ctrl+V`;
-  - `tar` (`gnutar`) и `bzip2` — распаковка архивов `sherpa-onnx` и моделей голосового ввода;
-  - `libpulse-simple.so.0` (`libpulseaudio`) либо `pw-record` / `parec` / `arecord` и `pactl` (`alsa-lib` / PulseAudio) — запись с микрофона для голосового ввода.
+- Опциональные зависимости во время выполнения:
+  - **Входят в Nix-пакет (`flake.nix`):**
+    - `extraWrapProgramArgs`: `git`, `xdg-utils` (`xdg-open` — открытие ссылок и файлов во внешних приложениях), `wl-clipboard` (`wl-paste` для Wayland) и `xclip` (для X11 — вставка изображений и файлов по `Ctrl+V`), `gnutar` (`tar`) и `bzip2` (распаковка архивов `sherpa-onnx` и моделей голосового ввода);
+    - `runtimeDependencies`: `libglvnd` (OpenGL), `libpulseaudio` (`libpulse-simple.so.0`) и `alsa-lib` (`libasound.so.2`) для записи с микрофона.
+  - **Системные CLI-фолбэки (не входят в `flake.nix`):** `pw-record` (`pipewire`), `parec` / `pactl` (`pulseaudio`) и `arecord` (`alsa-utils`).
 - macOS не поддерживается (см. `README.md`).
 
 ### Опционально (для панели Sidecars)

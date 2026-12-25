@@ -38,7 +38,9 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repult
 
 - **Windows** — Install [Git for Windows](https://git-scm.com/downloads/win) for Git operations. If the app reports a missing MSVC runtime, install the [Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 - **Ubuntu 24.04** — Install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
-  - **Optional for features** (already bundled in the [Nix package](flake.nix)): `xdg-utils` (`xdg-open`) for opening links and files; `wl-clipboard` (`wl-paste`) on Wayland or `xclip` on X11 for pasting images and files with `Ctrl+V`; `tar` (`gnutar`) and `bzip2` for extracting `sherpa-onnx` voice models and runtime; `libpulse-simple.so.0` (`libpulseaudio`) or `pw-record` / `parec` / `arecord` and `pactl` (`alsa-lib` / PulseAudio) for microphone capture.
+  - **Optional for features**:
+    - **Bundled in the [Nix package](flake.nix):** `extraWrapProgramArgs` — `git`, `xdg-utils` (`xdg-open`, opening links and files), `wl-clipboard` (`wl-paste` on Wayland) and `xclip` (on X11, pasting images and files with `Ctrl+V`), `gnutar` (`tar`) and `bzip2` (extracting `sherpa-onnx` voice models and runtime); `runtimeDependencies` — `libglvnd` (OpenGL), `libpulseaudio` (`libpulse-simple.so.0`) and `alsa-lib` (`libasound.so.2`) for microphone capture.
+    - **System CLI fallbacks (not bundled in `flake.nix`):** `pw-record` (`pipewire`), `parec` / `pactl` (`pulseaudio`), and `arecord` (`alsa-utils`).
 
 Each release includes `SHA256SUMS`. Check the downloaded file with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
 

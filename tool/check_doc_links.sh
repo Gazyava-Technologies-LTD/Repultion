@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ORIG_PWD="$PWD"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ARGS=()
+for arg in "$@"; do
+  if [[ "$arg" = /* ]]; then
+    ARGS+=("$arg")
+  else
+    ARGS+=("$ORIG_PWD/$arg")
+  fi
+done
 cd "$ROOT"
 
-exec python3 - "$@" <<'PY'
+exec python3 - ${ARGS[@]+"${ARGS[@]}"} <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -30,7 +39,7 @@ def should_skip(target: str) -> bool:
     if not target or target.startswith("#"):
         return True
     lower = target.lower()
-    return lower.startswith(("http://", "https://", "mailto:"))
+    return lower.startswith(("http://", "https://", "mailto:", "data:"))
 
 
 def strip_fragment_and_query(target: str) -> str:
@@ -87,6 +96,9 @@ def main() -> int:
     all_errors: list[str] = []
 
     for md_path in files:
+        if not md_path.is_file():
+            all_errors.append(f"{md_path}: file not found")
+            continue
         checked, errors = check_file(md_path)
         total_checked += checked
         all_errors.extend(errors)
@@ -95,7 +107,7 @@ def main() -> int:
         for err in all_errors:
             print(err, file=sys.stderr)
         print(
-            f"Found {len(all_errors)} broken link(s) across {len(files)} file(s) "
+            f"Found {len(all_errors)} error(s) across {len(files)} file(s) "
             f"({total_checked} relative link(s) checked).",
             file=sys.stderr,
         )
