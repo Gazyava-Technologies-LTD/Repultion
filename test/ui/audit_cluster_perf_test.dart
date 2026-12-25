@@ -883,13 +883,7 @@ void main() {
       await tester.tap(find.text('Staging'));
       await tester.pump();
 
-      final writeInFinder = find.widgetWithText(TextField, 'Other (optional)…');
-      await tester.ensureVisible(writeInFinder);
-      await tester.pump();
-      await tester.enterText(writeInFinder, 'canary draft');
-      await tester.pump();
-
-      // Scroll far past cacheExtent to the bottom slice.
+      // Pass 1: scroll far past cacheExtent and confirm radio selection survived.
       final lastSliceFinder = find.byKey(const ValueKey('cluster_slice_acc_19'));
       await tester.scrollUntilVisible(
         lastSliceFinder,
@@ -900,7 +894,42 @@ void main() {
       await tester.pump();
       expect(lastSliceFinder, findsOneWidget);
 
-      // Scroll back to the waiting slice and verify selection & draft survived.
+      await tester.scrollUntilVisible(
+        find.text('Deploy target?'),
+        -400,
+        scrollable: scrollableFinder,
+        maxScrolls: 120,
+      );
+      await tester.pump();
+      final selectedOptionSemantics = tester.widget<Semantics>(
+        find
+            .ancestor(
+              of: find.text('Staging'),
+              matching: find.byWidgetPredicate(
+                (w) => w is Semantics && w.properties.inMutuallyExclusiveGroup == true,
+              ),
+            )
+            .first,
+      );
+      expect(selectedOptionSemantics.properties.selected, isTrue);
+      expect(find.byIcon(Icons.radio_button_checked_rounded), findsOneWidget);
+
+      // Pass 2: typing into "Other" clears single-select radio (UR-22) and draft survives scroll.
+      final writeInFinder = find.widgetWithText(TextField, 'Other (optional)…');
+      await tester.ensureVisible(writeInFinder);
+      await tester.pump();
+      await tester.enterText(writeInFinder, 'canary draft');
+      await tester.pump();
+
+      await tester.scrollUntilVisible(
+        lastSliceFinder,
+        400,
+        scrollable: scrollableFinder,
+        maxScrolls: 120,
+      );
+      await tester.pump();
+      expect(lastSliceFinder, findsOneWidget);
+
       await tester.scrollUntilVisible(
         find.text('Deploy target?'),
         -400,
@@ -912,7 +941,7 @@ void main() {
         find.widgetWithText(TextField, 'canary draft'),
       );
       expect(field.controller?.text, 'canary draft');
-      final optionSemantics = tester.widget<Semantics>(
+      final clearedOptionSemantics = tester.widget<Semantics>(
         find
             .ancestor(
               of: find.text('Staging'),
@@ -922,8 +951,7 @@ void main() {
             )
             .first,
       );
-      expect(optionSemantics.properties.selected, isTrue);
-      expect(find.byIcon(Icons.radio_button_checked_rounded), findsOneWidget);
+      expect(clearedOptionSemantics.properties.selected, isFalse);
 
       await harness.cancelRun();
       await tester.pump(const Duration(milliseconds: 200));

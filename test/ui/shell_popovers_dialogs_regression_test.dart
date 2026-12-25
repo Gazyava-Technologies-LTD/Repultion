@@ -267,6 +267,7 @@ void main() {
         label: disabled.label,
         isButton: true,
         hasEnabledState: true,
+        hasSelectedState: true,
       ),
     );
     await tester.tap(option);

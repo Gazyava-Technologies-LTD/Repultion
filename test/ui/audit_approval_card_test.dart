@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/chat_step_card.dart';
+import 'package:agy_client/ui/widgets/work_steps_group.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -56,6 +57,18 @@ List<String> _selectableTexts(WidgetTester tester) => [
     find.byType(SelectableText),
   ))
     widget.data ?? widget.textSpan?.toPlainText() ?? '',
+  for (final box in tester.widgetList<VirtualizedStepCodeBox>(
+    find.byType(VirtualizedStepCodeBox),
+  ))
+    [
+      for (final richText in tester.widgetList<RichText>(
+        find.descendant(
+          of: find.byWidget(box),
+          matching: find.byType(RichText),
+        ),
+      ))
+        richText.text.toPlainText(),
+    ].join('\n'),
 ];
 
 void main() {
