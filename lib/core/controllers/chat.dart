@@ -437,6 +437,12 @@ class ChatController {
         rawSteps,
         cascadeId: cascadeId,
       );
+      for (final entry in _state.activeStepsByIndex.entries) {
+        if (entry.value.waitingForInteraction &&
+            entry.key > _state.lastWaitingStepIndex) {
+          _state.lastWaitingStepIndex = entry.key;
+        }
+      }
       _state.failedHistoryLoads.remove(cascadeId);
     } catch (e) {
       _reportCaught('SELECT_CONVERSATION', e);
@@ -725,13 +731,29 @@ class ChatController {
     List<PendingAttachment> attachments = const [],
   }) async {
     final trimmed = text.trim();
-    if (_session.disposed ||
-        cascadeId.isEmpty ||
-        stepIndex < 0 ||
-        (trimmed.isEmpty && attachments.isEmpty)) {
+    if (_session.disposed || cascadeId.isEmpty || stepIndex < 0) {
       return false;
     }
-    final staged = List<PendingAttachment>.unmodifiable(attachments);
+    final validAttachments = <PendingAttachment>[];
+    var droppedAttachments = 0;
+    for (final attachment in attachments) {
+      if (attachment.hasSendableMedia) {
+        validAttachments.add(attachment);
+      } else {
+        droppedAttachments++;
+      }
+    }
+    if (droppedAttachments > 0) {
+      _logDiag(
+        'WARN',
+        'EDIT_RESEND',
+        'Dropped $droppedAttachments attachment(s) without inlineData or uri',
+      );
+    }
+    if (trimmed.isEmpty && validAttachments.isEmpty) {
+      return false;
+    }
+    final staged = List<PendingAttachment>.unmodifiable(validAttachments);
     final sourceKey = _drafts.draftKey(cascadeId);
     final sourceAccountId = sourceKey.$1;
     final sourceAccountRevision = _state.conversationAccountRevision;
@@ -813,6 +835,9 @@ class ChatController {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
       if (a[i].base64Data != b[i].base64Data) return false;
+      if (a[i].base64Data.isEmpty && a[i].effectiveUri != b[i].effectiveUri) {
+        return false;
+      }
       final pa = a[i].filePath;
       final pb = b[i].filePath;
       final normA = (pa != null && pa.isNotEmpty)

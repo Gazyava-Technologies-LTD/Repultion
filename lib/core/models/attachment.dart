@@ -5,6 +5,8 @@ import 'dart:typed_data';
 // ignore: depend_on_referenced_packages
 import 'package:meta/meta.dart' show visibleForTesting;
 
+import 'parsing.dart';
+
 typedef _Base64CacheKey = ({
   int length,
   int hash1,
@@ -332,18 +334,40 @@ class PendingAttachment {
     required this.mimeType,
     required this.base64Data,
     this.filePath,
+    this.uri,
   });
 
   final String name;
   final String mimeType;
   final String base64Data;
   final String? filePath;
+  final String? uri;
 
   bool get isImage => mimeType.startsWith('image/');
 
-  Map<String, dynamic> toMediaJson() => {
-        'mimeType': mimeType,
-        'inlineData': base64Data,
-        if (name.isNotEmpty) 'description': name,
-      };
+  String? get effectiveUri {
+    final rawUri = uri?.trim() ?? '';
+    if (rawUri.isNotEmpty) return rawUri;
+    final rawPath = filePath?.trim() ?? '';
+    if (rawPath.isEmpty) return null;
+    final parsed = Uri.tryParse(rawPath);
+    if (parsed != null && parsed.hasScheme && parsed.scheme.length > 1) {
+      return rawPath;
+    }
+    return pathToFileUri(rawPath);
+  }
+
+  bool get hasSendableMedia => base64Data.isNotEmpty || effectiveUri != null;
+
+  Map<String, dynamic> toMediaJson() {
+    final resolvedUri = effectiveUri;
+    return {
+      'mimeType': mimeType,
+      if (base64Data.isNotEmpty)
+        'inlineData': base64Data
+      else
+        'uri': ?resolvedUri,
+      if (name.isNotEmpty) 'description': name,
+    };
+  }
 }

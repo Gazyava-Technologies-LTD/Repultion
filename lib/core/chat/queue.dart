@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../agy_ffi.dart';
 import '../models.dart';
 import '../session.dart';
+import '../updates/integrity.dart' show sha256Bytes;
 import 'drafts.dart';
 import 'state.dart';
 
@@ -32,7 +34,49 @@ class QueuedChatMessage {
   String? get error => _error;
 }
 
-typedef AttachmentIdentity = ({String mimeType, String data});
+typedef AttachmentIdentity = ({String mimeType, String data, String uri});
+
+const int _attachmentDigestPrefixLength = 64 * 1024;
+
+AttachmentIdentity _attachmentIdentity(PendingAttachment attachment) => (
+  mimeType: attachment.mimeType.toLowerCase(),
+  data: attachment.base64Data,
+  uri: attachment.base64Data.isEmpty ? (attachment.effectiveUri ?? '') : '',
+);
+
+({String name, String mimeType, int length, String uri, String prefixDigest})
+_attachmentRetryKey(PendingAttachment attachment) {
+  final data = attachment.base64Data;
+  final prefix = data.length > _attachmentDigestPrefixLength
+      ? data.substring(0, _attachmentDigestPrefixLength)
+      : data;
+  final uri = data.isEmpty ? (attachment.effectiveUri ?? '') : '';
+  return (
+    name: attachment.name,
+    mimeType: attachment.mimeType.toLowerCase(),
+    length: data.length,
+    uri: uri,
+    prefixDigest: data.isEmpty ? '' : sha256Bytes(utf8.encode(prefix)),
+  );
+}
+
+bool _attachmentsMatchByContent(
+  List<PendingAttachment> a,
+  List<PendingAttachment> b,
+) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final left = a[i];
+    final right = b[i];
+    if (_attachmentRetryKey(left) != _attachmentRetryKey(right)) return false;
+    if (left.base64Data.length > _attachmentDigestPrefixLength &&
+        !identical(left.base64Data, right.base64Data) &&
+        left.base64Data != right.base64Data) {
+      return false;
+    }
+  }
+  return true;
+}
 
 String? _extractClientMessageId(Map<String, dynamic> raw) {
   final input = raw['userInput'];
@@ -102,9 +146,13 @@ class PendingTurn {
         for (final item in list) {
           if (item is! Map) return null;
           final data = item['inlineData'] ?? item['base64Data'] ?? item['data'];
+          final uri = item['uri'];
           final mime = item['mimeType'] ?? 'image/png';
-          if (data is! String || data.isEmpty || mime is! String) return null;
-          media.add((mimeType: mime.toLowerCase(), data: data));
+          if (mime is! String) return null;
+          final dataStr = data is String ? data : '';
+          final uriStr = dataStr.isEmpty && uri is String ? uri.trim() : '';
+          if (dataStr.isEmpty && uriStr.isEmpty) return null;
+          media.add((mimeType: mime.toLowerCase(), data: dataStr, uri: uriStr));
         }
       }
     }
@@ -398,10 +446,7 @@ class MessageQueue {
     final trimmed = text.trim();
     final media = [
       for (final attachment in attachments)
-        (
-          mimeType: attachment.mimeType.toLowerCase(),
-          data: attachment.base64Data,
-        ),
+        if (attachment.hasSendableMedia) _attachmentIdentity(attachment),
     ];
     var baselineMatchingUserInputs = 0;
     var knownStepCount = 0;
@@ -801,17 +846,11 @@ class MessageQueue {
     if (step.mediaBase64.isEmpty) return true;
     final optMedia = [
       for (final attachment in optimistic.mediaBase64)
-        (
-          mimeType: attachment.mimeType.toLowerCase(),
-          data: attachment.base64Data,
-        ),
+        _attachmentIdentity(attachment),
     ];
     final stepMedia = [
       for (final attachment in step.mediaBase64)
-        (
-          mimeType: attachment.mimeType.toLowerCase(),
-          data: attachment.base64Data,
-        ),
+        _attachmentIdentity(attachment),
     ];
     return listEquals(optMedia, stepMedia);
   }
@@ -889,7 +928,7 @@ class MessageQueue {
         .where(
           (item) =>
               item._unconfirmedTurn?.text == text &&
-              listEquals(item.attachments, attachments),
+              _attachmentsMatchByContent(item.attachments, attachments),
         )
         .firstOrNull;
     if (message == null) return false;
@@ -1095,11 +1134,30 @@ class MessageQueue {
 
     final text = message.text;
     final attachments = message.attachments;
+    final sendableAttachments = [
+      for (final attachment in attachments)
+        if (attachment.hasSendableMedia) attachment,
+    ];
+    if (sendableAttachments.length != attachments.length) {
+      _reportCaught(
+        'SEND_MEDIA',
+        StateError(
+          'Dropped ${attachments.length - sendableAttachments.length} attachment(s) without inlineData or uri',
+        ),
+        null,
+        'WARN',
+      );
+    }
+    if (text.isEmpty && sendableAttachments.isEmpty) {
+      return StateError(
+        'Cannot send an empty message without valid attachments.',
+      );
+    }
     final clientMessageId = _extractClientMessageId(message._request);
     final turn = _createPendingTurn(
       cascadeId,
       text,
-      attachments,
+      sendableAttachments,
       queue,
       clientMessageId: clientMessageId,
     );
@@ -1109,7 +1167,7 @@ class MessageQueue {
     queue.inFlight++;
     final optimistic = _optimisticMessage(
       text,
-      attachments,
+      sendableAttachments,
       clientMessageId: clientMessageId,
     );
     if (_state.activeCascadeId == cascadeId) {
@@ -1133,9 +1191,10 @@ class MessageQueue {
         'items': [
           if (text.isNotEmpty) {'text': text},
         ],
-        if (attachments.isNotEmpty)
+        if (sendableAttachments.isNotEmpty)
           'media': [
-            for (final attachment in attachments) attachment.toMediaJson(),
+            for (final attachment in sendableAttachments)
+              attachment.toMediaJson(),
           ],
       });
       _notify(_state.conversationSlicesFor(cascadeId));

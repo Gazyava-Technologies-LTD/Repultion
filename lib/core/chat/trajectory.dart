@@ -638,6 +638,7 @@ class TrajectoryController {
 
       var newUserStep = false;
       var waitingStep = false;
+      final wasLoading = _state.loadingConversation;
       if (mainUpd != null) {
         for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
           mainUpd['stepsUpdate'],
@@ -651,6 +652,11 @@ class TrajectoryController {
             }
             continue;
           }
+          final previousNeedsAttention =
+              previousStep != null &&
+              previousStep.waitingForInteraction &&
+              !_state.isInteractionAnswered(activeId, stepIdx) &&
+              _state.canRespondToInteraction(activeId, stepIdx);
           final resolved = _state.resolveIncomingStep(
             activeId,
             stepIdx,
@@ -685,19 +691,18 @@ class TrajectoryController {
               !_state.isInteractionAnswered(activeId, stepIdx) &&
               _state.canRespondToInteraction(activeId, stepIdx);
           waitingStep |= needsUserAttention;
-          if (_state.loadingConversation) {
-            _state.loadingConversation = false;
-          }
           if (_state.activeExecutionStatus.toLowerCase().contains('resuming') &&
               parsedStep.kind != ChatStepKind.userInput) {
             _state.activeExecutionStatus = '';
           }
           if (needsUserAttention && stepIdx > _state.lastWaitingStepIndex) {
             _state.lastWaitingStepIndex = stepIdx;
-            _desktop.triggerNotification(
-              isPermission: true,
-              message: 'Agent is waiting for your confirmation',
-            );
+            if (!wasLoading && !previousNeedsAttention) {
+              _desktop.triggerNotification(
+                isPermission: true,
+                message: 'Agent is waiting for your confirmation',
+              );
+            }
           }
         }
         final genUpd =

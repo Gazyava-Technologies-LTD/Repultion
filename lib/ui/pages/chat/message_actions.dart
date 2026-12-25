@@ -70,7 +70,7 @@ Future<void> editPastUserMessage(
   );
   if (conversation == null ||
       updated == null ||
-      (updated.isEmpty && step.mediaBase64.isEmpty)) {
+      (updated.isEmpty && !step.mediaBase64.any((a) => a.hasSendableMedia))) {
     return;
   }
   await ctrl.editAndResendMessage(

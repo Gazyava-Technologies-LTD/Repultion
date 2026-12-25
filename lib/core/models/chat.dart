@@ -553,16 +553,20 @@ class ChatStep {
                 m['base64Data']?.toString() ??
                 m['data']?.toString() ??
                 '';
-            final uri = m['uri']?.toString() ?? '';
+            final trimmedUri = (m['uri']?.toString() ?? '').trim();
+            final resolvedPath = trimmedUri.isNotEmpty
+                ? fileUriToPath(trimmedUri)
+                : '';
             final desc = m['description']?.toString() ??
                 m['caption']?.toString() ??
-                (uri.isNotEmpty ? shortFileName(uri) : 'attachment');
-            if (data.isNotEmpty || uri.isNotEmpty) {
+                (trimmedUri.isNotEmpty ? shortFileName(trimmedUri) : 'attachment');
+            if (data.isNotEmpty || trimmedUri.isNotEmpty) {
               out.add(PendingAttachment(
                 name: desc,
                 mimeType: mime,
                 base64Data: data,
-                filePath: uri.isNotEmpty ? fileUriToPath(uri) : null,
+                filePath: resolvedPath.isNotEmpty ? resolvedPath : null,
+                uri: trimmedUri.isNotEmpty ? trimmedUri : null,
               ));
             }
           }
