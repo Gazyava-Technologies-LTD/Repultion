@@ -161,5 +161,14 @@ void main() {
     expect(linuxAppCc, isNot(contains('gtk_drag_finish(')));
     expect(linuxCmake, contains('FATAL_ERROR'));
     expect(windowsCmake, contains('FATAL_ERROR'));
+    expect(windowsCmake, contains('add_custom_target(agy_check_rust_dll'));
+    expect(
+      windowsCmake,
+      contains('add_dependencies(\${BINARY_NAME} agy_check_rust_dll)'),
+    );
+    expect(
+      windowsCmake,
+      isNot(contains('add_custom_command(TARGET \${BINARY_NAME}')),
+    );
   });
 }

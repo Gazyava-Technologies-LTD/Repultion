@@ -112,7 +112,7 @@ elseif(NOT EXISTS "${RELEASE_DLL}")
   endif()
 endif()
 ]=])
-  add_custom_command(TARGET ${BINARY_NAME} PRE_BUILD
+  add_custom_target(agy_check_rust_dll
     COMMAND "${CMAKE_COMMAND}"
       "-DCONFIG=$<CONFIG>"
       "-DRELEASE_DLL=${AGY_RUST_DLL_RELEASE}"
@@ -120,6 +120,7 @@ endif()
       -P "${CMAKE_BINARY_DIR}/check_rust_dll.cmake"
     COMMENT "Checking Rust agy_core.dll for $<CONFIG> build"
     VERBATIM)
+  add_dependencies(${BINARY_NAME} agy_check_rust_dll)
   if(NOT EXISTS "${AGY_RUST_DLL_RELEASE}")
     if(EXISTS "${AGY_RUST_DLL_DEBUG}")
       message(WARNING
