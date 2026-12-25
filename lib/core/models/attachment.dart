@@ -357,14 +357,16 @@ class PendingAttachment {
     return pathToFileUri(rawPath);
   }
 
-  bool get hasSendableMedia => base64Data.isNotEmpty || effectiveUri != null;
+  bool get hasSendableMedia =>
+      base64Data.trim().isNotEmpty || effectiveUri != null;
 
   Map<String, dynamic> toMediaJson() {
+    final trimmedData = base64Data.trim();
     final resolvedUri = effectiveUri;
     return {
       'mimeType': mimeType,
-      if (base64Data.isNotEmpty)
-        'inlineData': base64Data
+      if (trimmedData.isNotEmpty)
+        'inlineData': trimmedData
       else
         'uri': ?resolvedUri,
       if (name.isNotEmpty) 'description': name,

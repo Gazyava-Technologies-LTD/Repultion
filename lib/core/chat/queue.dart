@@ -38,15 +38,18 @@ typedef AttachmentIdentity = ({String mimeType, String data, String uri});
 
 const int _attachmentDigestPrefixLength = 64 * 1024;
 
-AttachmentIdentity _attachmentIdentity(PendingAttachment attachment) => (
-  mimeType: attachment.mimeType.toLowerCase(),
-  data: attachment.base64Data,
-  uri: attachment.base64Data.isEmpty ? (attachment.effectiveUri ?? '') : '',
-);
+AttachmentIdentity _attachmentIdentity(PendingAttachment attachment) {
+  final data = attachment.base64Data.trim();
+  return (
+    mimeType: attachment.mimeType.toLowerCase(),
+    data: data,
+    uri: data.isEmpty ? (attachment.effectiveUri ?? '') : '',
+  );
+}
 
 ({String name, String mimeType, int length, String uri, String prefixDigest})
 _attachmentRetryKey(PendingAttachment attachment) {
-  final data = attachment.base64Data;
+  final data = attachment.base64Data.trim();
   final prefix = data.length > _attachmentDigestPrefixLength
       ? data.substring(0, _attachmentDigestPrefixLength)
       : data;
@@ -69,9 +72,11 @@ bool _attachmentsMatchByContent(
     final left = a[i];
     final right = b[i];
     if (_attachmentRetryKey(left) != _attachmentRetryKey(right)) return false;
-    if (left.base64Data.length > _attachmentDigestPrefixLength &&
-        !identical(left.base64Data, right.base64Data) &&
-        left.base64Data != right.base64Data) {
+    final leftData = left.base64Data.trim();
+    final rightData = right.base64Data.trim();
+    if (leftData.length > _attachmentDigestPrefixLength &&
+        !identical(leftData, rightData) &&
+        leftData != rightData) {
       return false;
     }
   }
@@ -149,7 +154,7 @@ class PendingTurn {
           final uri = item['uri'];
           final mime = item['mimeType'] ?? 'image/png';
           if (mime is! String) return null;
-          final dataStr = data is String ? data : '';
+          final dataStr = data is String ? data.trim() : '';
           final uriStr = dataStr.isEmpty && uri is String ? uri.trim() : '';
           if (dataStr.isEmpty && uriStr.isEmpty) return null;
           media.add((mimeType: mime.toLowerCase(), data: dataStr, uri: uriStr));
@@ -157,6 +162,29 @@ class PendingTurn {
       }
     }
     return media;
+  }
+
+  static bool _hasAmbiguousMediaRepresentation(
+    List<AttachmentIdentity> expected,
+    List<AttachmentIdentity> actual,
+  ) {
+    if (expected.length != actual.length) return false;
+    var hasCrossRepresentation = false;
+    for (var i = 0; i < expected.length; i++) {
+      final exp = expected[i];
+      final act = actual[i];
+      if (exp.mimeType != act.mimeType) return false;
+      final expInline = exp.data.isNotEmpty;
+      final expUri = !expInline && exp.uri.isNotEmpty;
+      final actInline = act.data.isNotEmpty;
+      final actUri = !actInline && act.uri.isNotEmpty;
+      if ((expInline && actUri) || (expUri && actInline)) {
+        hasCrossRepresentation = true;
+      } else if (exp != act) {
+        return false;
+      }
+    }
+    return hasCrossRepresentation;
   }
 
   bool isObservedInSteps(Iterable<ChatStep> steps) {
@@ -328,13 +356,14 @@ class MessageQueue {
     ModelOption? model, {
     bool forceImmediate = false,
   }) async {
+    final trimmed = text.trim();
     if (_session.disposed ||
         _session.switchingProfile ||
-        text.isEmpty ||
+        trimmed.isEmpty ||
         !_session.serverStatus.isRunning) {
       return;
     }
-    if (_retryUnconfirmedSend(cascadeId, text, const [])) return;
+    if (_retryUnconfirmedSend(cascadeId, trimmed, const [])) return;
     final request = _buildMessageRequest(
       isCloud: _state.isCloudConversation(cascadeId),
       model: model,
@@ -348,13 +377,13 @@ class MessageQueue {
         ConversationMessageQueue.new,
       );
       queue.messages.add(
-        QueuedChatMessage._(cascadeId, text, const [], request),
+        QueuedChatMessage._(cascadeId, trimmed, const [], request),
       );
       _notify(_state.conversationSlicesFor(cascadeId));
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
-    await _sendDirectMessage(cascadeId, text, const [], request);
+    await _sendDirectMessage(cascadeId, trimmed, const [], request);
   }
 
   void dismissQueuedMessage(QueuedChatMessage message) {
@@ -680,8 +709,24 @@ class MessageQueue {
     final trimmed = text.trim();
     if (_session.disposed ||
         _session.switchingProfile ||
-        (trimmed.isEmpty && attachments.isEmpty) ||
         !_session.serverStatus.isRunning) {
+      return;
+    }
+    final validAttachments = [
+      for (final attachment in attachments)
+        if (attachment.hasSendableMedia) attachment,
+    ];
+    if (validAttachments.length != attachments.length) {
+      _reportCaught(
+        'SEND_MEDIA',
+        StateError(
+          'Dropped ${attachments.length - validAttachments.length} attachment(s) without inlineData or uri',
+        ),
+        null,
+        'WARN',
+      );
+    }
+    if (trimmed.isEmpty && validAttachments.isEmpty) {
       return;
     }
 
@@ -692,7 +737,7 @@ class MessageQueue {
     final isCloudConv = _readActiveIsCloud();
     final model = _readSelectedModelOption();
     final request = _buildMessageRequest(isCloud: isCloudConv, model: model);
-    final staged = List<PendingAttachment>.unmodifiable(attachments);
+    final staged = List<PendingAttachment>.unmodifiable(validAttachments);
 
     var cascadeId = selectedId;
     if (cascadeId == null) {
@@ -1001,7 +1046,12 @@ class MessageQueue {
       } else if (index >= turn.baselineSummaryStepCount) {
         final media = PendingTurn._stepAttachments(step);
         ambiguous |=
-            media == null || (media.isEmpty && turn.attachments.isNotEmpty);
+            media == null ||
+            (media.isEmpty && turn.attachments.isNotEmpty) ||
+            PendingTurn._hasAmbiguousMediaRepresentation(
+              turn.attachments,
+              media,
+            );
       }
     }
     if (ambiguous ||

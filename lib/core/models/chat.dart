@@ -549,10 +549,11 @@ class ChatStep {
         for (final m in list) {
           if (m is Map<String, dynamic>) {
             final mime = m['mimeType']?.toString() ?? 'image/png';
-            final data = m['inlineData']?.toString() ??
-                m['base64Data']?.toString() ??
-                m['data']?.toString() ??
-                '';
+            final data = (m['inlineData']?.toString() ??
+                    m['base64Data']?.toString() ??
+                    m['data']?.toString() ??
+                    '')
+                .trim();
             final trimmedUri = (m['uri']?.toString() ?? '').trim();
             final resolvedPath = trimmedUri.isNotEmpty
                 ? fileUriToPath(trimmedUri)

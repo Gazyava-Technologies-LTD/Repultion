@@ -5,8 +5,10 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/updates/backend.dart';
+import 'package:agy_client/ui/pages/chat/message_actions.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
@@ -106,6 +108,9 @@ class _ChatLowController extends AgyController {
       calls.where((call) => call.$1 == 'RevertToCascadeStep').length;
 
   int get lastWaitingStepIndex => conversationState.lastWaitingStepIndex;
+
+  Future<void> sendSplitRaw(String cascadeId, String text) =>
+      messageQueue.sendSplitMessageForId(cascadeId, text, null);
 
   @override
   Map<String, String> get gitEnvironment => hermeticGitEnvironment;
@@ -413,7 +418,7 @@ void main() {
       expect(ctrl.queuedMessages, isEmpty);
       expect(ctrl.sentMessages, hasLength(3));
 
-      // Inline media send timed out while history only has server-side uri must not block retry.
+      // Scenario B (inlineData -> uri-only): must stay ambiguous without sending a duplicate.
       history = const [];
       await ctrl.selectConversation('conv-media-inline');
       const inlineAtt = PendingAttachment(
@@ -432,16 +437,56 @@ void main() {
       ];
       failSend = true;
       await ctrl.sendMessage('inline timeout', attachments: [inlineAtt]);
+      expect(ctrl.sentMessages, hasLength(4));
       final inlineQueued = ctrl.queuedMessages.single;
       expect(inlineQueued.error, contains('timed out'));
 
       failSend = false;
       ctrl.retryQueuedMessage(inlineQueued);
       await _waitUntil(
-        () => ctrl.queuedMessages.isEmpty,
+        () =>
+            inlineQueued.error != null &&
+            inlineQueued.error!.contains('Could not confirm'),
         reason:
-            'Timed-out inline send with server-side uri history was blocked from retry',
+            'Cross-representation inlineData vs uri-only step must stay ambiguous',
       );
+      expect(ctrl.queuedMessages, hasLength(1));
+      expect(ctrl.sentMessages, hasLength(4));
+
+      // Resending the same payload still reconciles against the unconfirmed turn (no duplicate).
+      await ctrl.sendMessage('inline timeout', attachments: [inlineAtt]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.queuedMessages, hasLength(1));
+      expect(ctrl.sentMessages, hasLength(4));
+      ctrl.dismissQueuedMessage(inlineQueued);
+      expect(ctrl.queuedMessages, isEmpty);
+
+      // Reverse Scenario B (uri-only -> inlineData-only): also ambiguous, no silent duplicate.
+      history = const [];
+      await ctrl.selectConversation('conv-media-uri-vs-inline');
+      history = [
+        _userStepWithMedia('uri timeout', [
+          {
+            'mimeType': 'image/png',
+            'inlineData': 'AQID',
+            'description': 'shot.png',
+          },
+        ]),
+      ];
+      failSend = true;
+      await ctrl.sendMessage('uri timeout', attachments: [serverMedia]);
+      expect(ctrl.sentMessages, hasLength(5));
+      final reverseQueued = ctrl.queuedMessages.single;
+      failSend = false;
+      ctrl.retryQueuedMessage(reverseQueued);
+      await _waitUntil(
+        () =>
+            reverseQueued.error != null &&
+            reverseQueued.error!.contains('Could not confirm'),
+        reason:
+            'Cross-representation uri-only vs inlineData step must stay ambiguous',
+      );
+      expect(ctrl.queuedMessages, hasLength(1));
       expect(ctrl.sentMessages, hasLength(5));
     });
   });
@@ -474,13 +519,30 @@ void main() {
       expect(pathOnlyJson.containsKey('inlineData'), isFalse);
       expect(pathOnlyJson['uri'], 'file:///tmp/local.png');
 
-      // Completely empty attachment never serializes inlineData.
+      // Completely empty and whitespace-only attachments never serialize inlineData.
       const broken = PendingAttachment(
         name: 'broken.png',
         mimeType: 'image/png',
         base64Data: '',
       );
+      const whitespaceOnly = PendingAttachment(
+        name: 'ws.png',
+        mimeType: 'image/png',
+        base64Data: '   \n\t ',
+      );
+      expect(broken.hasSendableMedia, isFalse);
       expect(broken.toMediaJson().containsKey('inlineData'), isFalse);
+      expect(whitespaceOnly.hasSendableMedia, isFalse);
+      expect(whitespaceOnly.toMediaJson().containsKey('inlineData'), isFalse);
+
+      // parseMedia ignores whitespace-only inlineData when uri is empty.
+      final wsStep = ChatStep.fromJson(
+        0,
+        _userStepWithMedia('ws', [
+          {'mimeType': 'image/png', 'inlineData': '   '},
+        ]),
+      );
+      expect(wsStep.mediaBase64, isEmpty);
 
       final backend = _ChatLowBackend();
       final ctrl = _ChatLowController(
@@ -515,7 +577,7 @@ void main() {
         cascadeId: 'conv-edit-drop',
         stepIndex: 0,
         text: 'edited without broken',
-        attachments: [broken],
+        attachments: [broken, whitespaceOnly],
       );
       expect(okDrop, isTrue);
       expect(ctrl.sentMessages, hasLength(2));
@@ -540,7 +602,75 @@ void main() {
       expect(okEmpty, isFalse);
       expect(ctrl.revertCount, revertsBefore);
       expect(ctrl.sentMessages, hasLength(sendsBefore));
+
+      // 4. sendMessage filters unsendable attachments with WARN before queueing.
+      backend.diagLogs.clear();
+      await ctrl.sendMessage('queued without broken', attachments: [whitespaceOnly]);
+      expect(ctrl.queuedMessages, hasLength(1));
+      expect(ctrl.queuedMessages.single.attachments, isEmpty);
+      expect(
+        backend.diagLogs.any((w) => w.$1 == 'WARN' && w.$2 == 'SEND_MEDIA'),
+        isTrue,
+      );
     });
+
+    testWidgets(
+      'editPastUserMessage logs WARN when aborted with empty text and broken media',
+      (tester) async {
+        final backend = _ChatLowBackend();
+        final ctrl = _ChatLowController(backend: backend);
+        addTearDown(ctrl.dispose);
+        await tester.runAsync(() async {
+          await ctrl.initialize();
+          await ctrl.selectConversation('conv-edit-dialog');
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () => unawaited(
+                    editPastUserMessage(
+                      ctx,
+                      ctrl,
+                      const ChatStep(
+                        index: 0,
+                        kind: ChatStepKind.userInput,
+                        rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+                        status: 'CORTEX_STEP_STATUS_DONE',
+                        text: '   ',
+                        mediaBase64: [
+                          PendingAttachment(
+                            name: 'ws.png',
+                            mimeType: 'image/png',
+                            base64Data: '   ',
+                          ),
+                        ],
+                      ),
+                      () => true,
+                    ),
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Resend'));
+        await tester.pumpAndSettle();
+
+        expect(
+          backend.diagLogs.any((w) => w.$1 == 'WARN' && w.$2 == 'EDIT_RESEND'),
+          isTrue,
+        );
+        expect(ctrl.revertCount, 0);
+        expect(ctrl.sentMessages, isEmpty);
+      },
+    );
   });
 
   group('CH-22', () {
@@ -642,11 +772,33 @@ void main() {
       );
       expect(ctrl.sentMessages, hasLength(5));
       expect(ctrl.queuedMessages, hasLength(1));
+
+      // sendSplitMessageForId trims whitespace before matching unconfirmed sends.
+      await ctrl.openSplitConversation('conv-split-trim');
+      history = const [];
+      failSend = true;
+      await ctrl.sendSplitRaw('conv-split-trim', '  split msg  ');
+      expect(ctrl.sentMessages, hasLength(6));
+      expect(ctrl.splitQueuedMessages, hasLength(1));
+      expect(ctrl.sentMessages.last['items'], [
+        {'text': 'split msg'},
+      ]);
+      history = [
+        _userStepWithMedia('split msg', const []),
+      ];
+      await ctrl.sendSplitRaw('conv-split-trim', 'split msg');
+      await _waitUntil(
+        () => ctrl.splitQueuedMessages.isEmpty,
+        reason: 'Trimmed split retry should reconcile instead of re-sending',
+      );
+      expect(ctrl.sentMessages, hasLength(6));
     });
   });
 
   group('CH-26', () {
     test('formatTokenCount rounds at boundaries', () {
+      expect(formatTokenCount(-5), '-5');
+      expect(formatTokenCount(0), '0');
       expect(formatTokenCount(999), '999');
       // Keeps existing lowercase 'k' suffix required by widget_test.dart ('281k in · 4.3k out').
       expect(formatTokenCount(1000), '1.0k');

@@ -834,8 +834,10 @@ class ChatController {
   ) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i].base64Data != b[i].base64Data) return false;
-      if (a[i].base64Data.isEmpty && a[i].effectiveUri != b[i].effectiveUri) {
+      final dataA = a[i].base64Data.trim();
+      final dataB = b[i].base64Data.trim();
+      if (dataA != dataB) return false;
+      if (dataA.isEmpty && a[i].effectiveUri != b[i].effectiveUri) {
         return false;
       }
       final pa = a[i].filePath;

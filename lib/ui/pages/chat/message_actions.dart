@@ -68,9 +68,17 @@ Future<void> editPastUserMessage(
       );
     },
   );
-  if (conversation == null ||
-      updated == null ||
-      (updated.isEmpty && !step.mediaBase64.any((a) => a.hasSendableMedia))) {
+  if (conversation == null || updated == null) {
+    return;
+  }
+  if (updated.isEmpty && !step.mediaBase64.any((a) => a.hasSendableMedia)) {
+    if (step.mediaBase64.isNotEmpty) {
+      ctrl.logDiag(
+        'WARN',
+        'EDIT_RESEND',
+        'Dropped ${step.mediaBase64.length} attachment(s) without inlineData or uri',
+      );
+    }
     return;
   }
   await ctrl.editAndResendMessage(
