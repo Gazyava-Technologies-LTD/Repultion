@@ -191,6 +191,32 @@ class _FakeProcess implements Process {
   }
 }
 
+class _ControlledProcess implements Process {
+  _ControlledProcess({required this.exitFuture, String stdoutText = ''})
+    : stdout = Stream.value(utf8.encode(stdoutText)),
+      stderr = const Stream.empty();
+
+  final Future<int> exitFuture;
+
+  @override
+  Future<int> get exitCode => exitFuture;
+
+  @override
+  final Stream<List<int>> stdout;
+
+  @override
+  final Stream<List<int>> stderr;
+
+  @override
+  IOSink get stdin => throw UnimplementedError();
+
+  @override
+  int get pid => 12346;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) => true;
+}
+
 class _FakeHttpResponse extends Fake implements HttpClientResponse {
   _FakeHttpResponse(this._body);
 
@@ -422,6 +448,18 @@ void main() {
       );
       expect(badCwdRes.exitCode, -1);
       expect(badCwdRes.stderr, contains('unsafe characters'));
+      final trailingDotBat = await batGuardRunner.run(
+        r'C:\Sdk\cmdline-tools\latest\bin\android.bat.',
+        const ['preview', 'render', '--file', r'C:\repo\My&Preview.kt'],
+      );
+      expect(trailingDotBat.exitCode, -1);
+      expect(trailingDotBat.stderr, contains('unsafe characters'));
+      final trailingDotCmd = await batGuardRunner.run(
+        r'C:\Sdk\cmdline-tools\latest\bin\android.cmd. ',
+        const ['preview', 'render', '--file', r'C:\repo\My&Preview.kt'],
+      );
+      expect(trailingDotCmd.exitCode, -1);
+      expect(trailingDotCmd.stderr, contains('unsafe characters'));
       expect(
         () => batGuardRunner.start(
           r'C:\Sdk\cmdline-tools\latest\bin\android.bat',
@@ -430,6 +468,74 @@ void main() {
         throwsArgumentError,
       );
       expect(batSpawned, isFalse);
+
+      // Root-relative Windows path `\adb.exe` must be rejected at `C:\`.
+      final rootRelRunner = ProcessRunner(
+        isWindows: true,
+        environment: const {'SystemRoot': r'C:\Windows'},
+        currentDirectory: () => r'C:\',
+        fileExists: (path) async => false,
+        startProcess: (
+          exe,
+          args, {
+          workingDirectory,
+          environment,
+          mode = ProcessStartMode.normal,
+          runInShell = false,
+        }) async => _FakeProcess(
+          stdoutBytes: utf8.encode('\\adb.exe\r\nC:\\Sdk\\adb.exe\r\n'),
+        ),
+      );
+      expect(await rootRelRunner.resolveTool('adb'), r'C:\Sdk\adb.exe');
+
+      // POSIX resolution prefers `/usr/bin/which`, falls back to `which`,
+      // and rejects relative paths and direct CWD matches.
+      final posixWhichCalls = <String>[];
+      final posixUsrWhich = ProcessRunner(
+        isWindows: false,
+        environment: const {},
+        currentDirectory: () => '/home/user/repo',
+        fileExists: (path) async => path == '/usr/bin/which',
+        startProcess: (
+          exe,
+          args, {
+          workingDirectory,
+          environment,
+          mode = ProcessStartMode.normal,
+          runInShell = false,
+        }) async {
+          posixWhichCalls.add(exe);
+          return _FakeProcess(
+            stdoutBytes: utf8.encode(
+              './adb\n'
+              '/home/user/repo/adb\n'
+              '/opt/sdk/adb\n',
+            ),
+          );
+        },
+      );
+      expect(await posixUsrWhich.resolveTool('adb'), '/opt/sdk/adb');
+      expect(posixWhichCalls, ['/usr/bin/which']);
+
+      final posixFallbackWhich = ProcessRunner(
+        isWindows: false,
+        environment: const {},
+        currentDirectory: () => '/home/user/repo',
+        fileExists: (path) async => false,
+        startProcess: (
+          exe,
+          args, {
+          workingDirectory,
+          environment,
+          mode = ProcessStartMode.normal,
+          runInShell = false,
+        }) async {
+          posixWhichCalls.add(exe);
+          return _FakeProcess(stdoutBytes: utf8.encode('/opt/alt/adb\n'));
+        },
+      );
+      expect(await posixFallbackWhich.resolveTool('adb'), '/opt/alt/adb');
+      expect(posixWhichCalls, ['/usr/bin/which', 'which']);
 
       // Parser edge cases: headerless adb output and AVDs starting with log words.
       final headerless = parseAdbDevices(
@@ -634,6 +740,123 @@ void main() {
     },
   );
 
+  testWidgets('concurrent refresh and adb error preserve launching AVDs', (
+    tester,
+  ) async {
+    var failAdb = false;
+    Completer<int>? adbGate;
+    Completer<Process>? launchGate;
+    var avdLaunches = 0;
+
+    final runner = ProcessRunner(
+      isWindows: false,
+      environment: const {'ANDROID_HOME': '/sdk'},
+      fileExists: (path) async =>
+          path == '/sdk/platform-tools/adb' ||
+          path == '/sdk/emulator/emulator',
+      startProcess: (
+        exe,
+        args, {
+        workingDirectory,
+        environment,
+        mode = ProcessStartMode.normal,
+        runInShell = false,
+      }) async {
+        if (exe == '/sdk/platform-tools/adb' && args.first == 'devices') {
+          if (adbGate != null) {
+            return _ControlledProcess(
+              exitFuture: adbGate.future,
+              stdoutText: 'List of devices attached\n',
+            );
+          }
+          if (failAdb) {
+            return _FakeProcess(exitCode: 1, stderrText: 'adb failed');
+          }
+          return _FakeProcess(
+            stdoutBytes: utf8.encode('List of devices attached\n'),
+          );
+        }
+        if (exe == '/sdk/emulator/emulator' && args.contains('-list-avds')) {
+          return _FakeProcess(stdoutBytes: utf8.encode('Pixel_Race\n'));
+        }
+        if (exe == '/sdk/emulator/emulator' && args.contains('-avd')) {
+          avdLaunches++;
+          if (launchGate != null) return launchGate.future;
+          return _FakeProcess();
+        }
+        return _FakeProcess();
+      },
+    );
+
+    final ctrl = _RpcController(backend: FakeNativeBackend());
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      _app(NativeSidecarsPanel(controller: ctrl, processRunner: runner)),
+    );
+    await tester.pump();
+
+    ActionChip avdChip() => tester.widget<ActionChip>(
+      find.ancestor(
+        of: find.text('Pixel_Race'),
+        matching: find.byType(ActionChip),
+      ),
+    );
+
+    // Seed AVDs with an initial successful refresh.
+    await tester.tap(find.byTooltip('Refresh ADB & AVDs'));
+    await tester.pumpAndSettle();
+    expect(avdChip().onPressed, isNotNull);
+
+    // 1. Start a refresh and click the AVD chip while refresh is in flight.
+    adbGate = Completer<int>();
+    await tester.tap(find.byTooltip('Refresh ADB & AVDs'));
+    await tester.pump();
+    await tester.tap(find.text('Pixel_Race'));
+    await tester.pumpAndSettle();
+    expect(avdLaunches, 1);
+    expect(avdChip().onPressed, isNull);
+
+    // Completing the concurrent refresh must keep the newly launched AVD disabled.
+    adbGate.complete(0);
+    adbGate = null;
+    await tester.pumpAndSettle();
+    expect(avdChip().onPressed, isNull);
+
+    // 2. An adb failure on refresh must keep _launchingAvds disabled.
+    failAdb = true;
+    await tester.tap(find.byTooltip('Refresh ADB & AVDs'));
+    await tester.pumpAndSettle();
+    expect(avdChip().onPressed, isNull);
+
+    // 3. A subsequent successful refresh clears the finished AVD launch.
+    failAdb = false;
+    await tester.tap(find.byTooltip('Refresh ADB & AVDs'));
+    await tester.pumpAndSettle();
+    expect(avdChip().onPressed, isNotNull);
+
+    // 4. An AVD launch already in flight when refresh starts and finishes
+    // must remain disabled.
+    launchGate = Completer<Process>();
+    await tester.tap(find.text('Pixel_Race'));
+    await tester.pump();
+    expect(avdLaunches, 2);
+    expect(avdChip().onPressed, isNull);
+
+    await tester.tap(find.byTooltip('Refresh ADB & AVDs'));
+    await tester.pumpAndSettle();
+    expect(avdChip().onPressed, isNull);
+
+    launchGate.complete(_FakeProcess());
+    launchGate = null;
+    await tester.pumpAndSettle();
+    expect(avdChip().onPressed, isNull);
+
+    // 5. After that launch finishes, a successful refresh re-enables the chip.
+    await tester.tap(find.byTooltip('Refresh ADB & AVDs'));
+    await tester.pumpAndSettle();
+    expect(avdChip().onPressed, isNotNull);
+  });
+
   testWidgets('preview scan runs off the ui isolate', (tester) async {
     final root = Directory.systemTemp.createTempSync('compose_scan_');
     addTearDown(() => root.deleteSync(recursive: true));
@@ -691,6 +914,23 @@ void main() {
       () => scanComposePreviewsInIsolate(limitedRoot.path, maxFiles: 4),
     );
     expect(limited, isEmpty);
+
+    // Visited-entry limit stops traversal before reaching later .kt files.
+    final visitedRoot = Directory.systemTemp.createTempSync('compose_visited_');
+    addTearDown(() => visitedRoot.deleteSync(recursive: true));
+    for (var i = 0; i < 4; i++) {
+      File(p.join(visitedRoot.path, 'a_$i.txt')).writeAsStringSync('txt');
+    }
+    File(p.join(visitedRoot.path, 'z_late.kt'))
+        .writeAsStringSync('@Preview\nfun TooLate() {}');
+    final visitedLimited = await tester.runAsync(
+      () => scanComposePreviewsInIsolate(
+        visitedRoot.path,
+        maxFiles: 100,
+        maxVisitedEntries: 3,
+      ),
+    );
+    expect(visitedLimited, isEmpty);
 
     // Lazy trigger: panel does not scan until Compose Preview tab is opened.
     var scanCalls = 0;

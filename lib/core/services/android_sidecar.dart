@@ -39,7 +39,10 @@ const Set<String> _kAllowedAndroidTools = {'adb', 'emulator', 'android'};
 final RegExp _cmdMetaCharRe = RegExp(r'[&|^%()<>!"\r\n\x00]');
 
 bool isWindowsBatchScript(String executable) {
-  final lower = executable.trim().toLowerCase();
+  final lower = executable
+      .trim()
+      .toLowerCase()
+      .replaceFirst(RegExp(r'[.\s]+$'), '');
   return lower.endsWith('.bat') || lower.endsWith('.cmd');
 }
 
@@ -121,6 +124,7 @@ class ProcessRunner {
 
   bool _isDisallowedCandidate(String candidate, p.Context pathCtx) {
     if (!pathCtx.isAbsolute(candidate)) return true;
+    if (isWindows && pathCtx.isRootRelative(candidate)) return true;
     final cwd = currentDirectory.trim();
     if (cwd.isEmpty || !pathCtx.isAbsolute(cwd)) return false;
     return pathCtx.equals(pathCtx.dirname(candidate), cwd);

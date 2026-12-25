@@ -55,6 +55,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   List<({String serial, String state, String model})> _adbDevices = const [];
   List<String> _avds = const [];
   final Set<String> _launchingAvds = {};
+  final Set<String> _inFlightAvdLaunches = {};
   String? _selectedSerial;
   ({Uint8List png, Size size})? _screen;
   (AgyController, int, String?)? _workspaceScope;
@@ -164,6 +165,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     if (_loadingDevices) return;
     final workspace = _currentWorkspace;
     final request = ++_devicesRequest;
+    final launchingAtStart = Set<String>.of(_launchingAvds);
     bool isCurrent() =>
         mounted && workspace == _currentWorkspace && request == _devicesRequest;
     setState(() {
@@ -232,7 +234,11 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         _deviceError = deviceError;
         _adbDevices = devices;
         _avds = avds;
-        _launchingAvds.clear();
+        if (deviceError == null) {
+          _launchingAvds.removeAll(
+            launchingAtStart.difference(_inFlightAvdLaunches),
+          );
+        }
         final keepSelected = devices.any(
           (device) =>
               device.serial == _selectedSerial && device.state == 'device',
@@ -339,6 +345,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
 
   Future<void> _launchAvd(String avdName) async {
     if (!_launchingAvds.add(avdName)) return;
+    _inFlightAvdLaunches.add(avdName);
     final workspace = _currentWorkspace;
     setState(() => _deviceError = null);
     try {
@@ -376,6 +383,8 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           _deviceError = 'Could not start AVD: $e';
         });
       }
+    } finally {
+      _inFlightAvdLaunches.remove(avdName);
     }
   }
 
