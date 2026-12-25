@@ -983,15 +983,14 @@ fn dropped_event_logging_is_rate_limited_and_deferred_outside_lock() {
 
     let first = drop_transcript(&mut queue, 10_000);
     assert!(
-        first
-            .drop_log
-            .as_deref()
-            .is_some_and(|msg| msg.contains("voiceTranscript") && !msg.contains("suppressed=")),
+        first.drop_logs.len() == 1
+            && first.drop_logs[0].contains("voiceTranscript")
+            && !first.drop_logs[0].contains("suppressed="),
         "expected first dropped transcript notice, got {:?}",
-        first.drop_log
+        first.drop_logs
     );
-    assert!(drop_transcript(&mut queue, 10_001).drop_log.is_none());
-    assert!(drop_transcript(&mut queue, 10_002).drop_log.is_none());
+    assert!(drop_transcript(&mut queue, 10_001).drop_logs.is_empty());
+    assert!(drop_transcript(&mut queue, 10_002).drop_logs.is_empty());
 
     queue
         .drop_log_rates
@@ -1000,13 +999,48 @@ fn dropped_event_logging_is_rate_limited_and_deferred_outside_lock() {
         .last_logged_at -= Duration::from_secs(6);
     let after_window = drop_transcript(&mut queue, 10_003);
     assert!(
-        after_window
-            .drop_log
-            .as_deref()
-            .is_some_and(|msg| msg.contains("suppressed=2")),
+        after_window.drop_logs.len() == 1 && after_window.drop_logs[0].contains("suppressed=2"),
         "expected suppressed=2 after burst window, got {:?}",
-        after_window.drop_log
+        after_window.drop_logs
     );
+}
+
+#[test]
+fn event_notice_merge_preserves_multiple_drop_logs() {
+    let mut queue = EventQueue::default();
+    for index in 0..MAX_EVENT_QUEUE {
+        queue.push_owned(
+            EventOwner::Global,
+            CoreEvent::VoiceTranscript {
+                target_key: "main".to_owned(),
+                text: format!("t{index}"),
+                generation: index as u64,
+            },
+        );
+    }
+
+    let first = queue.push_owned(
+        TEST_OWNER,
+        CoreEvent::ServerStatus {
+            status: ServerStatus {
+                state: "error".to_owned(),
+                ..ServerStatus::default()
+            },
+        },
+    );
+    let second = queue.push_owned(
+        EventOwner::Global,
+        CoreEvent::VoiceTranscript {
+            target_key: "main".to_owned(),
+            text: "dropped".to_owned(),
+            generation: 10_000,
+        },
+    );
+
+    let merged = first.merge(second);
+    assert_eq!(merged.drop_logs.len(), 2, "got {:?}", merged.drop_logs);
+    assert!(merged.drop_logs[0].contains("serverStatus"));
+    assert!(merged.drop_logs[1].contains("voiceTranscript"));
 }
 
 #[test]

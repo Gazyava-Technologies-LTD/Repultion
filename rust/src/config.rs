@@ -298,6 +298,15 @@ impl PreventSleepOwner {
             return;
         };
         if let Err(err) = worker.tx.send(PreventSleepCommand::Set(enabled)) {
+            if !enabled {
+                crate::diag_log::log_line(
+                    "WARN",
+                    "SLEEP",
+                    &format!("prevent-sleep owner thread exited before clear command: {err}"),
+                );
+                *guard = None;
+                return;
+            }
             crate::diag_log::log_line(
                 "WARN",
                 "SLEEP",
@@ -1686,6 +1695,28 @@ mod tests {
         owner.set(true);
         owner.shutdown();
         assert_eq!(*calls.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn prevent_sleep_does_not_respawn_on_disable_after_exit() {
+        use std::sync::{mpsc, Arc, Mutex};
+
+        let calls: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let owner = PreventSleepOwner::new(move |enabled| {
+            recorded.lock().unwrap().push(enabled);
+        });
+
+        let (dead_tx, dead_rx) = mpsc::channel();
+        drop(dead_rx);
+        *crate::lock_or_recover(&owner.worker) = Some(PreventSleepWorker {
+            tx: dead_tx,
+            handle: None,
+        });
+
+        owner.set(false);
+        assert!(crate::lock_or_recover(&owner.worker).is_none());
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[test]

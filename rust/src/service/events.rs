@@ -220,36 +220,35 @@ pub(super) type WakeupCallback = Arc<RwLock<Option<extern "C" fn()>>>;
 pub(crate) struct EventNotice {
     wakeup: Option<WakeupCallback>,
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) drop_log: Option<String>,
+    pub(super) drop_logs: Vec<String>,
 }
 
 impl EventNotice {
     pub(crate) const fn none() -> Self {
         Self {
             wakeup: None,
-            drop_log: None,
+            drop_logs: Vec::new(),
         }
     }
 
     pub(crate) fn from_wakeup(wakeup: Option<WakeupCallback>) -> Self {
         Self {
             wakeup,
-            drop_log: None,
+            drop_logs: Vec::new(),
         }
     }
 
     fn from_drop_log(drop_log: Option<String>) -> Self {
         Self {
             wakeup: None,
-            drop_log,
+            drop_logs: drop_log.into_iter().collect(),
         }
     }
 
-    pub(crate) fn merge(self, other: Self) -> Self {
-        Self {
-            wakeup: self.wakeup.or(other.wakeup),
-            drop_log: self.drop_log.or(other.drop_log),
-        }
+    pub(crate) fn merge(mut self, other: Self) -> Self {
+        self.wakeup = self.wakeup.or(other.wakeup);
+        self.drop_logs.extend(other.drop_logs);
+        self
     }
 }
 
@@ -394,7 +393,7 @@ impl EventQueue {
                 }
             }
         }
-        if let Some(msg) = notice.drop_log {
+        for msg in notice.drop_logs {
             crate::diag_log::log_line("WARN", "EVENTS", &msg);
         }
     }
