@@ -53,3 +53,8 @@ app.*.map.json
 # Local language_server binaries
 /backend/
 /language_server*
+
+# Nix build outputs and packaging artifacts
+/result
+/result-*
+/dist/

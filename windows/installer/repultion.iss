@@ -19,7 +19,7 @@
 #endif
 
 [Setup]
-; Fixed GUID — never change: matches kRepultionInnoAppId in lib/core/app_updater.dart
+; Fixed GUID — never change: matches kRepultionInnoAppId in lib/core/updates/releases.dart
 ; so the Windows Registry Uninstall key stays {8F3B4D92-6C1E-4A7B-9E25-3D7A1C4E8B6F}_is1.
 AppId={{8F3B4D92-6C1E-4A7B-9E25-3D7A1C4E8B6F}
 AppName=Repultion
