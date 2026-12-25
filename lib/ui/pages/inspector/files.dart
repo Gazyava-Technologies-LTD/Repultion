@@ -1044,6 +1044,8 @@ class InspectorFilesTab extends StatelessWidget {
   Widget _findBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final searchPattern = state.editorCtrl.searchPattern;
+    final caseSensitive = state.editorCtrl.searchCaseSensitive;
+    final wholeWord = state.editorCtrl.searchWholeWord;
     return Container(
       color: scheme.surfaceContainerLow,
       padding: const EdgeInsets.fromLTRB(10, 4, 8, 6),
@@ -1067,11 +1069,60 @@ class InspectorFilesTab extends StatelessWidget {
                   ),
                 ),
               ),
+              IconButton(
+                tooltip: 'Match case',
+                isSelected: caseSensitive,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 28,
+                  height: 28,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: () {
+                  state.editorCtrl.searchCaseSensitive = !caseSensitive;
+                  state.updatePanel(() {});
+                },
+                icon: Text(
+                  'Aa',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: caseSensitive
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                    fontWeight: caseSensitive ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Match whole word',
+                isSelected: wholeWord,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 28,
+                  height: 28,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: () {
+                  state.editorCtrl.searchWholeWord = !wholeWord;
+                  state.updatePanel(() {});
+                },
+                icon: Text(
+                  r'\b',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: wholeWord
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                    fontWeight: wholeWord ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
               if (searchPattern != null)
-                Text(
-                  '${searchPattern.allMatches(_editing ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '${searchPattern.allMatches(_editing ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
                 ),
               IconButton(
                 tooltip: 'Close find and replace',
@@ -1164,9 +1215,13 @@ class InspectorFilesTab extends StatelessWidget {
                 fontSize: ctrl.settings.codeFontSize - 0.5,
                 highlightStartLine: ctrl.openedFileHighlightStart,
                 highlightEndLine: ctrl.openedFileHighlightEnd,
+                searchPattern: state.fileFindOpen
+                    ? state.editorCtrl.searchPattern
+                    : null,
                 addedLineNumbers: state.diffs.addedLinesForUri(
                   ctrl,
                   ctrl.openedFileUri!,
+                  content: ctrl.openedFileContent,
                 ),
                 onStartLineComment: () {
                   state.fileCommentTarget = ctrl.captureChatDraft();

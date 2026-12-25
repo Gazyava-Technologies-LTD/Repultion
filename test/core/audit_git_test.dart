@@ -257,7 +257,7 @@ void main() {
 
   test('fsmonitor hook in repo config is not executed', () async {
     final launches = <List<String>>[];
-    await withGitProcessStarter(ctrl.gitStashList, (
+    await withGitProcessStarter(ctrl.gitListBranches, (
       executable,
       args, {
       workingDirectory,

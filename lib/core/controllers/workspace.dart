@@ -581,10 +581,6 @@ class WorkspaceController {
     final request = ++openRequest;
     final workingTreeRevision = currentWorkingTreeRevision;
     final generation = workspaceGeneration;
-    if (discardRevision == null) {
-      _openedFileHighlightStart = parsed.startLine;
-      _openedFileHighlightEnd = parsed.endLine;
-    }
     if (recordHistory) {
       if (_fileNavIndex >= 0 && _fileNavIndex + 1 < _fileNavHistory.length) {
         _fileNavHistory.removeRange(_fileNavIndex + 1, _fileNavHistory.length);
@@ -690,6 +686,10 @@ class WorkspaceController {
             );
           }
         }
+      }
+      if (discardRevision == null) {
+        _openedFileHighlightStart = parsed.startLine;
+        _openedFileHighlightEnd = parsed.endLine;
       }
       openedFileKind = kind;
       openedFileSizeBytes = sizeBytes ?? base?.length;

@@ -251,9 +251,12 @@ void main() {
       expect(renamed!.original, isNull);
       expect(utf8.decode(renamed.modified!), 'r1\r\nr2\r\n');
 
-      // HEAD:old.txt also uses filters via gitShowHeadBytes.
-      final headOld = await ctrl.gitShowHeadBytes('old.txt');
-      expect(utf8.decode(headOld!), 'r1\r\nr2\r\n');
+      // HEAD:old.txt also uses filters via _gitBlob in gitChangeDiff.
+      final headOld = await ctrl.gitChangeDiff(
+        snapshot,
+        const VcsChangeItem(path: 'old.txt', status: 'D', staged: true),
+      );
+      expect(utf8.decode(headOld!.original!), 'r1\r\nr2\r\n');
     },
   );
 
@@ -629,16 +632,20 @@ void main() {
     );
   });
 
-  test('empty hunks throw RangeError in revertReviewHunkContent and revertSingleHunk', () {
+  test('empty and out-of-range hunks throw RangeError in revertReviewHunkContent', () {
     const unchanged = FileDiffItem(
       uri: 'file:///workspace/same.txt',
       originalContent: 'same\n',
       modifiedContent: 'same\n',
     );
+    const changed = FileDiffItem(
+      uri: 'file:///workspace/changed.txt',
+      originalContent: 'old\n',
+      modifiedContent: 'new\n',
+    );
     expect(() => revertReviewHunkContent(unchanged, 0), throwsRangeError);
-    expect(() => revertSingleHunk('same\n', 'same\n', 0), throwsRangeError);
-    expect(() => revertSingleHunk('old\n', 'new\n', -1), throwsRangeError);
-    expect(() => revertSingleHunk('old\n', 'new\n', 5), throwsRangeError);
+    expect(() => revertReviewHunkContent(changed, -1), throwsRangeError);
+    expect(() => revertReviewHunkContent(changed, 5), throwsRangeError);
   });
 
   test('word highlight preserves surrogate pairs at start, end, and adjacent', () {

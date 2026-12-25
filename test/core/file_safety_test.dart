@@ -259,7 +259,14 @@ void main() {
     });
 
     test('discard is literal and HEAD retains whitespace', () async {
-      expect(await ctrl.gitShowHeadFile('doc[1].txt'), '  original\n');
+      final head = await Process.run(
+        'git',
+        ['show', 'HEAD:doc[1].txt'],
+        workingDirectory: root.path,
+        environment: hermeticGitEnvironment,
+      );
+      expect(head.exitCode, 0, reason: head.stderr.toString());
+      expect(head.stdout, '  original\n');
       final result = await ctrl.gitDiscardFile('doc[1].txt');
       expect(result.ok, isTrue, reason: result.output);
       expect(file('doc[1].txt').readAsStringSync(), '  original\n');

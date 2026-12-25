@@ -25,7 +25,6 @@ class GitService {
     required this._rpc,
     required this._reportCaught,
     required this._refreshActiveDiffs,
-    required this._callGitShowHeadBytes,
     this._environment,
   });
 
@@ -46,7 +45,6 @@ class GitService {
   final RpcCall _rpc;
   final ReportCaught _reportCaught;
   final Future<void> Function() _refreshActiveDiffs;
-  final Future<Uint8List?> Function(String) _callGitShowHeadBytes;
   final Map<String, String>? _environment;
 
   Future<({bool ok, String output})> Function(List<String> args, String repo)?
@@ -338,9 +336,6 @@ class GitService {
 
   Future<({bool ok, String output})> gitCreateBranch(String name) =>
       _runWorkingTreeGit(['switch', '-c', name.trim()]);
-
-  Future<({bool ok, String output})> gitDeleteBranch(String name) =>
-      _runGitAction(['branch', '-d', '--', name]);
 
   Future<({bool ok, String output})> _runWorkingTreeGit(
     List<String> args, {
@@ -674,17 +669,6 @@ class GitService {
     }
   }
 
-  Future<String> gitShowHeadFile(String relPath) async {
-    final bytes = await _callGitShowHeadBytes(relPath);
-    return bytes == null ? '' : utf8.decode(bytes, allowMalformed: true);
-  }
-
-  Future<Uint8List?> gitShowHeadBytes(String relPath) async {
-    final repo = activeRepoFsPath;
-    if (repo == null) return null;
-    return _gitBlob(repo, 'HEAD', relPath);
-  }
-
   Future<Uint8List?> _gitBlob(
     String repo,
     String revision,
@@ -838,13 +822,4 @@ class GitService {
 
   Future<({bool ok, String output})> gitStashPop() =>
       _runWorkingTreeGit(['stash', 'pop']);
-
-  Future<List<String>> gitStashList() async {
-    final res = await _runGit(['stash', 'list']);
-    if (!res.ok || res.stdout.isEmpty) return const [];
-    return const LineSplitter()
-        .convert(res.stdout)
-        .where((line) => line.trim().isNotEmpty)
-        .toList();
-  }
 }

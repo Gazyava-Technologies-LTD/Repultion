@@ -13,6 +13,7 @@ import '../../core/models.dart'
         SidecarStatusItem,
         boundedImageCachePxForDpr,
         fileUriToPath,
+        pathToFileUri,
         safeDecodeUri;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
@@ -554,6 +555,8 @@ class AgyMarkdownView extends StatefulWidget {
     this.onOpenCustomization,
     this.onOpenSidecar,
     this.onOpenConversation,
+    this.baseDirectory,
+    this.workspaceRoot,
   });
 
   final String data;
@@ -565,6 +568,8 @@ class AgyMarkdownView extends StatefulWidget {
   final ValueChanged<String>? onOpenCustomization;
   final void Function(String sidecarId, String viewPath)? onOpenSidecar;
   final ValueChanged<String>? onOpenConversation;
+  final String? baseDirectory;
+  final String? workspaceRoot;
 
   @override
   State<AgyMarkdownView> createState() => _AgyMarkdownViewState();
@@ -819,6 +824,8 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
           source: block.text,
           alt: block.language,
           onOpenFile: widget.onOpenFile,
+          baseDirectory: widget.baseDirectory,
+          workspaceRoot: widget.workspaceRoot,
         );
 
       case _MdKind.pluginCard:
@@ -1078,7 +1085,12 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
         return Future.value();
       }
     }
-    return launchSafeMarkdownLink(target, onOpenFile: widget.onOpenFile);
+    return launchSafeMarkdownLink(
+      target,
+      onOpenFile: widget.onOpenFile,
+      baseDirectory: widget.baseDirectory,
+      workspaceRoot: widget.workspaceRoot,
+    );
   }
 }
 
@@ -1101,7 +1113,9 @@ class _MarkdownLinkScope extends InheritedWidget {
       view.onOpenFile != oldWidget.view.onOpenFile ||
       view.onOpenCustomization != oldWidget.view.onOpenCustomization ||
       view.onOpenSidecar != oldWidget.view.onOpenSidecar ||
-      view.onOpenConversation != oldWidget.view.onOpenConversation;
+      view.onOpenConversation != oldWidget.view.onOpenConversation ||
+      view.baseDirectory != oldWidget.view.baseDirectory ||
+      view.workspaceRoot != oldWidget.view.workspaceRoot;
 }
 
 // Cached spans carry only the link data. Each mounted link uses its own view.
@@ -2158,11 +2172,77 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
   }
 }
 
-/// Resolves a Markdown image target (`file:///...` or local path) to a local
-/// absolute filesystem path, or returns `null` for unsupported targets.
-String? resolveMarkdownImagePath(String raw) {
-  final path = fileUriToPath(raw.replaceAll('"', '').trim());
-  return p.isAbsolute(path) ? path : null;
+final RegExp _markdownUriSchemeRe = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:');
+final RegExp _markdownLineFragmentRe = RegExp(
+  r'^L?\d+(?:-L?\d+)?$',
+  caseSensitive: false,
+);
+
+/// Resolves a relative Markdown file target from [baseDirectory], strictly
+/// bounded within [workspaceRoot] (when [baseDirectory] lies inside it) or
+/// [baseDirectory] itself. Never reads the process CWD.
+({String path, String bound})? resolveRelativeMarkdownPath(
+  String raw, {
+  required String baseDirectory,
+  String? workspaceRoot,
+}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty ||
+      !p.isAbsolute(baseDirectory) ||
+      trimmed.startsWith('#') ||
+      trimmed.startsWith('/') ||
+      trimmed.startsWith(r'\') ||
+      _markdownUriSchemeRe.hasMatch(trimmed)) {
+    return null;
+  }
+  final hashIdx = trimmed.indexOf('#');
+  final withoutHash = hashIdx >= 0 ? trimmed.substring(0, hashIdx) : trimmed;
+  final queryIdx = withoutHash.indexOf('?');
+  final pathPart = queryIdx >= 0
+      ? withoutHash.substring(0, queryIdx)
+      : withoutHash;
+  final decoded = safeDecodeUri(pathPart);
+  if (decoded.isEmpty ||
+      decoded.contains('\x00') ||
+      decoded.startsWith('/') ||
+      decoded.startsWith(r'\') ||
+      _markdownUriSchemeRe.hasMatch(decoded) ||
+      fileUriToPath(decoded).isEmpty) {
+    return null;
+  }
+  final baseNorm = p.normalize(baseDirectory);
+  var bound = baseNorm;
+  if (workspaceRoot != null &&
+      workspaceRoot.isNotEmpty &&
+      p.isAbsolute(workspaceRoot)) {
+    final wsNorm = p.normalize(workspaceRoot);
+    if (p.equals(wsNorm, baseNorm) || p.isWithin(wsNorm, baseNorm)) {
+      bound = wsNorm;
+    }
+  }
+  final normalizedRel = decoded.replaceAll('\\', '/');
+  final candidate = p.normalize(p.join(baseNorm, normalizedRel));
+  if (!p.isWithin(bound, candidate)) return null;
+  return (path: candidate, bound: bound);
+}
+
+/// Resolves a Markdown image target (`file:///...`, absolute path, or relative
+/// path when [baseDirectory] is supplied) to a local absolute filesystem path,
+/// or returns `null` for unsupported or out-of-bounds targets.
+String? resolveMarkdownImagePath(
+  String raw, {
+  String? baseDirectory,
+  String? workspaceRoot,
+}) {
+  final cleaned = raw.replaceAll('"', '').trim();
+  final path = fileUriToPath(cleaned);
+  if (p.isAbsolute(path)) return path;
+  if (baseDirectory == null || baseDirectory.isEmpty) return null;
+  return resolveRelativeMarkdownPath(
+    cleaned,
+    baseDirectory: baseDirectory,
+    workspaceRoot: workspaceRoot,
+  )?.path;
 }
 
 const int kMaxMarkdownLocalImageBytes = 15 * 1024 * 1024;
@@ -2170,7 +2250,10 @@ const int kMaxMarkdownLocalImageBytes = 15 * 1024 * 1024;
 Future<File?> checkLocalImageFile(String target) =>
     _statLocalImageFile(fileUriToPath(target));
 
-Future<File?> _statLocalImageFile(String localPath) async {
+Future<File?> _statLocalImageFile(
+  String localPath, {
+  String? allowedRoot,
+}) async {
   if (!p.isAbsolute(localPath)) return null;
   try {
     final file = File(localPath);
@@ -2182,6 +2265,11 @@ Future<File?> _statLocalImageFile(String localPath) async {
         (!Platform.isWindows && (stat.mode & fileTypeMask) != regularFileType) ||
         stat.size > kMaxMarkdownLocalImageBytes) {
       return null;
+    }
+    if (allowedRoot != null && allowedRoot.isNotEmpty) {
+      final resolvedRoot = await Directory(allowedRoot).resolveSymbolicLinks();
+      final resolvedFile = await file.resolveSymbolicLinks();
+      if (!p.isWithin(resolvedRoot, resolvedFile)) return null;
     }
     return file;
   } on FileSystemException catch (error, stack) {
@@ -2196,10 +2284,12 @@ class CheckedLocalImage extends StatefulWidget {
     required this.path,
     required this.placeholder,
     required this.buildImage,
+    this.allowedRoot,
   });
 
   /// A native path already checked by [fileUriToPath].
   final String path;
+  final String? allowedRoot;
   final Widget placeholder;
   final Widget Function(File) buildImage;
 
@@ -2213,13 +2303,16 @@ class _CheckedLocalImageState extends State<CheckedLocalImage> {
   @override
   void initState() {
     super.initState();
-    _file = _statLocalImageFile(widget.path);
+    _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
   }
 
   @override
   void didUpdateWidget(covariant CheckedLocalImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path) _file = _statLocalImageFile(widget.path);
+    if (oldWidget.path != widget.path ||
+        oldWidget.allowedRoot != widget.allowedRoot) {
+      _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
+    }
   }
 
   @override
@@ -2239,11 +2332,15 @@ class _MarkdownImageCard extends StatelessWidget {
     required this.source,
     required this.alt,
     this.onOpenFile,
+    this.baseDirectory,
+    this.workspaceRoot,
   });
 
   final String source;
   final String alt;
   final ValueChanged<String>? onOpenFile;
+  final String? baseDirectory;
+  final String? workspaceRoot;
 
   @override
   Widget build(BuildContext context) {
@@ -2252,9 +2349,27 @@ class _MarkdownImageCard extends StatelessWidget {
         uri != null && (uri.isScheme('http') || uri.isScheme('https'))
         ? uri
         : null;
-    final localPath = remoteUri == null
-        ? resolveMarkdownImagePath(source)
-        : null;
+    String? localPath;
+    String? allowedRoot;
+    var openTarget = source;
+    if (remoteUri == null) {
+      final cleaned = source.replaceAll('"', '').trim();
+      final directPath = fileUriToPath(cleaned);
+      if (p.isAbsolute(directPath)) {
+        localPath = directPath;
+      } else if (baseDirectory != null && baseDirectory!.isNotEmpty) {
+        final resolved = resolveRelativeMarkdownPath(
+          cleaned,
+          baseDirectory: baseDirectory!,
+          workspaceRoot: workspaceRoot,
+        );
+        if (resolved != null) {
+          localPath = resolved.path;
+          allowedRoot = resolved.bound;
+          openTarget = pathToFileUri(resolved.path);
+        }
+      }
+    }
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final label = alt.isNotEmpty ? alt : (remoteUri?.host ?? source);
@@ -2307,7 +2422,10 @@ class _MarkdownImageCard extends StatelessWidget {
                 ? () async {
                     final file = localPath == null
                         ? null
-                        : await _statLocalImageFile(localPath);
+                        : await _statLocalImageFile(
+                            localPath,
+                            allowedRoot: allowedRoot,
+                          );
                     if (remoteUri == null && file == null) return;
                     if (!context.mounted) return;
                     await showDialog<void>(
@@ -2350,7 +2468,7 @@ class _MarkdownImageCard extends StatelessWidget {
                                     TextButton(
                                       onPressed: () {
                                         Navigator.of(dialogContext).pop();
-                                        onOpenFile!(source);
+                                        onOpenFile!(openTarget);
                                       },
                                       child: const Text('Open in Inspector'),
                                     ),
@@ -2369,6 +2487,7 @@ class _MarkdownImageCard extends StatelessWidget {
                   ? buildImage(context)
                   : CheckedLocalImage(
                       path: localPath,
+                      allowedRoot: allowedRoot,
                       placeholder: _brokenPlaceholder(context, localPath),
                       buildImage: (file) => buildImage(context, file: file),
                     ),
@@ -2392,7 +2511,7 @@ class _MarkdownImageCard extends StatelessWidget {
                   if (onOpenFile != null && localPath != null)
                     InkWell(
                       borderRadius: BorderRadius.circular(8),
-                      onTap: () => onOpenFile!(source),
+                      onTap: () => onOpenFile!(openTarget),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
@@ -2536,6 +2655,8 @@ Future<bool> launchSafeMarkdownLink(
   String target, {
   ValueChanged<String>? onOpenFile,
   Future<bool> Function(Uri uri)? launcher,
+  String? baseDirectory,
+  String? workspaceRoot,
 }) async {
   final trimmed = target.trim();
   if (trimmed.isEmpty) return false;
@@ -2547,6 +2668,27 @@ Future<bool> launchSafeMarkdownLink(
       return true;
     }
     return false;
+  }
+  final isRelativeLocal =
+      !trimmed.startsWith('#') &&
+      !trimmed.startsWith('/') &&
+      !trimmed.startsWith(r'\') &&
+      !_markdownUriSchemeRe.hasMatch(trimmed);
+  if (isRelativeLocal) {
+    if (baseDirectory == null || baseDirectory.isEmpty || onOpenFile == null) {
+      return false;
+    }
+    final resolved = resolveRelativeMarkdownPath(
+      trimmed,
+      baseDirectory: baseDirectory,
+      workspaceRoot: workspaceRoot,
+    );
+    if (resolved == null) return false;
+    final hashIdx = trimmed.indexOf('#');
+    final frag = hashIdx >= 0 ? trimmed.substring(hashIdx + 1) : '';
+    final lineFrag = _markdownLineFragmentRe.hasMatch(frag) ? '#$frag' : '';
+    onOpenFile('${pathToFileUri(resolved.path)}$lineFrag');
+    return true;
   }
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return false;

@@ -163,9 +163,6 @@ mixin WorkspaceApi {
   Future<({bool ok, String output})> gitCreateBranch(String name) =>
       gitService.gitCreateBranch(name);
 
-  Future<({bool ok, String output})> gitDeleteBranch(String name) =>
-      gitService.gitDeleteBranch(name);
-
   Future<({bool ok, String output})> gitDiscardFile(
     String relPath, {
     VcsState? snapshot,
@@ -182,12 +179,6 @@ mixin WorkspaceApi {
     debugBeforeIndexCheck: debugBeforeIndexCheck,
   );
 
-  Future<String> gitShowHeadFile(String relPath) =>
-      gitService.gitShowHeadFile(relPath);
-
-  Future<Uint8List?> gitShowHeadBytes(String relPath) =>
-      gitService.gitShowHeadBytes(relPath);
-
   Future<({List<int>? original, List<int>? modified})?> gitChangeDiff(
     VcsState snapshot,
     VcsChangeItem change,
@@ -200,8 +191,6 @@ mixin WorkspaceApi {
       gitService.gitStashPush(message);
 
   Future<({bool ok, String output})> gitStashPop() => gitService.gitStashPop();
-
-  Future<List<String>> gitStashList() => gitService.gitStashList();
 
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) =>
       reviewService.revertFileDiff(diff, patched: patched);

@@ -129,6 +129,7 @@ class InspectorReviewTab extends StatelessWidget {
       (d) => state.diffs.collapsedDiffUris.contains(d.uri),
     );
 
+    var reviewTotalsPartial = false;
     final reviewFiles = diffs.map((d) {
       final fsPath = fileUriToPath(d.uri);
       final relDir = state.relativeDirFor(d.uri, ctrl);
@@ -166,6 +167,9 @@ class InspectorReviewTab extends StatelessWidget {
       }
       final collapsed = state.diffs.collapsedDiffUris.contains(d.uri);
       final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(d, schedule: false);
+      if (cachedDiff == null) {
+        reviewTotalsPartial = true;
+      }
       final failed = state.diffs.diffFailed(d.uri);
       final oversized = state.diffs.isOversized(d.uri);
       final evicted =
@@ -209,6 +213,11 @@ class InspectorReviewTab extends StatelessWidget {
     var reviewTotalAdded = 0;
     var reviewTotalRemoved = 0;
     for (final rf in reviewFiles) {
+      if (rf.customCardBuilder != null ||
+          AgyController.classifyFilePreviewKind(rf.filePath) ==
+              FilePreviewKind.image) {
+        continue;
+      }
       reviewTotalAdded += rf.diff.addedCount;
       reviewTotalRemoved += rf.diff.removedCount;
     }
@@ -231,10 +240,21 @@ class InspectorReviewTab extends StatelessWidget {
               allDiffs.length,
               reviewTotalAdded,
               reviewTotalRemoved,
+              reviewTotalsPartial,
               diffs,
               allCollapsed,
               canShowSidebar,
             ),
+            if (state.diffs.selectedTurnStepIndex != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                child: Text(
+                  'Turn selection filters only the file list; diffs remain cumulative.',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             if (activeUri == null)
               Expanded(
                 child: Center(
@@ -296,6 +316,7 @@ class InspectorReviewTab extends StatelessWidget {
     int fileCount,
     int reviewTotalAdded,
     int reviewTotalRemoved,
+    bool reviewTotalsPartial,
     List<FileDiffItem> diffs,
     bool allCollapsed,
     bool canShowSidebar,
@@ -309,10 +330,13 @@ class InspectorReviewTab extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           _turnSelector(context, turns, turnLabel, fileCount),
-          if (reviewTotalAdded > 0 || reviewTotalRemoved > 0)
+          if (reviewTotalAdded > 0 ||
+              reviewTotalRemoved > 0 ||
+              reviewTotalsPartial)
             InspectorDiffTotals(
               added: reviewTotalAdded,
               removed: reviewTotalRemoved,
+              partial: reviewTotalsPartial,
             ),
           Wrap(
             spacing: 4,
@@ -388,7 +412,7 @@ class InspectorReviewTab extends StatelessWidget {
     String? turnLabel,
     int fileCount,
   ) {
-    const uncommittedTurn = -1;
+    const allAgentEdits = -1;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ConstrainedBox(
@@ -402,15 +426,26 @@ class InspectorReviewTab extends StatelessWidget {
           padding: EdgeInsets.zero,
           position: PopupMenuPosition.under,
           onSelected: (val) => state.updatePanel(
-            () => state.diffs.selectedTurnStepIndex = val == uncommittedTurn
+            () => state.diffs.selectedTurnStepIndex = val == allAgentEdits
                 ? null
                 : val,
           ),
           itemBuilder: (_) => [
             PopupMenuItem<int>(
-              value: uncommittedTurn,
-              child: Text('Uncommitted ($fileCount files)'),
+              value: allAgentEdits,
+              child: Text('Agent edits ($fileCount)'),
             ),
+            if (turns.isNotEmpty)
+              PopupMenuItem<int>(
+                enabled: false,
+                height: 28,
+                child: Text(
+                  'Turn filters only the file list',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             for (final t in turns.reversed)
               PopupMenuItem<int>(
                 value: t.stepIndex,
@@ -429,7 +464,7 @@ class InspectorReviewTab extends StatelessWidget {
               children: [
                 Flexible(
                   child: Text(
-                    turnLabel ?? 'Uncommitted',
+                    turnLabel ?? 'Agent edits ($fileCount)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.labelMedium?.copyWith(

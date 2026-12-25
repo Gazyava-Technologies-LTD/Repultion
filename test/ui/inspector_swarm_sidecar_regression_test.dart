@@ -208,7 +208,7 @@ void main() {
 
     controller.activeCascadeId = 'conversation-b';
     await _pumpInspector(tester, controller, InspectorTab.diffs);
-    expect(find.text('Uncommitted'), findsOneWidget);
+    expect(find.text('Agent edits (1)'), findsOneWidget);
     expect(image, findsOneWidget);
 
     await tester.tap(find.byTooltip('Collapse image diff'));

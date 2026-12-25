@@ -57,15 +57,19 @@ class CodeEditingController extends TextEditingController {
     super.text,
     this.language = '',
     this.searchQuery = '',
+    this.searchCaseSensitive = false,
+    this.searchWholeWord = false,
   });
 
   String language;
   String searchQuery;
+  bool searchCaseSensitive;
+  bool searchWholeWord;
 
   static const int kMaxHighlightedDocumentLines = 10000;
   static const int kMaxHighlightedDocumentChars = 512 * 1024;
 
-  (String, String)? _searchInput;
+  (String, String, bool, bool)? _searchInput;
   _EditorSearchPattern? _searchPattern;
   String? _cachedText;
   String? _cachedLanguage;
@@ -75,7 +79,7 @@ class CodeEditingController extends TextEditingController {
   List<List<TextSpan>> _cachedLineSpans = const [];
   bool _cachedDegraded = false;
   TextSpan? _syntaxSpan;
-  (String, Color)? _highlightInput;
+  (String, bool, bool, Color)? _highlightInput;
   TextSpan? _highlightedSpan;
   (TextSpan, TextRange)? _composingInput;
   TextSpan? _composingSpan;
@@ -106,12 +110,17 @@ class CodeEditingController extends TextEditingController {
   Pattern? get searchPattern => _currentSearchPattern;
 
   _EditorSearchPattern? get _currentSearchPattern {
-    final input = (text, searchQuery);
+    final input = (text, searchQuery, searchCaseSensitive, searchWholeWord);
     if (_searchInput != input) {
       _searchInput = input;
       _searchPattern = searchQuery.isEmpty
           ? null
-          : _EditorSearchPattern(text, searchQuery);
+          : _EditorSearchPattern(
+              text,
+              searchQuery,
+              caseSensitive: searchCaseSensitive,
+              wholeWord: searchWholeWord,
+            );
     }
     return _searchPattern;
   }
@@ -318,7 +327,12 @@ class CodeEditingController extends TextEditingController {
     if (pattern != null) {
       final matchBg = Theme.of(context).colorScheme.primary
           .withValues(alpha: 0.32);
-      final highlightInput = (searchQuery, matchBg);
+      final highlightInput = (
+        searchQuery,
+        searchCaseSensitive,
+        searchWholeWord,
+        matchBg,
+      );
       if (_highlightInput != highlightInput) {
         _highlightInput = highlightInput;
         _highlightedSpan = TextSpan(
@@ -596,9 +610,27 @@ class CodeEditingController extends TextEditingController {
   }
 }
 
+RegExp buildEditorSearchRegex(
+  String query, {
+  bool caseSensitive = false,
+  bool wholeWord = false,
+}) {
+  final escaped = RegExp.escape(query);
+  final pattern = wholeWord ? r'(?<!\w)' '$escaped' r'(?!\w)' : escaped;
+  return RegExp(pattern, caseSensitive: caseSensitive);
+}
+
 class _EditorSearchPattern implements Pattern {
-  _EditorSearchPattern(this.text, String query)
-    : _regex = RegExp(RegExp.escape(query), caseSensitive: false);
+  _EditorSearchPattern(
+    this.text,
+    String query, {
+    bool caseSensitive = false,
+    bool wholeWord = false,
+  }) : _regex = buildEditorSearchRegex(
+         query,
+         caseSensitive: caseSensitive,
+         wholeWord: wholeWord,
+       );
 
   final String text;
   final RegExp _regex;
@@ -1055,26 +1087,6 @@ List<DiffHunk> extractDiffHunks(ComputedDiff diff) {
     ));
   }
   return out;
-}
-
-/// Reconstructs file content with ONLY [targetHunkIndex] reverted back to
-/// [original], preserving all other hunks' modifications.
-String revertSingleHunk(
-  String original,
-  String modified,
-  int targetHunkIndex,
-) {
-  final diff = computeUnifiedDiff(original, modified);
-  final hunks = extractDiffHunks(diff);
-  if (targetHunkIndex < 0 || targetHunkIndex >= hunks.length) {
-    throw RangeError.index(
-      targetHunkIndex,
-      hunks,
-      'targetHunkIndex',
-      hunks.isEmpty ? 'No hunks available to revert' : 'Hunk index out of range',
-    );
-  }
-  return revertComputedHunk(diff, hunks[targetHunkIndex]);
 }
 
 String revertComputedHunk(ComputedDiff diff, DiffHunk target) {

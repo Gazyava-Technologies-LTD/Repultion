@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -19,7 +18,7 @@ class FilePreviews {
 
   final AgyController Function() readController;
   String? _notebookJson;
-  List<dynamic> _notebookCells = const [];
+  List<_ParsedNotebookCell> _notebookCells = const [];
   Object? _notebookError;
 
   void clear() {
@@ -217,8 +216,22 @@ class FilePreviews {
     double codeFontSize,
   ) {
     final lower = uri.toLowerCase();
+    final ctrl = readController();
+    final fsPath = fileUriToPath(uri);
+    final baseDirectory = fsPath.isNotEmpty ? p.dirname(fsPath) : null;
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    final wsPath = (wsUri != null && wsUri.isNotEmpty)
+        ? fileUriToPath(wsUri)
+        : '';
+    final workspaceRoot = wsPath.isNotEmpty ? wsPath : null;
     if (lower.endsWith('.ipynb')) {
-      return _buildNotebookPreview(context, content, codeFontSize);
+      return _buildNotebookPreview(
+        context,
+        content,
+        codeFontSize,
+        baseDirectory: baseDirectory,
+        workspaceRoot: workspaceRoot,
+      );
     }
     final isArtifactDoc =
         lower.contains('/brain/') ||
@@ -231,9 +244,10 @@ class FilePreviews {
       child: AgyMarkdownView(
         data: content,
         codeFontSize: codeFontSize,
-        onOpenFile: readController().openFile,
+        baseDirectory: baseDirectory,
+        workspaceRoot: workspaceRoot,
+        onOpenFile: ctrl.openFile,
         onAddToChat: (quote) {
-          final fsPath = fileUriToPath(uri);
           final note = '@$fsPath\n> ${quote.replaceAll('\n', '\n> ')}\n';
           final added = readController().appendToChatDraft(note);
           if (added && context.mounted) {
@@ -301,8 +315,10 @@ class FilePreviews {
   Widget _buildNotebookPreview(
     BuildContext context,
     String rawJson,
-    double codeFontSize,
-  ) {
+    double codeFontSize, {
+    String? baseDirectory,
+    String? workspaceRoot,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     if (_notebookJson != rawJson) {
@@ -311,10 +327,15 @@ class FilePreviews {
       _notebookError = null;
       try {
         final decoded = jsonDecode(rawJson);
-        _notebookCells =
-            (decoded is Map<String, dynamic> ? decoded['cells'] : null)
-                as List<dynamic>? ??
-            const [];
+        final rawCells = decoded is Map ? decoded['cells'] : null;
+        if (rawCells is List) {
+          _notebookCells = [
+            for (final rawCell in rawCells)
+              _ParsedNotebookCell.fromJson(
+                rawCell is Map ? rawCell : const <Object?, Object?>{},
+              ),
+          ];
+        }
       } catch (error) {
         _notebookError = error;
       }
@@ -344,72 +365,83 @@ class FilePreviews {
       padding: const EdgeInsets.all(12),
       itemCount: cells.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (context, idx) {
-        final cell = cells[idx] is Map<String, dynamic>
-            ? cells[idx] as Map<String, dynamic>
-            : const <String, dynamic>{};
-        return _NotebookCell(
-          cell: cell,
-          codeFontSize: codeFontSize,
-          onOpenFile: readController().openFile,
-        );
-      },
+      itemBuilder: (context, idx) => _NotebookCell(
+        key: ValueKey(idx),
+        parsed: cells[idx],
+        codeFontSize: codeFontSize,
+        baseDirectory: baseDirectory,
+        workspaceRoot: workspaceRoot,
+        onOpenFile: readController().openFile,
+      ),
     );
   }
 }
 
-class _NotebookCell extends StatelessWidget {
-  const _NotebookCell({
-    required this.cell,
-    required this.codeFontSize,
-    required this.onOpenFile,
+class _ParsedNotebookCell {
+  const _ParsedNotebookCell({
+    required this.cellType,
+    required this.source,
+    required this.executionCount,
+    required this.stdout,
+    required this.stderr,
+    required this.images,
   });
-
-  final Map<String, dynamic> cell;
-  final double codeFontSize;
-  final ValueChanged<String> onOpenFile;
 
   static final RegExp _ansiRe = RegExp(
     r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07',
   );
+  static final RegExp _whitespaceRe = RegExp(r'\s+');
 
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+  final String cellType;
+  final String source;
+  final Object? executionCount;
+  final String stdout;
+  final String stderr;
+  final List<MemoryImage> images;
+
+  factory _ParsedNotebookCell.fromJson(Map<Object?, Object?> cell) {
     final type = cell['cell_type']?.toString() ?? 'code';
     final rawSrc = cell['source'];
     final src = rawSrc is List
         ? rawSrc.map((e) => e.toString()).join()
         : (rawSrc?.toString() ?? '');
     if (type == 'markdown') {
-      return AgyMarkdownView(
-        data: src,
-        codeFontSize: codeFontSize,
-        onOpenFile: onOpenFile,
+      return _ParsedNotebookCell(
+        cellType: type,
+        source: src,
+        executionCount: null,
+        stdout: '',
+        stderr: '',
+        images: const [],
       );
     }
     final execCount = cell['execution_count'];
-    final outputs = cell['outputs'] as List<dynamic>? ?? const [];
+    final rawOutputs = cell['outputs'];
+    final outputs = rawOutputs is List ? rawOutputs : const <Object?>[];
     final outText = StringBuffer();
     final errText = StringBuffer();
-    final outImages = <Uint8List>[];
-    for (final o in outputs.whereType<Map<String, dynamic>>()) {
+    final outImages = <MemoryImage>[];
+    for (final o in outputs) {
+      if (o is! Map) continue;
       if (o['output_type'] == 'error') {
         final ename = o['ename']?.toString() ?? 'Error';
         final evalue = o['evalue']?.toString() ?? '';
         errText.writeln('$ename: $evalue');
-        final tb = o['traceback'] as List<dynamic>? ?? const [];
-        for (final line in tb) {
-          errText.writeln(line.toString().replaceAll(_ansiRe, ''));
+        final tb = o['traceback'];
+        if (tb is List) {
+          for (final line in tb) {
+            errText.writeln(line.toString().replaceAll(_ansiRe, ''));
+          }
+        } else if (tb != null) {
+          errText.writeln(tb.toString().replaceAll(_ansiRe, ''));
         }
         continue;
       }
       final t = o['text'];
       if (t is List) {
         outText.write(t.map((e) => e.toString()).join());
-      } else if (t is String) {
-        outText.write(t);
+      } else if (t != null) {
+        outText.write(t.toString());
       }
       final data = o['data'];
       if (data is Map) {
@@ -420,15 +452,132 @@ class _NotebookCell extends StatelessWidget {
         final rawImg = data['image/png'] ?? data['image/jpeg'];
         if (rawImg != null) {
           final b64 = (rawImg is List ? rawImg.join() : rawImg.toString())
-              .replaceAll(RegExp(r'\s+'), '');
+              .replaceAll(_whitespaceRe, '');
           try {
-            outImages.add(base64Decode(b64));
+            outImages.add(MemoryImage(base64Decode(b64)));
           } catch (e) {
             reportCaughtError('NOTEBOOK_IMAGE', e, null, 'DEBUG');
           }
         }
       }
     }
+    return _ParsedNotebookCell(
+      cellType: type,
+      source: src,
+      executionCount: execCount,
+      stdout: outText.toString().trimRight(),
+      stderr: errText.toString().trimRight(),
+      images: outImages,
+    );
+  }
+}
+
+class _NotebookCell extends StatefulWidget {
+  const _NotebookCell({
+    super.key,
+    required this.parsed,
+    required this.codeFontSize,
+    required this.onOpenFile,
+    this.baseDirectory,
+    this.workspaceRoot,
+  });
+
+  final _ParsedNotebookCell parsed;
+  final double codeFontSize;
+  final ValueChanged<String> onOpenFile;
+  final String? baseDirectory;
+  final String? workspaceRoot;
+
+  @override
+  State<_NotebookCell> createState() => _NotebookCellState();
+}
+
+class _NotebookCellState extends State<_NotebookCell> {
+  static const int _maxCollapsedOutputChars = 4000;
+  static const int _maxCollapsedOutputLines = 120;
+
+  bool _stdoutExpanded = false;
+  bool _stderrExpanded = false;
+
+  @override
+  void didUpdateWidget(covariant _NotebookCell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.parsed, widget.parsed)) {
+      _stdoutExpanded = false;
+      _stderrExpanded = false;
+    }
+  }
+
+  ({String text, bool truncated}) _sliceOutput(String raw, bool expanded) {
+    if (expanded) return (text: raw, truncated: false);
+    var cutoff = raw.length;
+    if (cutoff > _maxCollapsedOutputChars) {
+      cutoff = _maxCollapsedOutputChars;
+    }
+    var lines = 1;
+    for (var i = 0; i < cutoff; i++) {
+      if (raw.codeUnitAt(i) == 0x0A) {
+        lines++;
+        if (lines > _maxCollapsedOutputLines) {
+          cutoff = i;
+          break;
+        }
+      }
+    }
+    if (cutoff < raw.length) {
+      return (text: '${raw.substring(0, cutoff)}…', truncated: true);
+    }
+    return (text: raw, truncated: false);
+  }
+
+  Widget _outputTextBlock(
+    String raw, {
+    required bool expanded,
+    required VoidCallback onToggle,
+    required TextStyle style,
+  }) {
+    final sliced = _sliceOutput(raw, expanded);
+    final canCollapse =
+        expanded && _sliceOutput(raw, false).truncated;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SelectableText(sliced.text, style: style),
+        if (sliced.truncated || canCollapse)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: onToggle,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              ),
+              child: Text(expanded ? 'Show less' : 'Show more'),
+            ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cell = widget.parsed;
+    final codeFontSize = widget.codeFontSize;
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    if (cell.cellType == 'markdown') {
+      return AgyMarkdownView(
+        data: cell.source,
+        codeFontSize: codeFontSize,
+        baseDirectory: widget.baseDirectory,
+        workspaceRoot: widget.workspaceRoot,
+        onOpenFile: widget.onOpenFile,
+      );
+    }
+    final cacheWidth = boundedImageCachePxForDpr(
+      960,
+      MediaQuery.devicePixelRatioOf(context),
+    );
     return ExpressiveCard(
       color: scheme.surfaceContainerLow,
       corner: ExpressiveShape.medium,
@@ -437,7 +586,7 @@ class _NotebookCell extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'In [${execCount ?? ' '}]',
+            'In [${cell.executionCount ?? ' '}]',
             style: textTheme.labelSmall?.copyWith(
               color: scheme.primary,
               fontFamily: kCodeFontFamily,
@@ -448,7 +597,7 @@ class _NotebookCell extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             child: SelectableText.rich(
               highlightCodeBlock(
-                src.trimRight(),
+                cell.source.trimRight(),
                 brightness: Theme.of(context).brightness,
                 language: 'python',
                 baseStyle: TextStyle(
@@ -459,16 +608,19 @@ class _NotebookCell extends StatelessWidget {
               ),
             ),
           ),
-          if (outText.isNotEmpty ||
-              errText.isNotEmpty ||
-              outImages.isNotEmpty) ...[
+          if (cell.stdout.isNotEmpty ||
+              cell.stderr.isNotEmpty ||
+              cell.images.isNotEmpty) ...[
             Divider(
               height: 16,
               color: scheme.outlineVariant.withValues(alpha: 0.35),
             ),
-            if (outText.isNotEmpty)
-              SelectableText(
-                outText.toString().trimRight(),
+            if (cell.stdout.isNotEmpty)
+              _outputTextBlock(
+                cell.stdout,
+                expanded: _stdoutExpanded,
+                onToggle: () =>
+                    setState(() => _stdoutExpanded = !_stdoutExpanded),
                 style: TextStyle(
                   fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize - 1,
@@ -476,9 +628,12 @@ class _NotebookCell extends StatelessWidget {
                   height: 1.35,
                 ),
               ),
-            if (errText.isNotEmpty)
-              SelectableText(
-                errText.toString().trimRight(),
+            if (cell.stderr.isNotEmpty)
+              _outputTextBlock(
+                cell.stderr,
+                expanded: _stderrExpanded,
+                onToggle: () =>
+                    setState(() => _stderrExpanded = !_stderrExpanded),
                 style: TextStyle(
                   fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize - 1,
@@ -486,18 +641,18 @@ class _NotebookCell extends StatelessWidget {
                   height: 1.35,
                 ),
               ),
-            for (final bytes in outImages)
+            for (final provider in cell.images)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: Image.memory(
-                    bytes,
-                    fit: BoxFit.contain,
-                    cacheWidth: boundedImageCachePxForDpr(
-                      960,
-                      MediaQuery.devicePixelRatioOf(context),
+                  child: Image(
+                    image: ResizeImage.resizeIfNeeded(
+                      cacheWidth,
+                      null,
+                      provider,
                     ),
+                    fit: BoxFit.contain,
                   ),
                 ),
               ),

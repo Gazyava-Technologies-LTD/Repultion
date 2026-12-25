@@ -422,11 +422,11 @@ class ReviewDiffStore {
       return (added: diff.addedCount, removed: diff.removedCount);
     }
     if (_oversizedStatsUris.contains(d.uri)) {
-      return (added: 0, removed: 0);
+      return null;
     }
     if (estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes * 2) {
       _oversizedStatsUris.add(d.uri);
-      return (added: 0, removed: 0);
+      return null;
     }
     if (_diffStatsJobs[d.uri] != snapshot &&
         !_runningDiffStatsUris.contains(d.uri)) {
@@ -435,6 +435,8 @@ class ReviewDiffStore {
     }
     return null;
   }
+
+  bool isStatsOversized(String uri) => _oversizedStatsUris.contains(uri);
 
   void _pumpDiffStatsQueue() {
     if (!isMounted() || readController().isInTray || !showsOverview()) {
@@ -490,12 +492,17 @@ class ReviewDiffStore {
   bool diffFailed(String uri) =>
       (_visibleDiffs[uri] ?? _diffCache[uri])?.failed ?? false;
 
-  Set<int> addedLinesForUri(AgyController ctrl, String uri) {
+  Set<int> addedLinesForUri(
+    AgyController ctrl,
+    String uri, {
+    String? content,
+  }) {
     final norm = reviewPathKey(fileUriToPath(uri));
     final match = ctrl.activeDiffs
         .where((d) => reviewPathKey(fileUriToPath(d.uri)) == norm)
         .firstOrNull;
     if (match == null) return const {};
+    if (content != null && content != match.modifiedContent) return const {};
     final snapshot = snapshotOf(match);
     final hit = _addedLinesCache[match.uri];
     if (hit != null && hit.snapshot == snapshot) return hit.lines;

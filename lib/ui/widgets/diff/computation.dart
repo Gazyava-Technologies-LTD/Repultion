@@ -1,4 +1,3 @@
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -133,19 +132,6 @@ class ComputedDiff {
     }
     return out;
   }
-}
-
-/// Runs [computeUnifiedDiff] on a background Dart Isolate so opening Review on
-/// dozens of large files never freezes the UI thread.
-Future<ComputedDiff> computeUnifiedDiffAsync(
-  String original,
-  String modified,
-) {
-  // Tiny files (< 8 KB total) finish in < 0.2ms inline without Isolate overhead.
-  if (original.length + modified.length < 8192) {
-    return Future.value(computeUnifiedDiff(original, modified));
-  }
-  return Isolate.run(() => computeUnifiedDiff(original, modified));
 }
 
 List<String> _splitLines(String text) {

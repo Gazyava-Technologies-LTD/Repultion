@@ -1077,7 +1077,6 @@ class AgyController extends ControllerNotifications
     rpc: rpc,
     reportCaught: _reportCaught,
     refreshActiveDiffs: refreshActiveDiffs,
-    callGitShowHeadBytes: gitShowHeadBytes,
     environment: gitEnvironment,
   );
 

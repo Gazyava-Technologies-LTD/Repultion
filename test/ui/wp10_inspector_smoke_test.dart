@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
-import 'package:agy_client/ui/pages/workspace_page.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -103,7 +102,7 @@ class _InspectorController extends HermeticTestController {
 void main() {
   const tabs = {
     InspectorTab.overview: 'Side Questions',
-    InspectorTab.diffs: 'Uncommitted',
+    InspectorTab.diffs: 'Agent edits (1)',
     InspectorTab.files: 'Open a folder to browse files',
     InspectorTab.git: 'No Git repo detected',
     InspectorTab.terminal: 'Tap New to open an interactive ANSI PTY terminal',
@@ -200,23 +199,24 @@ void main() {
     );
   });
 
-  testWidgets('smoke: WorkspacePage', (tester) async {
-    final ctrl = _InspectorController();
+  testWidgets('smoke: Inspector files with opened file', (tester) async {
+    final ctrl = _InspectorController()..fileOpen = true;
     addTearDown(ctrl.dispose);
-    await _pumpPage(tester, WorkspacePage(controller: ctrl));
-    expect(find.text('Open folder'), findsOneWidget);
-    expect(find.text('Files'), findsOneWidget);
-    expect(find.text('Select a file to view or edit'), findsOneWidget);
+    await _pumpPage(tester, _inspector(ctrl, InspectorTab.files, 540));
+    expect(find.byTooltip('Open folder'), findsOneWidget);
+    expect(find.text('Raw JSON'), findsOneWidget);
+    expect(find.text('Save'), findsOneWidget);
+    expect(find.text('In [1]'), findsOneWidget);
   });
 
-  testWidgets('Workspace keeps its file search focused when resized at 2x', (
+  testWidgets('Inspector files keeps its file search focused when resized at 2x', (
     tester,
   ) async {
     final ctrl = _InspectorController()..fileOpen = true;
     addTearDown(ctrl.dispose);
     await _pumpPage(
       tester,
-      WorkspacePage(controller: ctrl),
+      _inspector(ctrl, InspectorTab.files, 560),
       size: const Size(920, 620),
       textScale: 2,
     );
@@ -225,7 +225,6 @@ void main() {
       of: search,
       matching: find.byType(EditableText),
     );
-    final openFolder = find.text('Open folder');
     final save = find.text('Save');
 
     await tester.enterText(search, 'notes');
@@ -233,10 +232,7 @@ void main() {
       tester.widget<EditableText>(editableSearch).focusNode.hasFocus,
       isTrue,
     );
-    expect(
-      tester.getRect(openFolder).right,
-      lessThan(tester.getRect(save).left),
-    );
+    expect(save.hitTestable(), findsOneWidget);
 
     tester.view.physicalSize = const Size(340, 540);
     await tester.pumpAndSettle();
@@ -245,24 +241,15 @@ void main() {
       isTrue,
     );
     expect(tester.widget<TextField>(search).controller!.text, 'notes');
-    expect(
-      tester.getRect(openFolder).bottom,
-      lessThan(tester.getRect(save).top),
-    );
     expect(save.hitTestable(), findsOneWidget);
-    expect(find.text('Modified').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets(
-    'Workspace search and commit fields keep a rounded focus outline',
+    'Inspector search and commit fields keep a rounded focus outline',
     (tester) async {
       final ctrl = _WorkspaceGitController();
       addTearDown(ctrl.dispose);
-      await _pumpPage(tester, WorkspacePage(controller: ctrl));
-
-      final search = find.widgetWithText(TextField, 'Search files…');
-      final commit = find.widgetWithText(TextField, 'Commit message…');
       void expectRoundedOutline(Finder finder) {
         final decorator = find.descendant(
           of: finder,
@@ -292,12 +279,14 @@ void main() {
         );
       }
 
+      await _pumpPage(tester, _inspector(ctrl, InspectorTab.files, 560));
+      final search = find.widgetWithText(TextField, 'Search files…');
       await tester.tap(search);
       await tester.pumpAndSettle();
       expectRoundedOutline(search);
 
-      await tester.tap(find.text('Git (0)'));
-      await tester.pumpAndSettle();
+      await _pumpPage(tester, _inspector(ctrl, InspectorTab.git, 560));
+      final commit = find.widgetWithText(TextField, 'Commit message…');
       await tester.tap(commit);
       await tester.pumpAndSettle();
       expectRoundedOutline(commit);
@@ -305,14 +294,12 @@ void main() {
     },
   );
 
-  testWidgets('Workspace keeps rejected or revised commit messages', (
+  testWidgets('Inspector Git keeps rejected or revised commit messages', (
     tester,
   ) async {
     final ctrl = _WorkspaceGitController();
     addTearDown(ctrl.dispose);
-    await _pumpPage(tester, WorkspacePage(controller: ctrl));
-    await tester.tap(find.text('Git (0)'));
-    await tester.pumpAndSettle();
+    await _pumpPage(tester, _inspector(ctrl, InspectorTab.git, 560));
 
     final field = find.widgetWithText(TextField, 'Commit message…');
     final submit = find.widgetWithText(FilledButton, 'Commit');
@@ -355,18 +342,17 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Workspace shows commit exceptions and ignores prior errors', (
+  testWidgets('Inspector Git shows commit exceptions and ignores prior errors', (
     tester,
   ) async {
     final ctrl = _WorkspaceGitController()..gitError = 'Older Git failure';
     addTearDown(ctrl.dispose);
-    await _pumpPage(tester, WorkspacePage(controller: ctrl));
-    await tester.tap(find.text('Git (0)'));
-    await tester.pumpAndSettle();
+    await _pumpPage(tester, _inspector(ctrl, InspectorTab.git, 560));
 
     final field = find.widgetWithText(TextField, 'Commit message…');
     final submit = find.widgetWithText(FilledButton, 'Commit');
     await tester.enterText(field, 'Keep this draft');
+    await tester.pump();
     await tester.tap(submit);
     ctrl.commitResult.complete(false);
     await tester.pumpAndSettle();
@@ -388,20 +374,19 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Workspace ignores commits from an earlier workspace visit', (
+  testWidgets('Inspector Git ignores commits from an earlier workspace visit', (
     tester,
   ) async {
     final ctrl = _WorkspaceGitController();
     addTearDown(ctrl.dispose);
     await ctrl.openWorkspace('/workspace');
-    await _pumpPage(tester, WorkspacePage(controller: ctrl));
-    await tester.tap(find.text('Git (0)'));
-    await tester.pumpAndSettle();
+    await _pumpPage(tester, _inspector(ctrl, InspectorTab.git, 560));
 
     final field = find.widgetWithText(TextField, 'Commit message…');
     final submit = find.widgetWithText(FilledButton, 'Commit');
-    await tester.enterText(field, 'Keep this draft');
     for (final committed in [false, true]) {
+      await tester.enterText(field, 'Keep this draft');
+      await tester.pump();
       ctrl.commitResult = Completer<bool>();
       await tester.tap(submit);
       await ctrl.openWorkspace('/other-workspace');
@@ -410,17 +395,14 @@ void main() {
       ctrl.commitResult.complete(committed);
       await tester.pumpAndSettle();
       expect(find.byType(SnackBar), findsNothing);
-      expect(
-        tester.widget<TextField>(field).controller!.text,
-        'Keep this draft',
-      );
-      expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
     }
     expect(ctrl.commitMessages, ['Keep this draft', 'Keep this draft']);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Workspace disables stage actions while busy or offline', (
+  testWidgets('Inspector Git disables stage actions while busy or offline', (
     tester,
   ) async {
     final ctrl = _WorkspaceGitController()
@@ -430,9 +412,7 @@ void main() {
         workingChanges: [VcsChangeItem(path: 'modified.txt', status: 'M')],
       );
     addTearDown(ctrl.dispose);
-    await _pumpPage(tester, WorkspacePage(controller: ctrl));
-    await tester.tap(find.text('Git (2)'));
-    await tester.pumpAndSettle();
+    await _pumpPage(tester, _inspector(ctrl, InspectorTab.git, 560));
 
     void expectStageActionsEnabled(bool enabled) {
       for (final label in ['Stage', 'Unstage']) {
@@ -461,14 +441,12 @@ void main() {
   });
 
   testWidgets(
-    'Workspace ignores stale generated messages and disposed requests',
+    'Inspector Git ignores stale generated messages and disposed requests',
     (tester) async {
       final ctrl = _WorkspaceGitController();
       addTearDown(ctrl.dispose);
       await ctrl.openWorkspace('/workspace');
-      await _pumpPage(tester, WorkspacePage(controller: ctrl));
-      await tester.tap(find.text('Git (0)'));
-      await tester.pumpAndSettle();
+      await _pumpPage(tester, _inspector(ctrl, InspectorTab.git, 560));
 
       final field = find.widgetWithText(TextField, 'Commit message…');
       final generate = find.byTooltip('Generate commit message');
@@ -489,10 +467,7 @@ void main() {
       await ctrl.openWorkspace('/workspace');
       ctrl.generatedResult.complete('Generated in an earlier workspace visit');
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<TextField>(field).controller!.text,
-        'Manual message',
-      );
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
 
       ctrl.generatedResult = Completer<String?>();
       await tester.tap(generate);

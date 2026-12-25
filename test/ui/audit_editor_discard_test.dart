@@ -6,7 +6,6 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
-import 'package:agy_client/ui/pages/workspace_page.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -637,26 +636,6 @@ void main() {
       await tester.pumpWidget(wrapPanel(ctrl));
       await tester.pump();
       expect(panelEditor.text, '\uFEFFhello');
-
-      Widget wrapWorkspace(AgyController controller) => MaterialApp(
-        home: Scaffold(body: WorkspacePage(controller: controller)),
-      );
-
-      await tester.pumpWidget(wrapWorkspace(ctrl));
-      await tester.pump();
-      final wsEditor = tester
-          .widget<TextField>(find.widgetWithText(TextField, '\uFEFFhello'))
-          .controller!;
-      wsEditor.selection = const TextSelection.collapsed(offset: 3);
-
-      await tester.pumpWidget(wrapWorkspace(ctrl2));
-      await tester.pump();
-      expect(wsEditor.text, 'hello');
-      expect(wsEditor.selection, const TextSelection.collapsed(offset: -1));
-
-      await tester.pumpWidget(wrapWorkspace(ctrl));
-      await tester.pump();
-      expect(wsEditor.text, '\uFEFFhello');
     },
   );
 }

@@ -986,16 +986,79 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       widget.controller,
       preserveDirty: editMode && widget.controller.openedFileDirty,
     );
-    final find = editorCtrl.searchPattern;
-    if (find == null) return;
+    final pattern = editorCtrl.searchPattern;
+    if (pattern == null) return;
     final rep = replaceCtrl.text;
-    final cur = editorCtrl.text;
-    final next = all ? cur.replaceAll(find, rep) : cur.replaceFirst(find, rep);
-    if (next != cur) {
-      editorCtrl.text = next;
+    final value = editorCtrl.value;
+    final cur = value.text;
+    final sel = value.selection;
+    if (all) {
+      final next = cur.replaceAll(pattern, rep);
+      if (next == cur) return;
+      final clampedSel = sel.isValid
+          ? TextSelection(
+              baseOffset: sel.baseOffset.clamp(0, next.length),
+              extentOffset: sel.extentOffset.clamp(0, next.length),
+            )
+          : TextSelection.collapsed(offset: next.length);
+      editorCtrl.value = value.copyWith(
+        text: next,
+        selection: clampedSel,
+        composing: TextRange.empty,
+      );
       widget.controller.updateOpenedFileContent(next);
       setState(() {});
+      return;
     }
+    final matches = pattern.allMatches(cur).toList();
+    if (matches.isEmpty) return;
+    final anchor = sel.isValid && sel.start >= 0 ? sel.start : 0;
+    Match target = matches.first;
+    final exactSelected = sel.isValid && !sel.isCollapsed
+        ? matches
+              .where((m) => m.start == sel.start && m.end == sel.end)
+              .firstOrNull
+        : null;
+    if (exactSelected != null) {
+      target = exactSelected;
+    } else {
+      for (final m in matches) {
+        if (m.start >= anchor) {
+          target = m;
+          break;
+        }
+      }
+    }
+    final next = cur.replaceRange(target.start, target.end, rep);
+    final afterReplace = target.start + rep.length;
+    final nextMatches = buildEditorSearchRegex(
+      editorCtrl.searchQuery,
+      caseSensitive: editorCtrl.searchCaseSensitive,
+      wholeWord: editorCtrl.searchWholeWord,
+    ).allMatches(next).toList();
+    TextSelection nextSel;
+    if (nextMatches.isEmpty) {
+      nextSel = TextSelection.collapsed(offset: afterReplace);
+    } else {
+      Match follow = nextMatches.first;
+      for (final m in nextMatches) {
+        if (m.start >= afterReplace) {
+          follow = m;
+          break;
+        }
+      }
+      nextSel = TextSelection(
+        baseOffset: follow.start,
+        extentOffset: follow.end,
+      );
+    }
+    editorCtrl.value = value.copyWith(
+      text: next,
+      selection: nextSel,
+      composing: TextRange.empty,
+    );
+    widget.controller.updateOpenedFileContent(next);
+    setState(() {});
   }
 
   @override
