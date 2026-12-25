@@ -85,8 +85,10 @@ Widget buildPermissionsSection(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         grant.actionLabel.isNotEmpty
@@ -94,11 +96,12 @@ Widget buildPermissionsSection(
                             : (grant.description.isNotEmpty
                                   ? grant.description
                                   : grant.grant),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: textTheme.bodyMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(width: 6),
                       BadgeChip(
                         grant.shortScope,
                         background: scheme.surfaceContainerHigh,

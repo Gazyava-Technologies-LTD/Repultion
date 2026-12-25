@@ -80,6 +80,9 @@ class WorkspaceController {
     required this._updateClientSettings,
     required this._watchPlugins,
     required this._refreshPlugins,
+    required this._refreshCustomizations,
+    required this._refreshTriggersAndSidecars,
+    required this._refreshMcpServers,
     required this._callLoadDirectory,
     required this._watch,
     required this._recordBreadcrumb,
@@ -91,7 +94,8 @@ class WorkspaceController {
   final bool Function() _readCanNavigateFileForward;
   final ServerSession _session;
   final RpcCall _rpc;
-  final Future<void> Function({bool force}) _refreshSlashCommands;
+  final Future<void> Function({bool force, bool clearOnError})
+  _refreshSlashCommands;
   final NotifyChanges _notify;
   final ReportCaught _reportCaught;
   final void Function(String) _stopWatch;
@@ -99,6 +103,9 @@ class WorkspaceController {
   final void Function(ClientSettings) _updateClientSettings;
   final void Function() _watchPlugins;
   final Future<void> Function() _refreshPlugins;
+  final Future<void> Function() _refreshCustomizations;
+  final Future<void> Function() _refreshTriggersAndSidecars;
+  final Future<void> Function() _refreshMcpServers;
   final Future<void> Function(String) _callLoadDirectory;
   final void Function(String, String, String, Map<String, dynamic>) _watch;
   final void Function(String) _recordBreadcrumb;
@@ -447,13 +454,19 @@ class WorkspaceController {
       if (workspaceChanged) {
         _watchPlugins();
         unawaited(_refreshPlugins());
+        unawaited(_refreshCustomizations());
+        unawaited(_refreshTriggersAndSidecars());
+        unawaited(_refreshMcpServers());
         unawaited(
           trackWorkspace.then((_) async {
             if (!_session.disposed &&
                 context == _session.serverContext &&
                 generation == workspaceGeneration &&
                 _session.serverStatus.isRunning) {
-              await _refreshSlashCommands(force: !alreadyTracked);
+              await _refreshSlashCommands(
+                force: !alreadyTracked || activeUri != null,
+                clearOnError: true,
+              );
             }
           }),
         );

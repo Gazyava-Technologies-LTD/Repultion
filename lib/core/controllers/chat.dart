@@ -48,6 +48,7 @@ class ChatController {
     required this._closeSplitConversation,
     required this._callForkConversation,
     required this._callExportConversationMarkdown,
+    required this._refreshSlashCommands,
     DateTime Function()? interactionNow,
     Duration? interactionAnswerTimeout,
   }) : _interactionNow = interactionNow ?? DateTime.now,
@@ -100,6 +101,7 @@ class ChatController {
   final void Function({bool notify}) _closeSplitConversation;
   final Future<void> Function(String) _callForkConversation;
   final Future<String?> Function(String) _callExportConversationMarkdown;
+  final Future<void> Function() _refreshSlashCommands;
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
@@ -391,6 +393,7 @@ class ChatController {
     _trajectory.cancelCloudSync();
     final revision = ++_state.activeSelectionRevision;
     final prevId = _state.activeCascadeId;
+    final prevIsCloud = _state.activeIsCloud;
     final switching = prevId != cascadeId;
     final promotingDraft =
         prevId == null && _pendingDraftPromotionCascadeId == cascadeId;
@@ -413,6 +416,9 @@ class ChatController {
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
     if (switching) _releaseInactiveCaches();
+    if (_state.activeIsCloud != prevIsCloud) {
+      unawaited(_refreshSlashCommands());
+    }
     _notify({ChangeSlice.mainConversation}, shellVisible: true);
     _scheduleNextPoll();
 
@@ -511,6 +517,7 @@ class ChatController {
         _state.startingConversations.contains(currentKey);
     _state.activeSelectionRevision++;
     _drafts.newDraftRevision++;
+    final prevIsCloud = _state.activeIsCloud;
     final switching = _state.activeCascadeId != null;
     _state.activeCascadeId = null;
     _state.loadingConversation = false;
@@ -536,6 +543,9 @@ class ChatController {
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
     if (switching) _releaseInactiveCaches();
+    if (_state.activeIsCloud != prevIsCloud && _session.serverStatus.isRunning) {
+      unawaited(_refreshSlashCommands());
+    }
     if (!preserveDraft) _clearDraft(null);
     _notify({ChangeSlice.mainConversation}, shellVisible: true);
   }

@@ -60,6 +60,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   final TextEditingController _marketSearchCtrl = TextEditingController();
   final Set<String> _expandedMcpServers = {};
   Timer? _marketSearchDebounce;
+  String _lastMarketSearchQuery = '';
   Future<({List<CustomizationItem> hooks, List<CustomizationItem> subagents})>?
   _localCustomizations;
 
@@ -116,6 +117,9 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   }
 
   void _onMarketplaceSearchChanged() {
+    final query = _marketSearchCtrl.text.trim();
+    if (query == _lastMarketSearchQuery) return;
+    _lastMarketSearchQuery = query;
     _marketSearchDebounce?.cancel();
     _marketSearchDebounce = Timer(const Duration(milliseconds: 280), () {
       if (mounted && _tab == 4) {
@@ -130,6 +134,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     _tab = widget.initialTab;
     _selectedPluginId = widget.initialPluginId;
     if (_tab == 2) _localCustomizations = loadLocalCustomizations();
+    _lastMarketSearchQuery = _marketSearchCtrl.text.trim();
     _marketSearchCtrl.addListener(_onMarketplaceSearchChanged);
     _revealTab();
     _scheduleMarketplaceLoadIfNeeded();

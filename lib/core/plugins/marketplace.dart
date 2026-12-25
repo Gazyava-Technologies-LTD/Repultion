@@ -142,34 +142,31 @@ class PluginMarketplace {
     assert(_marketplaceItemCache.length <= 128);
   }
 
+  static DateTime? _parseMarketplaceTimestamp(Map<String, dynamic> json) {
+    for (final (camel, snake) in const [
+      ('updatedAt', 'updated_at'),
+      ('createdAt', 'created_at'),
+      ('publishedAt', 'published_at'),
+      ('updateTime', 'update_time'),
+      ('createTime', 'create_time'),
+    ]) {
+      final raw = json[camel] ?? json[snake];
+      if (raw is String && raw.trim().isNotEmpty) {
+        final parsed = DateTime.tryParse(raw.trim());
+        if (parsed != null) return parsed;
+      }
+    }
+    return null;
+  }
+
   void _adoptMarketplaceResults(
     Map<String, dynamic> response, {
     Map<String, dynamic> featured = const {},
     String filterQuery = '',
+    String filterGroupId = '',
+    String sort = '',
   }) {
-    final items = <String, MarketplaceItem>{};
-    for (final source in [
-      response['customizations'] ?? response['items'],
-      response['plugins'],
-      featured['customizations'] ?? featured['items'],
-    ]) {
-      for (final item in rpcItems(source, MarketplaceItem.fromJson)) {
-        final key = item.id.trim().toLowerCase();
-        if (key.isNotEmpty) items.putIfAbsent(key, () => item);
-      }
-    }
-    _marketplaceItems = List.unmodifiable(
-      items.values.where(
-        (item) =>
-            filterQuery.isEmpty ||
-            [
-              item.id,
-              item.displayName,
-              item.description,
-            ].any((text) => text.toLowerCase().contains(filterQuery)),
-      ),
-    );
-    _marketplaceShelves = rpcItems(
+    final shelves = rpcItems(
       response['shelves'] ??
           response['shelfGroups'] ??
           response['groups'] ??
@@ -177,6 +174,91 @@ class PluginMarketplace {
           featured['shelfGroups'],
       MarketplaceShelfGroup.fromJson,
     );
+    final items = <String, MarketplaceItem>{};
+    final timestamps = <String, DateTime>{};
+    for (final source in [
+      response['customizations'] ?? response['items'],
+      response['plugins'],
+      featured['customizations'] ?? featured['items'],
+    ]) {
+      if (source is! List) continue;
+      for (final raw in source) {
+        if (raw is! Map) continue;
+        final map = raw is Map<String, dynamic>
+            ? raw
+            : Map<String, dynamic>.from(raw);
+        final item = MarketplaceItem.fromJson(map);
+        final key = item.id.trim().toLowerCase();
+        if (key.isEmpty || items.containsKey(key)) continue;
+        items[key] = item;
+        final ts = _parseMarketplaceTimestamp(map);
+        if (ts != null) timestamps[key] = ts;
+      }
+    }
+    final normalizedGroup = filterGroupId.trim().toLowerCase();
+    final shelfMemberIds = <String>{};
+    final shelfNames = <String>{};
+    if (normalizedGroup.isNotEmpty) {
+      shelfNames.add(normalizedGroup);
+      for (final shelf in shelves) {
+        if (shelf.id.trim().toLowerCase() == normalizedGroup ||
+            shelf.displayName.trim().toLowerCase() == normalizedGroup) {
+          shelfNames.add(shelf.id.trim().toLowerCase());
+          if (shelf.displayName.trim().isNotEmpty) {
+            shelfNames.add(shelf.displayName.trim().toLowerCase());
+          }
+          for (final memberId in shelf.memberIds) {
+            final memberKey = memberId.trim().toLowerCase();
+            if (memberKey.isNotEmpty) shelfMemberIds.add(memberKey);
+          }
+        }
+      }
+    }
+    final filtered = items.values.where((item) {
+      final matchesQuery =
+          filterQuery.isEmpty ||
+          [
+            item.id,
+            item.displayName,
+            item.description,
+          ].any((text) => text.toLowerCase().contains(filterQuery));
+      if (!matchesQuery) return false;
+      if (normalizedGroup.isEmpty) return true;
+      final itemKey = item.id.trim().toLowerCase();
+      final itemShelf = item.shelf.trim().toLowerCase();
+      return shelfMemberIds.contains(itemKey) || shelfNames.contains(itemShelf);
+    }).toList();
+    if (sort.isNotEmpty) {
+      filtered.sort((a, b) {
+        switch (sort) {
+          case 'MARKETPLACE_SORT_NAME':
+            final byName = a.displayName.toLowerCase().compareTo(
+              b.displayName.toLowerCase(),
+            );
+            return byName != 0
+                ? byName
+                : a.id.toLowerCase().compareTo(b.id.toLowerCase());
+          case 'MARKETPLACE_SORT_NEWEST':
+            final aTs = timestamps[a.id.trim().toLowerCase()];
+            final bTs = timestamps[b.id.trim().toLowerCase()];
+            if (aTs != null && bTs != null) return bTs.compareTo(aTs);
+            if (aTs != null) return -1;
+            if (bTs != null) return 1;
+            return 0;
+          case 'MARKETPLACE_SORT_MOST_INSTALLED':
+          default:
+            final byInstalls = b.installCount.compareTo(a.installCount);
+            if (byInstalls != 0) return byInstalls;
+            final byUsers = b.userCount.compareTo(a.userCount);
+            if (byUsers != 0) return byUsers;
+            return a.displayName.toLowerCase().compareTo(
+              b.displayName.toLowerCase(),
+            );
+        }
+      });
+    }
+    _marketplaceItems = List.unmodifiable(filtered);
+    _marketplaceShelves = shelves;
     _marketplaceBundles = rpcItems(
       response['bundles'] ?? featured['bundles'],
       MarketplaceBundleInfo.fromJson,
@@ -272,6 +354,8 @@ class PluginMarketplace {
       _adoptMarketplaceResults(
         decoded,
         filterQuery: query.trim().toLowerCase(),
+        filterGroupId: groupId.trim(),
+        sort: sort,
       );
     } catch (e) {
       _reportCaught('MARKETPLACE', e, null, 'DEBUG');

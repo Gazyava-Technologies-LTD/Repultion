@@ -740,6 +740,7 @@ class AgyController extends ControllerNotifications
     closeSplitConversation: closeSplitConversation,
     callForkConversation: forkConversation,
     callExportConversationMarkdown: exportConversationMarkdown,
+    refreshSlashCommands: refreshSlashCommands,
     interactionNow: _interactionNow,
     interactionAnswerTimeout: _interactionAnswerTimeout,
   );
@@ -1096,6 +1097,9 @@ class AgyController extends ControllerNotifications
     updateClientSettings: updateClientSettings,
     watchPlugins: pluginController.watchPlugins,
     refreshPlugins: refreshPlugins,
+    refreshCustomizations: refreshCustomizations,
+    refreshTriggersAndSidecars: refreshTriggersAndSidecars,
+    refreshMcpServers: refreshMcpServers,
     callLoadDirectory: loadDirectory,
     watch: _streams.watch,
     recordBreadcrumb: _tray.recordBreadcrumb,

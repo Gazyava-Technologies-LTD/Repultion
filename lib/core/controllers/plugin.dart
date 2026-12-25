@@ -243,7 +243,7 @@ class PluginController {
     final owners = plugins.where(
       (plugin) => plugin.themes.any((theme) => theme.id == themeId),
     );
-    if (owners.isEmpty ||
+    if (owners.isNotEmpty &&
         owners.any((plugin) => !plugin.enabled || plugin.forceDisabled)) {
       final context = _session.serverContext;
       scheduleMicrotask(() {
@@ -1038,10 +1038,24 @@ class PluginController {
   String? _lastSlashConfigKey;
   String? _inFlightSlashConfigKey;
 
-  Future<void> refreshSlashCommands({bool force = false}) async {
+  Future<void> refreshSlashCommands({
+    bool force = false,
+    bool clearOnError = false,
+  }) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
     final model = _readSelectedModelOption();
-    if (model == null) return;
+    if (model == null) {
+      if (clearOnError) {
+        _slashCommandsRequest++;
+        _inFlightSlashConfigKey = null;
+        _lastSlashConfigKey = null;
+        if (_slashCommands.isNotEmpty) {
+          _slashCommands = const [];
+          _notify({ChangeSlice.mainConversation});
+        }
+      }
+      return;
+    }
     final cascadeConfig = _buildSlashCommandCascadeConfig(model);
     final configKey = jsonEncode(cascadeConfig);
     if (!force &&
@@ -1074,6 +1088,13 @@ class PluginController {
       _lastSlashConfigKey = configKey;
     } catch (e) {
       _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
+      if (clearOnError &&
+          !_session.disposed &&
+          context == _session.serverContext &&
+          request == _slashCommandsRequest) {
+        _slashCommands = const [];
+        _lastSlashConfigKey = null;
+      }
     } finally {
       if (request == _slashCommandsRequest) {
         _inFlightSlashConfigKey = null;

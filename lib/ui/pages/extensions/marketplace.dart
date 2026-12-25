@@ -195,47 +195,70 @@ Widget buildMarketplaceTab(
                                 for (final card in featured)
                                   SizedBox(
                                     width: 260,
-                                    child: ExpressiveCard(
-                                      corner: 10,
+                                    child: Material(
                                       color: scheme.secondaryContainer
                                           .withValues(alpha: 0.45),
-                                      padding: const EdgeInsets.all(12),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          if (card.eyebrow.isNotEmpty)
-                                            Text(
-                                              card.eyebrow,
-                                              style: textTheme.labelSmall
-                                                  ?.copyWith(
-                                                    color: scheme.primary,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                            ),
-                                          Text(
-                                            card.displayName,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.titleSmall
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.w700,
+                                      clipBehavior: Clip.antiAlias,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: ExpressiveShape.radius(
+                                          10,
+                                        ),
+                                      ),
+                                      child: InkWell(
+                                        onTap: _featuredCardTapAction(
+                                          context,
+                                          ctrl,
+                                          card,
+                                          items: items,
+                                          shelves: shelves,
+                                          onShelf: onShelf,
+                                          reload: reload,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              if (card.eyebrow.isNotEmpty)
+                                                Text(
+                                                  card.eyebrow,
+                                                  style: textTheme.labelSmall
+                                                      ?.copyWith(
+                                                        color: scheme.primary,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
                                                 ),
+                                              Text(
+                                                card.displayName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: textTheme.titleSmall
+                                                    ?.copyWith(
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                              ),
+                                              if (card
+                                                  .description
+                                                  .isNotEmpty) ...[
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  card.description,
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: textTheme.bodySmall
+                                                      ?.copyWith(
+                                                        color: scheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                ),
+                                              ],
+                                            ],
                                           ),
-                                          if (card.description.isNotEmpty) ...[
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              card.description,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: textTheme.bodySmall
-                                                  ?.copyWith(
-                                                    color:
-                                                        scheme.onSurfaceVariant,
-                                                  ),
-                                            ),
-                                          ],
-                                        ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -261,6 +284,54 @@ Widget buildMarketplaceTab(
       ),
     ],
   );
+}
+
+VoidCallback? _featuredCardTapAction(
+  BuildContext context,
+  AgyController ctrl,
+  MarketplaceFeaturedCard card, {
+  required List<MarketplaceItem> items,
+  required List<MarketplaceShelfGroup> shelves,
+  required ValueChanged<String> onShelf,
+  required VoidCallback reload,
+}) {
+  final cardId = card.id.trim().toLowerCase();
+  final matchingShelf = shelves
+      .where((s) => cardId.isNotEmpty && s.id.trim().toLowerCase() == cardId)
+      .firstOrNull;
+  if (matchingShelf != null) {
+    return () {
+      onShelf(matchingShelf.id);
+      reload();
+    };
+  }
+  final targetId = card.memberIds.isNotEmpty
+      ? card.memberIds.first.trim()
+      : card.id.trim();
+  if (targetId.isEmpty) return null;
+  final targetLower = targetId.toLowerCase();
+  final item = items
+      .where((it) => it.id.trim().toLowerCase() == targetLower)
+      .firstOrNull;
+  if (item != null) {
+    return () => unawaited(_showMarketplacePreview(context, ctrl, item));
+  }
+  if (card.memberIds.length == 1) {
+    return () => unawaited(
+      _showMarketplacePreview(
+        context,
+        ctrl,
+        MarketplaceItem(
+          id: targetId,
+          displayName: card.displayName.isNotEmpty
+              ? card.displayName
+              : targetId,
+          description: card.description,
+        ),
+      ),
+    );
+  }
+  return null;
 }
 
 Future<void> _showMarketplacePreview(

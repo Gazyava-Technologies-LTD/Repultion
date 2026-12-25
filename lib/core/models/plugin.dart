@@ -41,12 +41,23 @@ class McpServerItem {
   final bool disabled;
   final String pluginName;
 
-  bool get needsAuth =>
-      !disabled &&
-      (needsPluginSignIn ||
-          authUrl.isNotEmpty ||
-          status.toUpperCase().contains('AUTH') ||
-          status.toUpperCase().contains('SIGN_IN'));
+  bool get needsAuth {
+    if (disabled) return false;
+    final normalizedStatus = status.trim().toUpperCase();
+    const needsAuthStatuses = {
+      'NEEDS_AUTH',
+      'MCP_SERVER_STATUS_NEEDS_AUTH',
+      'NEEDS_SIGN_IN',
+      'MCP_SERVER_STATUS_NEEDS_SIGN_IN',
+      'UNAUTHENTICATED',
+      'MCP_SERVER_STATUS_UNAUTHENTICATED',
+      'AUTH_REQUIRED',
+      'MCP_SERVER_STATUS_AUTH_REQUIRED',
+    };
+    return needsPluginSignIn ||
+        needsAuthStatuses.contains(normalizedStatus) ||
+        (!hasAuthToken && authUrl.isNotEmpty);
+  }
 
   factory McpServerItem.fromJson(Map<String, dynamic> json) {
     final spec = json['spec'] as Map<String, dynamic>? ?? const {};
