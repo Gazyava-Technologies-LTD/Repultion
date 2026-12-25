@@ -15,6 +15,7 @@ export GIT_AUTHOR_EMAIL="test@example.com"
 export GIT_COMMITTER_NAME="Test User"
 export GIT_COMMITTER_EMAIL="test@example.com"
 mkdir -p "$HOME"
+unset GITHUB_REF GITHUB_OUTPUT
 
 fail() {
   echo "FAIL: $*" >&2
