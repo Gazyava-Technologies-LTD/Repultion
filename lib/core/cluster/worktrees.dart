@@ -36,12 +36,13 @@ class HarnessWorktree {
   final bool merged;
 
   HarnessWorktree copyWith({
+    String? path,
     bool? removed,
     bool? detached,
     bool? merged,
   }) => HarnessWorktree(
     repo: repo,
-    path: path,
+    path: path ?? this.path,
     branch: branch,
     baseCommit: baseCommit,
     baseBranch: baseBranch,
@@ -78,6 +79,7 @@ class HarnessWorktree {
     final branch = json['branch']?.toString().trim() ?? '';
     final detached = json['detached'] == true;
     if (runId == null ||
+        runId <= 0 ||
         profileId.isEmpty ||
         repo.isEmpty ||
         path.isEmpty ||

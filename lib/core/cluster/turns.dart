@@ -21,6 +21,8 @@ class ClusterTurns {
     this.inactivityTimeout = const Duration(minutes: 10),
   });
 
+  static final _cancelledStatusRe = RegExp(r'(?:^|[^A-Z])CANCELL?ED(?:$|[^A-Z])');
+
   final ClusterHost _controller;
   final Duration inactivityTimeout;
   final Set<String> _activeStreams = <String>{};
@@ -205,10 +207,20 @@ class ClusterTurns {
         return lastError;
       }
 
+      String formatErrorStep(ChatStep step) {
+        final text = step.text.trim();
+        final detail = step.codeOrOutput.trim();
+        if (text.isEmpty && detail.isEmpty) return 'Error';
+        if (text.isEmpty) return detail;
+        if (detail.isEmpty || text.contains(detail)) return text;
+        return '$text\n$detail';
+      }
+
       bool observedRunningOrResponse = false;
       Timer? inactivityTimer;
       Timer? waitingTimer;
       bool isWaiting = false;
+      var waitingEpoch = 0;
       bool turnStarted = false;
       final effectiveWaitingTimeout =
           waitingTimeout ??
@@ -310,7 +322,7 @@ class ClusterTurns {
       void finishFromStatus(String status) {
         if (completer.isCompleted || isCancelled()) return;
         final upper = status.toUpperCase();
-        if (upper.contains('CANCEL')) {
+        if (_cancelledStatusRe.hasMatch(upper)) {
           completer.completeError(const HarnessTurnCancelled());
         } else if (upper.contains('TIMEOUT') || upper.contains('TIMED_OUT')) {
           completer.completeError(
@@ -319,7 +331,7 @@ class ClusterTurns {
         } else if (upper.contains('ERROR') || upper.contains('FAIL')) {
           final errorStep = latestTerminalError();
           final msg = errorStep != null
-              ? (errorStep.text.trim().isNotEmpty ? errorStep.text : 'Error')
+              ? formatErrorStep(errorStep)
               : 'Cascade $cascadeId ended with $status';
           completer.completeError(StateError(msg));
         } else if ((upper.contains('IDLE') ||
@@ -328,10 +340,7 @@ class ClusterTurns {
             findWaitingStep() == null) {
           final errorStep = latestTerminalError();
           if (errorStep != null) {
-            final msg = errorStep.text.trim().isNotEmpty
-                ? errorStep.text
-                : 'Error';
-            completer.completeError(StateError(msg));
+            completer.completeError(StateError(formatErrorStep(errorStep)));
           } else if (observedRunningOrResponse || latestOutput().isNotEmpty) {
             final output = latestOutput();
             if (output.isEmpty) {
@@ -372,12 +381,16 @@ class ClusterTurns {
           }
           final waitingStep = findWaitingStep();
           if (upperStatus.contains('WAITING') || waitingStep != null) {
+            waitingEpoch++;
             isWaiting = true;
             cancelInactivityTimer();
             startWaitingTimer();
             onWaitingChanged(true, waitingStep);
           } else if (upperStatus.contains('RUNNING')) {
             final wasWaiting = isWaiting;
+            if (wasWaiting || prevWaitingStep != null) {
+              waitingEpoch++;
+            }
             isWaiting = false;
             cancelWaitingTimer();
             if (wasWaiting || prevWaitingStep != null) {
@@ -385,6 +398,7 @@ class ClusterTurns {
             }
             if (wasWaiting || hadStepUpdate) resetInactivityTimer();
           } else if (upperStatus.contains('IDLE') && isWaiting) {
+            waitingEpoch++;
             isWaiting = false;
             cancelWaitingTimer();
             onWaitingChanged(false, null);
@@ -392,6 +406,7 @@ class ClusterTurns {
             if (!completer.isCompleted) resetInactivityTimer();
             return;
           } else if (prevWaitingStep != null && isWaiting) {
+            waitingEpoch++;
             isWaiting = false;
             cancelWaitingTimer();
             onWaitingChanged(false, null);
@@ -463,6 +478,7 @@ class ClusterTurns {
           if (polling || completer.isCompleted || isCancelled()) return;
           polling = true;
           try {
+            final waitingEpochBefore = waitingEpoch;
             final resp = await _controller.poolRpc(
               profileId,
               'GetCascadeTrajectorySteps',
@@ -525,6 +541,16 @@ class ClusterTurns {
             }
             final currentWaitingStep = findWaitingStep();
             final upperPollStatus = (status?.toString() ?? '').toUpperCase();
+            if (waitingEpoch != waitingEpochBefore) {
+              if (upperPollStatus.contains('ERROR') ||
+                  upperPollStatus.contains('FAIL') ||
+                  _cancelledStatusRe.hasMatch(upperPollStatus) ||
+                  upperPollStatus.contains('TIMEOUT') ||
+                  upperPollStatus.contains('TIMED_OUT')) {
+                finishFromStatus(status?.toString() ?? '');
+              }
+              return;
+            }
             if (upperPollStatus.contains('WAITING') ||
                 currentWaitingStep != null) {
               isWaiting = true;
@@ -533,16 +559,19 @@ class ClusterTurns {
             } else if (upperPollStatus.contains('RUNNING') && isWaiting) {
               isWaiting = false;
               cancelWaitingTimer();
+              onWaitingChanged(false, null);
               resetInactivityTimer();
             } else if (upperPollStatus.contains('IDLE') && isWaiting) {
               isWaiting = false;
               cancelWaitingTimer();
+              onWaitingChanged(false, null);
               finishFromStatus(status?.toString() ?? '');
               if (!completer.isCompleted) resetInactivityTimer();
               return;
             } else if (prevWaitingStep != null && isWaiting) {
               isWaiting = false;
               cancelWaitingTimer();
+              onWaitingChanged(false, null);
               resetInactivityTimer();
             } else if (stepsChanged && !isWaiting) {
               resetInactivityTimer();

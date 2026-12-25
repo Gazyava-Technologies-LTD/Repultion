@@ -44,6 +44,13 @@ class StreamSubscriptions {
 
   Map<String, int> snapshotGenerations() => Map.of(_streamGenerations);
 
+  bool isPoolStream(String streamId) {
+    final listener = _customStreamListeners[streamId];
+    return listener != null &&
+        listener.profileId != null &&
+        listener.profileId != _readPrimaryProfileId();
+  }
+
   void handleEvent(
     CoreEvent event,
     Map<String, int> generations,

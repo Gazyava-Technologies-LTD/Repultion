@@ -185,7 +185,7 @@ class WorkspaceController {
           repoKey != null &&
           (repoKey == opKey ||
               p.isWithin(opKey, repoKey) ||
-              p.isWithin(repoKey, opKey));
+              (op.repoKey == null && p.isWithin(repoKey, op.workspaceKey)));
       if (matchesWorkspace || matchesRepo) {
         return true;
       }
@@ -343,6 +343,7 @@ class WorkspaceController {
   void resetWorkspaceWatch() {
     workspaceGeneration++;
     gitRoots.clear();
+    resolvedWorkspaceKeys.clear();
     invalidateWorkingTreeOperation();
     final stream = _vcsStreamId;
     _vcsStreamId = null;
@@ -371,9 +372,11 @@ class WorkspaceController {
       }),
     );
     if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
+      final previous = _vcsStreamId;
       final stream = 'vcs_state_$generation';
       _vcsStreamId = stream;
       _vcsWorkspaceUri = targetUri;
+      if (previous != null) _stopWatch(previous);
       _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
         'workspaceUri': targetUri,
       });
@@ -609,6 +612,15 @@ class WorkspaceController {
       final localFile = File(fsPath);
       final target = await fileTargetKey(fsPath);
       final stat = await localFile.stat();
+      if (stat.type == FileSystemEntityType.notFound) {
+        try {
+          await localFile.resolveSymbolicLinks();
+        } on FileSystemException catch (e) {
+          final code = e.osError?.errorCode;
+          final isMissing = code == 2 || (Platform.isWindows && code == 3);
+          if (!isMissing) rethrow;
+        }
+      }
       final sizeBytes = stat.type == FileSystemEntityType.file
           ? stat.size
           : null;

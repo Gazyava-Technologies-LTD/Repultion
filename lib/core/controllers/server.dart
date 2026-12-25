@@ -180,6 +180,7 @@ class ServerController {
       );
       // The native service retires the worker when it becomes the primary.
       _workers.removePoolWorker(active.id);
+      _streams.closeCustomStreamsForProfile(active.id, 'Server restarted');
       _advanceServerContext();
       _remote.resetState();
       _streams.clearWatches();

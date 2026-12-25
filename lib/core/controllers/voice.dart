@@ -51,6 +51,7 @@ class VoiceController {
   bool _startingRecording = false;
 
   bool get isRecording => state.isRecording;
+  bool get isStartingRecording => _startingRecording;
   bool get isTranscribing => state.isTranscribing;
   bool get isInstalling => state.isInstalling;
   bool get isCancelling => state.isCancelling;
@@ -319,7 +320,7 @@ class VoiceController {
 
   Future<void> installLocalVoiceEngine({String? modelId}) async {
     if (_session.disposed) return;
-    if (state.isCancelling) return;
+    if (state.isInstalling || state.isCancelling) return;
     if (!_backend.supportsVoiceInput) {
       transientError =
           'Voice input requires the updated native agy_core library.';
@@ -348,9 +349,12 @@ class VoiceController {
   }
 
   Future<bool> deleteLocalVoiceModel(String modelId) async {
-    if (_session.disposed) return false;
+    if (_session.disposed || state.isInstalling || state.isCancelling) {
+      return false;
+    }
     try {
-      final deleted = _backend.deleteLocalVoiceModel(modelId);
+      final deleted = await _backend.deleteLocalVoiceModelAsync(modelId);
+      if (_session.disposed) return false;
       await refreshVoiceStatus();
       return deleted;
     } catch (e, st) {

@@ -535,16 +535,27 @@ void main() {
     await ctrl.initialize();
     await tester.pump();
     await tester.pump();
+    ctrl.harness.setMode(HarnessMode.autoSplit);
+    ctrl.harness.setReviewPlanBeforeRun(true);
+    ctrl.harness.setAutoSleepMinutes(0);
+    // Seed a slice before switching so retryNode can exercise account.dart's post-save guard.
+    final seedRun = ctrl.harness.startRun('Seed slice');
+    await tester.pump();
+    final cancelSeed = ctrl.harness.cancelRun();
+    await tester.pump(const Duration(seconds: 1));
+    await cancelSeed;
+    await seedRun;
     final initialStarts = backend.startServerCalls;
 
     final switchB = ctrl.switchAccount('b');
     await tester.pump();
 
-    ctrl.harness.setMode(HarnessMode.autoSplit);
-    ctrl.harness.setReviewPlanBeforeRun(true);
-    ctrl.harness.setAutoSleepMinutes(0);
-    // Start a cluster run while settings save is suspended (does not check switchingProfile).
-    final startCluster = ctrl.harness.startRun('Plan review blocks late switch');
+    await ctrl.harness.startRun('Blocked during profile switch');
+    expect(ctrl.harness.isRunning, isFalse);
+
+    final holdStart = Completer<Map<String, dynamic>>();
+    backend.heldRpcByMethod['StartCascade'] = holdStart;
+    final startCluster = ctrl.harness.retryNode('b');
     await tester.pump();
     expect(ctrl.harness.isRunning, isTrue);
 
@@ -552,6 +563,7 @@ void main() {
     await tester.pump(Duration.zero);
     await switchB;
     final cancel = ctrl.harness.cancelRun();
+    holdStart.complete(const {'cascadeId': 'cid_cancelled'});
     await tester.pump(const Duration(seconds: 1));
     await cancel;
     await startCluster;
@@ -676,13 +688,25 @@ void main() {
       ctrl.setDraftText('chat-1', 'keep draft');
       backend.removedProfileDirs.clear();
 
-      final removeFuture = ctrl.removeAccount('acc_2');
-      await tester.pump();
-
       ctrl.harness.setMode(HarnessMode.autoSplit);
       ctrl.harness.setReviewPlanBeforeRun(true);
       ctrl.harness.setAutoSleepMinutes(0);
-      final startCluster = ctrl.harness.startRun('Block active remove');
+      final seedRun = ctrl.harness.startRun('Seed slice');
+      await tester.pump();
+      final cancelSeed = ctrl.harness.cancelRun();
+      await tester.pump(const Duration(seconds: 1));
+      await cancelSeed;
+      await seedRun;
+
+      final removeFuture = ctrl.removeAccount('acc_2');
+      await tester.pump();
+
+      await ctrl.harness.startRun('Blocked during active remove');
+      expect(ctrl.harness.isRunning, isFalse);
+
+      final holdStart = Completer<Map<String, dynamic>>();
+      backend.heldRpcByMethod['StartCascade'] = holdStart;
+      final startCluster = ctrl.harness.retryNode('default');
       await tester.pump();
       expect(ctrl.harness.isRunning, isTrue);
 
@@ -698,6 +722,7 @@ void main() {
       await removeFuture;
 
       final cancel = ctrl.harness.cancelRun();
+      holdStart.complete(const {'cascadeId': 'cid_cancelled'});
       await tester.pump(const Duration(seconds: 1));
       await cancel;
       await startCluster;

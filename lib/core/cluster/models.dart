@@ -130,6 +130,7 @@ class HarnessSlice {
     'stepCount': stepCount,
     'worktreeBranch': worktreeBranch,
     'worktreeDiffStat': worktreeDiffStat,
+    'worktreeMerged': worktreeMerged,
     'reassignedFrom': reassignedFrom,
     'executedByProfileId': executedByProfileId,
     'error': error,
@@ -157,6 +158,7 @@ class HarnessSlice {
       stepCount: (json['stepCount'] as num?)?.toInt() ?? 0,
       worktreeBranch: json['worktreeBranch']?.toString(),
       worktreeDiffStat: json['worktreeDiffStat']?.toString(),
+      worktreeMerged: json['worktreeMerged'] == true,
       reassignedFrom: json['reassignedFrom']?.toString(),
       executedByProfileId: json['executedByProfileId']?.toString(),
       error: json['error']?.toString(),
@@ -189,6 +191,7 @@ class HarnessSlice {
     bool clearWorktreeDiffStat = false,
     bool? worktreeMerged,
     String? reassignedFrom,
+    bool clearReassignedFrom = false,
     String? executedByProfileId,
     String? error,
     bool clearError = false,
@@ -230,7 +233,9 @@ class HarnessSlice {
           ? null
           : (worktreeDiffStat ?? this.worktreeDiffStat),
       worktreeMerged: worktreeMerged ?? this.worktreeMerged,
-      reassignedFrom: reassignedFrom ?? this.reassignedFrom,
+      reassignedFrom: clearReassignedFrom
+          ? null
+          : (reassignedFrom ?? this.reassignedFrom),
       executedByProfileId: executedByProfileId ?? this.executedByProfileId,
       error: clearError ? null : (error ?? this.error),
       interactionError: clearInteractionError

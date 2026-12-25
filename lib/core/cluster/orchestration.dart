@@ -85,8 +85,10 @@ bool isReadOnlyBlockedInteraction(ChatStep step) {
       step.kind == ChatStepKind.runCommand) {
     return true;
   }
-  final key = step.requestedInteraction?.keys.firstOrNull;
-  return key == 'codeAction' || key == 'runCommand';
+  final interaction = step.requestedInteraction;
+  return interaction != null &&
+      (interaction.containsKey('codeAction') ||
+          interaction.containsKey('runCommand'));
 }
 
 /// Orchestrates multiple signed-in Repultion account profiles as one unified
@@ -102,6 +104,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       Duration(milliseconds: 500),
       Duration(milliseconds: 1000),
     ],
+    this._isSwitchingProfile,
   }) : _gitRunner = gitRunner ?? defaultGitRunner {
     _history.load();
     _worktrees.loadRegistry();
@@ -120,6 +123,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   final ClusterHost _controller;
   final File? historyFileOverride;
   final GitCommandRunner _gitRunner;
+  final bool Function()? _isSwitchingProfile;
   final Duration turnInactivityTimeout;
   final List<Duration> cleanupRetryDelays;
   Timer? _progressNotifyTimer;
@@ -466,6 +470,11 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     bool allowDirtyWorktree = false,
   }) async {
     if (_disposed) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _runError = 'Cannot start a cluster run while switching accounts.';
+      notifyListeners();
+      return;
+    }
     if (_checkingDirtyWorktree) {
       _runError = 'Already checking repository status before starting a run.';
       notifyListeners();
@@ -540,6 +549,11 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           seqBefore != _runSeq ||
           _workspaceMode != HarnessWorkspaceMode.gitWorktree ||
           _controller.settings.activeWorkspaceUri != workspaceUriBefore) {
+        return;
+      }
+      if (_isSwitchingProfile?.call() == true) {
+        _runError = 'Cannot start a cluster run while switching accounts.';
+        notifyListeners();
         return;
       }
       if (warning != null) {
@@ -982,6 +996,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     String sliceProfileId, {
     String? overrideExecutorProfileId,
     String? reassignedFromLabel,
+    bool clearReassignedFrom = false,
   }) async {
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
     if (stale()) return;
@@ -1018,7 +1033,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         clearTrajectoryId: true,
         clearPendingInteraction: true,
         clearWorktreeDiffStat: true,
-        reassignedFrom: reassignedFromLabel ?? s.reassignedFrom,
+        reassignedFrom: reassignedFromLabel,
+        clearReassignedFrom: clearReassignedFrom && reassignedFromLabel == null,
         executedByProfileId: execProfileId,
         clearError: true,
         clearInteractionError: true,
@@ -1082,9 +1098,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
                     waitingStep.index != s.pendingInteractionStep?.index,
                 status: waitingStep != null
                     ? HarnessNodeRunStatus.waiting
-                    : (s.status == HarnessNodeRunStatus.waiting
-                          ? HarnessNodeRunStatus.running
-                          : s.status),
+                    : s.status,
               ),
               throttle: true,
             ),
@@ -1408,6 +1422,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         profileId,
         (s) => s.copyWith(
           status: HarnessNodeRunStatus.failed,
+          clearReassignedFrom: true,
           error:
               _controller.poolWorkerStatusFor(profileId).lastError ??
               'Worker failed to start',
@@ -1418,7 +1433,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       await _history.flush();
       return;
     }
-    await _runNodeSlice(runId, profileId);
+    await _runNodeSlice(runId, profileId, clearReassignedFrom: true);
     if (_disposed || _cancelRequested || runId != _runSeq) return;
     await synthesizeNow(runId: runId);
   }

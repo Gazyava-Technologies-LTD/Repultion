@@ -171,7 +171,12 @@ class EventPoller {
                 event.type == 'rpcResult' ||
                 event.type == 'poolWorkerStatus' ||
                 event.type == 'voiceState' ||
-                event.type == 'voiceTranscript',
+                event.type == 'voiceTranscript' ||
+                ((event.type == 'streamMessage' ||
+                        event.type == 'streamClosed') &&
+                    _streams.isPoolStream(
+                      event.raw['streamId']?.toString() ?? '',
+                    )),
           );
           _applyPolledEvents(ownerEvents.toList(), streamGenerations);
         }

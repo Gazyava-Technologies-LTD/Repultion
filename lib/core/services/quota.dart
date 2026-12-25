@@ -63,6 +63,7 @@ class QuotaService {
   final File? Function()? _resolveCacheFile;
 
   static const int _quotaProbeConcurrency = 2;
+  static int _atomicWriteSeq = 0;
   static const Duration _quotaProbeStartTimeout = Duration(seconds: 25);
   static const int _cacheSchemaVersion = 1;
   static const int _maxCacheFileBytes = 1024 * 1024;
@@ -218,7 +219,7 @@ class QuotaService {
       if (!parent.existsSync()) {
         parent.createSync(recursive: true);
       }
-      final tmp = File('${file.path}.tmp');
+      final tmp = File('${file.path}.tmp.${pid}_${++_atomicWriteSeq}');
       try {
         tmp.writeAsStringSync(payload, flush: true);
         tmp.renameSync(file.path);

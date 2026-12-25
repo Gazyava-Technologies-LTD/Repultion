@@ -139,11 +139,11 @@ parseDecomposedSlicesDetailed(
     }
 
     final headerLines = <int, String>{};
-    var lastNum = 0;
+    int? lastNum;
     var inSublist = false;
     for (var i = 0; i < candidates.length; i++) {
       final c = candidates[i];
-      if (lastNum == 0 || (!inSublist && c.number > lastNum)) {
+      if (lastNum == null || (!inSublist && c.number > lastNum)) {
         headerLines[c.lineIndex] = c.text;
         lastNum = c.number;
       } else if (c.number <= lastNum) {

@@ -140,6 +140,7 @@ class AgyController extends ControllerNotifications
 
   late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(
     this,
+    isSwitchingProfile: () => _session.switchingProfile,
   );
 
   final List<String> _logs = [];
@@ -158,12 +159,14 @@ class AgyController extends ControllerNotifications
       onQuitRequested: prepareForExit,
     );
     var initSucceeded = false;
+    var wakeupAttempted = false;
     try {
       _session.settings = _backend.init(dataDir: dataDir);
       initSucceeded = true;
       quotaService.loadPersistedQuotas();
       settingsController.loadUiPreferences(dataDir);
       _tray.markReady();
+      wakeupAttempted = true;
       _events.registerWakeup();
       _session.discoveredBinaryPath = _backend.discoverBinary();
       _session.serverStatus = _backend.getServerStatus();
@@ -183,7 +186,7 @@ class AgyController extends ControllerNotifications
       reportCaughtError('CORE_INIT', e, stack, 'ERROR');
     }
     if (_session.disposed) return;
-    _events.registerWakeup();
+    if (!wakeupAttempted) _events.registerWakeup();
     registerDiagLogSink(_diagSink);
 
     unawaited(loadGeminiUserSettings());
@@ -495,7 +498,9 @@ class AgyController extends ControllerNotifications
   }
 
   void _resetProfileState(String previousActiveId) {
-    if (voiceController.isRecording || voiceController.isTranscribing) {
+    if (voiceController.isRecording ||
+        voiceController.isTranscribing ||
+        voiceController.isStartingRecording) {
       voiceController.cancelVoiceInput();
     }
     _server.cancelFollowup();
@@ -937,6 +942,8 @@ class AgyController extends ControllerNotifications
     backend: _backend,
     reportCaught: _reportCaught,
     harness: harness,
+    closeCustomStreamsForProfile: (profileId, reason) =>
+        _streams.closeCustomStreamsForProfile(profileId, reason),
   );
 
   @override
@@ -1072,6 +1079,11 @@ class AgyController extends ControllerNotifications
 
   Future<void> _onRemoteHostChanged() async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    if (voiceController.isRecording ||
+        voiceController.isTranscribing ||
+        voiceController.isStartingRecording) {
+      voiceController.cancelVoiceInput();
+    }
     _advanceServerContext();
     _rpc.clearPendingRpcs('Remote host changed');
     _clearTransientRunState();

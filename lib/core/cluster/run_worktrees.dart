@@ -216,13 +216,14 @@ class RunWorktrees {
   Future<void> reconcile({String? workspaceUri}) {
     final inFlight = _reconcileInFlight;
     if (inFlight != null) return inFlight;
-    final future = _reconcileImpl(workspaceUri: workspaceUri);
-    _reconcileInFlight = future.whenComplete(() {
-      if (identical(_reconcileInFlight, future)) {
+    late final Future<void> current;
+    current = _reconcileImpl(workspaceUri: workspaceUri).whenComplete(() {
+      if (identical(_reconcileInFlight, current)) {
         _reconcileInFlight = null;
       }
     });
-    return _reconcileInFlight!;
+    _reconcileInFlight = current;
+    return current;
   }
 
   Future<void> _reconcileImpl({String? workspaceUri}) async {
@@ -254,6 +255,7 @@ class RunWorktrees {
       (maxId, id) => id > maxId ? id : maxId,
     );
 
+    var staleEpoch = false;
     for (final repoEntry in reposByCanonical.entries) {
       if (isDisposed()) return;
       final canonRepoRoot = repoEntry.key;
@@ -265,6 +267,7 @@ class RunWorktrees {
         if (_mutationEpoch != epoch) {
           // A concurrent prepare/discard/cleanup/merge mutated _worktrees while
           // awaiting listWorktrees; skip applying this stale snapshot.
+          staleEpoch = true;
           continue;
         }
         if (listRes.exitCode != 0) {
@@ -317,14 +320,20 @@ class RunWorktrees {
                   _mutationEpoch++;
                   continue;
                 }
+                final canonLivePath = _canonicalPath(live.path);
                 trackedPaths.add(normPath);
-                trackedPaths.add(_canonicalPath(live.path));
+                trackedPaths.add(canonLivePath);
                 if (wt.branch.isNotEmpty) trackedBranches.add(wt.branch);
                 if (live.branch != null && live.branch!.isNotEmpty) {
                   trackedBranches.add(live.branch!);
                 }
-                if (!wt.detached && live.detached) {
-                  entries[profileId] = wt.copyWith(detached: true);
+                final pathChanged = canonLivePath != normPath;
+                final becameDetached = !wt.detached && live.detached;
+                if (pathChanged || becameDetached) {
+                  entries[profileId] = wt.copyWith(
+                    path: pathChanged ? live.path : null,
+                    detached: becameDetached ? true : null,
+                  );
                   changed = true;
                   _mutationEpoch++;
                 }
@@ -390,8 +399,13 @@ class RunWorktrees {
         reportCaughtError('HARNESS_WORKTREE_RECONCILE', e);
       }
 
+      final prePruneEpoch = _mutationEpoch;
       try {
         final pruneRes = await _git.pruneWorktrees(repoRoot);
+        if (isDisposed()) return;
+        if (_mutationEpoch != prePruneEpoch) {
+          staleEpoch = true;
+        }
         if (pruneRes.exitCode != 0) {
           reportCaughtError(
             'HARNESS_WORKTREE_PRUNE',
@@ -405,7 +419,7 @@ class RunWorktrees {
       }
     }
 
-    if (maxRunId > 0) {
+    if (!staleEpoch && !isDisposed() && maxRunId > 0) {
       onRunIdRestored?.call(maxRunId);
     }
     if (changed) {
@@ -751,6 +765,11 @@ class RunWorktrees {
         final String rollbackNote;
         if (inMerge.exitCode == 1) {
           rollbackNote = 'Merge did not start; repository was not modified.';
+        } else if (inMerge.exitCode != 0) {
+          final checkErr = inMerge.stderr.trim();
+          rollbackNote =
+              'Could not verify merge state (MERGE_HEAD check exited ${inMerge.exitCode}'
+              '${checkErr.isNotEmpty ? ': $checkErr' : ''}); inspect repository manually.';
         } else {
           final abort = await _gitRunner(['-C', repoRoot, 'merge', '--abort']);
           if (abort.exitCode != 0) {
@@ -965,7 +984,20 @@ class RunWorktrees {
         }
       }
       if (!wt.removed) {
-        await releaseWorker?.call(profileId);
+        final release = releaseWorker;
+        if (release != null) {
+          final released = await release(profileId);
+          if (!released) {
+            reportCaughtError(
+              'HARNESS_WORKTREE_CLEANUP',
+              StateError(
+                'releaseWorker returned false for $profileId before removing ${wt.path}',
+              ),
+              null,
+              'DEBUG',
+            );
+          }
+        }
         final result = await _removeWorktreeWithRetry(
           wt,
           force: force,

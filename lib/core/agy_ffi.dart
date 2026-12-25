@@ -98,6 +98,8 @@ abstract class AgyCoreBackend {
   VoiceState installLocalVoice({String? modelId}) =>
       throw StateError('Voice input is not supported by this native library.');
   bool deleteLocalVoiceModel(String modelId) => false;
+  Future<bool> deleteLocalVoiceModelAsync(String modelId) =>
+      Future<bool>.sync(() => deleteLocalVoiceModel(modelId));
   bool removeProfileDir(String profileId) => false;
   void shutdown();
 }
@@ -741,6 +743,11 @@ class AgyCoreFfi extends AgyCoreBackend {
     if (fn == null) return false;
     return _call1(fn, modelId) == true;
   }
+
+  @override
+  Future<bool> deleteLocalVoiceModelAsync(String modelId) => Isolate.run(
+    () => AgyCoreFfi.loadOrMock().deleteLocalVoiceModel(modelId),
+  );
 
   @override
   bool removeProfileDir(String profileId) {

@@ -669,6 +669,9 @@ class GitService {
     }
   }
 
+  @visibleForTesting
+  Duration gitBlobTimeout = const Duration(minutes: 2);
+
   Future<Uint8List?> _gitBlob(
     String repo,
     String revision,
@@ -679,36 +682,78 @@ class GitService {
             FilePreviewKind.image
         ? WorkspaceController.maxImagePreviewBytes
         : WorkspaceController.maxTextPreviewBytes;
+    var expired = false;
+    void Function()? stopProcess;
     try {
       final norm = p.posix.joinAll(p.split(relPath));
       // Note: --filters runs configured eol/smudge filters from .gitattributes
       // and .git/config (just like checkout), so CRLF working copies match the
       // index/HEAD in inline diffs (WS-5).
-      final process = await startGitProcess(
-        ['cat-file', '--filters', '$revision:$norm'],
-        workingDirectory: repo,
-        environment: _environment,
-      );
-      final stderr = process.stderr.drain<void>();
-      final bytes = BytesBuilder(copy: false);
-      try {
-        await for (final chunk in process.stdout) {
-          if (bytes.length + chunk.length > limit) {
-            throw FileSystemException(
-              'Git file exceeds the $limit byte limit',
-              relPath,
-            );
-          }
-          bytes.add(chunk);
+      Future<Uint8List?> read() async {
+        if (expired) {
+          throw TimeoutException('git cat-file timed out', gitBlobTimeout);
         }
-        return await process.exitCode == 0 ? bytes.takeBytes() : null;
-      } catch (_) {
-        process.kill();
-        rethrow;
-      } finally {
-        await stderr;
-        await process.exitCode;
+        final process = await startGitProcess(
+          ['cat-file', '--filters', '$revision:$norm'],
+          workingDirectory: repo,
+          environment: _environment,
+        );
+        final stdout = StreamIterator(process.stdout);
+        final stderr = StreamIterator(process.stderr);
+        var stopped = false;
+        void stop() {
+          if (stopped) return;
+          stopped = true;
+          process.kill(ProcessSignal.sigkill);
+          // A child process may still hold the pipes open after Git exits.
+          unawaited(stdout.cancel());
+          unawaited(stderr.cancel());
+        }
+
+        stopProcess = stop;
+        // Process.start cannot be cancelled. Clean up if it resolves after timeout.
+        if (expired) {
+          stop();
+          throw TimeoutException('git cat-file timed out', gitBlobTimeout);
+        }
+        final stderrDone = () async {
+          while (await stderr.moveNext()) {}
+        }();
+        stderrDone.ignore();
+        final bytes = BytesBuilder(copy: false);
+        try {
+          while (await stdout.moveNext()) {
+            final chunk = stdout.current;
+            if (bytes.length + chunk.length > limit) {
+              throw FileSystemException(
+                'Git file exceeds the $limit byte limit',
+                relPath,
+              );
+            }
+            bytes.add(chunk);
+          }
+          final (code, _) = await (process.exitCode, stderrDone).wait;
+          return code == 0 ? bytes.takeBytes() : null;
+        } catch (_) {
+          stop();
+          rethrow;
+        } finally {
+          stopProcess = null;
+          if (!stopped) {
+            unawaited(stdout.cancel());
+            unawaited(stderr.cancel());
+          }
+        }
       }
+
+      return await read().timeout(
+        gitBlobTimeout,
+        onTimeout: () {
+          expired = true;
+          stopProcess?.call();
+          throw TimeoutException('git cat-file timed out', gitBlobTimeout);
+        },
+      );
     } on FileSystemException {
       rethrow;
     } catch (e) {
