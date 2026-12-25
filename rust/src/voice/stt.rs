@@ -319,6 +319,43 @@ fn url_is_local_or_private(url: &Url) -> bool {
     })
 }
 
+fn is_redirect_v4_local_or_private(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.octets()[0] == 0
+}
+
+fn is_redirect_v6_local_or_private(ip: std::net::Ipv6Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || (ip.segments()[0] & 0xfe00) == 0xfc00
+        || (ip.segments()[0] & 0xffc0) == 0xfe80
+        || ip
+            .to_ipv4_mapped()
+            .is_some_and(is_redirect_v4_local_or_private)
+}
+
+fn is_redirect_target_local_or_private(url: &Url) -> bool {
+    url.host().is_some_and(|host| match host {
+        Host::Domain(domain) => {
+            let trimmed = domain.trim_end_matches('.');
+            if let Ok(ip) = trimmed.parse::<IpAddr>() {
+                match ip {
+                    IpAddr::V4(v4) => is_redirect_v4_local_or_private(v4),
+                    IpAddr::V6(v6) => is_redirect_v6_local_or_private(v6),
+                }
+            } else {
+                let lower = trimmed.to_ascii_lowercase();
+                lower == "localhost" || lower.ends_with(".localhost")
+            }
+        }
+        Host::Ipv4(v4) => is_redirect_v4_local_or_private(v4),
+        Host::Ipv6(v6) => is_redirect_v6_local_or_private(v6),
+    })
+}
+
 pub fn validate_api_url(raw: &str) -> CoreResult<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -464,13 +501,15 @@ fn validate_stt_redirect(previous: &[Url], next: &Url) -> Result<(), String> {
             "Transcription API redirect must not downgrade from HTTPS to HTTP.".to_string(),
         );
     }
-    if let Some(origin) = previous.first() {
-        if !url_is_local_or_private(origin) && url_is_local_or_private(next) {
-            return Err(
-                "Transcription API redirect from a remote host must not target a local or private endpoint."
-                    .to_string(),
-            );
-        }
+    if previous
+        .iter()
+        .any(|u| !is_redirect_target_local_or_private(u))
+        && is_redirect_target_local_or_private(next)
+    {
+        return Err(
+            "Transcription API redirect from a remote host must not target a local or private endpoint."
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -869,7 +908,9 @@ not json diagnostic line
             if buf.len() >= MAX_REQ_BYTES {
                 break;
             }
-            let Ok(n) = socket.read(&mut tmp).await else {
+            let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(10), socket.read(&mut tmp)).await
+            else {
                 break;
             };
             if n == 0 {
@@ -937,6 +978,10 @@ not json diagnostic line
         let local_http = Url::parse("http://127.0.0.1:8080/v1/audio/transcriptions").unwrap();
         let local_http_2 = Url::parse("http://127.0.0.1:9090/ok").unwrap();
 
+        // Unspecified addresses must remain rejected by validate_api_url directly.
+        assert!(validate_api_url("http://0.0.0.0:8080/v1/audio/transcriptions").is_err());
+        assert!(validate_api_url("http://[::]:8080/v1/audio/transcriptions").is_err());
+
         // Negative cases: HTTPS downgrade, cross-zone SSRF, remote plain HTTP.
         for bad in [
             "http://127.0.0.1:8080/leak",
@@ -947,6 +992,18 @@ not json diagnostic line
             "https://169.254.169.254/latest/meta-data",
             "https://[::1]:8080/leak",
             "https://localhost/leak",
+            "https://localhost./leak",
+            "https://a.localhost/leak",
+            "https://a.localhost./leak",
+            "https://0.0.0.0/leak",
+            "https://[::]/leak",
+            "https://[::ffff:0.0.0.0]/leak",
+            "https://[::ffff:127.0.0.1]:8080/leak",
+            "https://[::ffff:169.254.169.254]/latest/meta-data",
+            "https://10.0.0.1/leak",
+            "https://172.16.0.1/leak",
+            "https://[fc00::1]/leak",
+            "https://[fe80::1]/leak",
             "http://remote.example.com/leak",
         ] {
             let next = Url::parse(bad).unwrap();
@@ -956,10 +1013,15 @@ not json diagnostic line
             );
         }
 
-        // Multi-hop: downgrade after an intermediate HTTPS hop or SSRF from remote origin.
+        // Multi-hop: downgrade after an intermediate HTTPS hop or SSRF across any hop in chain.
         assert!(validate_stt_redirect(
             &[local_http.clone(), remote_https.clone()],
             &local_http_2,
+        )
+        .is_err());
+        assert!(validate_stt_redirect(
+            &[local_http.clone(), remote_https.clone()],
+            &Url::parse("https://169.254.169.254/latest/meta-data").unwrap(),
         )
         .is_err());
         assert!(validate_stt_redirect(
@@ -1000,7 +1062,10 @@ not json diagnostic line
         .expect("redirect refusal should not hang")
         .expect_err("redirect to remote HTTP must be refused");
         assert!(redir_http_hit.load(Ordering::Acquire));
-        redir_http_task.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), redir_http_task)
+            .await
+            .expect("redir_http_task timed out")
+            .unwrap();
         let msg = err.to_string();
         assert!(
             msg.contains("HTTP is only allowed for localhost or private LAN endpoints"),
@@ -1035,8 +1100,14 @@ not json diagnostic line
         .expect("credentialed redirect refusal should not hang")
         .expect_err("redirect with embedded credentials must be refused");
         assert!(redir_cred_hit.load(Ordering::Acquire));
-        redir_cred_task.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), redir_cred_task)
+            .await
+            .expect("redir_cred_task timed out")
+            .unwrap();
         sink_task.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(10), sink_task)
+            .await
+            .expect("sink_task abort timed out");
         assert!(
             !sink_hit.load(Ordering::Acquire),
             "target must not receive WAV payload on refused redirect"
@@ -1071,8 +1142,14 @@ not json diagnostic line
         .expect("valid local redirect should not hang")
         .expect("valid local redirect must succeed");
         assert!(ok_redir_hit.load(Ordering::Acquire));
-        ok_redir_task.await.unwrap();
-        ok_task.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), ok_redir_task)
+            .await
+            .expect("ok_redir_task timed out")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), ok_task)
+            .await
+            .expect("ok_task timed out")
+            .unwrap();
         assert!(ok_hit.load(Ordering::Acquire));
         assert_eq!(transcript, "good");
     }
