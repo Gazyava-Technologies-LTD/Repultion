@@ -195,6 +195,9 @@ void resetMentionCandidatesCache() {
   _debugLastMentionSymbolLinesScanned = 0;
 }
 
+// Controller lists and _mentionWorkspaceFiles are replaced with new instances
+// (never mutated by index with unchanged length), so identity + length checks
+// avoid O(N) element scans on cache hits.
 class _MentionCache {
   _MentionCache(this.generation);
 
@@ -266,6 +269,16 @@ bool _isWhitespaceCodeUnit(int c) {
   return String.fromCharCode(c).trim().isEmpty;
 }
 
+bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
+bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
+
+bool _allWhitespace(String text, int start, int end) {
+  for (var i = start; i < end; i++) {
+    if (!_isWhitespaceCodeUnit(text.codeUnitAt(i))) return false;
+  }
+  return true;
+}
+
 String _extractTerminalTailSnippet(String output) {
   var end = output.length;
   while (end > 0 && _isWhitespaceCodeUnit(output.codeUnitAt(end - 1))) {
@@ -273,30 +286,46 @@ String _extractTerminalTailSnippet(String output) {
   }
   if (end == 0) return '';
 
-  var start = 0;
+  // Restrict backward newline scanning to the trailing 64 KiB window so a
+  // multi-megabyte single line is never scanned back to index 0.
+  var windowStart = end > _kMaxTerminalSnippetChars
+      ? end - _kMaxTerminalSnippetChars
+      : 0;
+  if (windowStart > 0 &&
+      windowStart < end &&
+      _isLowSurrogate(output.codeUnitAt(windowStart)) &&
+      _isHighSurrogate(output.codeUnitAt(windowStart - 1))) {
+    windowStart++;
+  }
+  final tail = output.substring(windowStart, end);
+
+  var startInTail = 0;
   var lineCount = 0;
-  var searchFrom = end - 1;
+  var searchFrom = tail.length - 1;
   while (searchFrom >= 0) {
-    final nl = output.lastIndexOf('\n', searchFrom);
+    final nl = tail.lastIndexOf('\n', searchFrom);
     if (nl == -1) {
-      start = 0;
+      startInTail = 0;
       break;
     }
     lineCount++;
-    if (lineCount >= _kMaxTerminalSnippetLines ||
-        end - nl > _kMaxTerminalSnippetChars) {
-      start = nl + 1;
+    if (lineCount >= _kMaxTerminalSnippetLines) {
+      startInTail = nl + 1;
       break;
     }
     searchFrom = nl - 1;
   }
-  if (start == 0) {
+
+  var start = windowStart + startInTail;
+  // Match `output.trim().split('\n')`: trim leading whitespace at `start`
+  // only when everything before `start` is whitespace.
+  if (start == 0 || _allWhitespace(output, 0, start)) {
     while (start < end && _isWhitespaceCodeUnit(output.codeUnitAt(start))) {
       start++;
     }
   }
-  if (end - start > _kMaxTerminalSnippetChars) {
-    start = end - _kMaxTerminalSnippetChars;
+  if (start == windowStart) {
+    return tail;
   }
   return output.substring(start, end);
 }
