@@ -60,6 +60,7 @@ class ChatComposerState extends State<ChatComposer> {
   int _slashSelectedIndex = 0;
   bool _slashDismissed = false;
   bool _slashOpenedExplicitly = false;
+  String _slashExplicitPrefix = '';
   bool _slashNavigated = false;
   String? _mentionQuery; // non-null when typing @...
   int _mentionStartOffset = -1;
@@ -82,7 +83,7 @@ class ChatComposerState extends State<ChatComposer> {
   bool _syncingDraft = false;
   bool _pasteInFlight = false;
   VoidCallback? _unregisterVoiceHandler;
-  static ChatComposerState? _dropHandlerOwner;
+  static final List<ChatComposerState> _dropHandlerOwners = [];
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
   static const MethodChannel _linuxFilePickerChannel = MethodChannel(
     'agy_client/file_picker',
@@ -110,7 +111,9 @@ class ChatComposerState extends State<ChatComposer> {
       'main',
       _insertVoiceTranscript,
     );
-    _dropHandlerOwner = this;
+    _dropHandlerOwners
+      ..remove(this)
+      ..add(this);
     _dropChannel.setMethodCallHandler(_handleNativeDrop);
   }
 
@@ -146,6 +149,11 @@ class ChatComposerState extends State<ChatComposer> {
         (id == null && revision != _lastNewDraftRevision);
     _lastCascadeId = id;
     _lastNewDraftRevision = revision;
+    if (changedConversation) {
+      _slashOpenedExplicitly = false;
+      _slashExplicitPrefix = '';
+      _slashNavigated = false;
+    }
     final text = ctrl.getDraftText(id);
     if (text != _inputCtrl.text) {
       final selection = _inputCtrl.selection;
@@ -326,11 +334,12 @@ class ChatComposerState extends State<ChatComposer> {
       final target = ctrl.captureChatDraft();
       final cascadeId = target.cascadeId;
       final serverContext = ctrl.serverContext;
+      final wasRunning = ctrl.serverStatus.isRunning;
       bool isSameContext() {
         if (!mounted ||
             !identical(widget.controller, ctrl) ||
             !_inputFocusNode.hasFocus ||
-            !ctrl.serverStatus.isRunning) {
+            (wasRunning && !ctrl.serverStatus.isRunning)) {
           return false;
         }
         final live = ctrl.captureChatDraft();
@@ -410,16 +419,16 @@ class ChatComposerState extends State<ChatComposer> {
           return;
         }
       }
-      await _pastePlainText();
+      await _pastePlainText(wasRunning: wasRunning);
     } finally {
       _pasteInFlight = false;
     }
   }
 
-  Future<void> _pastePlainText() async {
+  Future<void> _pastePlainText({required bool wasRunning}) async {
     if (!mounted ||
         !_inputFocusNode.hasFocus ||
-        !widget.controller.serverStatus.isRunning) {
+        (wasRunning && !widget.controller.serverStatus.isRunning)) {
       return;
     }
     EditableTextState? editableState;
@@ -534,6 +543,7 @@ class ChatComposerState extends State<ChatComposer> {
         setState(() {
           _slashDismissed = true;
           _slashOpenedExplicitly = false;
+          _slashExplicitPrefix = '';
           _slashNavigated = false;
         });
         return KeyEventResult.handled;
@@ -664,6 +674,7 @@ class ChatComposerState extends State<ChatComposer> {
       _slashSelectedIndex = 0;
       _slashDismissed = false;
       _slashOpenedExplicitly = false;
+      _slashExplicitPrefix = '';
       _slashNavigated = false;
     });
     _inputFocusNode.requestFocus();
@@ -787,13 +798,25 @@ class ChatComposerState extends State<ChatComposer> {
           : RegExp(r'^\s*/([^\s/]*)$');
       final sm = pattern.firstMatch(before);
       if (sm != null) {
-        next = '/${(sm.group(1) ?? '').toLowerCase()}';
-        nextSlashStart = before.lastIndexOf('/');
+        final candidateStart = before.lastIndexOf('/');
+        final keepExplicit =
+            _slashOpenedExplicitly &&
+            before.substring(0, candidateStart) == _slashExplicitPrefix;
+        if (_slashOpenedExplicitly && !keepExplicit) {
+          _slashOpenedExplicitly = false;
+          _slashExplicitPrefix = '';
+        }
+        if (keepExplicit || RegExp(r'^\s*/([^\s/]*)$').hasMatch(before)) {
+          next = '/${(sm.group(1) ?? '').toLowerCase()}';
+          nextSlashStart = candidateStart;
+        }
       } else {
         _slashOpenedExplicitly = false;
+        _slashExplicitPrefix = '';
       }
     } else {
       _slashOpenedExplicitly = false;
+      _slashExplicitPrefix = '';
     }
 
     // Detect active @mention token at cursor (preceded by start-of-string or whitespace).
@@ -880,9 +903,18 @@ class ChatComposerState extends State<ChatComposer> {
     _lastMentionMatches = const [];
     _unregisterVoiceHandler?.call();
     _unregisterVoiceHandler = null;
-    if (identical(_dropHandlerOwner, this)) {
-      _dropHandlerOwner = null;
-      _dropChannel.setMethodCallHandler(null);
+    final wasTop =
+        _dropHandlerOwners.isNotEmpty &&
+        identical(_dropHandlerOwners.last, this);
+    _dropHandlerOwners.remove(this);
+    if (wasTop) {
+      if (_dropHandlerOwners.isNotEmpty) {
+        _dropChannel.setMethodCallHandler(
+          _dropHandlerOwners.last._handleNativeDrop,
+        );
+      } else {
+        _dropChannel.setMethodCallHandler(null);
+      }
     }
     widget.controller.mainConversationChanges.removeListener(_syncDraft);
     widget.controller.draftChanges.removeListener(_syncDraft);
@@ -974,6 +1006,7 @@ class ChatComposerState extends State<ChatComposer> {
         : '$cur $snippet';
     if (snippet == '/') {
       _slashOpenedExplicitly = true;
+      _slashExplicitPrefix = next.substring(0, next.length - 1);
     }
     _inputCtrl.value = TextEditingValue(
       text: next,

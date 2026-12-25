@@ -6,6 +6,7 @@ import 'dart:ui' show Tristate;
 
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/core/session.dart';
 import 'package:agy_client/ui/pages/chat/attachments.dart';
 import 'package:agy_client/ui/pages/chat/candidates.dart';
 import 'package:agy_client/ui/pages/chat/changes.dart';
@@ -66,6 +67,15 @@ class _LowComposerController extends HermeticTestController {
 
   @override
   String? activeCascadeId;
+
+  void switchConversation(String? id) {
+    activeCascadeId = id;
+    notifySlices(
+      {ChangeSlice.mainConversation},
+      shellVisible: false,
+      lastError: lastError,
+    );
+  }
 
   @override
   String? splitCascadeId;
@@ -199,14 +209,17 @@ void main() {
   testWidgets('drop handler survives composer recreation', (tester) async {
     final tempDir = Directory.systemTemp.createTempSync('audit_uc14_drop_');
     final dropDir = Directory('${tempDir.path}/ctx')..createSync();
-    final ctrl = _LowComposerController();
+    final ctrlA = _LowComposerController()..activeCascadeId = 'a';
+    final ctrlB = _LowComposerController()..activeCascadeId = 'b';
     addTearDown(() {
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-      ctrl.dispose();
+      ctrlA.dispose();
+      ctrlB.dispose();
     });
 
-    await ctrl.initialize();
-    Widget composerFor(String id) => ChatComposer(
+    await ctrlA.initialize();
+    await ctrlB.initialize();
+    Widget composerFor(String id, _LowComposerController ctrl) => ChatComposer(
       key: ValueKey(id),
       controller: ctrl,
       isEmptyDraft: false,
@@ -214,33 +227,67 @@ void main() {
       onSend: (text, _) async => ctrl.sent.add(text),
     );
 
+    Future<void> sendDrop() async {
+      const codec = StandardMethodCodec();
+      final message = codec.encodeMethodCall(
+        MethodCall('onFilesDropped', [dropDir.path]),
+      );
+      await tester.runAsync(() async {
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'agy_client/drop',
+          message,
+          (_) {},
+        );
+      });
+    }
+
     // Mount A, then mount B before A disposes (mirrors AnimatedSwitcher), then dispose A.
-    await tester.pumpWidget(_wrapApp(Stack(children: [composerFor('a')])));
+    await tester.pumpWidget(
+      _wrapApp(Stack(children: [composerFor('a', ctrlA)])),
+    );
     await tester.pump();
     await tester.pumpWidget(
-      _wrapApp(Stack(children: [composerFor('a'), composerFor('b')])),
+      _wrapApp(
+        Stack(children: [composerFor('a', ctrlA), composerFor('b', ctrlB)]),
+      ),
     );
     await tester.pump();
-    await tester.pumpWidget(_wrapApp(Stack(children: [composerFor('b')])));
+    await tester.pumpWidget(
+      _wrapApp(Stack(children: [composerFor('b', ctrlB)])),
+    );
     await tester.pump();
 
-    const codec = StandardMethodCodec();
-    final message = codec.encodeMethodCall(
-      MethodCall('onFilesDropped', [dropDir.path]),
-    );
-    await tester.runAsync(() async {
-      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-        'agy_client/drop',
-        message,
-        (_) {},
-      );
-    });
+    await sendDrop();
     await _waitFor(
       tester,
-      () => ctrl.getDraftText(null).contains('@${dropDir.path}'),
+      () => ctrlB.getDraftText('b').contains('@${dropDir.path}'),
     );
+    expect(ctrlB.getDraftText('b'), contains('@${dropDir.path} '));
 
-    expect(ctrl.getDraftText(null), contains('@${dropDir.path} '));
+    // Mount C on top of B, then dispose C -> handler reverts to B.
+    final ctrlC = _LowComposerController()..activeCascadeId = 'c';
+    addTearDown(ctrlC.dispose);
+    await ctrlC.initialize();
+    await tester.pumpWidget(
+      _wrapApp(
+        Stack(children: [composerFor('b', ctrlB), composerFor('c', ctrlC)]),
+      ),
+    );
+    await tester.pump();
+    await tester.pumpWidget(
+      _wrapApp(Stack(children: [composerFor('b', ctrlB)])),
+    );
+    await tester.pump();
+
+    ctrlB.clearDraft('b');
+    await sendDrop();
+    await _waitFor(
+      tester,
+      () => ctrlB.getDraftText('b').contains('@${dropDir.path}'),
+    );
+    expect(ctrlB.getDraftText('b'), contains('@${dropDir.path} '));
+    expect(ctrlC.getDraftText('c'), isEmpty);
+
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
@@ -261,24 +308,106 @@ void main() {
     expect(termCandidate.insertText, '```terminal\nhello\nworld\n```');
     expect(termCandidate.insertText.contains('\x1b'), isFalse);
 
+    String bodyOf(String insertText) {
+      final firstNl = insertText.indexOf('\n');
+      final lastNl = insertText.lastIndexOf('\n');
+      return insertText.substring(firstNl + 1, lastNl);
+    }
+
+    // Incomplete trailing CSI and OSC must not leak partial parameters/title.
+    ctrl.activeTerminal = const TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: 'ok\x1b[31',
+    );
+    expect(bodyOf(matchingMentions(ctrl, 'terminal').first.insertText), 'ok');
+
+    ctrl.activeTerminal = const TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: 'ok\x1b]0;title',
+    );
+    expect(bodyOf(matchingMentions(ctrl, 'terminal').first.insertText), 'ok');
+
+    // ANSI CSI/OSC straddling the 64 KiB windowStart must still be stripped.
+    ctrl.activeTerminal = TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: '${'a' * 100000}\x1b[38;2;255;100;10m${'x' * 65530}',
+    );
+    expect(
+      bodyOf(matchingMentions(ctrl, 'terminal').first.insertText),
+      '${'a' * 6}${'x' * 65530}',
+    );
+
+    ctrl.activeTerminal = TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: '${'a' * 100000}\x1b]0;${'t' * 200}\x07${'x' * 65530}',
+    );
+    final oscCut = bodyOf(matchingMentions(ctrl, 'terminal').first.insertText);
+    expect(oscCut, '${'a' * 6}${'x' * 65530}');
+    expect(oscCut.contains('\x07'), isFalse);
+
+    // 40-line cap preserved.
+    final fortyLines = [for (var i = 1; i <= 40; i++) 'line$i'];
+    ctrl.activeTerminal = TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: 'head\n${fortyLines.join('\n')}',
+    );
+    expect(
+      bodyOf(matchingMentions(ctrl, 'terminal').first.insertText),
+      fortyLines.join('\n'),
+    );
+
+    // Surrogate pair (emoji) at the 64 KiB boundary is not split.
+    ctrl.activeTerminal = TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: '${'a' * 100}😀${'a' * 65535}',
+    );
+    final emojiCut = bodyOf(
+      matchingMentions(ctrl, 'terminal').first.insertText,
+    );
+    expect(emojiCut, 'a' * 65535);
+    expect(emojiCut.codeUnits.first, isNot(inInclusiveRange(0xDC00, 0xDFFF)));
+
     // Multi-byte UTF-8 output is bounded by UTF-8 bytes, not just chars.
     ctrl.activeTerminal = TerminalSession(
       terminalId: 't1',
       title: 'Build',
       output: 'я' * 40000, // 80,000 UTF-8 bytes, 40,000 UTF-16 code units
     );
-    final multiByte = matchingMentions(ctrl, 'terminal').first.insertText;
-    final body = multiByte.substring(
-      '```terminal\n'.length,
-      multiByte.length - '\n```'.length,
-    );
+    final body = bodyOf(matchingMentions(ctrl, 'terminal').first.insertText);
     expect(utf8.encode(body).length, lessThanOrEqualTo(64 * 1024));
 
-    // Empty VCS state must not claim live status output.
+    // Nested triple backticks use a 4+ backtick fence.
+    ctrl.activeTerminal = const TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: '```dart\nprint(1);\n```',
+    );
+    final nestedFence = matchingMentions(ctrl, 'terminal').first.insertText;
+    expect(
+      nestedFence,
+      '````terminal\n```dart\nprint(1);\n```\n````',
+    );
+
+    // Empty VCS state must not claim live status output; populated ref keeps summary.
     final gitCandidate = matchingMentions(ctrl, 'git').first;
     expect(gitCandidate.subtitle, isNot('Current git status & branch'));
+    ctrl.vcsState = const VcsState(
+      currentRef: 'main',
+      stagedChanges: [VcsChangeItem(path: 'lib/a.dart', status: 'M', staged: true)],
+      workingChanges: [VcsChangeItem(path: 'lib/b.dart', status: 'M')],
+    );
+    final gitActive = matchingMentions(ctrl, 'git').first;
+    expect(gitActive.subtitle, 'Branch: main (staged: 1, modified: 1)');
+    expect(gitActive.insertText, contains('lib/a.dart'));
+    expect(gitActive.insertText, contains('lib/b.dart'));
 
-    // Widget insertion puts the fence on its own line.
+    // Widget insertion puts both standard and 4-backtick fences on their own lines.
     ctrl.activeTerminal = const TerminalSession(
       terminalId: 't1',
       title: 'Build',
@@ -307,11 +436,40 @@ void main() {
     final text = tester.widget<TextField>(field).controller!.text;
     expect(text, 'check \n```terminal\nhello\nworld\n```\n');
     expect(text.contains('\x1b'), isFalse);
+
+    ctrl.activeTerminal = const TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: '```sh\necho hi\n```',
+    );
+    await tester.enterText(field, 'check @ter');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'check \n````terminal\n```sh\necho hi\n```\n````\n',
+    );
   });
 
   testWidgets('composer stays editable while the server is down', (
     tester,
   ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') {
+        return <String, dynamic>{'text': 'offline pasted'};
+      }
+      if (call.method == 'Clipboard.hasStrings') {
+        return <String, dynamic>{'value': true};
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
     final ctrl = _LowComposerController(
       serverStatus: const ServerStatus(state: 'stopped'),
     )..splitCascadeId = 'split-1';
@@ -353,6 +511,22 @@ void main() {
     expect(ctrl.getDraftText(null), 'offline draft');
     expect(ctrl.sent, isEmpty);
 
+    // Offline Ctrl+V pastes plain text instead of swallowing the shortcut.
+    await tester.tap(mainField);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    try {
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    } finally {
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    }
+    await tester.pump();
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(mainField).controller!.text,
+      contains('offline pasted'),
+    );
+
     await tester.enterText(splitField, 'offline split draft');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
@@ -360,118 +534,189 @@ void main() {
     expect(ctrl.splitSent, isEmpty);
   });
 
-  testWidgets('search shows no matches state and searches tool output', (
+  testWidgets('online paste is dropped if server stops during async read', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1100, 700);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') {
+        return <String, dynamic>{'text': 'should drop'};
+      }
+      if (call.method == 'Clipboard.hasStrings') {
+        return <String, dynamic>{'value': true};
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
 
-    final ctrl = _LowComposerController()
-      ..activeCascadeId = 'c1'
-      ..conversations = const [
-        ConversationSummary(
-          cascadeId: 'c1',
-          trajectoryId: 't1',
-          title: 'Search test',
-        ),
-      ]
-      ..activeSteps = const [
-        ChatStep(
-          index: 0,
-          kind: ChatStepKind.userInput,
-          rawType: 'USER_INPUT',
-          status: 'DONE',
-          text: 'First prompt',
-        ),
-        ChatStep(
-          index: 1,
-          kind: ChatStepKind.mcpTool,
-          rawType: 'MCP_TOOL',
-          status: 'DONE',
-          title: 'Read file',
-          subtitle: 'lib/unique_subtitle.dart',
-          codeOrOutput: 'needle_tool_output_42',
-        ),
-        ChatStep(
-          index: 2,
-          kind: ChatStepKind.plannerResponse,
-          rawType: 'PLANNER_RESPONSE',
-          status: 'DONE',
-          text: 'First reply',
-        ),
-        ChatStep(
-          index: 3,
-          kind: ChatStepKind.userInput,
-          rawType: 'USER_INPUT',
-          status: 'DONE',
-          text: 'Second prompt',
-        ),
-        ChatStep(
-          index: 4,
-          kind: ChatStepKind.plannerResponse,
-          rawType: 'PLANNER_RESPONSE',
-          status: 'DONE',
-          text: 'Second reply',
-        ),
-      ];
+    final gate = Completer<Map<String, dynamic>>();
+    final ctrl = _AsyncPasteController(gate);
     addTearDown(ctrl.dispose);
 
     await tester.pumpWidget(
       _wrapApp(
-        ChatPage(
-          controller: ctrl,
-          sidebarCollapsed: true,
-          onToggleSidebar: () {},
-          inspectorOpen: false,
-          inspectorTab: InspectorTab.files,
-          onOpenInspectorTab: (_) {},
+        SizedBox(
+          width: 720,
+          child: ChatComposer(
+            controller: ctrl,
+            isEmptyDraft: false,
+            onOpenPlugins: () {},
+            onSend: (text, _) async => ctrl.sent.add(text),
+          ),
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    expect(find.byType(ConversationTurnNavigator), findsOneWidget);
-
-    await tester.tap(find.byType(TextField));
+    final field = find.byType(TextField);
+    await tester.tap(field);
     await tester.pump();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-    await tester.pumpAndSettle();
+    try {
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    } finally {
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    }
+    // Server stops while clipboard read is in flight.
+    ctrl.serverStatus = const ServerStatus(state: 'stopped');
+    gate.complete(const {'kind': 'none'});
+    await tester.pump();
+    await tester.pump();
 
-    final searchField = find.widgetWithText(
-      TextField,
-      'Search in conversation…',
-    );
-    expect(searchField, findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+  });
 
-    // No matches state and counter, turn navigator hidden.
-    await tester.enterText(searchField, 'no_such_text_xyz');
-    await tester.pumpAndSettle();
-    expect(find.text('No matches'), findsOneWidget);
-    expect(find.text('0 matches'), findsOneWidget);
-    expect(find.byType(ConversationTurnNavigator), findsNothing);
+  testWidgets('search shows no matches state and searches tool output', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      tester.view.physicalSize = const Size(1100, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    // Tool output is searchable.
-    await tester.enterText(searchField, 'needle_tool_output_42');
-    await tester.pumpAndSettle();
-    expect(find.text('No matches'), findsNothing);
-    expect(find.text('1 match'), findsOneWidget);
-    expect(find.byType(ConversationTurnNavigator), findsNothing);
+      final ctrl = _LowComposerController()
+        ..activeCascadeId = 'c1'
+        ..conversations = const [
+          ConversationSummary(
+            cascadeId: 'c1',
+            trajectoryId: 't1',
+            title: 'Search test',
+          ),
+        ]
+        ..activeSteps = const [
+          ChatStep(
+            index: 0,
+            kind: ChatStepKind.userInput,
+            rawType: 'USER_INPUT',
+            status: 'DONE',
+            text: 'First prompt',
+          ),
+          ChatStep(
+            index: 1,
+            kind: ChatStepKind.mcpTool,
+            rawType: 'MCP_TOOL',
+            status: 'DONE',
+            title: 'Read file',
+            subtitle: 'lib/unique_subtitle.dart',
+            codeOrOutput: 'needle_tool_output_42',
+          ),
+          ChatStep(
+            index: 2,
+            kind: ChatStepKind.plannerResponse,
+            rawType: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            text: 'First reply',
+          ),
+          ChatStep(
+            index: 3,
+            kind: ChatStepKind.userInput,
+            rawType: 'USER_INPUT',
+            status: 'DONE',
+            text: 'Second prompt',
+          ),
+          ChatStep(
+            index: 4,
+            kind: ChatStepKind.plannerResponse,
+            rawType: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            text: 'Second reply',
+          ),
+        ];
+      addTearDown(ctrl.dispose);
 
-    // Subtitle is searchable.
-    await tester.enterText(searchField, 'unique_subtitle.dart');
-    await tester.pumpAndSettle();
-    expect(find.text('No matches'), findsNothing);
-    expect(find.text('1 match'), findsOneWidget);
-    expect(find.byType(ConversationTurnNavigator), findsNothing);
+      await tester.pumpWidget(
+        _wrapApp(
+          ChatPage(
+            controller: ctrl,
+            sidebarCollapsed: true,
+            onToggleSidebar: () {},
+            inspectorOpen: false,
+            inspectorTab: InspectorTab.files,
+            onOpenInspectorTab: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    // Clearing query restores the turn navigator.
-    await tester.enterText(searchField, '');
-    await tester.pumpAndSettle();
-    expect(find.byType(ConversationTurnNavigator), findsOneWidget);
+      expect(find.byType(ConversationTurnNavigator), findsOneWidget);
+
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      final searchField = find.widgetWithText(
+        TextField,
+        'Search in conversation…',
+      );
+      expect(searchField, findsOneWidget);
+
+      // No matches state and liveRegion counter, turn navigator hidden.
+      await tester.enterText(searchField, 'no_such_text_xyz');
+      await tester.pumpAndSettle();
+      expect(find.text('No matches'), findsOneWidget);
+      final zeroCounter = find.text('0 matches');
+      expect(zeroCounter, findsOneWidget);
+      expect(
+        tester.getSemantics(zeroCounter).getSemanticsData().flagsCollection.isLiveRegion,
+        isTrue,
+      );
+      expect(find.byType(ConversationTurnNavigator), findsNothing);
+
+      // Plural match counter.
+      await tester.enterText(searchField, 'prompt');
+      await tester.pumpAndSettle();
+      expect(find.text('2 matches'), findsOneWidget);
+      expect(find.byType(ConversationTurnNavigator), findsNothing);
+
+      // Tool output is searchable.
+      await tester.enterText(searchField, 'needle_tool_output_42');
+      await tester.pumpAndSettle();
+      expect(find.text('No matches'), findsNothing);
+      expect(find.text('1 match'), findsOneWidget);
+      expect(find.byType(ConversationTurnNavigator), findsNothing);
+
+      // Subtitle is searchable.
+      await tester.enterText(searchField, 'unique_subtitle.dart');
+      await tester.pumpAndSettle();
+      expect(find.text('No matches'), findsNothing);
+      expect(find.text('1 match'), findsOneWidget);
+      expect(find.byType(ConversationTurnNavigator), findsNothing);
+
+      // Clearing query restores the turn navigator.
+      await tester.enterText(searchField, '');
+      await tester.pumpAndSettle();
+      expect(find.byType(ConversationTurnNavigator), findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
   });
 
   testWidgets('holding enter after send inserts no newlines', (tester) async {
@@ -504,6 +749,11 @@ void main() {
       ('Ask anything, @ to mention, / for actions', ctrl.sent),
       ('Reply in split view…', ctrl.splitSent),
     ]) {
+      ctrl.settings = const ClientSettings(
+        autoStartServer: false,
+        sendKeyMode: 'enter',
+      );
+      await tester.pump();
       final field = find.widgetWithText(TextField, hint);
       await tester.tap(field);
       await tester.enterText(field, 'hello');
@@ -546,6 +796,38 @@ void main() {
       );
       expect(sentList, ['hello']);
       expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+
+      // Shift+Enter repeat in enter mode stays ignored so newlines still work.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      try {
+        expect(
+          focusNode.onKeyEvent!(focusNode, repeat),
+          KeyEventResult.ignored,
+        );
+      } finally {
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      }
+
+      // In ctrl_enter mode: plain Enter repeat is ignored, Ctrl+Enter repeat is handled.
+      ctrl.settings = const ClientSettings(
+        autoStartServer: false,
+        sendKeyMode: 'ctrl_enter',
+      );
+      await tester.pump();
+      expect(
+        focusNode.onKeyEvent!(focusNode, repeat),
+        KeyEventResult.ignored,
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      try {
+        expect(
+          focusNode.onKeyEvent!(focusNode, repeat),
+          KeyEventResult.handled,
+        );
+      } finally {
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      }
+      expect(sentList, ['hello']);
     }
   });
 
@@ -636,290 +918,289 @@ void main() {
   ) async {
     final semantics = tester.ensureSemantics();
     try {
-
-    // 1. AddContextButton has label and button flag without duplication.
-    await tester.pumpWidget(
-      _wrapApp(
-        AddContextButton(
-          enabled: true,
-          onPickFiles: () {},
-          onPickFolder: () {},
-          onInsertMention: () {},
-          onInsertAction: () {},
-          onInsertBrowser: () {},
-          onSetupDrive: () {},
-        ),
-      ),
-    );
-    await tester.pump();
-    final addNode = tester.getSemantics(
-      find.descendant(
-        of: find.byType(AddContextButton),
-        matching: find.byType(InkWell),
-      ),
-    );
-    expect(addNode.tooltip, 'Add context');
-    expect(addNode.label, isEmpty);
-    expect(addNode.flagsCollection.isButton, isTrue);
-
-    // 2. Attachments: remove label + >= 20x20 target, keyboard-focusable preview.
-    var previewed = false;
-    var removed = false;
-    final imgAtt = PendingAttachment(
-      name: 'photo.png',
-      mimeType: 'image/png',
-      base64Data: _onePixelPngBase64,
-    );
-    await tester.pumpWidget(
-      _wrapApp(
-        ComposerAttachments(
-          attachments: [imgAtt],
-          onRemove: (_) => removed = true,
-          onPreview: (_, _) => previewed = true,
-        ),
-      ),
-    );
-    await tester.pump();
-    final removeFinder = find.byTooltip('Remove photo.png');
-    expect(removeFinder, findsOneWidget);
-    final removeSize = tester.getSize(removeFinder);
-    expect(removeSize.width, greaterThanOrEqualTo(20));
-    expect(removeSize.height, greaterThanOrEqualTo(20));
-    expect(tester.getSemantics(removeFinder).tooltip, 'Remove photo.png');
-    await tester.tap(removeFinder);
-    expect(removed, isTrue);
-
-    final previewFinder = find.byTooltip('Preview photo.png');
-    expect(previewFinder, findsOneWidget);
-    expect(tester.getSemantics(previewFinder).tooltip, 'Preview photo.png');
-    expect(
-      find.descendant(of: previewFinder, matching: find.byType(InkWell)),
-      findsOneWidget,
-    );
-    await tester.tap(previewFinder);
-    expect(previewed, isTrue);
-    previewed = false;
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pump();
-    expect(previewed, isTrue);
-
-    // 3. ConversationTurnNavigator: focusable dots and idle contrast >= 3:1 (dark & light).
-    String? selectedEntryId;
-    for (final brightness in [Brightness.dark, Brightness.light]) {
+      // 1. AddContextButton has label and button flag without duplication.
       await tester.pumpWidget(
         _wrapApp(
-          Stack(
-            children: [
-              ConversationTurnNavigator(
-                turns: const [
-                  (turnNumber: 1, preview: 'One', entryId: 'e1'),
-                  (turnNumber: 2, preview: 'Two', entryId: 'e2'),
-                ],
-                onSelectTurn: (id) => selectedEntryId = id,
-              ),
-            ],
+          AddContextButton(
+            enabled: true,
+            onPickFiles: () {},
+            onPickFolder: () {},
+            onInsertMention: () {},
+            onInsertAction: () {},
+            onInsertBrowser: () {},
+            onSetupDrive: () {},
           ),
-          brightness: brightness,
         ),
       );
-      await tester.pumpAndSettle();
-      final dotFinder = find.byTooltip('Turn 1 of 2: One');
-      final dotBox = find
-          .descendant(
-            of: dotFinder,
-            matching: find.byType(AnimatedContainer),
-          )
-          .first;
-      final dec = tester.widget<AnimatedContainer>(dotBox).decoration!
-          as BoxDecoration;
-      final effective = _effectiveColor(tester, dotBox, dec.color!);
-      final surface = Theme.of(tester.element(dotBox)).colorScheme.surface;
-      expect(
-        _contrastRatio(effective, surface),
-        greaterThanOrEqualTo(3.0),
-        reason: 'Turn dot contrast in $brightness must be >= 3:1',
-      );
-      final inkWell = find.descendant(
-        of: dotFinder,
-        matching: find.byType(InkWell),
-      );
-      expect(inkWell, findsOneWidget);
-      FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
+      final addNode = tester.getSemantics(
+        find.descendant(
+          of: find.byType(AddContextButton),
+          matching: find.byType(InkWell),
+        ),
+      );
+      expect(addNode.tooltip, 'Add context');
+      expect(addNode.label, isEmpty);
+      expect(addNode.flagsCollection.isButton, isTrue);
+
+      // 2. Attachments: remove label + >= 20x20 target, keyboard-focusable preview.
+      var previewed = false;
+      var removed = false;
+      final imgAtt = PendingAttachment(
+        name: 'photo.png',
+        mimeType: 'image/png',
+        base64Data: _onePixelPngBase64,
+      );
+      await tester.pumpWidget(
+        _wrapApp(
+          ComposerAttachments(
+            attachments: [imgAtt],
+            onRemove: (_) => removed = true,
+            onPreview: (_, _) => previewed = true,
+          ),
+        ),
+      );
+      await tester.pump();
+      final removeFinder = find.byTooltip('Remove photo.png');
+      expect(removeFinder, findsOneWidget);
+      final removeSize = tester.getSize(removeFinder);
+      expect(removeSize.width, greaterThanOrEqualTo(20));
+      expect(removeSize.height, greaterThanOrEqualTo(20));
+      expect(tester.getSemantics(removeFinder).tooltip, 'Remove photo.png');
+      await tester.tap(removeFinder);
+      expect(removed, isTrue);
+
+      final previewFinder = find.byTooltip('Preview photo.png');
+      expect(previewFinder, findsOneWidget);
+      expect(tester.getSemantics(previewFinder).tooltip, 'Preview photo.png');
+      expect(
+        find.descendant(of: previewFinder, matching: find.byType(InkWell)),
+        findsOneWidget,
+      );
+      await tester.tap(previewFinder);
+      expect(previewed, isTrue);
+      previewed = false;
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
-      expect(selectedEntryId, 'e1');
-      selectedEntryId = null;
-    }
+      expect(previewed, isTrue);
 
-    // 4. ComposerVoiceButton has no duplicate label + tooltip.
-    final ctrl = _LowComposerController();
-    addTearDown(ctrl.dispose);
-    await tester.pumpWidget(
-      _wrapApp(ComposerVoiceButton(controller: ctrl)),
-    );
-    await tester.pump();
-    final voiceData = tester
-        .getSemantics(
-          find.descendant(
-            of: find.byType(ComposerVoiceButton),
-            matching: find.byType(FilledButton),
+      // 3. ConversationTurnNavigator: focusable dots and idle contrast >= 3:1 (dark & light).
+      String? selectedEntryId;
+      for (final brightness in [Brightness.dark, Brightness.light]) {
+        await tester.pumpWidget(
+          _wrapApp(
+            Stack(
+              children: [
+                ConversationTurnNavigator(
+                  turns: const [
+                    (turnNumber: 1, preview: 'One', entryId: 'e1'),
+                    (turnNumber: 2, preview: 'Two', entryId: 'e2'),
+                  ],
+                  onSelectTurn: (id) => selectedEntryId = id,
+                ),
+              ],
+            ),
+            brightness: brightness,
           ),
-        )
-        .getSemanticsData();
-    expect(voiceData.label, isEmpty);
-    expect(voiceData.tooltip, 'Voice input');
-    expect(voiceData.flagsCollection.isButton, isTrue);
+        );
+        await tester.pumpAndSettle();
+        final dotFinder = find.byTooltip('Turn 1 of 2: One');
+        final dotBox = find
+            .descendant(
+              of: dotFinder,
+              matching: find.byType(AnimatedContainer),
+            )
+            .first;
+        final dec = tester.widget<AnimatedContainer>(dotBox).decoration!
+            as BoxDecoration;
+        final effective = _effectiveColor(tester, dotBox, dec.color!);
+        final surface = Theme.of(tester.element(dotBox)).colorScheme.surface;
+        expect(
+          _contrastRatio(effective, surface),
+          greaterThanOrEqualTo(3.0),
+          reason: 'Turn dot contrast in $brightness must be >= 3:1',
+        );
+        final inkWell = find.descendant(
+          of: dotFinder,
+          matching: find.byType(InkWell),
+        );
+        expect(inkWell, findsOneWidget);
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(selectedEntryId, 'e1');
+        selectedEntryId = null;
+      }
 
-    // 5. Suggestions expose selected + liveRegion for active item.
-    final scrollCtrl = ScrollController();
-    addTearDown(scrollCtrl.dispose);
-    await tester.pumpWidget(
-      _wrapApp(
-        SlashSuggestions(
-          items: const [
-            SlashCommandItem(
-              name: '/plan',
-              title: 'plan',
-              description: 'Plan work',
-              category: 'builtin',
+      // 4. ComposerVoiceButton has no duplicate label + tooltip.
+      final ctrl = _LowComposerController();
+      addTearDown(ctrl.dispose);
+      await tester.pumpWidget(
+        _wrapApp(ComposerVoiceButton(controller: ctrl)),
+      );
+      await tester.pump();
+      final voiceData = tester
+          .getSemantics(
+            find.descendant(
+              of: find.byType(ComposerVoiceButton),
+              matching: find.byType(FilledButton),
             ),
-            SlashCommandItem(
-              name: '/goal',
-              title: 'goal',
-              description: 'Run goal',
-              category: 'builtin',
-            ),
-          ],
-          selectedIndex: 0,
-          maxHeight: 200,
-          scrollController: scrollCtrl,
-          onSelected: (_) {},
-          onHoverIndex: (_) {},
-        ),
-      ),
-    );
-    await tester.pump();
-    final planSem = tester.getSemantics(
-      find.ancestor(
-        of: find.text('plan'),
-        matching: find.byType(InkWell),
-      ),
-    );
-    final goalSem = tester.getSemantics(
-      find.ancestor(
-        of: find.text('goal'),
-        matching: find.byType(InkWell),
-      ),
-    );
-    expect(planSem.flagsCollection.isSelected, Tristate.isTrue);
-    expect(planSem.flagsCollection.isLiveRegion, isTrue);
-    expect(goalSem.flagsCollection.isSelected, Tristate.isFalse);
-    expect(goalSem.flagsCollection.isLiveRegion, isFalse);
+          )
+          .getSemanticsData();
+      expect(voiceData.label, isEmpty);
+      expect(voiceData.tooltip, 'Voice input');
+      expect(voiceData.flagsCollection.isButton, isTrue);
 
-    // 6. TurnFilesChangedCard toggle exposes expanded state.
-    await tester.pumpWidget(
-      _wrapApp(
-        TurnFilesChangedCard(
-          turnChanges: const (
-            files: 1,
-            added: 2,
-            removed: 1,
-            entries: [
-              (
-                uri: 'file:///repo/a.dart',
-                fileName: 'a.dart',
-                dirPath: '/repo',
-                added: 2,
-                removed: 1,
+      // 5. Suggestions expose selected + liveRegion for active item.
+      final scrollCtrl = ScrollController();
+      addTearDown(scrollCtrl.dispose);
+      await tester.pumpWidget(
+        _wrapApp(
+          SlashSuggestions(
+            items: const [
+              SlashCommandItem(
+                name: '/plan',
+                title: 'plan',
+                description: 'Plan work',
+                category: 'builtin',
+              ),
+              SlashCommandItem(
+                name: '/goal',
+                title: 'goal',
+                description: 'Run goal',
+                category: 'builtin',
               ),
             ],
+            selectedIndex: 0,
+            maxHeight: 200,
+            scrollController: scrollCtrl,
+            onSelected: (_) {},
+            onHoverIndex: (_) {},
           ),
-          expanded: false,
-          onToggle: () {},
-          onReview: () {},
-          onOpenFile: (_) {},
         ),
-      ),
-    );
-    await tester.pump();
-    final collapsedSem = tester.getSemantics(
-      find.ancestor(
-        of: find.text('1 file changed'),
-        matching: find.byType(InkWell),
-      ),
-    );
-    expect(collapsedSem.flagsCollection.isExpanded, Tristate.isFalse);
+      );
+      await tester.pump();
+      final planSem = tester.getSemantics(
+        find.ancestor(
+          of: find.text('plan'),
+          matching: find.byType(InkWell),
+        ),
+      );
+      final goalSem = tester.getSemantics(
+        find.ancestor(
+          of: find.text('goal'),
+          matching: find.byType(InkWell),
+        ),
+      );
+      expect(planSem.flagsCollection.isSelected, Tristate.isTrue);
+      expect(planSem.flagsCollection.isLiveRegion, isTrue);
+      expect(goalSem.flagsCollection.isSelected, Tristate.isFalse);
+      expect(goalSem.flagsCollection.isLiveRegion, isFalse);
 
-    await tester.pumpWidget(
-      _wrapApp(
-        TurnFilesChangedCard(
-          turnChanges: const (
-            files: 1,
-            added: 2,
-            removed: 1,
-            entries: [
-              (
-                uri: 'file:///repo/a.dart',
-                fileName: 'a.dart',
-                dirPath: '/repo',
-                added: 2,
-                removed: 1,
-              ),
-            ],
+      // 6. TurnFilesChangedCard toggle exposes expanded state.
+      await tester.pumpWidget(
+        _wrapApp(
+          TurnFilesChangedCard(
+            turnChanges: const (
+              files: 1,
+              added: 2,
+              removed: 1,
+              entries: [
+                (
+                  uri: 'file:///repo/a.dart',
+                  fileName: 'a.dart',
+                  dirPath: '/repo',
+                  added: 2,
+                  removed: 1,
+                ),
+              ],
+            ),
+            expanded: false,
+            onToggle: () {},
+            onReview: () {},
+            onOpenFile: (_) {},
           ),
-          expanded: true,
-          onToggle: () {},
-          onReview: () {},
-          onOpenFile: (_) {},
         ),
-      ),
-    );
-    await tester.pump();
-    final expandedSem = tester.getSemantics(
-      find.ancestor(
-        of: find.text('1 file changed'),
-        matching: find.byType(InkWell),
-      ),
-    );
-    expect(expandedSem.flagsCollection.isExpanded, Tristate.isTrue);
+      );
+      await tester.pump();
+      final collapsedSem = tester.getSemantics(
+        find.ancestor(
+          of: find.text('1 file changed'),
+          matching: find.byType(InkWell),
+        ),
+      );
+      expect(collapsedSem.flagsCollection.isExpanded, Tristate.isFalse);
 
-    // 7. ModelPickerButton popover family rows expose selected state.
-    await tester.pumpWidget(
-      _wrapApp(
-        ModelPickerButton(
-          compact: false,
-          models: ctrl.models,
-          selected: ctrl.models.first,
-          quotaGroups: const [],
-          planName: 'Pro',
-          refreshingQuota: false,
-          onSelected: (_) {},
-          onRefreshQuota: () {},
+      await tester.pumpWidget(
+        _wrapApp(
+          TurnFilesChangedCard(
+            turnChanges: const (
+              files: 1,
+              added: 2,
+              removed: 1,
+              entries: [
+                (
+                  uri: 'file:///repo/a.dart',
+                  fileName: 'a.dart',
+                  dirPath: '/repo',
+                  added: 2,
+                  removed: 1,
+                ),
+              ],
+            ),
+            expanded: true,
+            onToggle: () {},
+            onReview: () {},
+            onOpenFile: (_) {},
+          ),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.tap(find.byType(ModelPickerButton));
-    await tester.pumpAndSettle();
-    final geminiRow = tester.getSemantics(
-      find.ancestor(
-        of: find.text('Gemini 3.1 Pro'),
-        matching: find.byType(InkWell),
-      ).last,
-    );
-    final claudeRow = tester.getSemantics(
-      find.ancestor(
-        of: find.text('Claude Sonnet 4'),
-        matching: find.byType(InkWell),
-      ).last,
-    );
-    expect(geminiRow.flagsCollection.isSelected, Tristate.isTrue);
-    expect(claudeRow.flagsCollection.isSelected, Tristate.isFalse);
+      );
+      await tester.pump();
+      final expandedSem = tester.getSemantics(
+        find.ancestor(
+          of: find.text('1 file changed'),
+          matching: find.byType(InkWell),
+        ),
+      );
+      expect(expandedSem.flagsCollection.isExpanded, Tristate.isTrue);
+
+      // 7. ModelPickerButton popover family rows expose selected state.
+      await tester.pumpWidget(
+        _wrapApp(
+          ModelPickerButton(
+            compact: false,
+            models: ctrl.models,
+            selected: ctrl.models.first,
+            quotaGroups: const [],
+            planName: 'Pro',
+            refreshingQuota: false,
+            onSelected: (_) {},
+            onRefreshQuota: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byType(ModelPickerButton));
+      await tester.pumpAndSettle();
+      final geminiRow = tester.getSemantics(
+        find.ancestor(
+          of: find.text('Gemini 3.1 Pro'),
+          matching: find.byType(InkWell),
+        ).last,
+      );
+      final claudeRow = tester.getSemantics(
+        find.ancestor(
+          of: find.text('Claude Sonnet 4'),
+          matching: find.byType(InkWell),
+        ).last,
+      );
+      expect(geminiRow.flagsCollection.isSelected, Tristate.isTrue);
+      expect(claudeRow.flagsCollection.isSelected, Tristate.isFalse);
     } finally {
       semantics.dispose();
     }
@@ -948,7 +1229,9 @@ void main() {
           kind: ChatStepKind.updateSteps,
           rawType: 'UPDATE_STEPS',
           status: 'DONE',
-          checklistItems: [AgentChecklistItem(title: 'Task A', status: 'in_progress')],
+          checklistItems: [
+            AgentChecklistItem(title: 'Task A', status: 'in_progress'),
+          ],
         ),
         ChatStep(
           index: 3,
@@ -1051,13 +1334,39 @@ void main() {
     await tester.pump();
     expect(ctrl.sent, ['what about /', 'what about /e']);
 
-    // Bare "/" at start of message shows popup, but Enter does not hijack.
+    // Bare "/" at start of message shows popup, but Enter is not hijacked:
+    // enter mode submits "/" directly without substituting a command.
+    ctrl.sent.clear();
     await tester.enterText(field, '/');
     await tester.pump();
     expect(find.byType(SlashSuggestions), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
-    expect(tester.widget<TextField>(field).controller!.text, isNot('/btw '));
+    expect(ctrl.sent, ['/']);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+
+    // In ctrl_enter mode, bare "/" + plain Enter returns ignored so newline
+    // insertion is preserved and no command is substituted.
+    ctrl.sent.clear();
+    ctrl.settings = const ClientSettings(
+      autoStartServer: false,
+      sendKeyMode: 'ctrl_enter',
+    );
+    await tester.enterText(field, '/');
+    await tester.pump();
+    expect(find.byType(SlashSuggestions), findsOneWidget);
+    final focusNode = tester.widget<TextField>(field).focusNode!;
+    const enterDown = KeyDownEvent(
+      physicalKey: PhysicalKeyboardKey.enter,
+      logicalKey: LogicalKeyboardKey.enter,
+      timeStamp: Duration.zero,
+    );
+    expect(focusNode.onKeyEvent!(focusNode, enterDown), KeyEventResult.ignored);
+    expect(tester.widget<TextField>(field).controller!.text, '/');
+    expect(ctrl.sent, isEmpty);
+
+    ctrl.settings = const ClientSettings(autoStartServer: false);
+    await tester.pump();
 
     // Explicit action ("+" -> "Actions") opens slash popup after existing text.
     await tester.enterText(field, 'hello');
@@ -1068,10 +1377,83 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(field).controller!.text, 'hello /');
     expect(find.byType(SlashSuggestions), findsOneWidget);
+
+    // Replacing entire input (Ctrl+A + paste) clears explicit slash mode.
+    await tester.enterText(field, 'what about /pl');
+    await tester.pump();
+    expect(find.byType(SlashSuggestions), findsNothing);
+
+    // Switching conversations clears explicit slash mode.
+    await tester.enterText(field, 'hello');
+    await tester.pump();
+    await tester.tap(find.byType(AddContextButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SlashSuggestions), findsOneWidget);
+    ctrl.switchConversation('other-conv');
+    await tester.pump();
+    await tester.enterText(field, 'hello /pl');
+    await tester.pump();
+    expect(find.byType(SlashSuggestions), findsNothing);
+
+    // Normal explicit action flow still completes slash commands mid-input.
+    await tester.enterText(field, 'hello');
+    await tester.pump();
+    await tester.tap(find.byType(AddContextButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
     await tester.enterText(field, 'hello /pl');
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(tester.widget<TextField>(field).controller!.text, 'hello /plan ');
   });
+}
+
+class _AsyncPasteController extends HermeticTestController {
+  _AsyncPasteController(this._gate)
+    : _serverStatus = const ServerStatus(state: 'running', port: 7671),
+      super(
+        backend: _AsyncClipboardBackend(_gate),
+      );
+
+  final Completer<Map<String, dynamic>> _gate;
+  ServerStatus _serverStatus;
+  final List<String> sent = [];
+
+  @override
+  ServerStatus get serverStatus => _serverStatus;
+
+  set serverStatus(ServerStatus value) {
+    _serverStatus = value;
+    notifyListeners();
+  }
+
+  @override
+  Future<Map<String, dynamic>> readClipboardMedia() => _gate.future;
+
+  @override
+  Future<void> sendMessage(
+    String text, {
+    List<PendingAttachment> attachments = const [],
+    bool forceImmediate = false,
+  }) async {
+    sent.add(text);
+  }
+}
+
+class _AsyncClipboardBackend extends FakeNativeBackend {
+  _AsyncClipboardBackend(this._gate)
+    : super(
+        nativeLoaded: false,
+        serverState: 'running',
+        initialSettings: const ClientSettings(autoStartServer: false),
+      );
+
+  final Completer<Map<String, dynamic>> _gate;
+
+  @override
+  Future<Map<String, dynamic>> readClipboardMediaAsync() => _gate.future;
 }

@@ -176,9 +176,9 @@ const int _kMaxMentionSymbolScanLines = 5000;
 const int _kMaxTerminalSnippetLines = 40;
 const int _kMaxTerminalSnippetBytes = 64 * 1024;
 const int _kMaxTerminalAnsiScanChars = 256 * 1024;
-const int _kMaxAnsiPrefixLookback = 128;
+const int _kMaxAnsiPrefixLookback = 16 * 1024;
 final RegExp _terminalAnsiRe = RegExp(
-  r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B[@-Z\\-_]',
+  r'\x1B\[[0-?]*[ -/]*(?:[@-~]|$)|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\|$)|\x1B[@-Z\\-_]',
 );
 final RegExp _mentionSymbolRe = RegExp(
   r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
@@ -335,6 +335,40 @@ int _trailingLinesStart(String text, int end, int maxLines) {
   return 0;
 }
 
+int _findAnsiPrefixStart(String output, int scanStart) {
+  final minIndex = scanStart > _kMaxAnsiPrefixLookback
+      ? scanStart - _kMaxAnsiPrefixLookback
+      : 0;
+  for (var i = scanStart - 1; i >= minIndex; i--) {
+    final code = output.codeUnitAt(i);
+    if (code == 0x07 || code == 0x0A) {
+      return scanStart;
+    }
+    if (code == 0x5C && i > 0 && output.codeUnitAt(i - 1) == 0x1B) {
+      return scanStart;
+    }
+    if (code == 0x1B) {
+      return i;
+    }
+  }
+  return scanStart;
+}
+
+String _formatTerminalFence(String snippet) {
+  var maxRun = 0;
+  var run = 0;
+  for (var i = 0; i < snippet.length; i++) {
+    if (snippet.codeUnitAt(i) == 0x60) {
+      run++;
+      if (run > maxRun) maxRun = run;
+    } else {
+      run = 0;
+    }
+  }
+  final fence = '`' * (maxRun >= 3 ? maxRun + 1 : 3);
+  return '${fence}terminal\n$snippet\n$fence';
+}
+
 String _extractTerminalTailSnippet(String output) {
   var end = output.length;
   while (end > 0 && _isWhitespaceCodeUnit(output.codeUnitAt(end - 1))) {
@@ -342,29 +376,19 @@ String _extractTerminalTailSnippet(String output) {
   }
   if (end == 0) return '';
 
-  // Restrict backward scanning to the trailing 64 KiB window so a
+  // Restrict backward scanning to the trailing bounded window so a
   // multi-megabyte single line is never scanned back to index 0.
-  var windowStart = end > _kMaxTerminalSnippetBytes
-      ? end - _kMaxTerminalSnippetBytes
+  var scanStart = end > _kMaxTerminalAnsiScanChars
+      ? end - _kMaxTerminalAnsiScanChars
       : 0;
-  windowStart = _adjustSurrogateStart(output, windowStart, end);
-  final rawTail = output.substring(windowStart, end);
-
-  if (rawTail.contains('\x1b')) {
-    var scanStart = end > _kMaxTerminalAnsiScanChars
-        ? end - _kMaxTerminalAnsiScanChars
-        : 0;
-    if (scanStart > 0) {
-      final lookbackStart = scanStart > _kMaxAnsiPrefixLookback
-          ? scanStart - _kMaxAnsiPrefixLookback
-          : 0;
-      final escBefore = output.indexOf('\x1b', lookbackStart);
-      if (escBefore != -1 && escBefore < scanStart) {
-        scanStart = escBefore;
-      } else {
-        scanStart = _adjustSurrogateStart(output, scanStart, end);
-      }
-    }
+  if (scanStart > 0) {
+    final prefixEsc = _findAnsiPrefixStart(output, scanStart);
+    scanStart = prefixEsc < scanStart
+        ? prefixEsc
+        : _adjustSurrogateStart(output, scanStart, end);
+  }
+  final escIndex = output.indexOf('\x1b', scanStart);
+  if (escIndex != -1 && escIndex < end) {
     final cleaned = output
         .substring(scanStart, end)
         .replaceAll(_terminalAnsiRe, '');
@@ -395,6 +419,11 @@ String _extractTerminalTailSnippet(String output) {
     );
   }
 
+  var windowStart = end > _kMaxTerminalSnippetBytes
+      ? end - _kMaxTerminalSnippetBytes
+      : 0;
+  windowStart = _adjustSurrogateStart(output, windowStart, end);
+  final rawTail = output.substring(windowStart, end);
   final startInTail = _trailingLinesStart(
     rawTail,
     rawTail.length,
@@ -604,7 +633,7 @@ List<MentionCandidate> matchingMentions(
           ? 'Active terminal (${activeTerm.title}) output'
           : 'Include active terminal output',
       insertText: termSnippet.isNotEmpty
-          ? '```terminal\n$termSnippet\n```'
+          ? _formatTerminalFence(termSnippet)
           : '@terminal',
       icon: Icons.terminal_rounded,
     ),

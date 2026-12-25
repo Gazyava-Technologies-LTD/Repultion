@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../../design/design.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models.dart';
@@ -86,99 +87,99 @@ class _ComposerSuggestionRow extends StatelessWidget {
                 liveRegion: selected,
                 child: InkWell(
                   onTap: onTap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    children: [
-                      AnimatedScale(
-                        scale: selected ? 1.12 : 1,
-                        duration: reduceMotion
-                            ? Duration.zero
-                            : ExpressiveMotion.durationFast,
-                        curve: ExpressiveMotion.emphasizedDecelerate,
-                        child:
-                            leadingOverride ??
-                            Icon(icon, size: 16, color: secondaryColor),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final scale =
-                                MediaQuery.textScalerOf(context).scale(12) / 12;
-                            final showCategory =
-                                category != null &&
-                                constraints.maxWidth >= 148 * scale;
-                            final categoryWidth = math.min(
-                              80.0,
-                              constraints.maxWidth * 0.32,
-                            );
-                            final labelWidth =
-                                constraints.maxWidth -
-                                (showCategory ? categoryWidth + 8 : 0);
-                            final showSubtitle =
-                                subtitle.isNotEmpty &&
-                                labelWidth >= 140 * scale;
-                            final detailStyle = textTheme.labelSmall?.copyWith(
-                              color: secondaryColor,
-                            );
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      children: [
+                        AnimatedScale(
+                          scale: selected ? 1.12 : 1,
+                          duration: reduceMotion
+                              ? Duration.zero
+                              : ExpressiveMotion.durationFast,
+                          curve: ExpressiveMotion.emphasizedDecelerate,
+                          child:
+                              leadingOverride ??
+                              Icon(icon, size: 16, color: secondaryColor),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final scale =
+                                  MediaQuery.textScalerOf(context).scale(12) /
+                                  12;
+                              final showCategory =
+                                  category != null &&
+                                  constraints.maxWidth >= 148 * scale;
+                              final categoryWidth = math.min(
+                                80.0,
+                                constraints.maxWidth * 0.32,
+                              );
+                              final labelWidth =
+                                  constraints.maxWidth -
+                                  (showCategory ? categoryWidth + 8 : 0);
+                              final showSubtitle =
+                                  subtitle.isNotEmpty &&
+                                  labelWidth >= 140 * scale;
+                              final detailStyle = textTheme.labelSmall
+                                  ?.copyWith(color: secondaryColor);
 
-                            return Row(
-                              children: [
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: showSubtitle
-                                        ? labelWidth - 48 * scale
-                                        : labelWidth,
-                                  ),
-                                  child: Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: textTheme.bodySmall?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: primaryColor,
-                                    ),
-                                  ),
-                                ),
-                                if (showSubtitle) ...[
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      subtitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: detailStyle,
-                                    ),
-                                  ),
-                                ] else if (showCategory)
-                                  const Spacer(),
-                                if (showCategory) ...[
-                                  const SizedBox(width: 8),
+                              return Row(
+                                children: [
                                   ConstrainedBox(
                                     constraints: BoxConstraints(
-                                      maxWidth: categoryWidth,
+                                      maxWidth: showSubtitle
+                                          ? labelWidth - 48 * scale
+                                          : labelWidth,
                                     ),
                                     child: Text(
-                                      category!,
+                                      title,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: detailStyle,
+                                      style: textTheme.bodySmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                        color: primaryColor,
+                                      ),
                                     ),
                                   ),
+                                  if (showSubtitle) ...[
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: detailStyle,
+                                      ),
+                                    ),
+                                  ] else if (showCategory)
+                                    const Spacer(),
+                                  if (showCategory) ...[
+                                    const SizedBox(width: 8),
+                                    ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: categoryWidth,
+                                      ),
+                                      child: Text(
+                                        category!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: detailStyle,
+                                      ),
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            );
-                          },
+                              );
+                            },
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
               ),
             ),
           ),
