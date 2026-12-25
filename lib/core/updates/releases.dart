@@ -19,6 +19,20 @@ const String kRepultionCommitTimestampRaw = String.fromEnvironment(
   defaultValue: '',
 );
 
+/// Build-time minisign public key injected via
+/// `--dart-define=APP_UPDATE_PUBLIC_KEY=...` (single-line base64 or 2-line `.pub`).
+const String kRepultionUpdatePublicKey = String.fromEnvironment(
+  'APP_UPDATE_PUBLIC_KEY',
+  defaultValue: '',
+);
+
+/// First release version requiring a valid `SHA256SUMS.minisig` signature when
+/// [kRepultionUpdatePublicKey] is configured.
+const String kRepultionUpdateSignatureCutoverVersion = String.fromEnvironment(
+  'APP_UPDATE_SIGNATURE_CUTOVER_VERSION',
+  defaultValue: '0.2.10',
+);
+
 /// GitHub repository hosting official Repultion desktop releases.
 const String kRepultionReleasesRepo = 'Gazyava-Technologies-LTD/Repultion';
 
@@ -98,6 +112,7 @@ class AppUpdateRelease {
     this.targetCommitish = '',
     this.assets = const [],
     this.sumsAsset,
+    this.sumsSignatureAsset,
   });
 
   final String tagName;
@@ -110,6 +125,7 @@ class AppUpdateRelease {
   final String targetCommitish;
   final List<AppUpdateAsset> assets;
   final AppUpdateAsset? sumsAsset;
+  final AppUpdateAsset? sumsSignatureAsset;
 
   factory AppUpdateRelease.fromJson(Map<String, dynamic> json) {
     final tag = json['tag_name']?.toString().trim() ?? '';
@@ -126,6 +142,22 @@ class AppUpdateRelease {
         sums ??= asset;
       }
     }
+    final expectedSigName = sums != null
+        ? '${sums.name.toLowerCase()}.minisig'
+        : null;
+    AppUpdateAsset? sumsSig;
+    AppUpdateAsset? fallbackSig;
+    for (final asset in parsedAssets) {
+      final lower = asset.name.toLowerCase();
+      if (expectedSigName != null && lower == expectedSigName) {
+        sumsSig ??= asset;
+        break;
+      }
+      if (lower == 'sha256sums.minisig' || lower == 'sha256sums.txt.minisig') {
+        fallbackSig ??= asset;
+      }
+    }
+    sumsSig ??= fallbackSig;
     final html = json['html_url']?.toString().trim() ?? '';
     return AppUpdateRelease(
       tagName: tag,
@@ -138,6 +170,7 @@ class AppUpdateRelease {
       targetCommitish: json['target_commitish']?.toString().trim() ?? '',
       assets: List.unmodifiable(parsedAssets),
       sumsAsset: sums,
+      sumsSignatureAsset: sumsSig,
     );
   }
 }

@@ -13,6 +13,7 @@ import 'integrity.dart';
 import 'releases.dart';
 import 'state.dart';
 import 'transfer.dart';
+import 'verification.dart' show verifyMinisign;
 import 'version.dart' show compareSemver;
 
 /// Minimum gap between automatic (non-forced) release checks.
@@ -48,6 +49,8 @@ class AppUpdateController extends ChangeNotifier {
     this._autoCheckInterval = kAppUpdateAutoInterval,
     this._helperStartTimeout = kAppUpdateHelperStartTimeout,
     this._releasesApiUrl = kRepultionReleasesApiUrl,
+    this._updatePublicKey = kRepultionUpdatePublicKey,
+    this._signatureCutoverVersion = kRepultionUpdateSignatureCutoverVersion,
   }) : _baseCurrentVersion = normalizeReleaseVersion(currentVersion),
        _currentGitRev = normalizeGitRev(currentGitRev),
        _currentCommitTimestamp =
@@ -87,6 +90,8 @@ class AppUpdateController extends ChangeNotifier {
   final Duration _autoCheckInterval;
   final Duration _helperStartTimeout;
   final String _releasesApiUrl;
+  final String _updatePublicKey;
+  final String _signatureCutoverVersion;
 
   AppUpdateState _state;
   AppUpdateState get state => _state;
@@ -694,6 +699,31 @@ class AppUpdateController extends ChangeNotifier {
       );
       return false;
     }
+    final configuredPublicKey = _updatePublicKey.trim();
+    if (configuredPublicKey.isNotEmpty) {
+      final sumsSigAsset = release.sumsSignatureAsset;
+      if (sumsSigAsset == null) {
+        if (compareSemver(release.version, _signatureCutoverVersion) >= 0) {
+          _emit(
+            _state.copyWith(
+              phase: AppUpdatePhase.error,
+              errorMessage:
+                  'Release ${release.tagName} does not include SHA256SUMS.minisig; refusing unsigned update.',
+            ),
+          );
+          return false;
+        }
+      } else if (!isSafeHttpsUpdateUrl(sumsSigAsset.downloadUrl)) {
+        _emit(
+          _state.copyWith(
+            phase: AppUpdatePhase.error,
+            errorMessage:
+                'Refusing to download SHA256SUMS.minisig from an invalid signature URL.',
+          ),
+        );
+        return false;
+      }
+    }
 
     // Invalidate any in-flight release checks so they cannot clobber download state.
     _checkGeneration++;
@@ -733,17 +763,66 @@ class AppUpdateController extends ChangeNotifier {
       _emit(
         _state.copyWith(
           phase: AppUpdatePhase.verifying,
-          stageMessage: 'Verifying SHA-256 checksum…',
+          stageMessage: configuredPublicKey.isNotEmpty
+              ? 'Verifying update signature and SHA-256 checksum…'
+              : 'Verifying SHA-256 checksum…',
           clearError: true,
         ),
       );
 
-      final sumsManifest = await _transfer.getText(
+      final sumsBytes = await _transfer.getBytes(
         release.sumsAsset!.downloadUrl,
         generation: gen,
       );
       if (_isCancelled(gen)) throw const AppUpdateCancelledException();
 
+      if (configuredPublicKey.isNotEmpty) {
+        final sumsSigAsset = release.sumsSignatureAsset;
+        if (sumsSigAsset != null) {
+          final String sigText;
+          try {
+            sigText = await _transfer.getText(
+              sumsSigAsset.downloadUrl,
+              generation: gen,
+            );
+          } on AppUpdateCancelledException {
+            rethrow;
+          } catch (e) {
+            if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+            throw AppUpdateIntegrityException(
+              'Failed to download or decode SHA256SUMS.minisig for ${release.tagName}: ${_formatError(e)}',
+            );
+          }
+          if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+          final signatureValid = await verifyMinisign(
+            sumsBytes,
+            sigText,
+            configuredPublicKey,
+          );
+          if (!signatureValid) {
+            throw AppUpdateIntegrityException(
+              'Invalid SHA256SUMS.minisig signature for ${release.tagName}.',
+            );
+          }
+        } else {
+          // Pre-cutover release: policy check above already blocked >= cutover.
+          reportCaughtError(
+            'APP_UPDATER_SIGNATURE_MISSING',
+            'Release ${release.tagName} has no SHA256SUMS.minisig (below cutover $_signatureCutoverVersion); verifying SHA-256 only.',
+            null,
+            'WARN',
+          );
+        }
+      } else {
+        reportCaughtError(
+          'APP_UPDATER_NO_PUBLIC_KEY',
+          'Update public key is not configured; verifying ${release.tagName} with SHA-256 only.',
+          null,
+          'WARN',
+        );
+      }
+
+      final sumsManifest = utf8.decode(sumsBytes);
       final expectedHash = parseSha256SumsLine(sumsManifest, asset.name);
       if (expectedHash == null) {
         throw AppUpdateIntegrityException(

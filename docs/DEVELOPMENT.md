@@ -91,3 +91,36 @@ diff -u <(yq -o=json '.' pubspec.lock | jq -S .) <(jq -S . nix/pubspec.lock.json
 ```
 
 Если в релизной сборке под Windows добавлялись или менялись иконки Material, перед `flutter build windows` удалите кэш `build/flutter_assets`, чтобы `--tree-shake-icons` пересобрал шрифт иконок.
+
+## Подпись релизов (`minisign`)
+
+Приватный ключ подписи **не хранится** в репозитории — владелец создаёт его локально и настраивает секреты CI вручную.
+
+1. **Генерация пары ключей** (локально, вне репозитория):
+   ```bash
+   minisign -G -p repultion.pub -s repultion.key
+   ```
+   - Задайте надёжный пароль и сохраните `repultion.key` и пароль в офлайн-резервной копии. (Для ключа без пароля используется флаг `-W`, тогда секрет `MINISIGN_PASSWORD` не задаётся, но при компрометации секретов CI ключ окажется незашифрованным.)
+   - Файл `repultion.key` ни в коем случае не коммитьте в Git.
+
+2. **Секреты GitHub Actions** (`Settings → Secrets and variables → Actions`):
+   - `MINISIGN_SECRET_KEY` — полное содержимое файла `repultion.key` (2 строки: комментарий и base64).
+   - `MINISIGN_PASSWORD` — пароль от `repultion.key` (оставьте не заданным, если ключ создан с `-W`).
+   - Пока `MINISIGN_SECRET_KEY` не задан, джоба `publish` в `.github/workflows/release.yml` публикует релиз с предупреждением без `SHA256SUMS.minisig`. После настройки секрета джоба автоматически ставит `minisign`, подписывает `SHA256SUMS` и прикладывает `SHA256SUMS.minisig` к релизу.
+
+3. **Настройка публичного ключа в клиенте**:
+   - Содержимое `repultion.pub` (2 строки `.pub` или только вторая строка `<base64>`) передаётся при сборке:
+     ```bash
+     flutter build linux --release --no-pub --dart-define=APP_UPDATE_PUBLIC_KEY="$(cat repultion.pub)"
+     ```
+     либо закрепляется в значении `defaultValue` константы `kRepultionUpdatePublicKey` в `lib/core/updates/releases.dart`.
+   - При необходимости обновите границу принудительной проверки `kRepultionUpdateSignatureCutoverVersion` (по умолчанию `'0.2.10'`, переопределяется через `--dart-define=APP_UPDATE_SIGNATURE_CUTOVER_VERSION=...`) на первую версию релиза, выпущенную с `SHA256SUMS.minisig`.
+
+4. **Ротация ключа**:
+   - Сгенерируйте новую пару ключей (`repultion-next.pub` / `repultion-next.key`).
+   - Сначала выпустите промежуточный релиз, подписанный старым ключом, в который уже встроен новый публичный ключ (и, при смене политики, обновлённый cutover).
+   - После выхода промежуточного релиза замените `MINISIGN_SECRET_KEY` (и `MINISIGN_PASSWORD`) в GitHub Secrets на новый ключ. Старый ключ держите в резервной копии до миграции пользователей; при компрометации старого ключа смените ключ немедленно и опубликуйте уведомление о ручном обновлении.
+
+5. **Примечание про Authenticode для Windows (`setup.exe`)**:
+   - Подпись `minisign` защищает целостность и подлинность `SHA256SUMS` внутри автообновления Repultion, но не заменяет подпись Windows Authenticode для `Repultion-windows-x64-setup.exe` и `repultion.exe`. Чтобы убрать предупреждения SmartScreen при ручной установке, потребуется отдельный сертификат подписи кода (OV/EV или Azure Trusted Signing) и шаг `signtool` в Windows-сборке.
+

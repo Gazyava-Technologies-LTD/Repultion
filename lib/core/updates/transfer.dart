@@ -117,10 +117,10 @@ class AppUpdateTransfer {
     }
   }
 
-  Future<String> getText(String url, {int? generation}) async {
+  Future<Uint8List> getBytes(String url, {int? generation}) async {
     for (var attempt = 0; ; attempt++) {
       try {
-        return await _httpGetText(url, generation: generation);
+        return await _httpGetBytes(url, generation: generation);
       } catch (e) {
         if (generation != null && _isCancelled(generation)) {
           throw const AppUpdateCancelledException();
@@ -135,7 +135,10 @@ class AppUpdateTransfer {
     }
   }
 
-  Future<String> _httpGetText(String url, {int? generation}) async {
+  Future<String> getText(String url, {int? generation}) async =>
+      utf8.decode(await getBytes(url, generation: generation));
+
+  Future<Uint8List> _httpGetBytes(String url, {int? generation}) async {
     final uri = Uri.parse(url);
     final client = _httpClientFactory()..connectionTimeout = _kMetadataTimeout;
     if (generation != null) _activeDownloadClient = client;
@@ -176,7 +179,7 @@ class AppUpdateTransfer {
       )) {
         bytes.add(chunk);
       }
-      return utf8.decode(bytes.takeBytes());
+      return bytes.takeBytes();
     } finally {
       if (generation != null && identical(_activeDownloadClient, client)) {
         _activeDownloadClient = null;
