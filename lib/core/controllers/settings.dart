@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
@@ -677,34 +678,77 @@ class SettingsController {
 
   double? _inspectorWidth;
   File? _uiPreferencesFile;
+  String? _uiPreferencesTrustedRoot;
   Future<void>? _uiPreferencesWrite;
+  int _uiPreferencesEpoch = 0;
 
   double? get inspectorWidth => _inspectorWidth;
+
+  @visibleForTesting
+  Future<void> flushUiPreferences() => _uiPreferencesWrite ?? Future.value();
 
   File uiPreferencesFile(String? dataDir) => File(
     p.join(clientSettingsFile(dataDir).parent.path, 'ui_preferences.json'),
   );
 
-  static void _assertUiPrefsSafe(File file) {
-    final parentType = FileSystemEntity.typeSync(
-      file.parent.path,
-      followLinks: false,
+  static String? _resolveUiPrefsTrustedRoot(File file, {String? homeDir}) {
+    final normalizedFile = p.normalize(file.absolute.path);
+    if (homeDir != null && homeDir.isNotEmpty) {
+      return p.normalize(Directory(homeDir).absolute.path);
+    }
+    final envHome = _resolveHomeDir();
+    if (envHome != null) {
+      final normalizedHome = p.normalize(Directory(envHome).absolute.path);
+      if (p.isWithin(normalizedHome, normalizedFile)) {
+        return normalizedHome;
+      }
+    }
+    final normalizedTemp = p.normalize(
+      Directory.systemTemp.absolute.path,
     );
-    if (parentType == FileSystemEntityType.link) {
-      throw FileSystemException(
-        'Refusing to operate through a symbolic link or junction',
-        file.parent.path,
-      );
+    if (p.isWithin(normalizedTemp, normalizedFile)) {
+      return normalizedTemp;
     }
-    if (parentType != FileSystemEntityType.notFound &&
-        parentType != FileSystemEntityType.directory) {
-      throw FileSystemException(
-        'UI preferences parent path is not a directory',
-        file.parent.path,
-      );
+    return null;
+  }
+
+  static void _assertUiPrefsSafe(File file, {String? trustedRoot}) {
+    final normalizedRoot = trustedRoot != null && trustedRoot.isNotEmpty
+        ? p.normalize(Directory(trustedRoot).absolute.path)
+        : null;
+    var current = Directory(p.normalize(file.parent.absolute.path));
+    while (true) {
+      if (normalizedRoot != null && p.equals(current.path, normalizedRoot)) {
+        break;
+      }
+      final skipMacSystemLink =
+          Platform.isMacOS &&
+          (current.path == '/var' ||
+              current.path == '/tmp' ||
+              current.path == '/etc');
+      final type = FileSystemEntity.typeSync(current.path, followLinks: false);
+      if (!skipMacSystemLink && type == FileSystemEntityType.link) {
+        throw FileSystemException(
+          'Refusing to operate through a symbolic link or junction',
+          current.path,
+        );
+      }
+      if (type != FileSystemEntityType.notFound &&
+          type != FileSystemEntityType.directory &&
+          !skipMacSystemLink) {
+        throw FileSystemException(
+          'UI preferences ancestor path is not a directory',
+          current.path,
+        );
+      }
+      final parent = current.parent;
+      if (parent.path == current.path) break;
+      current = parent;
     }
-    final canonicalParentParent = _canonicalDirectoryPath(file.parent.parent);
-    _assertNoSymlinkPath(file, canonicalHome: canonicalParentParent);
+    final canonicalRoot = normalizedRoot != null
+        ? _canonicalDirectoryPath(Directory(normalizedRoot))
+        : _canonicalDirectoryPath(file.parent);
+    _assertNoSymlinkPath(file, canonicalHome: canonicalRoot);
     final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
     if (fileType != FileSystemEntityType.notFound &&
         fileType != FileSystemEntityType.file) {
@@ -715,21 +759,24 @@ class SettingsController {
     }
   }
 
-  void loadUiPreferences(String? dataDir) {
+  void loadUiPreferences(String? dataDir, {String? homeDir}) {
+    if (_session.disposed) return;
     final file = uiPreferencesFile(dataDir);
+    final sameFile =
+        _uiPreferencesFile != null &&
+        p.equals(_uiPreferencesFile!.path, file.path);
+    if (sameFile && _uiPreferencesWrite != null) {
+      return;
+    }
+    if (!sameFile) {
+      _uiPreferencesEpoch++;
+    }
+    final trustedRoot = _resolveUiPrefsTrustedRoot(file, homeDir: homeDir);
     _uiPreferencesFile = file;
+    _uiPreferencesTrustedRoot = trustedRoot;
     double? parsed;
     try {
-      final parentType = FileSystemEntity.typeSync(
-        file.parent.path,
-        followLinks: false,
-      );
-      if (parentType == FileSystemEntityType.link) {
-        throw FileSystemException(
-          'Refusing to read UI preferences through a symbolic link',
-          file.parent.path,
-        );
-      }
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
       if (fileType == FileSystemEntityType.file && file.lengthSync() <= 16384) {
         final decoded = jsonDecode(file.readAsStringSync());
@@ -739,12 +786,6 @@ class SettingsController {
             parsed = raw.toDouble();
           }
         }
-      } else if (fileType != FileSystemEntityType.notFound &&
-          fileType != FileSystemEntityType.file) {
-        throw FileSystemException(
-          'UI preferences path is not a regular file',
-          file.path,
-        );
       }
     } catch (e, stack) {
       _reportCaught('UI_PREFS', e, stack, 'DEBUG');
@@ -755,13 +796,17 @@ class SettingsController {
     _notify({ChangeSlice.settings});
   }
 
-  static void _writeUiPreferencesSync(String filePath, double? normalized) {
+  static void _writeUiPreferencesSync(
+    String filePath,
+    double? normalized,
+    String? trustedRoot,
+  ) {
     final file = File(filePath);
     Directory? temporary;
     try {
-      _assertUiPrefsSafe(file);
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       file.parent.createSync(recursive: true);
-      _assertUiPrefsSafe(file);
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       temporary = file.parent.createTempSync('.agy-ui-prefs-');
       final staged = File(p.join(temporary.path, 'ui_preferences.json'))
         ..createSync();
@@ -774,11 +819,17 @@ class SettingsController {
       }
       final payload = jsonEncode({'inspectorWidth': ?normalized});
       staged.writeAsStringSync(payload, flush: true);
-      _assertUiPrefsSafe(file);
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       staged.renameSync(file.path);
     } finally {
-      if (temporary != null && temporary.existsSync()) {
-        temporary.deleteSync(recursive: true);
+      if (temporary != null) {
+        try {
+          if (temporary.existsSync()) {
+            temporary.deleteSync(recursive: true);
+          }
+        } catch (_) {
+          // ignore-silent-catch: avoid masking write failure during temp cleanup inside isolate.
+        }
       }
     }
   }
@@ -786,7 +837,10 @@ class SettingsController {
   static Future<void> _writeUiPreferences(
     String filePath,
     double? normalized,
-  ) => Isolate.run(() => _writeUiPreferencesSync(filePath, normalized));
+    String? trustedRoot,
+  ) => Isolate.run(
+    () => _writeUiPreferencesSync(filePath, normalized, trustedRoot),
+  );
 
   void setInspectorWidth(double? width) {
     if (_session.disposed) return;
@@ -798,11 +852,13 @@ class SettingsController {
     final file = _uiPreferencesFile;
     if (file == null) return;
     final filePath = file.path;
+    final trustedRoot = _uiPreferencesTrustedRoot;
+    final epoch = _uiPreferencesEpoch;
     final previous = _uiPreferencesWrite;
     Future<void> runWrite() async {
-      if (_session.disposed) return;
+      if (_session.disposed || epoch != _uiPreferencesEpoch) return;
       try {
-        await _writeUiPreferences(filePath, normalized);
+        await _writeUiPreferences(filePath, normalized, trustedRoot);
       } catch (e, stack) {
         _reportCaught('UI_PREFS', e, stack, 'DEBUG');
       }

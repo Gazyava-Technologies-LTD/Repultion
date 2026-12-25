@@ -96,7 +96,11 @@ List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
   final envTerminal = (env['TERMINAL'] ?? '').trim();
   final isAllowedTerminal =
       envTerminal.isNotEmpty &&
+      envTerminal != '.' &&
+      envTerminal != '..' &&
       !envTerminal.startsWith('-') &&
+      !envTerminal.startsWith('//') &&
+      !envTerminal.endsWith('/') &&
       !_kSshControlCharRe.hasMatch(envTerminal) &&
       !_kWhitespaceRe.hasMatch(envTerminal) &&
       (envTerminal.startsWith('/') ||

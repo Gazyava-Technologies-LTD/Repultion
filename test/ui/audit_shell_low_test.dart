@@ -71,8 +71,10 @@ class _ShellLowController extends HermeticTestController {
 
   File prefsFile(String dataDir) => settingsController.uiPreferencesFile(dataDir);
 
-  void reloadUiPrefs(String dataDir) =>
-      settingsController.loadUiPreferences(dataDir);
+  void reloadUiPrefs(String dataDir, {String? homeDir}) =>
+      settingsController.loadUiPreferences(dataDir, homeDir: homeDir);
+
+  Future<void> flushUiPrefs() => settingsController.flushUiPreferences();
 
   void setTestRemote(RemoteHostDescriptor? remote) {
     testRemote = remote;
@@ -603,6 +605,52 @@ void main() {
       final narrowerWidth = tester.getSize(find.byType(InspectorPanel)).width;
       expect(narrowerWidth, lessThan(widerWidth));
 
+      // Plain tap on resize handle must NOT reset saved width or inspectorExpanded
+      ctrl.setInspectorWidth(520.0);
+      await tester.pumpAndSettle();
+      final savedExpandedBefore = tester
+          .widget<InspectorPanel>(find.byType(InspectorPanel))
+          .isExpandedWidth;
+      expect(savedExpandedBefore, isFalse);
+      tester
+          .widget<InspectorPanel>(find.byType(InspectorPanel))
+          .onToggleExpandWidth!();
+      await tester.pumpAndSettle();
+      final expandedPanel = tester.widget<InspectorPanel>(
+        find.byType(InspectorPanel),
+      );
+      expect(expandedPanel.isExpandedWidth, isTrue);
+      final expandedWidth = tester.getSize(find.byType(InspectorPanel)).width;
+
+      await tester.tap(sliderFinder);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<InspectorPanel>(find.byType(InspectorPanel))
+            .isExpandedWidth,
+        isTrue,
+        reason: 'Plain click on resize handle must not cancel inspectorExpanded',
+      );
+      expect(
+        tester.getSize(find.byType(InspectorPanel)).width,
+        closeTo(expandedWidth, 0.5),
+      );
+      expect(ctrl.inspectorWidth, 520.0);
+
+      // Flush ctrl's pending write (scheduled in FakeAsync) before teardown deletes temp dir.
+      var ctrlFlushed = false;
+      ctrl.flushUiPrefs().whenComplete(() => ctrlFlushed = true);
+      final flushWatch = Stopwatch()..start();
+      while (!ctrlFlushed && flushWatch.elapsed < const Duration(seconds: 5)) {
+        await tester.pump();
+        if (!ctrlFlushed) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+        }
+      }
+      expect(ctrlFlushed, isTrue);
+
       // Verify saved width persists to temp ui_preferences.json and reloads cleanly
       final prefsDir = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('agy-ui-prefs-'),
@@ -615,7 +663,7 @@ void main() {
       await tester.runAsync(() async {
         await pCtrl.initialize(dataDir: prefsDir.path);
         pCtrl.setInspectorWidth(narrowerWidth);
-        await pumpUntil(() => pCtrl.prefsFile(prefsDir.path).existsSync());
+        await pCtrl.flushUiPrefs();
       });
 
       final reloadedCtrl = _ShellLowController();
@@ -624,9 +672,9 @@ void main() {
         () => reloadedCtrl.initialize(dataDir: prefsDir.path),
       );
       expect(reloadedCtrl.inspectorWidth, closeTo(narrowerWidth, 0.5));
-      expect(ctrl.inspectorWidth, closeTo(narrowerWidth, 0.5));
+      expect(ctrl.inspectorWidth, 520.0);
 
-      // Edge cases: missing file resets previous value, >16 KiB, invalid values, symlink
+      // Edge cases: missing file, non-Map JSON, invalid values, >16 KiB, dir/FIFO, symlinks
       await tester.runAsync(() async {
         final file = reloadedCtrl.prefsFile(prefsDir.path);
         file.deleteSync();
@@ -637,39 +685,86 @@ void main() {
         reloadedCtrl.reloadUiPrefs(prefsDir.path);
         expect(reloadedCtrl.inspectorWidth, 420.0);
 
-        file.writeAsStringSync('{"inspectorWidth": -10}');
-        reloadedCtrl.reloadUiPrefs(prefsDir.path);
-        expect(reloadedCtrl.inspectorWidth, isNull);
+        for (final invalid in [
+          '[]',
+          '"x"',
+          '{"inspectorWidth": -10}',
+          '{"inspectorWidth": "NaN"}',
+          '{"inspectorWidth": "Infinity"}',
+          ' ' * 17000,
+        ]) {
+          file.writeAsStringSync('{"inspectorWidth": 420}');
+          reloadedCtrl.reloadUiPrefs(prefsDir.path);
+          expect(reloadedCtrl.inspectorWidth, 420.0);
 
+          file.writeAsStringSync(invalid);
+          reloadedCtrl.reloadUiPrefs(prefsDir.path);
+          expect(reloadedCtrl.inspectorWidth, isNull, reason: 'Failed for: ${invalid.length > 40 ? 'oversized' : invalid}');
+        }
+
+        // Directory at file.path must be rejected without crashing
         file.writeAsStringSync('{"inspectorWidth": 420}');
         reloadedCtrl.reloadUiPrefs(prefsDir.path);
         expect(reloadedCtrl.inspectorWidth, 420.0);
-
-        file.writeAsStringSync('{"inspectorWidth": "NaN"}');
+        file.deleteSync();
+        Directory(file.path).createSync();
         reloadedCtrl.reloadUiPrefs(prefsDir.path);
         expect(reloadedCtrl.inspectorWidth, isNull);
+        Directory(file.path).deleteSync();
 
-        file.writeAsStringSync('{"inspectorWidth": "Infinity"}');
-        reloadedCtrl.reloadUiPrefs(prefsDir.path);
-        expect(reloadedCtrl.inspectorWidth, isNull);
+        // FIFO at file.path (if mkfifo is available) must be rejected without hanging
+        if (!Platform.isWindows) {
+          final mkfifo = await Process.run('mkfifo', [file.path]);
+          if (mkfifo.exitCode == 0) {
+            reloadedCtrl.reloadUiPrefs(prefsDir.path);
+            expect(reloadedCtrl.inspectorWidth, isNull);
+            file.deleteSync();
+          }
+        }
 
-        file.writeAsStringSync('{"inspectorWidth": 420}');
-        reloadedCtrl.reloadUiPrefs(prefsDir.path);
-        expect(reloadedCtrl.inspectorWidth, 420.0);
-
-        file.writeAsStringSync(' ' * 17000);
-        reloadedCtrl.reloadUiPrefs(prefsDir.path);
-        expect(reloadedCtrl.inspectorWidth, isNull);
-
+        // Symlink at file.path refused on read and write
         final target = File('${prefsDir.path}/real.json')
           ..writeAsStringSync('{"inspectorWidth": 500}');
-        file.deleteSync();
         Link(file.path).createSync(target.path);
         reloadedCtrl.reloadUiPrefs(prefsDir.path);
         expect(reloadedCtrl.inspectorWidth, isNull);
         reloadedCtrl.setInspectorWidth(450);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await reloadedCtrl.flushUiPrefs();
         expect(target.readAsStringSync(), '{"inspectorWidth": 500}');
+        Link(file.path).deleteSync();
+
+        // Symlink at file.parent refused on read and write (no files created in attacker dir)
+        final attackerDir = Directory('${prefsDir.path}/attacker')..createSync();
+        final linkedParent = Link('${prefsDir.path}/linked_parent')
+          ..createSync(attackerDir.path);
+        File('${attackerDir.path}/ui_preferences.json')
+            .writeAsStringSync('{"inspectorWidth": 510}');
+        reloadedCtrl.reloadUiPrefs(linkedParent.path, homeDir: prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+        reloadedCtrl.setInspectorWidth(460);
+        await reloadedCtrl.flushUiPrefs();
+        expect(
+          File('${attackerDir.path}/ui_preferences.json').readAsStringSync(),
+          '{"inspectorWidth": 510}',
+        );
+        linkedParent.deleteSync();
+
+        // Symlink at file.parent.parent refused on read and write (createSync must not touch attacker)
+        final attackerGrand = Directory('${prefsDir.path}/attacker_grand')
+          ..createSync();
+        final fakeConfig = Link('${prefsDir.path}/fake_config')
+          ..createSync(attackerGrand.path);
+        final nestedDataDir = '${fakeConfig.path}/agyclient';
+        reloadedCtrl.reloadUiPrefs(nestedDataDir, homeDir: prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+        reloadedCtrl.setInspectorWidth(470);
+        await reloadedCtrl.flushUiPrefs();
+        expect(
+          attackerGrand.listSync(),
+          isEmpty,
+          reason: 'Must not create directories or files inside symlinked grandparent',
+        );
+        fakeConfig.deleteSync();
       });
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -852,7 +947,7 @@ void main() {
         await tester.tap(find.widgetWithText(FilledButton, 'Create Project'));
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('POSIX'),
+          find.textContaining(badPath.startsWith('//') ? 'single-slash' : 'POSIX'),
           findsOneWidget,
           reason: 'Expected POSIX error for $badPath',
         );
@@ -1050,6 +1145,11 @@ void main() {
     expect(kMissingLinuxTerminalMessage, contains('xterm'));
 
     for (final badTerm in [
+      '.',
+      '..',
+      '/',
+      '//kitty',
+      '/usr/bin/',
       './evil',
       'subdir/term',
       r'subdir\term',

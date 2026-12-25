@@ -237,7 +237,9 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       }
       if (!_isValidAbsolutePosixPath(trimmedSshPath)) {
         setState(
-          () => _error = 'Enter an absolute POSIX path (starting with /).',
+          () => _error = trimmedSshPath.startsWith('//')
+              ? 'Enter a single-slash absolute POSIX path (starting with /).'
+              : 'Enter an absolute POSIX path (starting with /).',
         );
         return;
       }

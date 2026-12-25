@@ -76,7 +76,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
 
   double? _lastLayoutWidth;
   double? _inspectorWidthBeforeDrag;
-  bool _inspectorExpandedBeforeDrag = false;
+  bool? _inspectorExpandedBeforeDrag;
 
   @override
   void initState() {
@@ -831,17 +831,23 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             },
             onHorizontalDragEnd: (_) {
               _inspectorWidthBeforeDrag = null;
+              _inspectorExpandedBeforeDrag = null;
               setHandleState(dragging: false);
               widget.controller.setInspectorWidth(
                 _inspectorWidthNotifier.value,
               );
             },
             onHorizontalDragCancel: () {
-              setHandleState(dragging: false);
-              _inspectorWidthNotifier.value = _inspectorWidthBeforeDrag;
+              if (!_inspectorHandleNotifier.value.dragging) return;
+              final previousWidth = _inspectorWidthBeforeDrag;
+              final previousExpanded = _inspectorExpandedBeforeDrag;
               _inspectorWidthBeforeDrag = null;
-              if (inspectorExpanded != _inspectorExpandedBeforeDrag) {
-                setState(() => inspectorExpanded = _inspectorExpandedBeforeDrag);
+              _inspectorExpandedBeforeDrag = null;
+              setHandleState(dragging: false);
+              _inspectorWidthNotifier.value = previousWidth;
+              if (previousExpanded != null &&
+                  inspectorExpanded != previousExpanded) {
+                setState(() => inspectorExpanded = previousExpanded);
               }
             },
             child: SizedBox(
