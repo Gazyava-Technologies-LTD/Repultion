@@ -6,6 +6,7 @@ import 'package:agy_client/core/account_harness.dart';
 import 'package:agy_client/core/agy_ffi.dart' show kLanguageServerService;
 import 'package:agy_client/core/cluster/run_worktrees.dart';
 import 'package:agy_client/core/cluster/turns.dart';
+import 'package:agy_client/core/cluster/workers.dart';
 import 'package:agy_client/core/controllers/voice.dart';
 import 'package:agy_client/core/controllers/workspace.dart';
 import 'package:agy_client/core/diag_reporter.dart';
@@ -106,6 +107,9 @@ class _R12Backend extends FakeNativeBackend {
     stoppedStreams.add(streamId);
   }
 
+  Map<String, dynamic> quotaRpcResponse = const {};
+  bool authValid = false;
+
   @override
   void rpcAsync(
     String requestId,
@@ -114,6 +118,13 @@ class _R12Backend extends FakeNativeBackend {
     Map<String, dynamic> body,
   ) {
     rpcMethods.add(method);
+    final data = switch (method) {
+      'RetrieveUserQuotaSummary' => quotaRpcResponse,
+      'GetAuthStatus' when authValid => const {
+        'authResult': {'hasValidAuth': true},
+      },
+      _ => const <String, dynamic>{},
+    };
     enqueueEvent(
       CoreEvent(
         type: 'rpcResult',
@@ -121,7 +132,7 @@ class _R12Backend extends FakeNativeBackend {
           'type': 'rpcResult',
           'requestId': requestId,
           'ok': true,
-          'data': const <String, dynamic>{},
+          'data': data,
         },
       ),
     );
@@ -164,6 +175,7 @@ class _R12Controller extends HermeticTestController {
   QuotaService get quotas => quotaService;
   GitService get git => gitService;
   VoiceController get voice => voiceController;
+  WorkerPool get pool => workerPool;
 
   @override
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
@@ -1130,6 +1142,245 @@ void main() {
       );
       await toggleFuture;
       expect(ctrl.voiceState.isRecording, isFalse);
+    },
+  );
+
+  testWidgets(
+    'R1-4-6 (cycle 2): stale GetCascadeTrajectorySteps does not mutate steps/trajectoryId/onProgress after stream waitingEpoch change',
+    (tester) async {
+      void Function(Map<String, dynamic>)? emit;
+      Completer<Map<String, dynamic>>? heldSteps;
+      final progressCalls = <String>[];
+      final trajectoryIds = <String>[];
+      final waitingEvents = <(bool, ChatStep?)>[];
+
+      final host = _TestClusterHost(
+        accounts: const [AccountProfile(id: 'a', appDataDir: 'a', label: 'A')],
+        onStartStream: (_, _, onMessage, _) => emit = onMessage,
+        onPoolRpc: (profileId, method, body) async {
+          if (method == 'StartCascade') return {'cascadeId': 'cid_a'};
+          if (method == 'GetCascadeTrajectorySteps') {
+            heldSteps = Completer<Map<String, dynamic>>();
+            return heldSteps!.future;
+          }
+          if (method == 'GetAllCascadeTrajectories') {
+            fail('stale poll should return before GetAllCascadeTrajectories');
+          }
+          return const {};
+        },
+      );
+      final turns = ClusterTurns(host);
+      final runFuture = turns.run(
+        workspaceMode: HarnessWorkspaceMode.readOnly,
+        workspaceUri: null,
+        runId: 1,
+        streamTag: 't_steps_race',
+        profileId: 'a',
+        prompt: 'go',
+        modelId: null,
+        workspaceUriOverride: null,
+        includeWorkspace: false,
+        onCascadeStarted: (_) {},
+        onTrajectoryId: trajectoryIds.add,
+        onProgress: (text, _, _, _, _) => progressCalls.add(text),
+        onWaitingChanged: (w, step) => waitingEvents.add((w, step)),
+        isCancelled: () => false,
+      );
+      await tester.pump();
+      expect(emit, isNotNull);
+
+      await tester.pump(const Duration(seconds: 3));
+      expect(heldSteps, isNotNull);
+
+      emit!({
+        'update': {
+          'mainTrajectoryUpdate': {
+            'status': 'CASCADE_RUN_STATUS_WAITING',
+            'trajectoryId': 'fresh_traj',
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [
+                {
+                  'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                  'status': 'CORTEX_STEP_STATUS_RUNNING',
+                  'plannerResponse': {'response': 'fresh'},
+                },
+              ],
+            },
+          },
+        },
+      });
+      await tester.pump();
+      expect(waitingEvents, [(true, null)]);
+      expect(trajectoryIds, ['fresh_traj']);
+      expect(progressCalls, ['fresh']);
+
+      heldSteps!.complete({
+        'trajectoryId': 'stale_traj',
+        'status': 'CASCADE_RUN_STATUS_RUNNING',
+        'steps': [
+          {
+            'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            'status': 'CORTEX_STEP_STATUS_RUNNING',
+            'plannerResponse': {'response': 'stale'},
+          },
+        ],
+      });
+      await tester.pump();
+
+      expect(waitingEvents, [(true, null)]);
+      expect(trajectoryIds, ['fresh_traj']);
+      expect(progressCalls, ['fresh']);
+
+      turns.stopAll();
+      await runFuture;
+    },
+  );
+
+  testWidgets(
+    'R1-1-2 (cycle 2): quota cache removes unique tmp file in finally when both rename and fallback fail',
+    (tester) async {
+      final tmpDir = Directory.systemTemp.createTempSync('repultion_quota_fn_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      // Using a directory path forces both renameSync and fallback writeAsStringSync to throw.
+      final dirTarget = Directory(p.join(tmpDir.path, 'quota_cache.json'))
+        ..createSync();
+      final backend = _R12Backend()
+        ..authValid = true
+        ..quotaRpcResponse = {
+          'groups': [
+            {
+              'displayName': 'Gemini',
+              'buckets': [
+                {'window': '5h', 'remainingFraction': 0.75},
+              ],
+            },
+          ],
+        };
+      final ctrl = _R12Controller(
+        backend,
+        quotaCacheFile: File(dirTarget.path),
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump();
+      await ctrl.refreshAuthAndProfile();
+
+      final diagTags = <String>[];
+      void sink(String level, String tag, String msg) => diagTags.add(tag);
+      registerDiagLogSink(sink);
+      addTearDown(() => unregisterDiagLogSink(sink));
+
+      await ctrl.quotas.fetchAccountQuota(
+        ctrl.activeAccount,
+        forceRefresh: true,
+      );
+      ctrl.quotas.flushPersistedQuotasSync();
+
+      expect(diagTags, contains('QUOTA_CACHE_SAVE'));
+      final leftover = tmpDir
+          .listSync()
+          .where((e) => e.path.contains('.tmp.'))
+          .toList();
+      expect(leftover, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'R1-4-2 (cycle 2): late startGitProcess after timeout kills process and attaches/cancels both pipes',
+    (tester) async {
+      final tmpDir = Directory.systemTemp.createTempSync('repultion_blob_late_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final backend = _R12Backend();
+      final ctrl = _R12Controller(backend)..forceCurrentVcsSnapshot = true;
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump();
+
+      final wsUri = pathToFileUri(tmpDir.path);
+      ctrl.ws.currentDirUri = wsUri;
+      ctrl.updateClientSettings(
+        ctrl.settings.copyWith(activeWorkspaceUri: wsUri),
+      );
+      ctrl.git.gitBlobTimeout = const Duration(seconds: 10);
+      ctrl.git.debugGitRootRunner = (_) async =>
+          ProcessResult(1, 0, tmpDir.path, '');
+      final snapshot = VcsState(
+        vcsType: 'git',
+        currentRef: 'main',
+        repoPath: tmpDir.path,
+        workingChanges: const [VcsChangeItem(path: 'a.txt', status: 'M')],
+      );
+      final proc = _HangingBlobProcess();
+      var outListened = false;
+      var outCancelled = false;
+      var errListened = false;
+      var errCancelled = false;
+      proc.output.onListen = () => outListened = true;
+      proc.output.onCancel = () => outCancelled = true;
+      proc.errors.onListen = () => errListened = true;
+      proc.errors.onCancel = () => errCancelled = true;
+      final startup = Completer<Process>();
+      final startInvoked = Completer<void>();
+      var done = false;
+
+      final diffFuture = withGitProcessStarter(
+        () => ctrl.git.gitChangeDiff(
+          snapshot,
+          const VcsChangeItem(path: 'a.txt', status: 'M'),
+        ),
+        (exe, args, {workingDirectory, environment}) {
+          if (!startInvoked.isCompleted) startInvoked.complete();
+          return startup.future;
+        },
+      ).whenComplete(() => done = true);
+      await pumpWidgetUntil(tester, () => startInvoked.isCompleted);
+
+      await tester.pump(const Duration(seconds: 10));
+      await pumpWidgetUntil(tester, () => done);
+      await diffFuture;
+
+      startup.complete(proc);
+      await tester.pump();
+      expect(proc.killedWith, ProcessSignal.sigkill);
+      expect(outListened, isTrue);
+      expect(outCancelled, isTrue);
+      expect(errListened, isTrue);
+      expect(errCancelled, isTrue);
+      expect(proc.output.hasListener, isFalse);
+      expect(proc.errors.hasListener, isFalse);
+    },
+  );
+
+  testWidgets(
+    'R1-1-1 (cycle 2): updatePoolWorker closes custom streams when worker restarts with new pid',
+    (tester) async {
+      final backend = _R12Backend();
+      final ctrl = _R12Controller(backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump();
+
+      ctrl.pool.updatePoolWorker(
+        'b',
+        const ServerStatus(state: 'running', port: 9101, pid: 100),
+      );
+      final closedB = <String?>[];
+      ctrl.startPoolStream(
+        'sb',
+        'b',
+        kLanguageServerService,
+        'StreamAgentStateUpdates',
+        const {},
+        (_) {},
+        onClose: closedB.add,
+      );
+
+      ctrl.pool.updatePoolWorker(
+        'b',
+        const ServerStatus(state: 'running', port: 9101, pid: 200),
+      );
+      expect(closedB, ['Worker restarted']);
     },
   );
 }

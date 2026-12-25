@@ -487,6 +487,21 @@ class ClusterTurns {
               const Duration(seconds: 12),
             );
             if (completer.isCompleted || isCancelled()) return;
+            if (waitingEpoch != waitingEpochBefore) {
+              final trajectory = resp['trajectory'];
+              final staleStatus =
+                  resp['status'] ??
+                  (trajectory is Map ? trajectory['status'] : null);
+              final upperStale = (staleStatus?.toString() ?? '').toUpperCase();
+              if (upperStale.contains('ERROR') ||
+                  upperStale.contains('FAIL') ||
+                  _cancelledStatusRe.hasMatch(upperStale) ||
+                  upperStale.contains('TIMEOUT') ||
+                  upperStale.contains('TIMED_OUT')) {
+                finishFromStatus(staleStatus?.toString() ?? '');
+              }
+              return;
+            }
             recordTrajectory(resp);
             final prevWaitingStep = findWaitingStep();
             final raw = resp['steps'] as List<dynamic>? ?? const [];

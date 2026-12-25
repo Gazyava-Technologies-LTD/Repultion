@@ -700,14 +700,28 @@ class GitService {
         );
         final stdout = StreamIterator(process.stdout);
         final stderr = StreamIterator(process.stderr);
+        var stdoutStarted = false;
+        var stderrStarted = false;
         var stopped = false;
+        void cancelPipe(
+          Stream<List<int>> raw,
+          StreamIterator<List<int>> iterator,
+          bool started,
+        ) {
+          if (started) {
+            iterator.cancel().ignore();
+          } else {
+            raw.listen(null).cancel().ignore();
+          }
+        }
+
         void stop() {
           if (stopped) return;
           stopped = true;
           process.kill(ProcessSignal.sigkill);
           // A child process may still hold the pipes open after Git exits.
-          unawaited(stdout.cancel());
-          unawaited(stderr.cancel());
+          cancelPipe(process.stdout, stdout, stdoutStarted);
+          cancelPipe(process.stderr, stderr, stderrStarted);
         }
 
         stopProcess = stop;
@@ -717,11 +731,13 @@ class GitService {
           throw TimeoutException('git cat-file timed out', gitBlobTimeout);
         }
         final stderrDone = () async {
+          stderrStarted = true;
           while (await stderr.moveNext()) {}
         }();
         stderrDone.ignore();
         final bytes = BytesBuilder(copy: false);
         try {
+          stdoutStarted = true;
           while (await stdout.moveNext()) {
             final chunk = stdout.current;
             if (bytes.length + chunk.length > limit) {
@@ -732,6 +748,9 @@ class GitService {
             }
             bytes.add(chunk);
           }
+          if (expired) {
+            throw TimeoutException('git cat-file timed out', gitBlobTimeout);
+          }
           final (code, _) = await (process.exitCode, stderrDone).wait;
           return code == 0 ? bytes.takeBytes() : null;
         } catch (_) {
@@ -740,8 +759,8 @@ class GitService {
         } finally {
           stopProcess = null;
           if (!stopped) {
-            unawaited(stdout.cancel());
-            unawaited(stderr.cancel());
+            cancelPipe(process.stdout, stdout, stdoutStarted);
+            cancelPipe(process.stderr, stderr, stderrStarted);
           }
         }
       }

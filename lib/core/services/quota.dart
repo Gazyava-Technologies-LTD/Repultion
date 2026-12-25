@@ -225,6 +225,7 @@ class QuotaService {
         tmp.renameSync(file.path);
       } catch (_) {
         file.writeAsStringSync(payload, flush: true);
+      } finally {
         try {
           if (tmp.existsSync()) tmp.deleteSync();
         } catch (cleanupError) {
