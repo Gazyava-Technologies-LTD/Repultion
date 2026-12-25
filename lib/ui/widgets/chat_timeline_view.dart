@@ -14,7 +14,6 @@ typedef _ExtentEstimate = ({
   int textLength,
   int widthBucket,
   int textScaleBucket,
-  bool isActiveTurn,
   bool showActionBar,
   double extent,
 });
@@ -73,7 +72,9 @@ class ChatTimelineEntry {
     required bool showActionBar,
   }) {
     final widthBucket = (width / 8).floor();
-    final textScaleBucket = (textScale * 4).round();
+    // Keep the bucket granularity aligned with _measurementScope's
+    // (MediaQuery.textScalerOf(context).scale(14) * 4).round().
+    final textScaleBucket = (textScale * 14 * 4).round();
     final step = this.step;
     if (step == null) {
       final group = workGroup!;
@@ -114,7 +115,6 @@ class ChatTimelineEntry {
         cached.textLength == textLength &&
         cached.widthBucket == widthBucket &&
         cached.textScaleBucket == textScaleBucket &&
-        cached.isActiveTurn == isActiveTurn &&
         cached.showActionBar == showActionBar) {
       return cached.extent;
     }
@@ -152,7 +152,6 @@ class ChatTimelineEntry {
       textLength: textLength,
       widthBucket: widthBucket,
       textScaleBucket: textScaleBucket,
-      isActiveTurn: isActiveTurn,
       showActionBar: showActionBar,
       extent: extent,
     );

@@ -221,17 +221,60 @@ class _ChatPageState extends State<_ChatPageContent> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  AgyController? _slicesController;
+  bool? _slicesIncludeSidebar;
+  Listenable? _mergedSlices;
+
+  /// Shared slice listenable for both the timeline and composer slot.
+  /// `ChatComposer` reads fields across these slices directly without an outer
+  /// `ListenableBuilder` of its own:
+  /// - `mainConversationChanges`: `isEmptyDraft`, `showOpenElsewhereBanner`,
+  ///   `activeIsRunning`, `activeExecutionStatus`, `activeGenerating`,
+  ///   `queuedMessages`, `creatingConversation`.
+  /// - `serverChanges`: `selectedModelOption`, `models`, `quotaGroups`,
+  ///   `serverStatus`, `authStatus`, remote/cloud status.
+  /// - `settingsChanges`: `conversationMaxWidth`, `plannerMode`,
+  ///   `effectivePermissionPreset`, `sendKeyMode`, `queuedMessageDelivery`.
+  /// - `workspaceChanges` / `sidebarChanges` (when drafting): `draftProject`,
+  ///   `visibleProjects`, `vcsState.currentRef`, mention candidates.
+  /// - `extensionsChanges`: `mcpServersNeedingAuth`, slash/mention candidates.
+  /// `draftChanges` is intentionally excluded so keystrokes only rebuild inside
+  /// `ChatComposer`.
+  Listenable _chatSlices(AgyController ctrl) {
+    final includeSidebar = ctrl.activeCascadeId == null;
+    if (!identical(_slicesController, ctrl) ||
+        _slicesIncludeSidebar != includeSidebar ||
+        _mergedSlices == null) {
+      _slicesController = ctrl;
+      _slicesIncludeSidebar = includeSidebar;
+      _mergedSlices = Listenable.merge([
+        ctrl.mainConversationChanges,
+        ctrl.serverChanges,
+        ctrl.settingsChanges,
+        ctrl.workspaceChanges,
+        ctrl.extensionsChanges,
+        if (includeSidebar) ctrl.sidebarChanges,
+      ]);
+    }
+    return _mergedSlices!;
+  }
+
+  /// Short-circuits before reading `activeVisibleSteps` when a conversation is
+  /// already open or loading so stream ticks in `_buildComposerSlot` avoid
+  /// touching step lists.
+  bool _isEmptyDraft(AgyController ctrl) =>
+      ctrl.activeCascadeId == null &&
+      !ctrl.loadingConversation &&
+      ctrl.activeVisibleSteps.isEmpty;
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    final slices = _chatSlices(ctrl);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
-          final isEmptyDraft =
-              ctrl.activeCascadeId == null &&
-              ctrl.activeVisibleSteps.isEmpty &&
-              !ctrl.loadingConversation;
-          if (!isEmptyDraft) {
+          if (!_isEmptyDraft(ctrl)) {
             if (!_chatSearchOpen) {
               _focusBeforeChatSearch = FocusManager.instance.primaryFocus;
               setState(() => _chatSearchOpen = true);
@@ -255,19 +298,12 @@ class _ChatPageState extends State<_ChatPageContent> {
             children: [
               Expanded(
                 child: ListenableBuilder(
-                  listenable: Listenable.merge([
-                    ctrl.mainConversationChanges,
-                    ctrl.serverChanges,
-                    ctrl.settingsChanges,
-                    ctrl.workspaceChanges,
-                    ctrl.extensionsChanges,
-                    if (ctrl.activeCascadeId == null) ctrl.sidebarChanges,
-                  ]),
+                  listenable: slices,
                   builder: (context, _) =>
                       _buildPage(context, ctrl, constraints, horizontalInset),
                 ),
               ),
-              _buildComposerSlot(ctrl, constraints, horizontalInset),
+              _buildComposerSlot(ctrl, slices, constraints, horizontalInset),
             ],
           );
         },
@@ -277,23 +313,14 @@ class _ChatPageState extends State<_ChatPageContent> {
 
   Widget _buildComposerSlot(
     AgyController ctrl,
+    Listenable slices,
     BoxConstraints constraints,
     double horizontalInset,
   ) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        ctrl.mainConversationChanges,
-        ctrl.serverChanges,
-        ctrl.settingsChanges,
-        ctrl.workspaceChanges,
-        ctrl.extensionsChanges,
-        if (ctrl.activeCascadeId == null) ctrl.sidebarChanges,
-      ]),
+      listenable: slices,
       builder: (context, _) {
-        final isEmptyDraft =
-            ctrl.activeCascadeId == null &&
-            ctrl.activeVisibleSteps.isEmpty &&
-            !ctrl.loadingConversation;
+        final isEmptyDraft = _isEmptyDraft(ctrl);
         final contentWidth = ctrl.settings.conversationMaxWidth;
         return Padding(
           padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 16),
@@ -328,8 +355,8 @@ class _ChatPageState extends State<_ChatPageContent> {
 
     final isEmptyDraft =
         ctrl.activeCascadeId == null &&
-        steps.isEmpty &&
-        !ctrl.loadingConversation;
+        !ctrl.loadingConversation &&
+        steps.isEmpty;
 
     return _buildChatBody(
       context,
@@ -949,17 +976,35 @@ class _ChatPageState extends State<_ChatPageContent> {
     );
   }
 
+  static const int _maxTurnJumpIterations = 24;
+  static const int _maxPostAlignChecks = 3;
+
+  bool _isTurnNavActive({
+    required int navRevision,
+    required int selectionRevision,
+    required int userScrollRevision,
+  }) =>
+      mounted &&
+      _scrollCtrl.positions.length == 1 &&
+      !_scrollCtrl.isThumbDragActive &&
+      navRevision == _turnNavigationRevision &&
+      selectionRevision == _conversationSelectionRevision &&
+      userScrollRevision == _userScrollRevision;
+
   void _scrollToEntry(String entryId) {
     if (_scrollCtrl.positions.length != 1) return;
     final navRevision = ++_turnNavigationRevision;
     final selectionRevision = _conversationSelectionRevision;
     final userScrollRevision = _userScrollRevision;
+    // Jumps are intentionally instantaneous (Duration.zero / jumpTo): in a
+    // lazy SliverList.builder, prefix offsets shift as entries mount and
+    // measure across frames, so animating would chase a moving target and drift.
     _jumpAndAlignEntry(
       entryId,
       navRevision: navRevision,
       selectionRevision: selectionRevision,
       userScrollRevision: userScrollRevision,
-      attemptsLeft: 8,
+      iterationsLeft: _maxTurnJumpIterations,
     );
   }
 
@@ -968,14 +1013,16 @@ class _ChatPageState extends State<_ChatPageContent> {
     required int navRevision,
     required int selectionRevision,
     required int userScrollRevision,
-    required int attemptsLeft,
+    required int iterationsLeft,
+    double? previousTarget,
+    int stableFramesLeft = 1,
+    int postAlignChecksLeft = _maxPostAlignChecks,
   }) {
-    if (!mounted ||
-        _scrollCtrl.positions.length != 1 ||
-        _scrollCtrl.isThumbDragActive ||
-        navRevision != _turnNavigationRevision ||
-        selectionRevision != _conversationSelectionRevision ||
-        userScrollRevision != _userScrollRevision) {
+    if (!_isTurnNavActive(
+      navRevision: navRevision,
+      selectionRevision: selectionRevision,
+      userScrollRevision: userScrollRevision,
+    )) {
       return;
     }
     final timelineState = _timelineViewKey.currentState;
@@ -985,20 +1032,15 @@ class _ChatPageState extends State<_ChatPageContent> {
       alignment: 1.0,
       duration: Duration.zero,
     )) {
-      if (attemptsLeft > 0) {
+      if (postAlignChecksLeft > 0) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted ||
-              _scrollCtrl.positions.length != 1 ||
-              _scrollCtrl.isThumbDragActive ||
-              navRevision != _turnNavigationRevision ||
-              selectionRevision != _conversationSelectionRevision ||
-              userScrollRevision != _userScrollRevision) {
-            return;
-          }
-          _timelineViewKey.currentState?.ensureEntryVisible(
+          _jumpAndAlignEntry(
             entryId,
-            alignment: 1.0,
-            duration: Duration.zero,
+            navRevision: navRevision,
+            selectionRevision: selectionRevision,
+            userScrollRevision: userScrollRevision,
+            iterationsLeft: iterationsLeft,
+            postAlignChecksLeft: postAlignChecksLeft - 1,
           );
         });
         WidgetsBinding.instance.ensureVisualUpdate();
@@ -1010,17 +1052,28 @@ class _ChatPageState extends State<_ChatPageContent> {
     if (offset == null) return;
     final pos = _scrollCtrl.position;
     final target = offset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
-    if (pos.pixels != target) {
+    final moved = pos.pixels != target;
+    if (moved) {
       _scrollCtrl.jumpTo(target);
     }
-    if (attemptsLeft <= 0) return;
+    final targetChanged =
+        previousTarget == null || (target - previousTarget).abs() > 0.5;
+    final nextStableFramesLeft = moved || targetChanged ? 1 : stableFramesLeft - 1;
+    // Allow one extra frame when unchanged so post-frame _ExtentBox height
+    // measurements scheduled in the same frame can revise offsetForEntryId.
+    if (iterationsLeft <= 0 || (!moved && !targetChanged && stableFramesLeft <= 0)) {
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _jumpAndAlignEntry(
         entryId,
         navRevision: navRevision,
         selectionRevision: selectionRevision,
         userScrollRevision: userScrollRevision,
-        attemptsLeft: attemptsLeft - 1,
+        iterationsLeft: iterationsLeft - 1,
+        previousTarget: target,
+        stableFramesLeft: nextStableFramesLeft,
+        postAlignChecksLeft: postAlignChecksLeft,
       );
     });
     WidgetsBinding.instance.ensureVisualUpdate();

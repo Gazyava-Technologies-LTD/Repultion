@@ -92,6 +92,10 @@ Widget _wrapPage(_RebuildTestController controller) => MaterialApp(
 );
 
 void main() {
+  tearDown(() {
+    ChatTimelineEntry.debugEstimateComputeCount = 0;
+  });
+
   testWidgets('keystroke in long conversation rebuilds only the composer', (
     tester,
   ) async {
@@ -234,7 +238,16 @@ void main() {
 
       final scrollCtrl = SmoothScrollController(keepScrollOffset: false);
       addTearDown(scrollCtrl.dispose);
+      final key = GlobalKey<ChatTimelineViewState>();
+      final rail = find.byKey(const ValueKey('chat_timeline_scrollbar'));
+      TimelineScrollbarMetrics scrollbarMetrics() =>
+          (tester.widget<CustomPaint>(rail).painter!
+                  as TimelineScrollbarPainter)
+              .metrics;
+
       final ids = [for (var i = 0; i < 60; i++) 'entry_$i'];
+      double? offset1Before;
+      double? offset2Before;
       var timelineStateBuilds = 0;
       var scrollViewRebuilds = 0;
       final previous = debugOnRebuildDirtyWidget;
@@ -252,18 +265,39 @@ void main() {
             ),
             home: Scaffold(
               body: ChatTimelineView(
+                key: key,
                 scopeId: 'measure_test',
                 scrollController: scrollCtrl,
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
                 entryIds: ids,
                 estimateExtent: (_) => 40,
-                itemBuilder: (context, index) =>
-                    SizedBox(height: index.isEven ? 120 : 80),
+                itemBuilder: (context, index) {
+                  // Captured during frame 1 layout, strictly before the
+                  // post-frame measurement callback applies real heights.
+                  if (index == 0 && offset1Before == null) {
+                    offset1Before = key.currentState?.offsetForEntryId(
+                      'entry_1',
+                    );
+                    offset2Before = key.currentState?.offsetForEntryId(
+                      'entry_2',
+                    );
+                  }
+                  return SizedBox(height: index.isEven ? 120 : 80);
+                },
               ),
             ),
           ),
         );
-        // After the first frame, _ExtentBox has queued measured heights.
+        // Frame 1 painted the scrollbar using the estimate-40 prefix sums.
+        final metricsBefore = scrollbarMetrics();
+        const estimatedTotalExtent = 60 * 40.0 + 59 * 10.0 + 30.0;
+        expect(offset1Before, closeTo(16.0 + 40.0 + 10.0, 1e-6));
+        expect(offset2Before, closeTo(16.0 + 2 * (40.0 + 10.0), 1e-6));
+        expect(
+          metricsBefore.thumbRect.height,
+          closeTo(metricsBefore.trackRect.height * 640.0 / estimatedTotalExtent, 1e-4),
+        );
+
         final stateBuildsAfterFirstFrame = timelineStateBuilds;
         final scrollRebuildsAfterFirstFrame = scrollViewRebuilds;
         await tester.pump();
@@ -278,6 +312,24 @@ void main() {
           scrollViewRebuilds,
           scrollRebuildsAfterFirstFrame,
           reason: 'Measured height updates must not rebuild CustomScrollView/SliverList',
+        );
+
+        final state = key.currentState!;
+        expect(state.offsetForEntryId('entry_0'), closeTo(16.0, 1e-6));
+        expect(state.offsetForEntryId('entry_1'), closeTo(146.0, 1e-6));
+        expect(state.offsetForEntryId('entry_2'), closeTo(236.0, 1e-6));
+        expect(state.offsetForEntryId('entry_3'), closeTo(366.0, 1e-6));
+
+        final metricsAfter = scrollbarMetrics();
+        // entry_59 is far offscreen (unmeasured), so its extent remains 40.0.
+        final measuredTotalExtent =
+            state.offsetForEntryId('entry_59')! + 40.0 + 14.0;
+        expect(measuredTotalExtent, greaterThan(estimatedTotalExtent));
+        expect(metricsAfter.thumbRect.height, lessThan(metricsBefore.thumbRect.height));
+        expect(metricsAfter.thumbRect.top, greaterThan(metricsBefore.thumbRect.top));
+        expect(
+          metricsAfter.thumbRect.height,
+          closeTo(metricsAfter.trackRect.height * 640.0 / measuredTotalExtent, 1e-4),
         );
       } finally {
         debugOnRebuildDirtyWidget = previous;
