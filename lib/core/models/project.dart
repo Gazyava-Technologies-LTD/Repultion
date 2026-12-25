@@ -8,11 +8,24 @@ import 'parsing.dart';
 bool isInternalAntigravityPath(String pathOrName) {
   final raw = safeDecodeUri(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
   if (raw.isEmpty) return false;
-  final norm = p.posix.normalize(raw);
-  if (norm.contains('/.gemini/config/plugins/') ||
-      norm.contains('/.gemini/antigravity/builtin/') ||
-      norm.contains('/.gemini/antigravity/brain/') ||
-      norm.contains('/.gemini/antigravity/scratch/') ||
+  var pathPart = raw;
+  if (pathPart.startsWith('file://')) {
+    final rest = pathPart.substring('file://'.length);
+    if (rest.startsWith('/')) {
+      pathPart = rest;
+    } else if (rest.startsWith('localhost/')) {
+      pathPart = rest.substring('localhost'.length);
+    } else {
+      final slash = rest.indexOf('/');
+      pathPart = slash >= 0 ? rest.substring(slash) : '';
+    }
+  }
+  final norm = p.posix.normalize(pathPart);
+  final dirNorm = norm.endsWith('/') ? norm : '$norm/';
+  if (dirNorm.contains('/.gemini/config/plugins/') ||
+      dirNorm.contains('/.gemini/antigravity/builtin/') ||
+      dirNorm.contains('/.gemini/antigravity/brain/') ||
+      dirNorm.contains('/.gemini/antigravity/scratch/') ||
       norm.contains('android-cli-plugin/device-hub') ||
       norm.contains('android-cli-plugin/compose-preview') ||
       norm.contains('swarm/swarm_board') ||

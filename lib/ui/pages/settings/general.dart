@@ -472,8 +472,9 @@ class GeneralSettings extends StatelessWidget {
                         fontFamily: kCodeFontFamily,
                       ),
                     ),
-                    onDeleted: () =>
-                        onChanged(items.where((x) => x != item).toList()),
+                    onDeleted: () => onChanged(
+                      readItems().where((x) => x != item).toList(),
+                    ),
                   ),
               ],
             ),

@@ -811,18 +811,26 @@ void main() {
       pathToFileUri('/home/dev/trimmed'),
     ]);
 
-    expect(
-      isInternalAntigravityPath('/tmp/.gemini/config/sub/../plugins/evil'),
-      isTrue,
-    );
-    expect(
-      isInternalAntigravityPath('file:///tmp/.gemini/config/%2e%2e/config/plugins/evil'),
-      isTrue,
-    );
-    expect(
-      isInternalAntigravityPath('android-cli-plugin/foo/../device-hub'),
-      isTrue,
-    );
+    for (final internalPath in const [
+      '/tmp/.gemini/config/sub/../plugins/evil',
+      'file:///tmp/.gemini/config/%2e%2e/config/plugins/evil',
+      '/tmp/.gemini/config/plugins/',
+      'file:///tmp/.gemini/config/plugins/',
+      'file://localhost/tmp/.gemini/config/plugins/',
+      '/tmp/.gemini/antigravity/builtin/',
+      '/tmp/.gemini/antigravity/brain/',
+      '/tmp/.gemini/antigravity/scratch/',
+      'file:///tmp/.gemini/config/sub/../plugins/',
+      'file:///tmp/.gemini/config/plugins/x/..',
+      'file:///a/b/../../../../.gemini/config/plugins/x',
+      'android-cli-plugin/foo/../device-hub',
+    ]) {
+      expect(
+        isInternalAntigravityPath(internalPath),
+        isTrue,
+        reason: 'Expected internal path match for "$internalPath"',
+      );
+    }
     expect(isInternalAntigravityPath('/home/dev/my-project'), isFalse);
   });
 

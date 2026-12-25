@@ -6,6 +6,8 @@ import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/android_sidecar.dart';
 import 'package:agy_client/core/session.dart';
+import 'package:agy_client/ui/pages/chat/mcp.dart';
+import 'package:agy_client/ui/pages/extensions/badges.dart';
 import 'package:agy_client/ui/pages/extensions/content.dart';
 import 'package:agy_client/ui/pages/extensions/mcp.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -41,14 +43,14 @@ class _R14UiBackend extends FakeNativeBackend {
 class _R14UiController extends HermeticTestController {
   _R14UiController({
     required _R14UiBackend backend,
-    this.testProjects = const [],
+    this.testProjects,
     this.testConversations = const [],
     this.inMemoryGeminiSettings = false,
   }) : _uiBackend = backend,
        super(backend: backend);
 
   final _R14UiBackend _uiBackend;
-  final List<ProjectItem> testProjects;
+  List<ProjectItem>? testProjects;
   final List<ConversationSummary> testConversations;
   final bool inMemoryGeminiSettings;
 
@@ -66,12 +68,16 @@ class _R14UiController extends HermeticTestController {
     notifyListeners();
   }
 
+  void setServerStateForTest(String state) {
+    _uiBackend.serverState = state;
+    notifySlices({ChangeSlice.server}, shellVisible: false, lastError: null);
+  }
+
   @override
   ServerStatus get serverStatus => _uiBackend.getServerStatus();
 
   @override
-  List<ProjectItem> get projects =>
-      testProjects.isNotEmpty ? testProjects : super.projects;
+  List<ProjectItem> get projects => testProjects ?? super.projects;
 
   @override
   List<ConversationSummary> get conversations =>
@@ -670,5 +676,147 @@ void main() {
     );
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('R1-3-1: McpSignInPrompts gates Sign in on serverStatus.isRunning and rebuilds', (
+    tester,
+  ) async {
+    final ctrl = _R14UiController(backend: _R14UiBackend(serverState: 'stopped'));
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    ctrl.pushMcp([
+      {
+        'spec': {'serverName': 'acme_api', 'pluginName': 'acme'},
+        'status': 'MCP_SERVER_STATUS_NEEDS_AUTH',
+      },
+    ]);
+
+    await tester.pumpWidget(_app(McpSignInPrompts(controller: ctrl)));
+    await tester.pump();
+
+    FilledButton signInButton() => tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Sign in'),
+    );
+
+    expect(signInButton().onPressed, isNull);
+
+    ctrl.setServerStateForTest('running');
+    await tester.pump();
+    expect(signInButton().onPressed, isNotNull);
+
+    ctrl.setServerStateForTest('stopped');
+    await tester.pump();
+    expect(signInButton().onPressed, isNull);
+  });
+
+  testWidgets('R1-3-13: GeneralSettings InputChip.onDeleted reads latest items', (
+    tester,
+  ) async {
+    final ctrl = _R14UiController(
+      backend: _R14UiBackend(serverState: 'running'),
+      inMemoryGeminiSettings: true,
+    );
+    addTearDown(ctrl.dispose);
+    ctrl.setGeminiUserSettingsForTest(
+      const GeminiUserSettings(commandAllowlist: ['git status', 'cargo test']),
+    );
+
+    tester.view.physicalSize = const Size(1280, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(_app(GeneralSettings(ctrl)));
+    await tester.pumpAndSettle();
+
+    final chipFinder = find.widgetWithText(InputChip, 'git status');
+    await tester.ensureVisible(chipFinder);
+    final staleOnDeleted = tester.widget<InputChip>(chipFinder).onDeleted!;
+
+    await ctrl.updateGeminiUserSettings(
+      ctrl.geminiUserSettings.copyWith(
+        commandAllowlist: ['git status', 'cargo test', 'go test'],
+      ),
+    );
+    await tester.pump();
+
+    staleOnDeleted();
+    await tester.pump();
+
+    expect(
+      ctrl.geminiUserSettings.commandAllowlist,
+      ['cargo test', 'go test'],
+    );
+  });
+
+  testWidgets('R1-3-13: SidebarProjects clears expanded list state when projects become empty', (
+    tester,
+  ) async {
+    final convs = {
+      for (var i = 0; i < 18; i++)
+        'c$i': ConversationSummary(
+          cascadeId: 'c$i',
+          trajectoryId: 't$i',
+          title: 'Chat $i',
+        ),
+    };
+    final proj = ProjectItem(
+      id: 'p1',
+      name: 'Alpha',
+      conversationIds: convs.keys.toList(),
+    );
+    final ctrl = _R14UiController(
+      backend: _R14UiBackend(serverState: 'running'),
+      testProjects: [proj],
+      testConversations: convs.values.toList(),
+    );
+    addTearDown(ctrl.dispose);
+    final shell = _FakeShell()..expandedProjects.add('p1');
+
+    Widget buildSidebar(List<ProjectItem> projects) => _app(
+      SingleChildScrollView(
+        child: SidebarProjects(shell, ctrl, projects, convs, ''),
+      ),
+    );
+
+    await tester.pumpWidget(buildSidebar([proj]));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show 3 more'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chat 17'), findsOneWidget);
+
+    ctrl.testProjects = const [];
+    await tester.pumpWidget(buildSidebar(const []));
+    await tester.pumpAndSettle();
+
+    ctrl.testProjects = [proj];
+    await tester.pumpWidget(buildSidebar([proj]));
+    await tester.pumpAndSettle();
+    expect(find.text('Chat 17'), findsNothing);
+    expect(find.text('Show 3 more'), findsOneWidget);
+  });
+
+  testWidgets('R1-3-14: BadgeChip constrains label to single line with ellipsis', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(
+        SizedBox(
+          width: 80,
+          child: BadgeChip(
+            'very_long_mode_label_${'Y' * 40}',
+            background: Colors.black,
+            foreground: Colors.white,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final text = tester.widget<Text>(
+      find.descendant(of: find.byType(BadgeChip), matching: find.byType(Text)),
+    );
+    expect(text.maxLines, 1);
+    expect(text.overflow, TextOverflow.ellipsis);
   });
 }

@@ -418,14 +418,14 @@ class PluginMarketplace {
     void finishValue(String? value) {
       if (done) return;
       done = true;
-      unawaited(sub?.cancel());
+      sub?.cancel().ignore();
       if (!completer.isCompleted) completer.complete(value);
     }
 
     void finishError(Object error, [StackTrace? stackTrace]) {
       if (done) return;
       done = true;
-      unawaited(sub?.cancel());
+      sub?.cancel().ignore();
       if (!completer.isCompleted) completer.completeError(error, stackTrace);
     }
 
@@ -464,14 +464,14 @@ class PluginMarketplace {
       cancelOnError: true,
     );
     if (done) {
-      unawaited(sub.cancel());
+      sub.cancel().ignore();
     }
 
     return completer.future.timeout(
       timeout,
       onTimeout: () {
         done = true;
-        unawaited(sub?.cancel());
+        sub?.cancel().ignore();
         throw TimeoutException('Marketplace request timed out', timeout);
       },
     );

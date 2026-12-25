@@ -48,7 +48,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
     if (oldWidget.ctrl != widget.ctrl || accountId != _lastAccountId) {
       _lastAccountId = accountId;
       _expandedProjectLists.clear();
-    } else if (widget.ctrl.projects.isNotEmpty) {
+    } else {
       final liveIds = {for (final proj in widget.ctrl.projects) proj.id};
       _expandedProjectLists.retainAll(liveIds);
     }
