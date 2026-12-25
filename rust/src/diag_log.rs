@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
@@ -66,7 +66,7 @@ static QUERY_PARAM_RE: Lazy<Regex> = Lazy::new(|| {
         .expect("query param regex")
 });
 static QUOTED_PASSWORD_ESCAPED_DQ_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)\\?"[ \t]*[:=][ \t]*\\")((?:\\\\|\\[^"]|[^"\\\r\n])*)(\\"|[\r\n]|$)"#)
+    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)\\?"[ \t]*[:=][ \t]*\\")((?:\\\\\\\\|\\\\\\"|\\\\|\\[^"\\\r\n]|[^"\\\r\n])*)(\\"|[\r\n]|$)"#)
         .expect("escaped quoted password regex")
 });
 static QUOTED_PASSWORD_DQ_RE: Lazy<Regex> = Lazy::new(|| {
@@ -160,7 +160,6 @@ impl LogWriter {
                     .append(true)
                     .open(path)
                     .ok()?;
-                let _ = reopened.seek(SeekFrom::Start(0));
                 let note = format_entry(
                     "WARN",
                     "DIAG_LOG",
@@ -738,6 +737,8 @@ pub fn stop_watchdog() {
     if let Some(watchdog) = watchdog {
         watchdog.stop();
     }
+    LAST_HEARTBEAT_MS.store(0, Ordering::SeqCst);
+    FREEZE_ACTIVE.store(false, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -988,6 +989,22 @@ mod tests {
             r#"payload="{\"passphrase\":\"[REDACTED]\"}""#
         );
         assert_eq!(
+            redact_line(r#"payload="{\"password\":\"abc\\\"def\",\"next\":\"ok\"}""#),
+            r#"payload="{\"password\":\"[REDACTED]\",\"next\":\"ok\"}""#
+        );
+        assert_eq!(
+            redact_line(r#"payload="{\"password\":\"abc\\\\\"}"#),
+            r#"payload="{\"password\":\"[REDACTED]\"}"#
+        );
+        assert_eq!(
+            redact_line(r#"payload="{\"password\":\"abc\\\\\\\"def\"}""#),
+            r#"payload="{\"password\":\"[REDACTED]\"}""#
+        );
+        assert_eq!(
+            redact_line(r#"payload="{\"password\":\"a\\nb\\\"c\"}""#),
+            r#"payload="{\"password\":\"[REDACTED]\"}""#
+        );
+        assert_eq!(
             redact_line("{'pwd': 'alpha beta'}"),
             "{'pwd': '[REDACTED]'}"
         );
@@ -1013,6 +1030,15 @@ mod tests {
             redact_line("server: state=running port=1234"),
             Cow::Borrowed("server: state=running port=1234")
         ));
+    }
+
+    #[test]
+    fn stop_watchdog_resets_heartbeat_and_freeze_flags() {
+        LAST_HEARTBEAT_MS.store(1234, Ordering::SeqCst);
+        FREEZE_ACTIVE.store(true, Ordering::SeqCst);
+        stop_watchdog();
+        assert_eq!(LAST_HEARTBEAT_MS.load(Ordering::SeqCst), 0);
+        assert!(!FREEZE_ACTIVE.load(Ordering::SeqCst));
     }
 }
 

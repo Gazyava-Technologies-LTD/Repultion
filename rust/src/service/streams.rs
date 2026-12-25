@@ -1,4 +1,4 @@
-use super::events::{EventQueue, QueuedEvent, WakeupCallback};
+use super::events::{EventNotice, EventQueue, QueuedEvent};
 use super::{AgyService, CoreEvent, ServerState, Subscription};
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
@@ -45,7 +45,7 @@ impl ServerState {
         generation: u64,
         error: Option<String>,
         events: &Mutex<EventQueue>,
-    ) -> Option<WakeupCallback> {
+    ) -> EventNotice {
         if self.is_current_stream(&stream_id, generation) {
             if let Some(subscription) = self.subscriptions.remove(&stream_id) {
                 let error = error.map(|error| {
@@ -62,7 +62,7 @@ impl ServerState {
                 return lock_or_recover(events).insert(item).1;
             }
         }
-        None
+        EventNotice::none()
     }
 }
 

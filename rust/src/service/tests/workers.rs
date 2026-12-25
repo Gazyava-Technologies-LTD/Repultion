@@ -508,11 +508,24 @@ fn pool_worker_restart_emits_stream_closed_for_aborted_streams() {
                 .is_none());
         }
 
-        let _ = service.pool_start_worker_async(StartServerOptions {
-            profile_id: Some("worker-a".to_owned()),
-            binary_path: Some(dir.path().join("missing").to_string_lossy().into_owned()),
-            ..StartServerOptions::default()
+        let stub_path = dir.path().join(if cfg!(windows) {
+            "worker-stub.exe"
+        } else {
+            "worker-stub"
         });
+        std::fs::write(&stub_path, b"stub").unwrap();
+        assert_eq!(
+            service
+                .pool_start_worker_async(StartServerOptions {
+                    profile_id: Some("worker-a".to_owned()),
+                    binary_path: Some(stub_path.to_string_lossy().into_owned()),
+                    disable_sidecars: true,
+                    ..StartServerOptions::default()
+                })
+                .unwrap()
+                .state,
+            "starting"
+        );
 
         let events = service.poll_events();
         assert!(
@@ -532,5 +545,114 @@ fn pool_worker_restart_emits_stream_closed_for_aborted_streams() {
             "stale pool StreamMessage must be discarded on restart: {events:?}"
         );
         assert!(lock_or_recover(&worker).subscriptions.is_empty());
+        let waiters = service.pool_stop_all();
+        for mut waiter in waiters {
+            let _ = waiter.wait_for(|done| *done).await;
+        }
     });
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn invalid_binary_path_preserves_running_primary_and_pool_worker() {
+    let (dir, service) = test_service();
+    let missing = dir.path().join("missing-binary").to_string_lossy().into_owned();
+    let primary_running = test_server(&service, 0);
+    let primary_pid = primary_running.pid.expect("primary pid");
+    let primary_gen = service.new_generation();
+    {
+        *lock_or_recover(&service.active_profile_id) = "default".to_owned();
+        let mut primary = lock_or_recover(&service.server);
+        primary.generation = primary_gen;
+        primary.status = ServerStatus {
+            state: "running".to_owned(),
+            pid: Some(primary_pid),
+            ..ServerStatus::default()
+        };
+        primary.running = Some(primary_running);
+    }
+
+    let worker_running = test_server(&service, 0);
+    let worker_pid = worker_running.pid.expect("worker pid");
+    let worker_gen = service.new_generation();
+    let worker = Arc::new(Mutex::new(ServerState {
+        pool_profile: Some("worker-b".to_owned()),
+        generation: worker_gen,
+        status: ServerStatus {
+            state: "running".to_owned(),
+            pid: Some(worker_pid),
+            ..ServerStatus::default()
+        },
+        running: Some(worker_running),
+        ..ServerState::default()
+    }));
+    lock_or_recover(&service.pool).insert("worker-b".to_owned(), Arc::clone(&worker));
+
+    let primary_err = service
+        .pool_start_worker_async(StartServerOptions {
+            profile_id: Some("default".to_owned()),
+            binary_path: Some(missing.clone()),
+            ..StartServerOptions::default()
+        })
+        .unwrap_err();
+    assert!(
+        matches!(primary_err, CoreError::BinaryNotFound(_)),
+        "expected BinaryNotFound for primary, got {primary_err:?}"
+    );
+    let primary_status = service.get_status();
+    assert_eq!(primary_status.state, "running");
+    assert_eq!(primary_status.pid, Some(primary_pid));
+    {
+        let mut primary = lock_or_recover(&service.server);
+        assert_eq!(primary.generation, primary_gen);
+        assert!(
+            primary
+                .running
+                .as_mut()
+                .expect("primary running")
+                .child
+                .try_wait()
+                .unwrap()
+                .is_none(),
+            "primary process must remain alive"
+        );
+    }
+
+    let worker_err = service
+        .pool_start_worker_async(StartServerOptions {
+            profile_id: Some("worker-b".to_owned()),
+            binary_path: Some(missing),
+            ..StartServerOptions::default()
+        })
+        .unwrap_err();
+    assert!(
+        matches!(worker_err, CoreError::BinaryNotFound(_)),
+        "expected BinaryNotFound for pool worker, got {worker_err:?}"
+    );
+    let worker_status = service.pool_statuses()["worker-b"].clone();
+    assert_eq!(worker_status.state, "running");
+    assert_eq!(worker_status.pid, Some(worker_pid));
+    {
+        let mut current = lock_or_recover(&worker);
+        assert_eq!(current.generation, worker_gen);
+        assert!(
+            current
+                .running
+                .as_mut()
+                .expect("worker running")
+                .child
+                .try_wait()
+                .unwrap()
+                .is_none(),
+            "pool worker process must remain alive"
+        );
+    }
+    assert!(service.poll_events().is_empty());
+
+    service.stop_server().unwrap();
+    for mut waiter in service.pool_stop_all() {
+        service.rt.block_on(async {
+            let _ = waiter.wait_for(|done| *done).await;
+        });
+    }
 }

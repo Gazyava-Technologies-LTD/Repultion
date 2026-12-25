@@ -289,11 +289,20 @@ impl Drop for LinuxSupervisor {
         if self.exit.is_none() {
             let helper_pid = self.helper_pid;
             if let Ok(None) = try_waitpid_helper(helper_pid) {
-                let _ = std::thread::Builder::new()
+                if let Err(err) = std::thread::Builder::new()
                     .name("agy-ls-reaper".to_string())
                     .spawn(move || unsafe {
                         linux_supervisor::reap_helper_sync(helper_pid);
-                    });
+                    })
+                {
+                    crate::diag_log::log_line(
+                        "WARN",
+                        "SERVER",
+                        &format!(
+                            "failed to spawn agy-ls-reaper thread for helper pid {helper_pid}: {err}"
+                        ),
+                    );
+                }
             }
         }
     }
@@ -1346,7 +1355,10 @@ mod linux_supervisor {
 
                     let exec_err_w = match lift_above(raw_exec_err_w, 3) {
                         Ok(fd) => fd,
-                        Err(_) => libc::_exit(127),
+                        Err(err) => {
+                            write_all_raw(raw_exec_err_w, &err.to_le_bytes());
+                            libc::_exit(127);
+                        }
                     };
                     let dn = match lift_above(raw_devnull, 3) {
                         Ok(fd) => fd,

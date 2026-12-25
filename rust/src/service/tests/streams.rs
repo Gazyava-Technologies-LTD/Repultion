@@ -206,7 +206,7 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
         tokio::task::yield_now().await;
 
         tokio::time::timeout(
-            Duration::from_secs(2),
+            TEST_TIMEOUT,
             AgyService::monitor_server(
                 Arc::clone(&service.server),
                 Arc::clone(&service.events),
@@ -287,7 +287,7 @@ fn advance_generation_reports_stream_closed_for_aborted_streams() {
         }
 
         tokio::time::timeout(
-            Duration::from_secs(2),
+            TEST_TIMEOUT,
             AgyService::monitor_server(
                 Arc::clone(&service.server),
                 Arc::clone(&service.events),

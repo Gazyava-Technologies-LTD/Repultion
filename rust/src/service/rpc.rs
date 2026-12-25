@@ -1,4 +1,4 @@
-use super::events::{event_json_bytes, json_bytes, EventOwner, EventQueue, QueuedEvent, WakeupCallback};
+use super::events::{event_json_bytes, json_bytes, EventNotice, EventOwner, EventQueue, QueuedEvent};
 use super::{AgyService, CoreEvent, ServerState, RPC_RESULT_RESERVE};
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
@@ -266,12 +266,12 @@ impl AgyService {
         result: CoreResult<Box<RawValue>>,
         slot: OwnedSemaphorePermit,
         mut bytes: OwnedSemaphorePermit,
-    ) -> Option<WakeupCallback> {
+    ) -> EventNotice {
         let request_id = match destination {
             RpcDestination::Event(request_id) => request_id,
             RpcDestination::Unary(sender) => {
                 let _ = sender.send(result);
-                return None;
+                return EventNotice::none();
             }
         };
         let event = match result {
@@ -311,7 +311,7 @@ impl AgyService {
         }
         let Some(reservation) = bytes.split(item.event_bytes) else {
             crate::diag_log::log_line("ERROR", "RPC", "RPC result exceeds its byte reservation");
-            return None;
+            return EventNotice::none();
         };
         item._slot = Some(slot);
         item._rpc_bytes = Some(reservation);

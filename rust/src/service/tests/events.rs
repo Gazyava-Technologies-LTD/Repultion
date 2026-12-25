@@ -899,7 +899,7 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
         assert_eq!(queue.streams.count, 0);
     }
 
-    AgyService::finish_rpc(
+    let notice = AgyService::finish_rpc(
         &service.events,
         &service.rpc_bytes,
         TEST_OWNER,
@@ -908,16 +908,18 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
         Arc::clone(&service.rpc_slots).try_acquire_owned().unwrap(),
         AgyService::reserve_rpc_bytes(&service.rpc_bytes, RPC_RESULT_RESERVE).unwrap(),
     );
+    EventQueue::notify_wakeup(&service.events, notice);
     service.rt.block_on(async {
         register_test_stream(&service.server, "dropped_stream", 7);
     });
-    lock_or_recover(&service.server).finish_stream(
+    let notice = lock_or_recover(&service.server).finish_stream(
         "dropped_stream".to_owned(),
         7,
         None,
         &service.events,
     );
-    lock_or_recover(&service.events).push_owned(
+    EventQueue::notify_wakeup(&service.events, notice);
+    let notice = lock_or_recover(&service.events).push_owned(
         TEST_OWNER,
         CoreEvent::ServerStatus {
             status: ServerStatus {
@@ -926,7 +928,8 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
             },
         },
     );
-    lock_or_recover(&service.events).push_owned(
+    EventQueue::notify_wakeup(&service.events, notice);
+    let notice = lock_or_recover(&service.events).push_owned(
         EventOwner::Global,
         CoreEvent::VoiceTranscript {
             target_key: "main".to_owned(),
@@ -934,6 +937,7 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
             generation: 9999,
         },
     );
+    EventQueue::notify_wakeup(&service.events, notice);
 
     assert_eq!(lock_or_recover(&service.events).events.len(), MAX_EVENT_QUEUE);
     let contents = std::fs::read_to_string(&log_path).expect("WARN log file must be created");
@@ -951,6 +955,58 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
             "expected {needle:?} in log:\n{contents}"
         );
     }
+}
+
+#[test]
+fn dropped_event_logging_is_rate_limited_and_deferred_outside_lock() {
+    let mut queue = EventQueue::default();
+    for index in 0..MAX_EVENT_QUEUE {
+        queue.push_owned(
+            EventOwner::Global,
+            CoreEvent::VoiceTranscript {
+                target_key: "main".to_owned(),
+                text: format!("t{index}"),
+                generation: index as u64,
+            },
+        );
+    }
+    let drop_transcript = |queue: &mut EventQueue, generation: u64| {
+        queue.push_owned(
+            EventOwner::Global,
+            CoreEvent::VoiceTranscript {
+                target_key: "main".to_owned(),
+                text: "dropped".to_owned(),
+                generation,
+            },
+        )
+    };
+
+    let first = drop_transcript(&mut queue, 10_000);
+    assert!(
+        first
+            .drop_log
+            .as_deref()
+            .is_some_and(|msg| msg.contains("voiceTranscript") && !msg.contains("suppressed=")),
+        "expected first dropped transcript notice, got {:?}",
+        first.drop_log
+    );
+    assert!(drop_transcript(&mut queue, 10_001).drop_log.is_none());
+    assert!(drop_transcript(&mut queue, 10_002).drop_log.is_none());
+
+    queue
+        .drop_log_rates
+        .get_mut("voiceTranscript")
+        .unwrap()
+        .last_logged_at -= Duration::from_secs(6);
+    let after_window = drop_transcript(&mut queue, 10_003);
+    assert!(
+        after_window
+            .drop_log
+            .as_deref()
+            .is_some_and(|msg| msg.contains("suppressed=2")),
+        "expected suppressed=2 after burst window, got {:?}",
+        after_window.drop_log
+    );
 }
 
 #[test]

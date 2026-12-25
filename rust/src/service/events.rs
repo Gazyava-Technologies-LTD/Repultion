@@ -9,7 +9,10 @@ use serde_json::value::RawValue;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use tokio::sync::{Notify, OwnedSemaphorePermit};
+
+const DROP_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(
@@ -134,8 +137,22 @@ fn evicts_stream_on_overflow(event: &CoreEvent) -> bool {
     )
 }
 
-fn log_dropped_event(item: &QueuedEvent, queue_len: usize, log_count: usize, stream_count: usize) {
-    let detail = match &item.event {
+fn dropped_event_kind(event: &CoreEvent) -> &'static str {
+    match event {
+        CoreEvent::RpcResult { .. } => "rpcResult",
+        CoreEvent::StreamClosed { .. } => "streamClosed",
+        CoreEvent::ServerStatus { .. } => "serverStatus",
+        CoreEvent::PoolWorkerStatus { .. } => "poolWorkerStatus",
+        CoreEvent::VoiceTranscript { .. } => "voiceTranscript",
+        CoreEvent::VoiceState { .. } => "voiceState",
+        CoreEvent::OpenExternalUrl { .. } => "openExternalUrl",
+        CoreEvent::StreamMessage { .. } => "streamMessage",
+        CoreEvent::LogLine { .. } => "logLine",
+    }
+}
+
+fn dropped_event_detail(event: &CoreEvent) -> String {
+    match event {
         CoreEvent::RpcResult { request_id, ok, .. } => {
             format!("kind=rpcResult request_id={request_id} ok={ok}")
         }
@@ -165,14 +182,12 @@ fn log_dropped_event(item: &QueuedEvent, queue_len: usize, log_count: usize, str
             format!("kind=streamMessage stream_id={stream_id}")
         }
         CoreEvent::LogLine { .. } => "kind=logLine".to_owned(),
-    };
-    crate::diag_log::log_line(
-        "WARN",
-        "EVENTS",
-        &format!(
-            "dropped event because queue is full with no evictable entries: {detail} len={queue_len} logs={log_count} streams={stream_count}"
-        ),
-    );
+    }
+}
+
+pub(super) struct DropLogRateState {
+    pub(super) last_logged_at: Instant,
+    pub(super) suppressed: u64,
 }
 
 pub(super) struct QueuedEvent {
@@ -201,6 +216,43 @@ impl QueuedEvent {
 
 pub(super) type WakeupCallback = Arc<RwLock<Option<extern "C" fn()>>>;
 
+#[derive(Default)]
+pub(crate) struct EventNotice {
+    wakeup: Option<WakeupCallback>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) drop_log: Option<String>,
+}
+
+impl EventNotice {
+    pub(crate) const fn none() -> Self {
+        Self {
+            wakeup: None,
+            drop_log: None,
+        }
+    }
+
+    pub(crate) fn from_wakeup(wakeup: Option<WakeupCallback>) -> Self {
+        Self {
+            wakeup,
+            drop_log: None,
+        }
+    }
+
+    fn from_drop_log(drop_log: Option<String>) -> Self {
+        Self {
+            wakeup: None,
+            drop_log,
+        }
+    }
+
+    pub(crate) fn merge(self, other: Self) -> Self {
+        Self {
+            wakeup: self.wakeup.or(other.wakeup),
+            drop_log: self.drop_log.or(other.drop_log),
+        }
+    }
+}
+
 pub(crate) struct EventQueue {
     pub(super) events: VecDeque<QueuedEvent>,
     pub(super) log_count: usize,
@@ -212,6 +264,7 @@ pub(crate) struct EventQueue {
     pub(super) wakeup_cb: WakeupCallback,
     wakeup_armed: bool,
     wakeup_due: bool,
+    pub(super) drop_log_rates: HashMap<&'static str, DropLogRateState>,
 }
 
 impl Default for EventQueue {
@@ -227,16 +280,52 @@ impl Default for EventQueue {
             wakeup_cb: Arc::new(RwLock::new(None)),
             wakeup_armed: true,
             wakeup_due: false,
+            drop_log_rates: HashMap::new(),
         }
     }
 }
 
 impl EventQueue {
-    pub(crate) fn push_owned(
-        &mut self,
-        owner: EventOwner,
-        mut event: CoreEvent,
-    ) -> Option<WakeupCallback> {
+    fn record_dropped_event(&mut self, item: &QueuedEvent) -> Option<String> {
+        let kind = dropped_event_kind(&item.event);
+        let now = Instant::now();
+        let suppressed = match self.drop_log_rates.get_mut(kind) {
+            Some(state)
+                if now.saturating_duration_since(state.last_logged_at) < DROP_LOG_INTERVAL =>
+            {
+                state.suppressed = state.suppressed.saturating_add(1);
+                return None;
+            }
+            Some(state) => {
+                state.last_logged_at = now;
+                std::mem::take(&mut state.suppressed)
+            }
+            None => {
+                self.drop_log_rates.insert(
+                    kind,
+                    DropLogRateState {
+                        last_logged_at: now,
+                        suppressed: 0,
+                    },
+                );
+                0
+            }
+        };
+        let detail = dropped_event_detail(&item.event);
+        let suffix = if suppressed > 0 {
+            format!(" suppressed={suppressed}")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "dropped event because queue is full with no evictable entries: {detail} len={} logs={} streams={}{suffix}",
+            self.events.len(),
+            self.log_count,
+            self.streams.count,
+        ))
+    }
+
+    pub(crate) fn push_owned(&mut self, owner: EventOwner, mut event: CoreEvent) -> EventNotice {
         match &mut event {
             CoreEvent::LogLine { line } if line.capacity() > MAX_LOG_BYTES => {
                 *line = bounded_log_line(line).to_owned();
@@ -278,7 +367,7 @@ impl EventQueue {
                 self.insert(item).1
             } else {
                 self.events[index] = item;
-                self.request_wakeup()
+                EventNotice::from_wakeup(self.request_wakeup())
             }
         } else {
             self.insert(item).1
@@ -294,15 +383,19 @@ impl EventQueue {
         Some(Arc::clone(&self.wakeup_cb))
     }
 
-    pub(crate) fn notify_wakeup(events: &Mutex<Self>, wakeup: Option<WakeupCallback>) {
-        let Some(wakeup) = wakeup else { return };
-        let callback = wakeup.read().unwrap_or_else(|err| err.into_inner());
-        if let Some(cb) = *callback {
-            // Claim any pending wakeup once, even if a producer races with registration.
-            let due = std::mem::take(&mut lock_or_recover(events).wakeup_due);
-            if due {
-                cb();
+    pub(crate) fn notify_wakeup(events: &Mutex<Self>, notice: EventNotice) {
+        if let Some(wakeup) = notice.wakeup {
+            let callback = wakeup.read().unwrap_or_else(|err| err.into_inner());
+            if let Some(cb) = *callback {
+                // Claim any pending wakeup once, even if a producer races with registration.
+                let due = std::mem::take(&mut lock_or_recover(events).wakeup_due);
+                if due {
+                    cb();
+                }
             }
+        }
+        if let Some(msg) = notice.drop_log {
+            crate::diag_log::log_line("WARN", "EVENTS", &msg);
         }
     }
 
@@ -317,31 +410,28 @@ impl EventQueue {
     pub(super) fn push_stream(
         &mut self,
         item: QueuedEvent,
-    ) -> (Option<QueuedEvent>, Option<WakeupCallback>) {
+    ) -> (Option<QueuedEvent>, EventNotice) {
         let CoreEvent::StreamMessage { stream_id, .. } = &item.event else {
-            return (Some(item), None);
+            return (Some(item), EventNotice::none());
         };
         let bytes = item.stream_bytes;
         if self.streams.count >= MAX_STREAM_EVENTS
             || self.streams.bytes + bytes > MAX_STREAM_BYTES
             || bytes > MAX_STREAM_BYTES_PER_ID
         {
-            return (Some(item), None);
+            return (Some(item), EventNotice::none());
         }
         let key = (item.owner.clone(), stream_id.clone());
         if self.stream_backlogs.get(&key).is_some_and(|backlog| {
             backlog.count >= MAX_STREAM_EVENTS_PER_ID
                 || backlog.bytes + bytes > MAX_STREAM_BYTES_PER_ID
         }) {
-            return (Some(item), None);
+            return (Some(item), EventNotice::none());
         }
         self.insert(item)
     }
 
-    pub(super) fn insert(
-        &mut self,
-        item: QueuedEvent,
-    ) -> (Option<QueuedEvent>, Option<WakeupCallback>) {
+    pub(super) fn insert(&mut self, item: QueuedEvent) -> (Option<QueuedEvent>, EventNotice) {
         if self.events.len() == MAX_EVENT_QUEUE {
             // Stream messages leave room for statuses and for the reserved completion slots.
             // Prefer evicting logs; if none remain, critical events evict the oldest stream message.
@@ -360,27 +450,19 @@ impl EventQueue {
                     self.remove(index);
                     self.stream_capacity.notify_waiters();
                 } else {
-                    log_dropped_event(
-                        &item,
-                        self.events.len(),
-                        self.log_count,
-                        self.streams.count,
-                    );
-                    return (Some(item), None);
+                    let drop_log = self.record_dropped_event(&item);
+                    return (Some(item), EventNotice::from_drop_log(drop_log));
                 }
             } else {
-                if !matches!(
+                let drop_log = if matches!(
                     item.event,
                     CoreEvent::StreamMessage { .. } | CoreEvent::LogLine { .. }
                 ) {
-                    log_dropped_event(
-                        &item,
-                        self.events.len(),
-                        self.log_count,
-                        self.streams.count,
-                    );
-                }
-                return (Some(item), None);
+                    None
+                } else {
+                    self.record_dropped_event(&item)
+                };
+                return (Some(item), EventNotice::from_drop_log(drop_log));
             }
         }
         match &item.event {
@@ -403,7 +485,7 @@ impl EventQueue {
         if was_empty {
             self.has_pending.store(true, Ordering::Release);
         }
-        (None, self.request_wakeup())
+        (None, EventNotice::from_wakeup(self.request_wakeup()))
     }
 
     fn remove(&mut self, index: usize) -> Option<QueuedEvent> {
@@ -516,7 +598,7 @@ impl AgyService {
             let mut queue = lock_or_recover(&self.events);
             // A new listener must see pending events even if the old one was already notified.
             queue.wakeup_armed = true;
-            queue.request_wakeup()
+            EventNotice::from_wakeup(queue.request_wakeup())
         };
         EventQueue::notify_wakeup(&self.events, wakeup);
     }

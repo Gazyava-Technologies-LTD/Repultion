@@ -263,14 +263,28 @@ impl AgyService {
     }
 
     pub fn read_settings(&self) -> CoreResult<ClientSettings> {
-        let dir = lock_or_recover(&self.data_dir);
-        let mut current = lock_or_recover(&self.settings);
+        let (dir, start_epoch) = {
+            let dir = lock_or_recover(&self.data_dir).clone();
+            let epoch = self.settings_epoch.load(Ordering::Relaxed);
+            (dir, epoch)
+        };
         let loaded = load_settings(dir.as_deref())?;
-        if current.prevent_sleep != loaded.prevent_sleep {
-            apply_prevent_sleep(loaded.prevent_sleep);
+        let prevent_sleep_update = {
+            let current_dir = lock_or_recover(&self.data_dir);
+            let mut current = lock_or_recover(&self.settings);
+            if *current_dir == dir && self.settings_epoch.load(Ordering::Relaxed) == start_epoch {
+                let changed = (current.prevent_sleep != loaded.prevent_sleep)
+                    .then_some(loaded.prevent_sleep);
+                *current = loaded.clone();
+                self.settings_epoch.fetch_add(1, Ordering::Relaxed);
+                changed
+            } else {
+                None
+            }
+        };
+        if let Some(enabled) = prevent_sleep_update {
+            apply_prevent_sleep(enabled);
         }
-        *current = loaded.clone();
-        self.settings_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(loaded)
     }
 

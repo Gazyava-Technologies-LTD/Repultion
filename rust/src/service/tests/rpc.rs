@@ -40,7 +40,7 @@ fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
         )
         .unwrap();
     service.rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(TEST_TIMEOUT, async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0; 1024];
             assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
@@ -87,7 +87,7 @@ fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
     };
     enqueue("cancel").unwrap();
     let mut socket = service.rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(TEST_TIMEOUT, async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0; 1024];
             assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
@@ -101,7 +101,7 @@ fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
     assert!(!service.cancel_rpc("cancel"));
     service.rt.block_on(async {
         let mut remainder = Vec::new();
-        tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut remainder))
+        tokio::time::timeout(TEST_TIMEOUT, socket.read_to_end(&mut remainder))
             .await
             .unwrap()
             .unwrap();

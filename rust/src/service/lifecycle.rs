@@ -1,4 +1,4 @@
-use super::events::{EventOwner, EventQueue, QueuedEvent, WakeupCallback};
+use super::events::{EventNotice, EventOwner, EventQueue, QueuedEvent};
 use super::rpc::RpcRegistry;
 use super::{
     AgyService, CoreEvent, PendingStart, ProcessLease, ResolvedStartOptions, ServerState,
@@ -129,7 +129,7 @@ impl ServerState {
         events: &Mutex<EventQueue>,
         rpcs: &Mutex<RpcRegistry>,
         generation: u64,
-    ) -> Option<WakeupCallback> {
+    ) -> EventNotice {
         let owner = self.owner();
         lock_or_recover(rpcs).cancel_owner(&owner);
         self.generation = generation;
@@ -137,7 +137,7 @@ impl ServerState {
         let mut queue = lock_or_recover(events);
         queue.discard_owner_events(&owner);
         let new_owner = self.owner();
-        let mut wakeup = None;
+        let mut wakeup = EventNotice::none();
         for (stream_id, subscription) in aborted {
             let mut item = QueuedEvent::new(
                 new_owner.clone(),
@@ -149,9 +149,7 @@ impl ServerState {
             item.stream_generation = Some(subscription.generation);
             item._slot = Some(subscription.close_slot);
             let (_, next_wakeup) = queue.insert(item);
-            if wakeup.is_none() {
-                wakeup = next_wakeup;
-            }
+            wakeup = wakeup.merge(next_wakeup);
         }
         wakeup
     }
@@ -168,7 +166,7 @@ impl ServerState {
 }
 
 struct StatusUpdate {
-    wakeup: Option<WakeupCallback>,
+    wakeup: EventNotice,
     level: &'static str,
     tag: &'static str,
     message: String,
@@ -197,9 +195,16 @@ impl ServerState {
         } else {
             "SERVER"
         };
+        let profile = self.pool_profile.as_deref().map(|id| {
+            if id.trim().is_empty() || id == "default" {
+                "default"
+            } else {
+                "[REDACTED]"
+            }
+        });
         let message = format!(
-            "profile={:?} state={} port={} pid={:?} err={:?}",
-            self.pool_profile, next.state, next.port, next.pid, next.last_error
+            "profile={profile:?} state={} port={} pid={:?} err={:?}",
+            next.state, next.port, next.pid, next.last_error
         );
         self.status = next.clone();
         let wakeup = lock_or_recover(events).push_owned(self.owner(), self.status_event(next));
@@ -321,7 +326,7 @@ impl AgyService {
         let terminating = server.terminate_previous(self.rt.handle());
         drop(server);
         crate::diag_log::log_line(update.level, update.tag, &update.message);
-        EventQueue::notify_wakeup(&self.events, update.wakeup.or(close_wakeup));
+        EventQueue::notify_wakeup(&self.events, update.wakeup.merge(close_wakeup));
         (status, terminating)
     }
 
@@ -462,7 +467,7 @@ impl AgyService {
             (terminating, current.pool_profile.is_none(), close_wakeup, update)
         };
         crate::diag_log::log_line(update.level, update.tag, &update.message);
-        EventQueue::notify_wakeup(&self.events, update.wakeup.or(close_wakeup));
+        EventQueue::notify_wakeup(&self.events, update.wakeup.merge(close_wakeup));
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
         let rpcs = Arc::clone(&self.rpcs);
@@ -622,6 +627,7 @@ impl AgyService {
                             );
                         }
                     }
+                    drop(lease);
                     startup.fail(err.to_string());
                     return Err(err);
                 }
@@ -771,7 +777,7 @@ impl AgyService {
             (close_wakeup, update)
         };
         crate::diag_log::log_line(update.level, update.tag, &update.message);
-        EventQueue::notify_wakeup(&events, update.wakeup.or(close_wakeup));
+        EventQueue::notify_wakeup(&events, update.wakeup.merge(close_wakeup));
     }
 
     pub fn shutdown(&self) {

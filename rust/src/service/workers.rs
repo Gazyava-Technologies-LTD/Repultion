@@ -85,14 +85,23 @@ impl AgyService {
                 }
             };
             if primary_active {
+                let (binary_path, resolved) = match (binary, requested_opts) {
+                    (Ok(path), Some(resolved)) => (path, resolved),
+                    (Err(err), _) => return Err(err),
+                    (Ok(_), None) => {
+                        return Err(CoreError::InvalidInput(
+                            "failed to resolve server start options".to_string(),
+                        ))
+                    }
+                };
                 let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
                 let (status, _) = self.queue_start_resolved(
                     Arc::clone(&self.server),
                     profile_lock,
                     &profile_id,
                     opts,
-                    binary,
-                    requested_opts,
+                    Ok(binary_path),
+                    Some(resolved),
                 );
                 let primary = lock_or_recover(&self.server);
                 let wakeup = lock_or_recover(&self.events).push_owned(
@@ -133,20 +142,35 @@ impl AgyService {
             }))
         };
         let (binary, requested_opts) = self.resolve_start_options(&opts, &profile_id, false);
-        {
+        let worker_active = {
             let current = lock_or_recover(&worker);
-            if matches!(current.status.state.as_str(), "running" | "starting")
-                && requested_opts.is_some()
-                && current.start_options == requested_opts
-            {
-                let status = current.status.clone();
-                let wakeup = lock_or_recover(&self.events)
-                    .push_owned(current.owner(), current.status_event(status.clone()));
-                drop(current);
-                EventQueue::notify_wakeup(&self.events, wakeup);
-                return Ok(status);
+            if matches!(current.status.state.as_str(), "running" | "starting") {
+                if requested_opts.is_some() && current.start_options == requested_opts {
+                    let status = current.status.clone();
+                    let wakeup = lock_or_recover(&self.events)
+                        .push_owned(current.owner(), current.status_event(status.clone()));
+                    drop(current);
+                    EventQueue::notify_wakeup(&self.events, wakeup);
+                    return Ok(status);
+                }
+                true
+            } else {
+                false
             }
-        }
+        };
+        let (binary, requested_opts) = if worker_active {
+            match (binary, requested_opts) {
+                (Ok(path), Some(resolved)) => (Ok(path), Some(resolved)),
+                (Err(err), _) => return Err(err),
+                (Ok(_), None) => {
+                    return Err(CoreError::InvalidInput(
+                        "failed to resolve worker start options".to_string(),
+                    ))
+                }
+            }
+        } else {
+            (binary, requested_opts)
+        };
         let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
         Ok(self
             .queue_start_resolved(worker, profile_lock, &profile_id, opts, binary, requested_opts)

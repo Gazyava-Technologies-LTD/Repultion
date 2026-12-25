@@ -558,7 +558,7 @@ pub async fn transcribe_openai_compatible(
         .redirect(stt_redirect_policy())
         .connect_timeout(Duration::from_secs(15))
         .timeout(api_timeout)
-        .user_agent("Repultion/0.2.0")
+        .user_agent(concat!("Repultion/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| {
             CoreError::Transport(redact_secret(&format!("HTTP client error: {e}"), api_key))

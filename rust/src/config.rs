@@ -301,9 +301,19 @@ impl PreventSleepOwner {
             crate::diag_log::log_line(
                 "WARN",
                 "SLEEP",
-                &format!("prevent-sleep owner thread exited before command: {err}"),
+                &format!("prevent-sleep owner thread exited before command: {err}; retrying"),
             );
-            *guard = None;
+            *guard = self.spawn_worker();
+            if let Some(worker) = guard.as_ref() {
+                if let Err(retry_err) = worker.tx.send(PreventSleepCommand::Set(enabled)) {
+                    crate::diag_log::log_line(
+                        "WARN",
+                        "SLEEP",
+                        &format!("prevent-sleep owner thread retry failed: {retry_err}"),
+                    );
+                    *guard = None;
+                }
+            }
         }
     }
 
@@ -1653,6 +1663,29 @@ mod tests {
         let owner_tid = log[0].0;
         assert!(log.iter().all(|(tid, _)| *tid == owner_tid));
         assert!(!caller_threads.contains(&owner_tid));
+    }
+
+    #[test]
+    fn prevent_sleep_retries_once_when_owner_thread_exits() {
+        use std::sync::{mpsc, Arc, Mutex};
+
+        let calls: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let owner = PreventSleepOwner::new(move |enabled| {
+            recorded.lock().unwrap().push(enabled);
+        });
+
+        // Install a worker whose receiver is already dropped so the first send fails.
+        let (dead_tx, dead_rx) = mpsc::channel();
+        drop(dead_rx);
+        *crate::lock_or_recover(&owner.worker) = Some(PreventSleepWorker {
+            tx: dead_tx,
+            handle: None,
+        });
+
+        owner.set(true);
+        owner.shutdown();
+        assert_eq!(*calls.lock().unwrap(), vec![true, false]);
     }
 
     #[test]

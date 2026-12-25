@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 const TEST_OWNER: EventOwner = EventOwner::Primary { generation: 0 };
+const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn raw_value(value: Value) -> Box<RawValue> {
     RawValue::from_string(serde_json::to_string(&value).unwrap()).unwrap()
@@ -118,7 +119,7 @@ fn until_within<T>(timeout: Duration, mut observe: impl FnMut() -> Option<T>) ->
 }
 
 fn until<T>(observe: impl FnMut() -> Option<T>) -> T {
-    until_within(Duration::from_secs(10), observe)
+    until_within(TEST_TIMEOUT, observe)
 }
 
 #[cfg(unix)]

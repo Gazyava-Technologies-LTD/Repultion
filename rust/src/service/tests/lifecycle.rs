@@ -353,7 +353,7 @@ fn child_exit_clears_the_current_server_and_notifies_clients() {
         .await;
         assert!(lock_or_recover(&service.server).running.is_some());
         tokio::time::timeout(
-            Duration::from_secs(2),
+            TEST_TIMEOUT,
             AgyService::monitor_server(
                 Arc::clone(&service.server),
                 Arc::clone(&service.events),
@@ -654,7 +654,7 @@ fn start_waits_for_terminating_with_cancel_and_deadline() {
     assert_eq!(service.stop_server_async().state, "stopped");
     let cancelled = service
         .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(2), cancelled_task).await })
+        .block_on(async { tokio::time::timeout(TEST_TIMEOUT, cancelled_task).await })
         .expect("cancelled start must not hang waiting on terminating")
         .unwrap();
     assert!(
@@ -719,7 +719,7 @@ fn graceful_stop_waits_up_to_three_seconds() {
 
         let stdout = running.child.take_stdout().unwrap();
         let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let ready = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+        let ready = tokio::time::timeout(TEST_TIMEOUT, lines.next_line())
             .await
             .unwrap()
             .unwrap();
@@ -788,7 +788,7 @@ fn start_preserves_live_terminating_when_cancelling_pending_start() {
     assert_eq!(service.stop_server_async().state, "stopped");
     let res1 = service
         .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start1).await })
+        .block_on(async { tokio::time::timeout(TEST_TIMEOUT, start1).await })
         .expect("cancelled Start #1 must exit promptly")
         .unwrap();
     assert!(
@@ -811,7 +811,7 @@ fn start_preserves_live_terminating_when_cancelling_pending_start() {
     stuck_tx.send(true).unwrap();
     let res2 = service
         .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start2).await })
+        .block_on(async { tokio::time::timeout(TEST_TIMEOUT, start2).await })
         .expect("Start #2 must resume once live terminating finishes")
         .unwrap();
     assert!(
@@ -827,7 +827,7 @@ fn start_preserves_live_terminating_when_cancelling_pending_start() {
     let mut start_b = service.queue_server_start(opts);
     let res_a = service
         .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start_a).await })
+        .block_on(async { tokio::time::timeout(TEST_TIMEOUT, start_a).await })
         .expect("superseded Start #1 must exit promptly")
         .unwrap();
     assert!(
@@ -848,7 +848,7 @@ fn start_preserves_live_terminating_when_cancelling_pending_start() {
     stuck_tx2.send(true).unwrap();
     let res_b = service
         .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(2), start_b).await })
+        .block_on(async { tokio::time::timeout(TEST_TIMEOUT, start_b).await })
         .expect("Start #2 must resume once live terminating finishes")
         .unwrap();
     assert!(

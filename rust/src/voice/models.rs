@@ -715,7 +715,7 @@ async fn download_and_install_archive(
 
     let client = reqwest::Client::builder()
         .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
-        .user_agent("Repultion/0.2.0")
+        .user_agent(concat!("Repultion/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| CoreError::Transport(format!("HTTP client error: {e}")))?;
 

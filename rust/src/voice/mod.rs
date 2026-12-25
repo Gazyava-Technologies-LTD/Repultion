@@ -390,6 +390,7 @@ impl VoiceController {
         let next_state = {
             let mut inner = lock_or_recover(&self.inner);
             if inner.generation != generation || inner.state.phase != "starting" {
+                drop(inner);
                 capture.cancel_and_join();
                 return Err(CoreError::InvalidInput(
                     "Voice input start was cancelled.".to_string(),
