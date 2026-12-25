@@ -12,9 +12,21 @@
 namespace {
 
 std::string ExtractWorkspaceArg(const std::vector<std::string>& args) {
-  for (size_t i = 0; i + 1 < args.size(); ++i) {
-    if (args[i] == "--workspace" && !args[i + 1].empty()) {
-      return args[i + 1];
+  constexpr const char kWorkspacePrefix[] = "--workspace=";
+  constexpr size_t kWorkspacePrefixLen = sizeof(kWorkspacePrefix) - 1;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--workspace") {
+      if (i + 1 < args.size()) {
+        if (!args[i + 1].empty()) {
+          return args[i + 1];
+        }
+        ++i;
+      }
+      continue;
+    }
+    if (args[i].rfind(kWorkspacePrefix, 0) == 0 &&
+        args[i].size() > kWorkspacePrefixLen) {
+      return args[i].substr(kWorkspacePrefixLen);
     }
   }
   return {};
@@ -24,6 +36,9 @@ bool HasNewWindowFlag(const std::vector<std::string>& args) {
   for (size_t i = 0; i < args.size(); ++i) {
     if (args[i] == "--workspace") {
       ++i;
+      continue;
+    }
+    if (args[i].rfind("--workspace=", 0) == 0) {
       continue;
     }
     if (args[i] == "--new-window") {
@@ -78,7 +93,11 @@ HWND FindPrimaryInstanceWindow(DWORD* out_pid) {
   return nullptr;
 }
 
-bool ActivateExistingInstance(const std::vector<std::string>& args) {
+bool ActivateExistingInstance(const std::vector<std::string>& args,
+                              bool* out_send_failed = nullptr) {
+  if (out_send_failed != nullptr) {
+    *out_send_failed = false;
+  }
   DWORD target_pid = 0;
   HWND target_hwnd = FindPrimaryInstanceWindow(&target_pid);
   if (target_hwnd == nullptr) {
@@ -95,11 +114,16 @@ bool ActivateExistingInstance(const std::vector<std::string>& args) {
     cds.dwData = kRepultionOpenWorkspaceCopyDataTag;
     cds.cbData = static_cast<DWORD>(workspace.size());
     cds.lpData = const_cast<char*>(workspace.data());
-    DWORD_PTR ignored = 0;
-    ::SendMessageTimeoutW(target_hwnd, WM_COPYDATA, 0,
-                          reinterpret_cast<LPARAM>(&cds),
-                          SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, &ignored);
-    return true;
+    DWORD_PTR result = 0;
+    const LRESULT sent = ::SendMessageTimeoutW(
+        target_hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
+        SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, &result);
+    if (sent == 0 || result == 0) {
+      if (out_send_failed != nullptr) {
+        *out_send_failed = true;
+      }
+    }
+    return sent != 0 && result != 0;
   }
 
   const UINT activate_msg =
@@ -127,8 +151,9 @@ class SingleInstanceGuard {
     if (mutex_ == nullptr) {
       if (last_err == ERROR_ACCESS_DENIED) {
         // Another instance is likely running at a higher integrity level.
-        ActivateExistingInstance(args);
-        return false;
+        bool send_failed = false;
+        ActivateExistingInstance(args, &send_failed);
+        return send_failed;
       }
       return true;
     }
@@ -137,7 +162,8 @@ class SingleInstanceGuard {
       // Wait briefly in case the primary instance is either still creating its
       // window or is in the middle of shutting down.
       for (int attempt = 0; attempt < 30; ++attempt) {
-        if (ActivateExistingInstance(args)) {
+        bool send_failed = false;
+        if (ActivateExistingInstance(args, &send_failed)) {
           ::CloseHandle(mutex_);
           mutex_ = nullptr;
           return false;
@@ -148,11 +174,17 @@ class SingleInstanceGuard {
           InitializeSharedState();
           return true;
         }
+        if (send_failed) {
+          ::CloseHandle(mutex_);
+          mutex_ = nullptr;
+          return true;
+        }
       }
-      ActivateExistingInstance(args);
+      bool final_send_failed = false;
+      ActivateExistingInstance(args, &final_send_failed);
       ::CloseHandle(mutex_);
       mutex_ = nullptr;
-      return false;
+      return final_send_failed;
     }
 
     owns_mutex_ = true;

@@ -70,6 +70,7 @@ class FlutterWindow : public Win32Window {
   bool in_tray_ = false;
   std::shared_ptr<bool> alive_;
   UINT activate_instance_message_ = 0;
+  UINT taskbar_created_message_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

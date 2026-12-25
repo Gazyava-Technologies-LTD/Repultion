@@ -5,6 +5,7 @@ import 'package:agy_client/core/controllers/settings.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/desktop.dart';
 import 'package:agy_client/core/session.dart';
+import 'package:agy_client/main.dart' show parseWorkspaceArg;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
@@ -111,4 +112,54 @@ void main() {
       expect(ctrl.lastError, 'Account is open in another Repultion window');
     },
   );
+
+  test('workspace argument accepts equals form', () {
+    expect(
+      parseWorkspaceArg(['--workspace', 'file:///tmp/project']),
+      'file:///tmp/project',
+    );
+    expect(
+      parseWorkspaceArg(['--workspace=file:///tmp/project']),
+      'file:///tmp/project',
+    );
+    expect(
+      parseWorkspaceArg(['--new-window', '--workspace=file:///tmp/a=b']),
+      'file:///tmp/a=b',
+    );
+    expect(parseWorkspaceArg(['--workspace=']), isNull);
+    expect(parseWorkspaceArg(['--workspace=', '--new-window']), isNull);
+    expect(
+      parseWorkspaceArg(['--workspace=', '--workspace=file:///tmp/ok']),
+      'file:///tmp/ok',
+    );
+    expect(parseWorkspaceArg(['--workspace', '', '--new-window']), isNull);
+    expect(parseWorkspaceArg(['--workspace', '', 'file:///ignored']), isNull);
+    expect(parseWorkspaceArg(['--workspace']), isNull);
+    expect(parseWorkspaceArg(['--workspace-dir=file:///tmp/nope']), isNull);
+  });
+
+  test('native runner contracts for CMake, tray, drop, and workspace args', () async {
+    final flutterWindowH =
+        await File('windows/runner/flutter_window.h').readAsString();
+    final flutterWindowCpp =
+        await File('windows/runner/flutter_window.cpp').readAsString();
+    final winMainCpp = await File('windows/runner/main.cpp').readAsString();
+    final linuxAppCc =
+        await File('linux/runner/my_application.cc').readAsString();
+    final linuxCmake = await File('linux/CMakeLists.txt').readAsString();
+    final windowsCmake = await File('windows/CMakeLists.txt').readAsString();
+
+    expect(flutterWindowH, contains('taskbar_created_message_'));
+    expect(flutterWindowCpp, contains('RegisterWindowMessageW(L"TaskbarCreated")'));
+    expect(
+      flutterWindowCpp,
+      matches(RegExp(r'tray_icon_added_\s*=\s*false;\s*CreateTrayIcon\(\);')),
+    );
+    expect(winMainCpp, contains('"--workspace="'));
+    expect(winMainCpp, contains('SendMessageTimeoutW('));
+    expect(winMainCpp, contains('return sent != 0 && result != 0;'));
+    expect(linuxAppCc, isNot(contains('gtk_drag_finish(')));
+    expect(linuxCmake, contains('FATAL_ERROR'));
+    expect(windowsCmake, contains('FATAL_ERROR'));
+  });
 }

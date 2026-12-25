@@ -90,14 +90,91 @@ endif()
 # Bundle Rust AgyClient core DLL alongside executable when built
 set(AGY_RUST_DLL_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/../rust/target/release/agy_core.dll")
 set(AGY_RUST_DLL_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/../rust/target/debug/agy_core.dll")
-if(EXISTS "${AGY_RUST_DLL_RELEASE}")
+if(IS_MULTICONFIG)
+  file(WRITE "${CMAKE_BINARY_DIR}/check_rust_dll.cmake" [=[
+string(TOLOWER "${CONFIG}" _agy_cfg_lower)
+if(_agy_cfg_lower STREQUAL "release")
+  if(NOT EXISTS "${RELEASE_DLL}")
+    message(FATAL_ERROR
+      "Missing release Rust library at ${RELEASE_DLL}. "
+      "Run 'cargo build --release --locked --manifest-path rust/Cargo.toml' before building Release.")
+  endif()
+elseif(NOT EXISTS "${RELEASE_DLL}")
+  if(EXISTS "${DEBUG_DLL}")
+    message(WARNING
+      "Release Rust library not found at ${RELEASE_DLL}; "
+      "bundling debug library ${DEBUG_DLL} for ${CONFIG} build.")
+  else()
+    message(WARNING
+      "Rust library not found at ${RELEASE_DLL} or ${DEBUG_DLL}. "
+      "Build it with 'cargo build --release --locked --manifest-path rust/Cargo.toml'; "
+      "otherwise the app falls back to MockAgyCoreBackend.")
+  endif()
+endif()
+]=])
+  add_custom_command(TARGET ${BINARY_NAME} PRE_BUILD
+    COMMAND "${CMAKE_COMMAND}"
+      "-DCONFIG=$<CONFIG>"
+      "-DRELEASE_DLL=${AGY_RUST_DLL_RELEASE}"
+      "-DDEBUG_DLL=${AGY_RUST_DLL_DEBUG}"
+      -P "${CMAKE_BINARY_DIR}/check_rust_dll.cmake"
+    COMMENT "Checking Rust agy_core.dll for $<CONFIG> build"
+    VERBATIM)
+  if(NOT EXISTS "${AGY_RUST_DLL_RELEASE}")
+    if(EXISTS "${AGY_RUST_DLL_DEBUG}")
+      message(WARNING
+        "Release Rust library not found at ${AGY_RUST_DLL_RELEASE}; "
+        "non-Release builds will bundle debug library ${AGY_RUST_DLL_DEBUG} "
+        "and Release builds will fail.")
+    else()
+      message(WARNING
+        "Rust library not found at ${AGY_RUST_DLL_RELEASE} or ${AGY_RUST_DLL_DEBUG}. "
+        "Release builds require 'cargo build --release --locked --manifest-path rust/Cargo.toml'.")
+    endif()
+  endif()
   install(FILES "${AGY_RUST_DLL_RELEASE}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    CONFIGURATIONS Release
     COMPONENT Runtime)
-elseif(EXISTS "${AGY_RUST_DLL_DEBUG}")
-  install(FILES "${AGY_RUST_DLL_DEBUG}"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime)
+  if(EXISTS "${AGY_RUST_DLL_RELEASE}")
+    install(FILES "${AGY_RUST_DLL_RELEASE}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      CONFIGURATIONS Debug;Profile
+      COMPONENT Runtime)
+  elseif(EXISTS "${AGY_RUST_DLL_DEBUG}")
+    install(FILES "${AGY_RUST_DLL_DEBUG}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      CONFIGURATIONS Debug;Profile
+      COMPONENT Runtime)
+  endif()
+else()
+  string(TOLOWER "${CMAKE_BUILD_TYPE}" AGY_BUILD_TYPE_LOWER)
+  if(AGY_BUILD_TYPE_LOWER STREQUAL "release")
+    if(NOT EXISTS "${AGY_RUST_DLL_RELEASE}")
+      message(FATAL_ERROR
+        "Missing release Rust library at ${AGY_RUST_DLL_RELEASE}. "
+        "Run 'cargo build --release --locked --manifest-path rust/Cargo.toml' before building Release.")
+    endif()
+    install(FILES "${AGY_RUST_DLL_RELEASE}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  elseif(EXISTS "${AGY_RUST_DLL_RELEASE}")
+    install(FILES "${AGY_RUST_DLL_RELEASE}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  elseif(EXISTS "${AGY_RUST_DLL_DEBUG}")
+    message(WARNING
+      "Release Rust library not found at ${AGY_RUST_DLL_RELEASE}; "
+      "bundling debug library ${AGY_RUST_DLL_DEBUG} for ${CMAKE_BUILD_TYPE} build.")
+    install(FILES "${AGY_RUST_DLL_DEBUG}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  else()
+    message(WARNING
+      "Rust library not found at ${AGY_RUST_DLL_RELEASE} or ${AGY_RUST_DLL_DEBUG}. "
+      "Build it with 'cargo build --release --locked --manifest-path rust/Cargo.toml'; "
+      "otherwise the app falls back to MockAgyCoreBackend.")
+  endif()
 endif()
 
 # Copy the native assets provided by the build.dart from all packages.

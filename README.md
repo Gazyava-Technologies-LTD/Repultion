@@ -107,13 +107,13 @@ flutter build windows --release --no-pub
 Build Rust first so [CMake](windows/CMakeLists.txt) can copy `agy_core.dll` next to the executable. If you move the app, keep the entire `Release` directory together.
 
 <details>
-<summary>Linux and macOS development builds</summary>
+<summary>Linux development builds (macOS not supported)</summary>
 
-macOS is not built or tested in CI.
+**macOS is not supported.** CI builds and tests only Windows and Linux. The macOS runner is kept only as an unmaintained experimental scaffold: `libagy_core.dylib` is not bundled into the `.app`, and App Sandbox entitlements and microphone permissions are not configured.
 
-Install the Flutter desktop toolchain for [Linux](https://docs.flutter.dev/platform-integration/linux/setup) or [macOS](https://docs.flutter.dev/platform-integration/macos/setup), plus stable Rust. On Debian and Ubuntu, the native window library also needs the GTK 3, X11 and Xi development packages (`libgtk-3-dev`, `libx11-dev`, `libxi-dev`).
+Install the Flutter desktop toolchain for [Linux](https://docs.flutter.dev/platform-integration/linux/setup), plus stable Rust. On Debian and Ubuntu, the native window library also needs the GTK 3, X11 and Xi development packages (`libgtk-3-dev`, `libx11-dev`, `libxi-dev`).
 
-From the repository root, run the following commands. On macOS, replace `linux` with `macos`.
+From the repository root, run the following commands.
 
 ```sh
 cargo build --release --locked --manifest-path rust/Cargo.toml
@@ -121,7 +121,7 @@ flutter pub get --enforce-lockfile
 flutter run -d linux
 ```
 
-The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` or `libagy_core.dylib` in `rust/target/release` when you launch from the repository root.
+The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` in `rust/target/release` when you launch from the repository root.
 
 </details>
 
@@ -202,6 +202,8 @@ You can also open a workspace directly from the release directory.
 ```
 
 Pass `--new-window` to open a second window instead of focusing the running instance. Each account profile can be active in only one window at a time; starting a server for an account already open elsewhere shows `Account is open in another Repultion window`.
+
+On Windows, closing the window hides Repultion to the system tray instead of exiting so active sessions keep running. Click the tray icon to restore the window, or right-click it and choose **Quit Repultion** to flush pending state and exit.
 
 ## Architecture
 

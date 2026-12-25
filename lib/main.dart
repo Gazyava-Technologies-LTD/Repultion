@@ -16,6 +16,25 @@ import 'ui/widgets/code_syntax.dart';
 import 'ui/widgets/markdown_view.dart';
 import 'ui/widgets/remote_image_gate.dart';
 
+String? parseWorkspaceArg(List<String> args) {
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '--workspace') {
+      if (i + 1 < args.length) {
+        final value = args[i + 1];
+        if (value.isNotEmpty) return value;
+        i++;
+      }
+      continue;
+    }
+    if (arg.startsWith('--workspace=')) {
+      final value = arg.substring('--workspace='.length);
+      if (value.isNotEmpty) return value;
+    }
+  }
+  return null;
+}
+
 Future<void> main(List<String> args) async {
   await runZonedGuarded<Future<void>>(() async {
     WidgetsFlutterBinding.ensureInitialized();
@@ -31,13 +50,7 @@ Future<void> main(List<String> args) async {
       return false;
     };
 
-    String? initialWorkspace;
-    for (var i = 0; i < args.length; i++) {
-      if (args[i] == '--workspace' && i + 1 < args.length) {
-        initialWorkspace = args[i + 1];
-        break;
-      }
-    }
+    final initialWorkspace = parseWorkspaceArg(args);
 
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       try {

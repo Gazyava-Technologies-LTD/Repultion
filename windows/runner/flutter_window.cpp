@@ -170,6 +170,7 @@ bool FlutterWindow::OnCreate() {
       });
   activate_instance_message_ =
       RegisterWindowMessageW(kRepultionActivateInstanceMessageName);
+  taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
   CreateTrayIcon();
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -338,6 +339,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (activate_instance_message_ != 0 &&
       message == activate_instance_message_) {
     ShowFromTray();
+    return 0;
+  }
+
+  if (taskbar_created_message_ != 0 && message == taskbar_created_message_) {
+    tray_icon_added_ = false;
+    CreateTrayIcon();
     return 0;
   }
 

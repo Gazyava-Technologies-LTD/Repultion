@@ -109,14 +109,32 @@ endforeach(bundled_library)
 # Bundle Rust AgyClient core library alongside executable when built
 set(AGY_RUST_SO_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/../rust/target/release/libagy_core.so")
 set(AGY_RUST_SO_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/../rust/target/debug/libagy_core.so")
-if(EXISTS "${AGY_RUST_SO_RELEASE}")
+string(TOLOWER "${CMAKE_BUILD_TYPE}" AGY_BUILD_TYPE_LOWER)
+if(AGY_BUILD_TYPE_LOWER STREQUAL "release")
+  if(NOT EXISTS "${AGY_RUST_SO_RELEASE}")
+    message(FATAL_ERROR
+      "Missing release Rust library at ${AGY_RUST_SO_RELEASE}. "
+      "Run 'cargo build --release --locked --manifest-path rust/Cargo.toml' before building Release.")
+  endif()
+  install(FILES "${AGY_RUST_SO_RELEASE}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${AGY_RUST_SO_RELEASE}")
   install(FILES "${AGY_RUST_SO_RELEASE}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 elseif(EXISTS "${AGY_RUST_SO_DEBUG}")
+  message(WARNING
+    "Release Rust library not found at ${AGY_RUST_SO_RELEASE}; "
+    "bundling debug library ${AGY_RUST_SO_DEBUG} for ${CMAKE_BUILD_TYPE} build.")
   install(FILES "${AGY_RUST_SO_DEBUG}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
+else()
+  message(WARNING
+    "Rust library not found at ${AGY_RUST_SO_RELEASE} or ${AGY_RUST_SO_DEBUG}. "
+    "Build it with 'cargo build --release --locked --manifest-path rust/Cargo.toml'; "
+    "otherwise the app falls back to MockAgyCoreBackend.")
 endif()
 
 # Copy the native assets provided by the build.dart from all packages.
