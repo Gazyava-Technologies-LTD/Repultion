@@ -830,6 +830,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
           onOpenFile: widget.onOpenFile,
           baseDirectory: widget.baseDirectory,
           workspaceRoot: widget.workspaceRoot,
+          untrustedReadme: widget.untrustedReadme,
           allowedImageBaseDir: widget.allowedImageBaseDir,
         );
 
@@ -968,6 +969,14 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
     String target,
     TextStyle? base,
   ) {
+    final lowerTarget = target.trimLeft().toLowerCase();
+    if (widget.untrustedReadme &&
+        (lowerTarget.startsWith('customization://') ||
+            lowerTarget.startsWith('sidecar://') ||
+            lowerTarget.startsWith('conversation://') ||
+            lowerTarget.startsWith('file://'))) {
+      return Text(label, textScaler: TextScaler.noScaling, style: base);
+    }
     if (target.startsWith('customization://')) {
       final dir = parseCustomizationDir(target);
       if (dir != null) {
@@ -985,9 +994,6 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
       }
     }
     if (target.startsWith('sidecar://')) {
-      if (widget.untrustedReadme) {
-        return Text(label, textScaler: TextScaler.noScaling, style: base);
-      }
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
@@ -1071,6 +1077,14 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
   }
 
   Future<void> _handleLinkTap(String target) {
+    final lowerTarget = target.trimLeft().toLowerCase();
+    if (widget.untrustedReadme &&
+        (lowerTarget.startsWith('customization://') ||
+            lowerTarget.startsWith('sidecar://') ||
+            lowerTarget.startsWith('conversation://') ||
+            lowerTarget.startsWith('file://'))) {
+      return Future.value();
+    }
     if (target.startsWith('customization://')) {
       final dir = parseCustomizationDir(target);
       if (dir != null && widget.onOpenCustomization != null) {
@@ -1079,7 +1093,6 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
       }
     }
     if (target.startsWith('sidecar://')) {
-      if (widget.untrustedReadme) return Future.value();
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
@@ -1099,7 +1112,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
     }
     return launchSafeMarkdownLink(
       target,
-      onOpenFile: widget.onOpenFile,
+      onOpenFile: widget.untrustedReadme ? null : widget.onOpenFile,
       baseDirectory: widget.baseDirectory,
       workspaceRoot: widget.workspaceRoot,
     );
@@ -2450,6 +2463,7 @@ class _MarkdownImageCard extends StatelessWidget {
     this.onOpenFile,
     this.baseDirectory,
     this.workspaceRoot,
+    this.untrustedReadme = false,
     this.allowedImageBaseDir,
   });
 
@@ -2458,6 +2472,7 @@ class _MarkdownImageCard extends StatelessWidget {
   final ValueChanged<String>? onOpenFile;
   final String? baseDirectory;
   final String? workspaceRoot;
+  final bool untrustedReadme;
   final String? allowedImageBaseDir;
 
   @override
@@ -2493,6 +2508,8 @@ class _MarkdownImageCard extends StatelessWidget {
             openTarget = pathToFileUri(resolved.path);
           }
         }
+      } else if (untrustedReadme) {
+        // Fail closed: disallow local images without allowedImageBaseDir.
       } else if (p.isAbsolute(directPath)) {
         localPath = directPath;
       } else if (baseDirectory != null && baseDirectory!.isNotEmpty) {

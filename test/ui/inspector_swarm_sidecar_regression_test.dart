@@ -484,6 +484,13 @@ void main() {
             of: thumbnail,
             matching: find.byType(Image),
           );
+          final imageDeadline = DateTime.now().add(const Duration(seconds: 10));
+          while (imageWidget.evaluate().isEmpty &&
+              DateTime.now().isBefore(imageDeadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            await tester.pump();
+          }
+          expect(imageWidget, findsOneWidget);
           final focus = Focus.of(tester.element(imageWidget));
           for (var step = 0; step < 12 && !focus.hasPrimaryFocus; step++) {
             await tester.sendKeyEvent(LogicalKeyboardKey.tab);

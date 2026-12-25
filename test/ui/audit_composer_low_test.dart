@@ -1440,6 +1440,18 @@ void main() {
       'okred',
     );
 
+    // Truncated OSC ending with bare ESC before newline strips ESC completely.
+    ctrl.activeTerminal = const TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: 'ok\x1B]0;title\x1B\nmore',
+    );
+    final oscNewline = bodyOf(
+      matchingMentions(ctrl, 'terminal').first.insertText,
+    );
+    expect(oscNewline, 'ok\nmore');
+    expect(oscNewline.contains('\x1B'), isFalse);
+
     // Output larger than 256 KiB with ANSI straddling the 256 KiB scanStart boundary.
     final hugeOutput = '${'a' * 300000}\x1B[38;2;255;100;10m${'x' * 262140}';
     ctrl.activeTerminal = TerminalSession(

@@ -67,12 +67,14 @@ class SwarmScreenshotEntry {
     required this.caption,
     required this.author,
     this.timestamp = '',
+    this.baseDir,
   });
 
   final String path;
   final String caption;
   final String author;
   final String timestamp;
+  final String? baseDir;
 }
 
 class SwarmSnapshot {
@@ -278,6 +280,9 @@ class SwarmSnapshot {
                   caption: caption.isEmpty ? p.basename(shotPath) : caption,
                   author: author,
                   timestamp: ts,
+                  baseDir: (baseDir != null && baseDir.isNotEmpty)
+                      ? p.normalize(baseDir)
+                      : null,
                 );
                 msgShots.add(entry);
               }
@@ -313,6 +318,24 @@ class SwarmSnapshot {
       messagesTruncated: messagesTruncated,
       screenshots: [for (final message in messages) ...message.screenshots],
     );
+  }
+}
+
+Future<File?> _resolveContainedScreenshotFile(
+  String path,
+  String? baseDir,
+) async {
+  final file = File(path);
+  try {
+    if (!await file.exists()) return null;
+    if (baseDir == null || baseDir.isEmpty) return file;
+    final resolvedBase = await Directory(baseDir).resolveSymbolicLinks();
+    final resolvedFile = await file.resolveSymbolicLinks();
+    if (!p.isWithin(resolvedBase, resolvedFile)) return null;
+    return File(resolvedFile);
+  } on FileSystemException catch (e, st) {
+    reportCaughtError('SWARM_SCREENSHOT', e, st, 'DEBUG');
+    return null;
   }
 }
 
@@ -352,6 +375,13 @@ class _SwarmPanelState extends State<SwarmPanel> {
   bool _loading = false;
   SwarmSnapshot _snapshot = const SwarmSnapshot();
   String _filterWorker = '';
+  final Map<(String, String?), Future<File?>> _screenshotFileFutures = {};
+
+  Future<File?> _screenshotFileFor(SwarmScreenshotEntry s) =>
+      _screenshotFileFutures.putIfAbsent(
+        (s.path, s.baseDir),
+        () => _resolveContainedScreenshotFile(s.path, s.baseDir),
+      );
 
   @override
   void initState() {
@@ -425,6 +455,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
       if (scope != _loadedScope) {
         _snapshot = const SwarmSnapshot();
         _filterWorker = '';
+        _screenshotFileFutures.clear();
         _loadedScope = scope;
       }
       _loading = cid != null && cid.isNotEmpty;
@@ -477,6 +508,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           );
       if (isCurrent()) {
         setState(() {
+          _screenshotFileFutures.clear();
           _snapshot = snapshot;
           _loading = false;
         });
@@ -919,7 +951,6 @@ class _SwarmPanelState extends State<SwarmPanel> {
       itemCount: snap.screenshots.length,
       itemBuilder: (context, idx) {
         final s = snap.screenshots[idx];
-        final file = File(s.path);
         Widget unavailable(BuildContext context) => Padding(
           padding: const EdgeInsets.all(8),
           child: Text(
@@ -931,7 +962,11 @@ class _SwarmPanelState extends State<SwarmPanel> {
         Future<void> openScreenshot() async {
           final scope = _currentScope;
           final request = _loadRequest;
-          if (!await file.exists() ||
+          final resolvedFile = await _resolveContainedScreenshotFile(
+            s.path,
+            s.baseDir,
+          );
+          if (resolvedFile == null ||
               !context.mounted ||
               !mounted ||
               scope != _currentScope ||
@@ -947,7 +982,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                   Flexible(
                     child: InteractiveViewer(
                       child: Image.file(
-                        file,
+                        resolvedFile,
                         fit: BoxFit.contain,
                         cacheWidth: boundedImageCachePxForDpr(
                           1920,
@@ -1000,14 +1035,28 @@ class _SwarmPanelState extends State<SwarmPanel> {
                       padding: const EdgeInsets.all(3),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxHeight: 180),
-                        child: Image.file(
-                          file,
-                          fit: BoxFit.cover,
-                          cacheHeight: boundedImageCachePxForDpr(
-                            180,
-                            MediaQuery.devicePixelRatioOf(context),
-                          ),
-                          errorBuilder: (context, _, _) => unavailable(context),
+                        child: FutureBuilder<File?>(
+                          future: _screenshotFileFor(s),
+                          builder: (context, snapshot) {
+                            if (snapshot.connectionState !=
+                                ConnectionState.done) {
+                              return const SizedBox(height: 60);
+                            }
+                            final resolved = snapshot.data;
+                            if (resolved == null) {
+                              return unavailable(context);
+                            }
+                            return Image.file(
+                              resolved,
+                              fit: BoxFit.cover,
+                              cacheHeight: boundedImageCachePxForDpr(
+                                180,
+                                MediaQuery.devicePixelRatioOf(context),
+                              ),
+                              errorBuilder: (context, _, _) =>
+                                  unavailable(context),
+                            );
+                          },
                         ),
                       ),
                     ),

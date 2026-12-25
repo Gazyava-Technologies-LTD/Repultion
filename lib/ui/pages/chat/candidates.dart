@@ -178,7 +178,7 @@ const int _kMaxTerminalSnippetBytes = 64 * 1024;
 const int _kMaxTerminalAnsiScanChars = 256 * 1024;
 const int _kMaxAnsiPrefixLookback = 16 * 1024;
 final RegExp _terminalAnsiRe = RegExp(
-  r'\x1B\[[0-?]*[ -/]*(?:[@-~]|$)|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\|\x1B$|(?=\x1B)|$)|\x1B[@-Z\\-_]',
+  r'\x1B\[[0-?]*[ -/]*(?:[@-~]|$)|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\|(?=\x1B[\[\]@-Z\\-_])|\x1B|$)|\x1B[@-Z\\-_]',
 );
 final RegExp _mentionSymbolRe = RegExp(
   r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
