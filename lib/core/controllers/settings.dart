@@ -677,33 +677,119 @@ class SettingsController {
 
   double? _inspectorWidth;
   File? _uiPreferencesFile;
-  Future<void> _uiPreferencesWrite = Future.value();
+  Future<void>? _uiPreferencesWrite;
 
   double? get inspectorWidth => _inspectorWidth;
 
-  File uiPreferencesFile(String? dataDir) =>
-      File(p.join(clientSettingsFile(dataDir).parent.path, 'ui_preferences.json'));
+  File uiPreferencesFile(String? dataDir) => File(
+    p.join(clientSettingsFile(dataDir).parent.path, 'ui_preferences.json'),
+  );
+
+  static void _assertUiPrefsSafe(File file) {
+    final parentType = FileSystemEntity.typeSync(
+      file.parent.path,
+      followLinks: false,
+    );
+    if (parentType == FileSystemEntityType.link) {
+      throw FileSystemException(
+        'Refusing to operate through a symbolic link or junction',
+        file.parent.path,
+      );
+    }
+    if (parentType != FileSystemEntityType.notFound &&
+        parentType != FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'UI preferences parent path is not a directory',
+        file.parent.path,
+      );
+    }
+    final canonicalParentParent = _canonicalDirectoryPath(file.parent.parent);
+    _assertNoSymlinkPath(file, canonicalHome: canonicalParentParent);
+    final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
+    if (fileType != FileSystemEntityType.notFound &&
+        fileType != FileSystemEntityType.file) {
+      throw FileSystemException(
+        'UI preferences path is not a regular file',
+        file.path,
+      );
+    }
+  }
 
   void loadUiPreferences(String? dataDir) {
     final file = uiPreferencesFile(dataDir);
     _uiPreferencesFile = file;
+    double? parsed;
     try {
-      if (!file.existsSync() || file.lengthSync() > 16384) return;
-      final decoded = jsonDecode(file.readAsStringSync());
-      if (decoded is! Map<String, dynamic>) return;
-      final raw = decoded['inspectorWidth'];
-      final parsed = raw is num && raw.isFinite && raw > 0
-          ? raw.toDouble()
-          : null;
-      if (_session.disposed || _inspectorWidth == parsed) return;
-      _inspectorWidth = parsed;
-      _notify({ChangeSlice.settings});
+      final parentType = FileSystemEntity.typeSync(
+        file.parent.path,
+        followLinks: false,
+      );
+      if (parentType == FileSystemEntityType.link) {
+        throw FileSystemException(
+          'Refusing to read UI preferences through a symbolic link',
+          file.parent.path,
+        );
+      }
+      final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
+      if (fileType == FileSystemEntityType.file && file.lengthSync() <= 16384) {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map<String, dynamic>) {
+          final raw = decoded['inspectorWidth'];
+          if (raw is num && raw.isFinite && raw > 0) {
+            parsed = raw.toDouble();
+          }
+        }
+      } else if (fileType != FileSystemEntityType.notFound &&
+          fileType != FileSystemEntityType.file) {
+        throw FileSystemException(
+          'UI preferences path is not a regular file',
+          file.path,
+        );
+      }
     } catch (e, stack) {
       _reportCaught('UI_PREFS', e, stack, 'DEBUG');
+      parsed = null;
+    }
+    if (_session.disposed || _inspectorWidth == parsed) return;
+    _inspectorWidth = parsed;
+    _notify({ChangeSlice.settings});
+  }
+
+  static void _writeUiPreferencesSync(String filePath, double? normalized) {
+    final file = File(filePath);
+    Directory? temporary;
+    try {
+      _assertUiPrefsSafe(file);
+      file.parent.createSync(recursive: true);
+      _assertUiPrefsSafe(file);
+      temporary = file.parent.createTempSync('.agy-ui-prefs-');
+      final staged = File(p.join(temporary.path, 'ui_preferences.json'))
+        ..createSync();
+      if (!Platform.isWindows &&
+          Process.runSync('chmod', ['600', staged.path]).exitCode != 0) {
+        throw FileSystemException(
+          'Could not set UI preferences permissions',
+          staged.path,
+        );
+      }
+      final payload = jsonEncode({'inspectorWidth': ?normalized});
+      staged.writeAsStringSync(payload, flush: true);
+      _assertUiPrefsSafe(file);
+      staged.renameSync(file.path);
+    } finally {
+      if (temporary != null && temporary.existsSync()) {
+        temporary.deleteSync(recursive: true);
+      }
     }
   }
 
+  static Future<void> _writeUiPreferences(
+    String filePath,
+    double? normalized,
+  ) => Isolate.run(() => _writeUiPreferencesSync(filePath, normalized));
+
   void setInspectorWidth(double? width) {
+    if (_session.disposed) return;
     final normalized =
         width != null && width.isFinite && width > 0 ? width : null;
     if (_inspectorWidth == normalized) return;
@@ -711,19 +797,27 @@ class SettingsController {
     _notify({ChangeSlice.settings});
     final file = _uiPreferencesFile;
     if (file == null) return;
-    _uiPreferencesWrite = _uiPreferencesWrite.then((_) async {
+    final filePath = file.path;
+    final previous = _uiPreferencesWrite;
+    Future<void> runWrite() async {
+      if (_session.disposed) return;
       try {
-        await file.parent.create(recursive: true);
-        final payload = jsonEncode({
-          'inspectorWidth': ?normalized,
-        });
-        final tmp = File('${file.path}.tmp');
-        await tmp.writeAsString(payload);
-        await tmp.rename(file.path);
+        await _writeUiPreferences(filePath, normalized);
       } catch (e, stack) {
         _reportCaught('UI_PREFS', e, stack, 'DEBUG');
       }
-    });
+    }
+
+    late final Future<void> current;
+    current = (previous == null
+            ? runWrite()
+            : previous.then((_) => runWrite()))
+        .whenComplete(() {
+          if (identical(_uiPreferencesWrite, current)) {
+            _uiPreferencesWrite = null;
+          }
+        });
+    _uiPreferencesWrite = current;
   }
 
   void stopWatching() {

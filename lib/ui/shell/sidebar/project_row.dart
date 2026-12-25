@@ -145,28 +145,35 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final showActions = hovered || focused;
-    return FocusableActionDetector(
-      onShowHoverHighlight: (v) {
-        if (hovered != v) setState(() => hovered = v);
-      },
-      onFocusChange: (v) {
-        if (focused != v) setState(() => focused = v);
-      },
+    return Shortcuts(
       shortcuts: const {
         SingleActivator(LogicalKeyboardKey.contextMenu):
             _OpenProjectMenuIntent(),
         SingleActivator(LogicalKeyboardKey.f10, shift: true):
             _OpenProjectMenuIntent(),
       },
-      actions: {
-        _OpenProjectMenuIntent: CallbackAction<_OpenProjectMenuIntent>(
-          onInvoke: (_) {
-            _openMenuFromKeyboard();
-            return null;
+      child: Actions(
+        actions: {
+          _OpenProjectMenuIntent: CallbackAction<_OpenProjectMenuIntent>(
+            onInvoke: (_) {
+              _openMenuFromKeyboard();
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          canRequestFocus: false,
+          onFocusChange: (v) {
+            if (focused != v) setState(() => focused = v);
           },
-        ),
-      },
-      child: GestureDetector(
+          child: MouseRegion(
+            onEnter: (_) {
+              if (!hovered) setState(() => hovered = true);
+            },
+            onExit: (_) {
+              if (hovered) setState(() => hovered = false);
+            },
+            child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
         child: Material(
@@ -275,6 +282,9 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
               ),
             ),
           ),
+        ),
+      ),
+        ),
         ),
       ),
     );

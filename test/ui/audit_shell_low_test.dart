@@ -71,6 +71,9 @@ class _ShellLowController extends HermeticTestController {
 
   File prefsFile(String dataDir) => settingsController.uiPreferencesFile(dataDir);
 
+  void reloadUiPrefs(String dataDir) =>
+      settingsController.loadUiPreferences(dataDir);
+
   void setTestRemote(RemoteHostDescriptor? remote) {
     testRemote = remote;
     notifySlices(
@@ -432,7 +435,10 @@ void main() {
         workspaceUris: ['file:///tmp/kp'],
       );
 
-      // Conversation tile focus + Menu + Shift+F10
+      var convTaps = 0;
+      var projToggles = 0;
+
+      // Conversation tile single Tab-stop + Enter + Menu + Shift+F10
       await tester.pumpWidget(
         _wrap(
           Column(
@@ -441,7 +447,7 @@ void main() {
                 controller: ctrl,
                 item: conv,
                 selected: false,
-                onTap: () {},
+                onTap: () => convTaps++,
                 onTogglePin: () {},
                 onRename: () {},
                 onFork: () {},
@@ -453,7 +459,7 @@ void main() {
                 project: proj,
                 expanded: false,
                 conversationCount: 1,
-                onToggleExpand: () {},
+                onToggleExpand: () => projToggles++,
                 onNewConversation: () {},
                 onOpenFiles: () {},
                 onRevealInExplorer: () {},
@@ -468,6 +474,9 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
       expect(find.byTooltip('Conversation actions'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(convTaps, 1, reason: 'First Tab must focus InkWell so Enter opens chat');
 
       await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
       await tester.pumpAndSettle();
@@ -480,12 +489,15 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
 
-      // Move focus to project row (past conversation tile and its actions button)
-      for (var i = 0; i < 6 && find.byTooltip('Project actions').evaluate().isEmpty; i++) {
-        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-        await tester.pump();
-      }
+      // Move focus past conversation actions button onto project row (single Tab-stop)
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
       expect(find.byTooltip('Project actions'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(projToggles, 1, reason: 'Single Tab on project row must let Enter toggle it');
 
       await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
       await tester.pumpAndSettle();
@@ -613,6 +625,52 @@ void main() {
       );
       expect(reloadedCtrl.inspectorWidth, closeTo(narrowerWidth, 0.5));
       expect(ctrl.inspectorWidth, closeTo(narrowerWidth, 0.5));
+
+      // Edge cases: missing file resets previous value, >16 KiB, invalid values, symlink
+      await tester.runAsync(() async {
+        final file = reloadedCtrl.prefsFile(prefsDir.path);
+        file.deleteSync();
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+
+        file.writeAsStringSync('{"inspectorWidth": 420}');
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, 420.0);
+
+        file.writeAsStringSync('{"inspectorWidth": -10}');
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+
+        file.writeAsStringSync('{"inspectorWidth": 420}');
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, 420.0);
+
+        file.writeAsStringSync('{"inspectorWidth": "NaN"}');
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+
+        file.writeAsStringSync('{"inspectorWidth": "Infinity"}');
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+
+        file.writeAsStringSync('{"inspectorWidth": 420}');
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, 420.0);
+
+        file.writeAsStringSync(' ' * 17000);
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+
+        final target = File('${prefsDir.path}/real.json')
+          ..writeAsStringSync('{"inspectorWidth": 500}');
+        file.deleteSync();
+        Link(file.path).createSync(target.path);
+        reloadedCtrl.reloadUiPrefs(prefsDir.path);
+        expect(reloadedCtrl.inspectorWidth, isNull);
+        reloadedCtrl.setInspectorWidth(450);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(target.readAsStringSync(), '{"inspectorWidth": 500}');
+      });
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -784,20 +842,22 @@ void main() {
         'SSH Name',
       );
 
-      // Validate SSH POSIX absolute path (reject ~/x and relative/path)
-      await tester.enterText(sshPathField, '~/project');
-      await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Create Project'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('POSIX'), findsOneWidget);
-      expect(ctrl.createProjectCalls, isEmpty);
-
-      await tester.enterText(sshPathField, 'relative/dir');
-      await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Create Project'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('POSIX'), findsOneWidget);
-      expect(ctrl.createProjectCalls, isEmpty);
+      for (final badPath in ['~/project', 'relative/dir', '//foo', '/foo\nbar']) {
+        if (badPath.contains('\n')) {
+          tester.widget<TextField>(sshPathField).controller!.text = badPath;
+        } else {
+          await tester.enterText(sshPathField, badPath);
+        }
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Create Project'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('POSIX'),
+          findsOneWidget,
+          reason: 'Expected POSIX error for $badPath',
+        );
+        expect(ctrl.createProjectCalls, isEmpty);
+      }
 
       // Valid POSIX path hits RPC; error appears in dialog ONLY (not ctrl.lastError)
       await tester.enterText(sshPathField, '/home/dev/project');
@@ -864,6 +924,32 @@ void main() {
     expect(find.textContaining('language_server'), findsWidgets);
     expect(find.textContaining('Showing 8 of 10'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'SSH'), findsNWidgets(8));
+
+    // Exactly 8 hosts must not say "Showing 8 of 8"
+    final eightHostsConfig = [
+      for (var i = 1; i <= 8; i++) 'Host exact-$i',
+    ].join('\n');
+    final draft8 = ApplicationDraft();
+    addTearDown(draft8.deviceName.dispose);
+    await IOOverrides.runZoned(
+      () async {
+        await tester.pumpWidget(
+          _wrap(
+            ApplicationSettings(
+              appCtrl,
+              draft8,
+              key: const ValueKey('eight-hosts'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      },
+      createFile: (path) => path.endsWith('.ssh${Platform.pathSeparator}config')
+          ? _FakeSshConfigFile(path, eightHostsConfig)
+          : outside.run(() => File(path)),
+    );
+    expect(find.text('8 SSH hosts configured'), findsOneWidget);
+    expect(find.textContaining('Showing 8 of 8'), findsNothing);
 
     // 3. settings_page.dart: Linux text instead of "Open Folder in Explorer"
     final projCtrl = _ShellLowController(
@@ -962,6 +1048,35 @@ void main() {
     expect(kMissingLinuxTerminalMessage, contains('gnome-terminal'));
     expect(kMissingLinuxTerminalMessage, contains('konsole'));
     expect(kMissingLinuxTerminalMessage, contains('xterm'));
+
+    for (final badTerm in [
+      './evil',
+      'subdir/term',
+      r'subdir\term',
+      'xterm -e',
+      '-bad',
+      'term\nfoo',
+      '',
+    ]) {
+      final list = buildSshLaunchCandidates(
+        'dev@my_host',
+        isWindows: false,
+        isMacOS: false,
+        environment: {'TERMINAL': badTerm},
+      );
+      expect(
+        list.first.executable,
+        'x-terminal-emulator',
+        reason: 'Unsafe TERMINAL "$badTerm" must be ignored',
+      );
+    }
+    final absTerm = buildSshLaunchCandidates(
+      'dev@my_host',
+      isWindows: false,
+      isMacOS: false,
+      environment: const {'TERMINAL': '/usr/bin/kitty'},
+    );
+    expect(absTerm.first.executable, '/usr/bin/kitty');
   });
 
   test('AC-17: settings ssh destination accepts underscores and rejects leading dash', () {

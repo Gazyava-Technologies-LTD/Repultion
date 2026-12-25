@@ -189,7 +189,9 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                   ),
               ],
               if (showNotInProject) ...[
-                if (filteredNav.isNotEmpty || filteredProjects.isNotEmpty)
+                if (filteredNav.isNotEmpty ||
+                    showAccountInSearch ||
+                    filteredProjects.isNotEmpty)
                   const SizedBox(height: 12),
                 _navSectionTitle(context, 'Not in Project'),
                 _leftNavItem(

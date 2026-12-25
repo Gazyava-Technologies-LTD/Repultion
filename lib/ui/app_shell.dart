@@ -75,6 +75,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   ));
 
   double? _lastLayoutWidth;
+  double? _inspectorWidthBeforeDrag;
+  bool _inspectorExpandedBeforeDrag = false;
 
   @override
   void initState() {
@@ -766,8 +768,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     }
 
     void adjustWidth(double delta) {
-      final base = _inspectorWidthNotifier.value ?? effectiveW;
-      final next = (base + delta).clamp(minW, maxW);
+      final next = (effectiveW + delta).clamp(minW, maxW);
       _inspectorWidthNotifier.value = next;
       widget.controller.setInspectorWidth(next);
       if (inspectorExpanded) {
@@ -813,6 +814,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
               }
             },
             onHorizontalDragStart: (_) {
+              _inspectorWidthBeforeDrag = _inspectorWidthNotifier.value;
+              _inspectorExpandedBeforeDrag = inspectorExpanded;
               setHandleState(dragging: true);
               _inspectorWidthNotifier.value = effectiveW;
               if (inspectorExpanded) {
@@ -827,12 +830,20 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
               );
             },
             onHorizontalDragEnd: (_) {
+              _inspectorWidthBeforeDrag = null;
               setHandleState(dragging: false);
               widget.controller.setInspectorWidth(
                 _inspectorWidthNotifier.value,
               );
             },
-            onHorizontalDragCancel: () => setHandleState(dragging: false),
+            onHorizontalDragCancel: () {
+              setHandleState(dragging: false);
+              _inspectorWidthNotifier.value = _inspectorWidthBeforeDrag;
+              _inspectorWidthBeforeDrag = null;
+              if (inspectorExpanded != _inspectorExpandedBeforeDrag) {
+                setState(() => inspectorExpanded = _inspectorExpandedBeforeDrag);
+              }
+            },
             child: SizedBox(
               width: width,
               child: Center(

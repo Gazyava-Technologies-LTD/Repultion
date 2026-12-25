@@ -103,7 +103,9 @@ enum _CreateProjectTarget { local, ssh, remote }
 final RegExp _kControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
 
 bool _isValidAbsolutePosixPath(String path) =>
-    path.startsWith('/') && !_kControlCharRe.hasMatch(path);
+    path.startsWith('/') &&
+    !path.startsWith('//') &&
+    !_kControlCharRe.hasMatch(path);
 
 class _CreateProjectDialogState extends State<_CreateProjectDialog> {
   late _CreateProjectTarget _target = widget.initialRemote

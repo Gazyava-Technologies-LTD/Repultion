@@ -557,12 +557,16 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       return;
     }
     ProcessException? lastProcessError;
+    ProcessException? lastNonEnoentError;
     for (final cmd in candidates) {
       try {
         await Process.start(cmd.executable, cmd.arguments);
         return;
       } on ProcessException catch (e) {
         lastProcessError = e;
+        if (e.errorCode != 2) {
+          lastNonEnoentError = e;
+        }
         reportCaughtError('SSH_LAUNCH', e, null, 'DEBUG');
       } catch (e) {
         if (context.mounted) {
@@ -574,9 +578,11 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       }
     }
     if (context.mounted) {
-      final message = defaultTargetPlatform == TargetPlatform.linux
-          ? kMissingLinuxTerminalMessage
-          : 'SSH launch failed: $lastProcessError';
+      final message = lastNonEnoentError != null
+          ? 'SSH launch failed (${lastNonEnoentError.executable}): ${lastNonEnoentError.message}'
+          : (defaultTargetPlatform == TargetPlatform.linux
+                ? kMissingLinuxTerminalMessage
+                : 'SSH launch failed: $lastProcessError');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message)),
       );

@@ -94,10 +94,14 @@ List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
   }
 
   final envTerminal = (env['TERMINAL'] ?? '').trim();
-  if (envTerminal.isNotEmpty &&
+  final isAllowedTerminal =
+      envTerminal.isNotEmpty &&
       !envTerminal.startsWith('-') &&
       !_kSshControlCharRe.hasMatch(envTerminal) &&
-      !_kWhitespaceRe.hasMatch(envTerminal)) {
+      !_kWhitespaceRe.hasMatch(envTerminal) &&
+      (envTerminal.startsWith('/') ||
+          (!envTerminal.contains('/') && !envTerminal.contains(r'\')));
+  if (isAllowedTerminal) {
     add(envTerminal);
   }
   add('x-terminal-emulator');

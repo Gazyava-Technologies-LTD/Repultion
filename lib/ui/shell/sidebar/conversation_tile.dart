@@ -169,13 +169,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
         ? scheme.onSecondaryContainer
         : scheme.onSurfaceVariant;
     final showActions = hovered || focused;
-    return FocusableActionDetector(
-      onShowHoverHighlight: (v) {
-        if (hovered != v) setState(() => hovered = v);
-      },
-      onFocusChange: (v) {
-        if (focused != v) setState(() => focused = v);
-      },
+    return Shortcuts(
       shortcuts: const {
         SingleActivator(LogicalKeyboardKey.f2): _RenameConversationIntent(),
         SingleActivator(LogicalKeyboardKey.contextMenu):
@@ -183,22 +177,35 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
         SingleActivator(LogicalKeyboardKey.f10, shift: true):
             _OpenConversationMenuIntent(),
       },
-      actions: {
-        _RenameConversationIntent: CallbackAction<_RenameConversationIntent>(
-          onInvoke: (_) {
-            widget.onRename();
-            return null;
+      child: Actions(
+        actions: {
+          _RenameConversationIntent: CallbackAction<_RenameConversationIntent>(
+            onInvoke: (_) {
+              widget.onRename();
+              return null;
+            },
+          ),
+          _OpenConversationMenuIntent:
+              CallbackAction<_OpenConversationMenuIntent>(
+                onInvoke: (_) {
+                  _openMenuFromKeyboard();
+                  return null;
+                },
+              ),
+        },
+        child: Focus(
+          canRequestFocus: false,
+          onFocusChange: (v) {
+            if (focused != v) setState(() => focused = v);
           },
-        ),
-        _OpenConversationMenuIntent:
-            CallbackAction<_OpenConversationMenuIntent>(
-              onInvoke: (_) {
-                _openMenuFromKeyboard();
-                return null;
-              },
-            ),
-      },
-      child: GestureDetector(
+          child: MouseRegion(
+            onEnter: (_) {
+              if (!hovered) setState(() => hovered = true);
+            },
+            onExit: (_) {
+              if (hovered) setState(() => hovered = false);
+            },
+            child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
         child: Padding(
@@ -317,6 +324,9 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
               ),
             ),
           ),
+        ),
+      ),
+        ),
         ),
       ),
     );
