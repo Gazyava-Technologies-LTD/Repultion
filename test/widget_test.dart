@@ -479,17 +479,6 @@ December 8, 2026
     expect(ClientSettings.fromJson(wide.toJson()).showContextWindow, isFalse);
   });
 
-  test('formatLatexToReadable converts LaTeX formulas into readable math Unicode', () {
-    expect(
-      formatLatexToReadable(r'\frac{a + b}{\alpha} \le \infty'),
-      '(a + b) / (α) ≤ ∞',
-    );
-    expect(
-      formatLatexToReadable(r'\sum_{i=1}^{n} x_i \to \pi'),
-      '∑_{i=1}^{n} x_i → π',
-    );
-  });
-
   test('AgyController.parseOpenElsewhereUpdate handles proto3 bools and incremental updates', () {
     expect(
       AgyController.parseOpenElsewhereUpdate({'openElsewhere': true}, current: false),

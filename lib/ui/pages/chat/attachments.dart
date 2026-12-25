@@ -340,6 +340,14 @@ class ComposerAttachments extends StatelessWidget {
                                   MediaQuery.devicePixelRatioOf(context),
                                 ),
                                 gaplessPlayback: true,
+                                errorBuilder: (_, _, _) => Container(
+                                  color: scheme.surfaceContainerHigh,
+                                  child: Icon(
+                                    Icons.broken_image_outlined,
+                                    size: 18,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
                               ),
                             ),
                           );

@@ -343,7 +343,11 @@ class PendingAttachment {
   final String? filePath;
   final String? uri;
 
-  bool get isImage => mimeType.startsWith('image/');
+  bool get isImage {
+    final normalized = mimeType.trim().toLowerCase();
+    return normalized.startsWith('image/') &&
+        !normalized.startsWith('image/svg+xml');
+  }
 
   String? get effectiveUri {
     final rawUri = uri?.trim() ?? '';

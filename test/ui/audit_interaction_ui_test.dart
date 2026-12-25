@@ -214,6 +214,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.text('Yes'));
+      await tester.pump();
       await tester.tap(find.widgetWithText(FilledButton, 'Submit'));
       await tester.pump();
       expect(find.text('Sending response…'), findsOneWidget);

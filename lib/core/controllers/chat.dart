@@ -863,8 +863,15 @@ class ChatController {
     return true;
   }
 
+  bool? feedbackForMessage(String messageId) =>
+      _state.messageFeedback[messageId];
+
   Future<void> sendFeedback(String messageId, {required bool positive}) async {
     if (messageId.isEmpty || !_session.serverStatus.isRunning) return;
+    final previous = _state.messageFeedback[messageId];
+    if (previous == positive) return;
+    _state.setMessageFeedback(messageId, positive);
+    _notify({ChangeSlice.mainConversation});
     try {
       await _rpc('RecordChatFeedback', {
         'messageId': messageId,
@@ -873,6 +880,10 @@ class ChatController {
             : 'CHAT_FEEDBACK_TYPE_REJECT',
       });
     } catch (e) {
+      if (_state.messageFeedback[messageId] == positive) {
+        _state.setMessageFeedback(messageId, previous);
+        _notify({ChangeSlice.mainConversation});
+      }
       _reportCaught('CHAT_FEEDBACK', e);
     }
   }

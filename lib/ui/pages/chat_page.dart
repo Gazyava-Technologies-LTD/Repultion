@@ -923,6 +923,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                                     () => mounted,
                                   )
                                 : null,
+                            feedbackGiven: entry.step!.messageId.isNotEmpty
+                                ? ctrl.feedbackForMessage(entry.step!.messageId)
+                                : null,
                             onFeedback: entry.step!.messageId.isNotEmpty
                                 ? (pos) => ctrl.sendFeedback(
                                     entry.step!.messageId,

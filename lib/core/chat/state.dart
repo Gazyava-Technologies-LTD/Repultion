@@ -186,6 +186,21 @@ class ConversationState {
   final Map<(String, int), AnsweredInteraction> answeredInteractions = {};
   final Map<(String, int), InteractionStepTrack> interactionTracks = {};
   final Map<(String, int), Timer> _interactionTimers = {};
+  static const int _maxMessageFeedbackEntries = 512;
+  final Map<String, bool> messageFeedback = {};
+
+  void setMessageFeedback(String messageId, bool? positive) {
+    if (messageId.isEmpty) return;
+    if (positive == null) {
+      messageFeedback.remove(messageId);
+      return;
+    }
+    messageFeedback.remove(messageId);
+    messageFeedback[messageId] = positive;
+    while (messageFeedback.length > _maxMessageFeedbackEntries) {
+      messageFeedback.remove(messageFeedback.keys.first);
+    }
+  }
   String? activeCascadeId;
   String? splitCascadeId;
   bool splitIsSideQuestion = false;
@@ -879,6 +894,7 @@ class ConversationState {
 
   void resetRunState() {
     clearInteractions();
+    messageFeedback.clear();
     conversationRunStates.clear();
     activeExecutionStatus = '';
     activeOpenElsewhere = false;

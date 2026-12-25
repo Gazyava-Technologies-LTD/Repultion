@@ -455,6 +455,7 @@ void main() {
               'questions': [
                 {
                   'question': 'Pick mode',
+                  'isMultiSelect': true,
                   'options': [
                     {'id': 'fast', 'text': 'Fast'},
                     {'id': 'full', 'text': updatedLabel},

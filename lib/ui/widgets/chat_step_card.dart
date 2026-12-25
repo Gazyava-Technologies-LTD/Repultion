@@ -14,6 +14,87 @@ import 'agy_animated_size.dart';
 import 'file_icon.dart';
 import 'markdown_view.dart';
 import 'plugin_chat_widgets.dart';
+import 'work_steps_group.dart' show VirtualizedStepCodeBox;
+
+@visibleForTesting
+DateTime Function()? debugRelativeAgeNow;
+
+class _MinuteTicker {
+  Timer? _timer;
+  final Set<VoidCallback> _listeners = {};
+
+  void addListener(VoidCallback listener) {
+    if (_listeners.add(listener) && _timer == null) {
+      _timer = Timer.periodic(const Duration(minutes: 1), (_) {
+        for (final callback in List<VoidCallback>.of(_listeners)) {
+          callback();
+        }
+      });
+    }
+  }
+
+  void removeListener(VoidCallback listener) {
+    _listeners.remove(listener);
+    if (_listeners.isEmpty) {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+}
+
+final _sharedMinuteTicker = _MinuteTicker();
+
+class _RelativeAgeLabel extends StatefulWidget {
+  const _RelativeAgeLabel({required this.timestamp, this.style});
+
+  final DateTime timestamp;
+  final TextStyle? style;
+
+  @override
+  State<_RelativeAgeLabel> createState() => _RelativeAgeLabelState();
+}
+
+class _RelativeAgeLabelState extends State<_RelativeAgeLabel> {
+  bool _subscribed = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible && !_subscribed) {
+      _sharedMinuteTicker.addListener(_onTick);
+      _subscribed = true;
+    } else if (!visible && _subscribed) {
+      _sharedMinuteTicker.removeListener(_onTick);
+      _subscribed = false;
+    }
+  }
+
+  void _onTick() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (_subscribed) {
+      _sharedMinuteTicker.removeListener(_onTick);
+      _subscribed = false;
+    }
+    super.dispose();
+  }
+
+  String _format() {
+    final now = (debugRelativeAgeNow ?? DateTime.now)().toUtc();
+    final diff = now.difference(widget.timestamp.toUtc());
+    if (diff.isNegative || diff.inMinutes < 1) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(_format(), style: widget.style);
+}
 
 /// Borderless Material 3 Expressive step renderer implementing 1:1
 /// Antigravity 2.0 features: live `Thinking for Ns…` / `Thought for Ns` timer,
@@ -42,6 +123,7 @@ class ChatStepCard extends StatefulWidget {
     this.onSubmitAskQuestion,
     this.interactionBusy = false,
     this.interactionAnswered = false,
+    this.feedbackGiven,
     this.onFeedback,
     this.onRevertHere,
     this.onEditMessage,
@@ -68,6 +150,7 @@ class ChatStepCard extends StatefulWidget {
       onSubmitAskQuestion;
   final bool interactionBusy;
   final bool interactionAnswered;
+  final bool? feedbackGiven;
   final ValueChanged<bool>? onFeedback;
   final VoidCallback? onRevertHere;
   final VoidCallback? onEditMessage;
@@ -88,7 +171,8 @@ class _ChatStepCardState extends State<ChatStepCard> {
   bool _hovered = false;
   bool _actionsFocused = false;
   bool _copied = false;
-  bool? _feedbackGiven; // true = up, false = down
+  bool? _feedbackGiven; // fallback when no controller/feedbackGiven prop
+  String _userSelectedText = '';
   Timer? _copyReset;
   DateTime? _localStart;
   Duration? _localCapturedDuration;
@@ -116,6 +200,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
       _showFullMcpArgs = false;
       _cachedMcpArgsRaw = null;
       _cachedMcpArgs = null;
+    }
+    if (oldWidget.step.index != widget.step.index ||
+        oldWidget.step.text != widget.step.text) {
+      _userSelectedText = '';
     }
     _syncThinkingDuration();
   }
@@ -173,14 +261,6 @@ class _ChatStepCardState extends State<ChatStepCard> {
     });
   }
 
-  String _relativeAgeLabel(DateTime dt) {
-    final diff = DateTime.now().toUtc().difference(dt.toUtc());
-    if (diff.isNegative || diff.inMinutes < 1) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
-  }
-
   @override
   Widget build(BuildContext context) {
     final step = widget.step;
@@ -214,25 +294,37 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   if (att.isImage)
                     _buildImageThumb(context, att)
                   else
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHigh,
-                        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          AgyFileIcon(att.name, size: 14),
-                          const SizedBox(width: 6),
-                          Text(
-                            att.name,
-                            style: Theme.of(context).textTheme.labelSmall,
+                    Tooltip(
+                      message: att.name,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 280),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
                           ),
-                        ],
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHigh,
+                            borderRadius: ExpressiveShape.radius(
+                              ExpressiveShape.small,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AgyFileIcon(att.name, size: 14),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  att.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
               ],
@@ -255,18 +347,23 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
                     child: SelectionArea(
+                      onSelectionChanged: (content) {
+                        _userSelectedText = content?.plainText.trim() ?? '';
+                      },
                       contextMenuBuilder: (ctx, selectableRegionState) {
                         final items = List<ContextMenuButtonItem>.from(
                           selectableRegionState.contextMenuButtonItems,
                         );
-                        if (widget.onAddToChat != null) {
+                        if (widget.onAddToChat != null &&
+                            _userSelectedText.isNotEmpty) {
+                          final quote = _userSelectedText;
                           items.insert(
                             0,
                             ContextMenuButtonItem(
                               label: 'Add to Chat',
                               onPressed: () {
                                 ContextMenuController.removeAny();
-                                widget.onAddToChat!(step.text);
+                                widget.onAddToChat!(quote);
                               },
                             ),
                           );
@@ -398,7 +495,6 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             fit: _thinkingExpanded ? FlexFit.tight : FlexFit.loose,
                             child: ElapsedDurationLabel(
                               active: activelyThinking,
-                              anchor: step.startedAt ?? _localStart,
                               label: () => _thinkingLabel(step),
                               style: Theme.of(context).textTheme.labelMedium
                                   ?.copyWith(
@@ -496,6 +592,23 @@ class _ChatStepCardState extends State<ChatStepCard> {
     );
     final timestamp = step.completedAt ?? step.startedAt;
     final usage = widget.tokenUsage;
+    final feedback =
+        widget.feedbackGiven ??
+        (step.messageId.isNotEmpty && widget.controller != null
+            ? widget.controller!.feedbackForMessage(step.messageId)
+            : _feedbackGiven);
+
+    void submitFeedback(bool positive) {
+      if (feedback == positive) return;
+      widget.onFeedback!(positive);
+      if (widget.feedbackGiven == null) {
+        if (widget.controller == null) {
+          setState(() => _feedbackGiven = positive);
+        } else {
+          setState(() {});
+        }
+      }
+    }
 
     return Padding(
       padding: const EdgeInsets.only(top: 8),
@@ -516,27 +629,21 @@ class _ChatStepCardState extends State<ChatStepCard> {
               if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
                 _miniAction(
                   context,
-                  icon: _feedbackGiven == true
+                  icon: feedback == true
                       ? Icons.thumb_up_rounded
                       : Icons.thumb_up_outlined,
                   tooltip: 'Good response',
-                  active: _feedbackGiven == true,
-                  onTap: () {
-                    setState(() => _feedbackGiven = true);
-                    widget.onFeedback!(true);
-                  },
+                  active: feedback == true,
+                  onTap: () => submitFeedback(true),
                 ),
                 _miniAction(
                   context,
-                  icon: _feedbackGiven == false
+                  icon: feedback == false
                       ? Icons.thumb_down_rounded
                       : Icons.thumb_down_outlined,
                   tooltip: 'Bad response',
-                  active: _feedbackGiven == false,
-                  onTap: () {
-                    setState(() => _feedbackGiven = false);
-                    widget.onFeedback!(false);
-                  },
+                  active: feedback == false,
+                  onTap: () => submitFeedback(false),
                 ),
               ],
               if (widget.onRevertHere != null)
@@ -549,7 +656,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             ],
           ),
           if (timestamp != null)
-            Text(_relativeAgeLabel(timestamp), style: captionStyle),
+            _RelativeAgeLabel(timestamp: timestamp, style: captionStyle),
           if (step.modelLabel.isNotEmpty)
             Text(step.modelLabel, style: captionStyle),
           if (usage != null && usage.hasData)
@@ -667,13 +774,19 @@ class _ChatStepCardState extends State<ChatStepCard> {
                                   bytes,
                                   fit: BoxFit.contain,
                                   cacheWidth: cacheWidth,
+                                  errorBuilder: (_, _, _) => const Icon(
+                                    Icons.broken_image_outlined,
+                                    size: 32,
+                                  ),
                                 )
                               : Image.file(
                                   file!,
                                   fit: BoxFit.contain,
                                   cacheWidth: cacheWidth,
-                                  errorBuilder: (_, _, _) =>
-                                      const Text('Image unavailable.'),
+                                  errorBuilder: (_, _, _) => const Icon(
+                                    Icons.broken_image_outlined,
+                                    size: 32,
+                                  ),
                                 ),
                         ),
                       ),
@@ -701,6 +814,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       size,
       MediaQuery.devicePixelRatioOf(context),
     );
+    const placeholder = Icon(Icons.broken_image_outlined);
     Widget? img;
     if (bytes != null) {
       img = Image.memory(
@@ -710,9 +824,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
         fit: BoxFit.cover,
         cacheHeight: cacheHeight,
         gaplessPlayback: true,
+        errorBuilder: (_, _, _) =>
+            SizedBox.square(dimension: size, child: placeholder),
       );
     } else if (path != null) {
-      const placeholder = Icon(Icons.broken_image_outlined);
       img = CheckedLocalImage(
         path: fileUriToPath(path),
         placeholder: SizedBox.square(dimension: size, child: placeholder),
@@ -766,6 +881,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             for (final item in items)
               Semantics(
                 label: '${_checklistStatusLabel(item.status)}: ${item.title}',
+                excludeSemantics: true,
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -977,21 +1093,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
         if (hasDetails && _detailsExpanded)
           Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: Material(
-              color: scheme.surfaceContainerLow,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: SelectableText(
-                  step.codeOrOutput,
-                  style: TextStyle(
-                    fontFamily: kCodeFontFamily,
-                    fontSize: widget.codeFontSize - 0.5,
-                    height: 1.45,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
+            child: VirtualizedStepCodeBox(
+              text: step.codeOrOutput,
+              fontSize: widget.codeFontSize - 0.5,
+              diffMode: false,
+              maxHeight: 240,
             ),
           ),
       ],
@@ -1009,6 +1115,8 @@ class _ChatStepCardState extends State<ChatStepCard> {
             (step.waitingForInteraction && step.subtitle.isNotEmpty));
     final hasBody =
         step.codeOrOutput.trim().isNotEmpty || hasCommandDetails || hasMcpArgs;
+    final isHeaderInteractive =
+        hasBody || (step.fileUri != null && widget.onOpenFile != null);
     final owningPlugin = step.kind == ChatStepKind.mcpTool &&
             widget.controller != null &&
             step.mcpServerName.isNotEmpty
@@ -1035,70 +1143,75 @@ class _ChatStepCardState extends State<ChatStepCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              InkWell(
-                onTap: hasBody
-                    ? () => setState(() => _detailsExpanded = !_detailsExpanded)
-                    : (step.fileUri != null && widget.onOpenFile != null
-                        ? () => widget.onOpenFile!(step.fileUri!)
-                        : null),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _ToolPillHeader(
-                      step: step,
-                      isLive: _isStepLive,
-                      expanded: _detailsExpanded,
-                      hasBody: hasBody,
-                    ),
-                    if (owningPlugin != null ||
-                        step.mcpProgressMessage.isNotEmpty ||
-                        hasProgress)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                if (owningPlugin != null)
-                                  InlineCustomizationPill(
-                                    label: owningPlugin.effectiveDisplayName,
-                                    dirName: owningPlugin.effectiveDirName,
-                                    controller: widget.controller,
-                                    onTap: widget.onOpenCustomization == null
-                                        ? null
-                                        : () => widget.onOpenCustomization!(
-                                              owningPlugin.effectiveDirName,
-                                            ),
-                                  ),
-                                if (step.mcpProgressMessage.isNotEmpty)
-                                  Text(
-                                    step.mcpProgressMessage,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall
-                                        ?.copyWith(
-                                          color: scheme.onSurfaceVariant,
-                                        ),
-                                  ),
-                              ],
-                            ),
-                            if (hasProgress) ...[
-                              const SizedBox(height: 6),
-                              LinearProgressIndicator(
-                                value: ((step.mcpProgress ?? 0) /
-                                        step.mcpProgressTotal!)
-                                    .clamp(0.0, 1.0),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                            ],
-                          ],
-                        ),
+              Semantics(
+                button: isHeaderInteractive,
+                expanded: hasBody ? _detailsExpanded : null,
+                child: InkWell(
+                  onTap: hasBody
+                      ? () =>
+                            setState(() => _detailsExpanded = !_detailsExpanded)
+                      : (step.fileUri != null && widget.onOpenFile != null
+                          ? () => widget.onOpenFile!(step.fileUri!)
+                          : null),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _ToolPillHeader(
+                        step: step,
+                        isLive: _isStepLive,
+                        expanded: _detailsExpanded,
+                        hasBody: hasBody,
                       ),
-                  ],
+                      if (owningPlugin != null ||
+                          step.mcpProgressMessage.isNotEmpty ||
+                          hasProgress)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (owningPlugin != null)
+                                    InlineCustomizationPill(
+                                      label: owningPlugin.effectiveDisplayName,
+                                      dirName: owningPlugin.effectiveDirName,
+                                      controller: widget.controller,
+                                      onTap: widget.onOpenCustomization == null
+                                          ? null
+                                          : () => widget.onOpenCustomization!(
+                                                owningPlugin.effectiveDirName,
+                                              ),
+                                    ),
+                                  if (step.mcpProgressMessage.isNotEmpty)
+                                    Text(
+                                      step.mcpProgressMessage,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                ],
+                              ),
+                              if (hasProgress) ...[
+                                const SizedBox(height: 6),
+                                LinearProgressIndicator(
+                                  value: ((step.mcpProgress ?? 0) /
+                                          step.mcpProgressTotal!)
+                                      .clamp(0.0, 1.0),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
               if (step.kind == ChatStepKind.mcpTool &&
@@ -1240,7 +1353,13 @@ class _ChatStepCardState extends State<ChatStepCard> {
               Text('Output', style: labelStyle),
               const SizedBox(height: 4),
             ],
-            SelectableText(step.codeOrOutput, style: monoStyle),
+            VirtualizedStepCodeBox(
+              text: step.codeOrOutput,
+              fontSize: widget.codeFontSize - 0.5,
+              diffMode: false,
+              maxHeight: 180,
+              framed: false,
+            ),
           ],
         ],
       );
@@ -1260,14 +1379,23 @@ class _ChatStepCardState extends State<ChatStepCard> {
             const SizedBox(height: 8),
             Text('Output', style: labelStyle),
             const SizedBox(height: 4),
-            SelectableText(step.codeOrOutput, style: monoStyle),
+            VirtualizedStepCodeBox(
+              text: step.codeOrOutput,
+              fontSize: widget.codeFontSize - 0.5,
+              diffMode: false,
+              maxHeight: 180,
+              framed: false,
+            ),
           ],
         ],
       );
     } else {
-      content = SelectableText(
-        step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
-        style: monoStyle,
+      content = VirtualizedStepCodeBox(
+        text: step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
+        fontSize: widget.codeFontSize - 0.5,
+        diffMode: false,
+        maxHeight: 180,
+        framed: false,
       );
     }
 
@@ -1458,9 +1586,19 @@ String? _nonEmptyText(Object? value) {
 
 List<AskQuestionItem> _parseAskQuestions(Map<dynamic, dynamic> raw) {
   final rawList = raw['questions'];
-  if (rawList is! List) return const [];
+  final Iterable<dynamic> items;
+  if (rawList is List) {
+    items = rawList;
+  } else if (raw.containsKey('question') ||
+      raw.containsKey('prompt') ||
+      raw.containsKey('title') ||
+      raw.containsKey('options')) {
+    items = [raw];
+  } else {
+    return const [];
+  }
   final parsed = <AskQuestionItem>[];
-  for (final q in rawList) {
+  for (final q in items) {
     if (q is! Map) continue;
     final question =
         _nonEmptyText(q['question']) ??
@@ -1509,7 +1647,22 @@ List<AskQuestionItem> _parseAskQuestions(Map<dynamic, dynamic> raw) {
   return parsed;
 }
 
+final _askQuestionSpecCache = Expando<Object>('askQuestionSpec');
+const _noAskQuestionSpec = Object();
+
 AskQuestionSpec? resolveAskQuestionSpec(ChatStep step) {
+  final cached = _askQuestionSpecCache[step];
+  if (cached != null) {
+    return identical(cached, _noAskQuestionSpec)
+        ? null
+        : cached as AskQuestionSpec;
+  }
+  final resolved = _resolveAskQuestionSpecUncached(step);
+  _askQuestionSpecCache[step] = resolved ?? _noAskQuestionSpec;
+  return resolved;
+}
+
+AskQuestionSpec? _resolveAskQuestionSpecUncached(ChatStep step) {
   var hasAskMarker = step.rawType.toUpperCase().contains('ASK_QUESTION');
 
   final req = step.requestedInteraction;
@@ -1593,23 +1746,40 @@ class AskQuestionCard extends StatefulWidget {
 }
 
 class _AskQuestionCardState extends State<AskQuestionCard> {
-  final Map<int, Set<int>> _selected = {};
+  final Map<int, Set<String>> _selectedIds = {};
   final Map<int, TextEditingController> _writeIns = {};
+  final Map<int, bool> _writeInHasText = {};
+
+  bool get _hasAnyAnswer {
+    final qs = widget.spec.questions;
+    for (var i = 0; i < qs.length; i++) {
+      final q = qs[i];
+      final sel = _selectedIds[i];
+      if (sel != null && q.options.any((opt) => sel.contains(opt.payloadId))) {
+        return true;
+      }
+      if ((_writeIns[i]?.text.trim() ?? '').isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   @override
   void didUpdateWidget(covariant AskQuestionCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     final qs = widget.spec.questions;
-    _selected.removeWhere((qi, _) => qi < 0 || qi >= qs.length);
-    for (final entry in _selected.entries) {
-      final optionCount = qs[entry.key].options.length;
-      entry.value.removeWhere((oi) => oi < 0 || oi >= optionCount);
+    _selectedIds.removeWhere((qi, _) => qi < 0 || qi >= qs.length);
+    for (final entry in _selectedIds.entries) {
+      final validIds = qs[entry.key].options.map((o) => o.payloadId).toSet();
+      entry.value.removeWhere((id) => !validIds.contains(id));
     }
     final staleControllers = _writeIns.keys
         .where((qi) => qi < 0 || qi >= qs.length)
         .toList();
     for (final qi in staleControllers) {
       _writeIns.remove(qi)?.dispose();
+      _writeInHasText.remove(qi);
     }
   }
 
@@ -1621,23 +1791,40 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
     super.dispose();
   }
 
-  void _toggleOption(int qi, int oi, {required bool isMultiSelect}) {
+  void _toggleOption(int qi, String payloadId, {required bool isMultiSelect}) {
     setState(() {
-      final set = _selected.putIfAbsent(qi, () => <int>{});
-      final alreadySelected = set.contains(oi);
+      final set = _selectedIds.putIfAbsent(qi, () => <String>{});
+      final alreadySelected = set.contains(payloadId);
       if (isMultiSelect) {
         if (alreadySelected) {
-          set.remove(oi);
+          set.remove(payloadId);
         } else {
-          set.add(oi);
+          set.add(payloadId);
         }
       } else {
         set.clear();
         if (!alreadySelected) {
-          set.add(oi);
+          set.add(payloadId);
+          _writeIns[qi]?.clear();
+          _writeInHasText[qi] = false;
         }
       }
     });
+  }
+
+  void _onWriteInChanged(int qi, String value, {required bool isMultiSelect}) {
+    final hasText = value.trim().isNotEmpty;
+    final prevHasText = _writeInHasText[qi] ?? false;
+    final clearSelection =
+        !isMultiSelect && hasText && (_selectedIds[qi]?.isNotEmpty ?? false);
+    if (clearSelection) {
+      _selectedIds[qi]!.clear();
+    }
+    if (hasText != prevHasText || clearSelection) {
+      setState(() {
+        _writeInHasText[qi] = hasText;
+      });
+    }
   }
 
   void _submit({bool cancelled = false}) {
@@ -1645,10 +1832,10 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
     final responses = <Map<String, dynamic>>[];
     for (var i = 0; i < qs.length; i++) {
       final q = qs[i];
-      final indices = (_selected[i] ?? const <int>{}).toList()..sort();
+      final selected = _selectedIds[i] ?? const <String>{};
       final selIds = [
-        for (final oi in indices)
-          if (oi >= 0 && oi < q.options.length) q.options[oi].payloadId,
+        for (final opt in q.options)
+          if (selected.contains(opt.payloadId)) opt.payloadId,
       ];
       final custom = _writeIns[i]?.text.trim() ?? '';
       responses.add({
@@ -1667,6 +1854,7 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
     final textTheme = Theme.of(context).textTheme;
     final qs = widget.spec.questions;
     final locked = widget.busy || widget.answered;
+    final canSubmit = !locked && _hasAnyAnswer;
     final statusLabel = widget.busy
         ? 'Sending response…'
         : widget.answered
@@ -1705,7 +1893,9 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                       final opt = qs[qi].options[oi];
                       final multi = qs[qi].isMultiSelect;
                       final isSel =
-                          (_selected[qi] ?? const <int>{}).contains(oi);
+                          (_selectedIds[qi] ?? const <String>{}).contains(
+                            opt.payloadId,
+                          );
                       final icon = multi
                           ? (isSel
                                 ? Icons.check_box_rounded
@@ -1715,7 +1905,12 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                                 : Icons.radio_button_unchecked_rounded);
                       return Semantics(
                         inMutuallyExclusiveGroup: !multi,
+                        checked: isSel,
                         selected: isSel,
+                        button: true,
+                        hint: qs[qi].question.isNotEmpty
+                            ? qs[qi].question
+                            : null,
                         child: Material(
                           color: isSel
                               ? scheme.secondaryContainer
@@ -1738,7 +1933,7 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                                 ? null
                                 : () => _toggleOption(
                                     qi,
-                                    oi,
+                                    opt.payloadId,
                                     isMultiSelect: multi,
                                   ),
                             child: Padding(
@@ -1793,6 +1988,15 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                     () => TextEditingController(),
                   ),
                   enabled: !locked,
+                  textInputAction: TextInputAction.send,
+                  onChanged: (value) => _onWriteInChanged(
+                    qi,
+                    value,
+                    isMultiSelect: qs[qi].isMultiSelect,
+                  ),
+                  onSubmitted: (_) {
+                    if (canSubmit) _submit();
+                  },
                   style: textTheme.bodySmall,
                   decoration: const InputDecoration(
                     hintText: 'Other (optional)…',
@@ -1848,7 +2052,7 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                   ),
                   if (qs.isNotEmpty)
                     FilledButton(
-                      onPressed: locked ? null : () => _submit(),
+                      onPressed: canSubmit ? () => _submit() : null,
                       child: const Text('Submit'),
                     ),
                 ],
@@ -1892,13 +2096,11 @@ class ElapsedDurationLabel extends StatefulWidget {
     super.key,
     required this.active,
     required this.label,
-    this.anchor,
     this.style,
   });
 
   final bool active;
   final String Function() label;
-  final DateTime? anchor;
   final TextStyle? style;
 
   @override

@@ -139,13 +139,12 @@ void main() {
         home: Builder(
           builder: (context) {
             for (var i = 0; i < 100; i++) {
-              AgyMarkdownView(data: 'Reply $i').build(context);
+              parseBlocksForTest('Reply $i');
             }
             expect(markdownBlockCacheEntryCount, 96);
             clearMarkdownBlockCache();
             for (var i = 0; i < 24; i++) {
-              AgyMarkdownView(data: '```text\n${'x' * 30000}$i\n```')
-                  .build(context);
+              parseBlocksForTest('```text\n${'x' * 30000}$i\n```');
             }
             return const SizedBox.shrink();
           },
@@ -214,7 +213,7 @@ void main() {
         ),
       ]);
       await tester.pump();
-      AgyMarkdownView(data: 'Another completed reply').build(inspector.context);
+      parseBlocksForTest('Another completed reply');
       decodeBase64Cached('ZGVm');
       _highlight('final value = 43;');
       expect(InspectorPanel.debugDiffCacheStats(inspector).entries, 1);

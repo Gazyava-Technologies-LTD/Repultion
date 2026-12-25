@@ -542,7 +542,7 @@ List<InlineSpan> _parseInlineCached(
 /// - Recursive inline parser (nested `` `code` `` and links inside `**bold**` / `*italic*`)
 /// - Selectable inline code with a tonal background
 /// - Nested bullet & numbered lists with real indentation, tables, dividers, and code cards
-class AgyMarkdownView extends StatelessWidget {
+class AgyMarkdownView extends StatefulWidget {
   const AgyMarkdownView({
     super.key,
     required this.data,
@@ -567,30 +567,47 @@ class AgyMarkdownView extends StatelessWidget {
   final ValueChanged<String>? onOpenConversation;
 
   @override
+  State<AgyMarkdownView> createState() => _AgyMarkdownViewState();
+}
+
+class _AgyMarkdownViewState extends State<AgyMarkdownView> {
+  String _selectedPlainText = '';
+
+  @override
+  void didUpdateWidget(covariant AgyMarkdownView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.data.isEmpty && _selectedPlainText.isNotEmpty) {
+      _selectedPlainText = '';
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final entry = _parseBlocksCached(data, isStreaming: isStreaming);
+    final entry = _parseBlocksCached(
+      widget.data,
+      isStreaming: widget.isStreaming,
+    );
     final blocks = entry.blocks;
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
     }
-    String selectedPlainText = '';
     return SelectionArea(
       onSelectionChanged: (content) {
-        selectedPlainText = content?.plainText.trim() ?? '';
+        _selectedPlainText = content?.plainText.trim() ?? '';
       },
       contextMenuBuilder: (ctx, selectableRegionState) {
         final items = List<ContextMenuButtonItem>.from(
           selectableRegionState.contextMenuButtonItems,
         );
-        if (onAddToChat != null && selectedPlainText.isNotEmpty) {
-          final quote = selectedPlainText;
+        if (widget.onAddToChat != null && _selectedPlainText.isNotEmpty) {
+          final quote = _selectedPlainText;
           items.insert(
             0,
             ContextMenuButtonItem(
               label: 'Add to Chat',
               onPressed: () {
                 ContextMenuController.removeAny();
-                onAddToChat!(quote);
+                widget.onAddToChat!(quote);
               },
             ),
           );
@@ -601,8 +618,9 @@ class AgyMarkdownView extends StatelessWidget {
         );
       },
       child: _MarkdownLinkScope(
-        view: this,
-        sidecarItems: controller?.sidecarItems ?? const [],
+        view: widget,
+        state: this,
+        sidecarItems: widget.controller?.sidecarItems ?? const [],
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -641,7 +659,10 @@ class AgyMarkdownView extends StatelessWidget {
 
     switch (block.kind) {
       case _MdKind.code:
-        final card = _MarkdownCodeBlock(block: block, codeFontSize: codeFontSize);
+        final card = _MarkdownCodeBlock(
+          block: block,
+          codeFontSize: widget.codeFontSize,
+        );
         if (block.indentLevel <= 0) return card;
         return Padding(
           padding: EdgeInsets.only(left: block.indentLevel * 20.0),
@@ -797,14 +818,14 @@ class AgyMarkdownView extends StatelessWidget {
         return _MarkdownImageCard(
           source: block.text,
           alt: block.language,
-          onOpenFile: onOpenFile,
+          onOpenFile: widget.onOpenFile,
         );
 
       case _MdKind.pluginCard:
         return InlinePluginMarketplaceCard(
           catalogId: block.text,
-          controller: controller,
-          onOpenPlugin: onOpenCustomization,
+          controller: widget.controller,
+          onOpenPlugin: widget.onOpenCustomization,
         );
 
       case _MdKind.table:
@@ -909,7 +930,7 @@ class AgyMarkdownView extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final code = TextStyle(
       fontFamily: kCodeFontFamily,
-      fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
+      fontSize: (widget.codeFontSize - 0.5).clamp(11.0, 16.0),
       height: 1.3,
       color: scheme.primary,
       backgroundColor: scheme.surfaceContainerHigh,
@@ -940,10 +961,10 @@ class AgyMarkdownView extends StatelessWidget {
           child: InlineCustomizationPill(
             label: label,
             dirName: dir,
-            controller: controller,
-            onTap: onOpenCustomization == null
+            controller: widget.controller,
+            onTap: widget.onOpenCustomization == null
                 ? null
-                : () => onOpenCustomization!(dir),
+                : () => widget.onOpenCustomization!(dir),
           ),
         );
       }
@@ -952,7 +973,7 @@ class AgyMarkdownView extends StatelessWidget {
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
-            controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
+            widget.controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
       );
       if (parsed != null) {
         return Padding(
@@ -961,10 +982,10 @@ class AgyMarkdownView extends StatelessWidget {
             label: label,
             sidecarId: parsed.sidecarId,
             viewPath: parsed.viewPath,
-            controller: controller,
-            onTap: onOpenSidecar == null
+            controller: widget.controller,
+            onTap: widget.onOpenSidecar == null
                 ? null
-                : () => onOpenSidecar!(parsed.sidecarId, parsed.viewPath),
+                : () => widget.onOpenSidecar!(parsed.sidecarId, parsed.viewPath),
           ),
         );
       }
@@ -977,9 +998,9 @@ class AgyMarkdownView extends StatelessWidget {
           child: InlineConversationPill(
             label: label,
             conversationId: convId,
-            onTap: onOpenConversation == null
+            onTap: widget.onOpenConversation == null
                 ? null
-                : () => onOpenConversation!(convId),
+                : () => widget.onOpenConversation!(convId),
           ),
         );
       }
@@ -1034,8 +1055,8 @@ class AgyMarkdownView extends StatelessWidget {
   Future<void> _handleLinkTap(String target) {
     if (target.startsWith('customization://')) {
       final dir = parseCustomizationDir(target);
-      if (dir != null && onOpenCustomization != null) {
-        onOpenCustomization!(dir);
+      if (dir != null && widget.onOpenCustomization != null) {
+        widget.onOpenCustomization!(dir);
         return Future.value();
       }
     }
@@ -1043,32 +1064,34 @@ class AgyMarkdownView extends StatelessWidget {
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
-            controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
+            widget.controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
       );
-      if (parsed != null && onOpenSidecar != null) {
-        onOpenSidecar!(parsed.sidecarId, parsed.viewPath);
+      if (parsed != null && widget.onOpenSidecar != null) {
+        widget.onOpenSidecar!(parsed.sidecarId, parsed.viewPath);
         return Future.value();
       }
     }
     if (target.startsWith('conversation://')) {
       final convId = parseConversationId(target);
-      if (convId != null && onOpenConversation != null) {
-        onOpenConversation!(convId);
+      if (convId != null && widget.onOpenConversation != null) {
+        widget.onOpenConversation!(convId);
         return Future.value();
       }
     }
-    return launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
+    return launchSafeMarkdownLink(target, onOpenFile: widget.onOpenFile);
   }
 }
 
 class _MarkdownLinkScope extends InheritedWidget {
   const _MarkdownLinkScope({
     required this.view,
+    required this.state,
     required this.sidecarItems,
     required super.child,
   });
 
   final AgyMarkdownView view;
+  final _AgyMarkdownViewState state;
   final List<SidecarStatusItem> sidecarItems;
 
   @override
@@ -1093,7 +1116,7 @@ class _MarkdownLink extends StatelessWidget {
   Widget build(BuildContext context) {
     final scope = context
         .dependOnInheritedWidgetOfExactType<_MarkdownLinkScope>()!;
-    return scope.view._buildLink(context, label, target, style);
+    return scope.state._buildLink(context, label, target, style);
   }
 }
 
@@ -1154,11 +1177,121 @@ Map<int, _InlineLinkBounds> _scanInlineLinks(String text) {
   return links;
 }
 
-String _maskLinksForFormatting(String text, Map<int, _InlineLinkBounds> links) {
-  if (links.isEmpty) return text;
+typedef _InlineMathBounds = ({int contentStart, int contentEnd, int end});
 
-  // Keep the original offsets while hiding delimiters inside whole link tokens.
-  // Inline code consumes its contents before a later link start can match.
+Map<int, _InlineMathBounds> _scanInlineMath(
+  String text,
+  Map<int, _InlineLinkBounds> links,
+) {
+  if (!text.contains(r'$') && !text.contains(r'\(')) return const {};
+  final math = <int, _InlineMathBounds>{};
+  var noMoreParenMath = false;
+  var failedDollarLineEnd = -1;
+  var offset = 0;
+
+  while (offset < text.length) {
+    final link = links[offset];
+    if (link != null) {
+      offset = link.targetEnd + 1;
+      continue;
+    }
+    final cu = text.codeUnitAt(offset);
+    if (cu == 0x60) {
+      final code = _inlineFormatting.matchAsPrefix(text, offset);
+      offset = code?.end ?? offset + 1;
+      continue;
+    }
+    if (cu == 0x5c && offset + 1 < text.length) {
+      if (!noMoreParenMath && text.codeUnitAt(offset + 1) == 0x28) {
+        final close = text.indexOf(r'\)', offset + 2);
+        if (close == -1) {
+          noMoreParenMath = true;
+          offset += 2;
+          continue;
+        }
+        final nl = text.indexOf('\n', offset + 2);
+        if (nl == -1 || nl > close) {
+          final inner = text.substring(offset + 2, close).trim();
+          if (inner.isNotEmpty) {
+            math[offset] = (
+              contentStart: offset + 2,
+              contentEnd: close,
+              end: close + 2,
+            );
+            offset = close + 2;
+            continue;
+          }
+        }
+      }
+      offset += 2;
+      continue;
+    }
+    if (cu == 0x24 && offset >= failedDollarLineEnd) {
+      final prevIsDollar = offset > 0 && text.codeUnitAt(offset - 1) == 0x24;
+      final next = offset + 1 < text.length ? text.codeUnitAt(offset + 1) : -1;
+      final nextInvalid =
+          next == -1 ||
+          next == 0x24 ||
+          next == 0x20 ||
+          next == 0x09 ||
+          next == 0x0a ||
+          next == 0x0d;
+      if (!prevIsDollar && !nextInvalid) {
+        var scan = offset + 1;
+        var close = -1;
+        while (scan < text.length) {
+          final s = text.codeUnitAt(scan);
+          if (s == 0x0a || s == 0x0d) break;
+          if (s == 0x5c && scan + 1 < text.length) {
+            scan += 2;
+            continue;
+          }
+          if (s == 0x24) {
+            final before = text.codeUnitAt(scan - 1);
+            final after = scan + 1 < text.length ? text.codeUnitAt(scan + 1) : -1;
+            final beforeSpace = before == 0x20 || before == 0x09;
+            final afterDigit = after >= 0x30 && after <= 0x39;
+            final afterDollar = after == 0x24;
+            if (scan > offset + 1 &&
+                !beforeSpace &&
+                !afterDigit &&
+                !afterDollar) {
+              close = scan;
+              break;
+            }
+          }
+          scan++;
+        }
+        if (close != -1) {
+          final inner = text.substring(offset + 1, close).trim();
+          if (inner.isNotEmpty) {
+            math[offset] = (
+              contentStart: offset + 1,
+              contentEnd: close,
+              end: close + 1,
+            );
+            offset = close + 1;
+            continue;
+          }
+        } else {
+          failedDollarLineEnd = scan;
+        }
+      }
+    }
+    offset++;
+  }
+  return math;
+}
+
+String _maskLinksAndMathForFormatting(
+  String text,
+  Map<int, _InlineLinkBounds> links,
+  Map<int, _InlineMathBounds> mathSpans,
+) {
+  if (links.isEmpty && mathSpans.isEmpty) return text;
+
+  // Keep the original offsets while hiding delimiters inside whole link/math tokens.
+  // Inline code consumes its contents before a later link or math start can match.
   final masked = StringBuffer();
   var last = 0;
   var offset = 0;
@@ -1170,12 +1303,20 @@ String _maskLinksForFormatting(String text, Map<int, _InlineLinkBounds> links) {
         ..write(text.substring(last, offset))
         ..write('x' * (end - offset));
       last = offset = end;
-    } else {
-      final code = text.codeUnitAt(offset) == 0x60
-          ? _inlineFormatting.matchAsPrefix(text, offset)
-          : null;
-      offset = code?.end ?? offset + 1;
+      continue;
     }
+    final math = mathSpans[offset];
+    if (math != null) {
+      masked
+        ..write(text.substring(last, offset))
+        ..write('x' * (math.end - offset));
+      last = offset = math.end;
+      continue;
+    }
+    final code = text.codeUnitAt(offset) == 0x60
+        ? _inlineFormatting.matchAsPrefix(text, offset)
+        : null;
+    offset = code?.end ?? offset + 1;
   }
   if (last == 0) return text;
   masked.write(text.substring(last));
@@ -1191,22 +1332,31 @@ List<InlineSpan> _parseInline(
   final occurrences = linkOccurrences ?? <(String, String), int>{};
   final spans = <InlineSpan>[];
   final links = _scanInlineLinks(text);
-  final formattingText = _maskLinksForFormatting(text, links);
+  final mathSpans = _scanInlineMath(text, links);
+  final formattingText = _maskLinksAndMathForFormatting(text, links, mathSpans);
   var last = 0;
   var offset = 0;
 
   while (offset < text.length) {
     final link = links[offset];
-    final formatting = switch (text.codeUnitAt(offset)) {
-      0x60 => _inlineFormatting.matchAsPrefix(text, offset),
-      0x2a || 0x7e => _inlineFormatting.matchAsPrefix(formattingText, offset),
-      _ => null,
-    };
+    final math = link == null ? mathSpans[offset] : null;
+    final formatting = (link == null && math == null)
+        ? switch (text.codeUnitAt(offset)) {
+            0x60 => _inlineFormatting.matchAsPrefix(text, offset),
+            0x2a || 0x7e => _inlineFormatting.matchAsPrefix(
+              formattingText,
+              offset,
+            ),
+            _ => null,
+          }
+        : null;
     final isEscapedPipe =
+        link == null &&
+        math == null &&
         text.codeUnitAt(offset) == 0x5c &&
         offset + 1 < text.length &&
         text.codeUnitAt(offset + 1) == 0x7c;
-    if (link == null && formatting == null && !isEscapedPipe) {
+    if (link == null && math == null && formatting == null && !isEscapedPipe) {
       offset++;
       continue;
     }
@@ -1217,6 +1367,18 @@ List<InlineSpan> _parseInline(
     if (isEscapedPipe) {
       spans.add(TextSpan(text: '|', style: base));
       offset += 2;
+    } else if (math != null) {
+      final expr = text.substring(math.contentStart, math.contentEnd).trim();
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: InlineLatexMathView(
+            source: expr,
+            fontSize: base?.fontSize ?? 14,
+          ),
+        ),
+      );
+      offset = math.end;
     } else if (link != null) {
       final label = text.substring(offset + 1, link.labelEnd);
       final target = text.substring(link.labelEnd + 2, link.targetEnd);
@@ -1556,39 +1718,43 @@ _ParseTailResult _parseBlocksRange(
       continue;
     }
 
-    if (trimmed.startsWith(r'$$')) {
-      flushParagraph();
-      clearListContext();
-      if (trimmed.length > 4 && trimmed.endsWith(r'$$')) {
-        blocks.add(
-          _MdBlock(
-            kind: _MdKind.math,
-            text: trimmed.substring(2, trimmed.length - 2).trim(),
-          ),
-        );
-        markSafeAfterLine(cur);
-        continue;
-      }
-      final mathBuf = StringBuffer();
+    if (trimmed.startsWith(r'$$') || trimmed.startsWith(r'\[')) {
+      final closeDelim = trimmed.startsWith(r'$$') ? r'$$' : r'\]';
       final firstRest = trimmed.substring(2).trim();
-      if (firstRest.isNotEmpty) mathBuf.writeln(firstRest);
-      var closedMath = false;
-      var lastMathLine = cur;
-      while (idx < lines.length) {
-        lastMathLine = idx;
-        final ml = lines[idx++];
-        final mTrim = ml.trim();
-        if (mTrim.endsWith(r'$$')) {
-          final beforeEnd = mTrim.substring(0, mTrim.length - 2).trim();
-          if (beforeEnd.isNotEmpty) mathBuf.writeln(beforeEnd);
-          closedMath = true;
+      if (trimmed.length >= 4 && trimmed.endsWith(closeDelim)) {
+        final inner = trimmed.substring(2, trimmed.length - 2).trim();
+        if (inner.isNotEmpty) {
+          flushParagraph();
+          clearListContext();
+          blocks.add(_MdBlock(kind: _MdKind.math, text: inner));
+          markSafeAfterLine(cur);
+          continue;
+        }
+      }
+      var closeIdx = -1;
+      for (var scan = idx; scan < lines.length; scan++) {
+        if (lines[scan].trim().endsWith(closeDelim)) {
+          closeIdx = scan;
           break;
         }
-        mathBuf.writeln(ml);
       }
-      blocks.add(_MdBlock(kind: _MdKind.math, text: mathBuf.toString().trim()));
-      if (closedMath) markSafeAfterLine(lastMathLine);
-      continue;
+      if (closeIdx >= 0) {
+        flushParagraph();
+        clearListContext();
+        final mathBuf = StringBuffer();
+        if (firstRest.isNotEmpty) mathBuf.writeln(firstRest);
+        while (idx < closeIdx) {
+          mathBuf.writeln(lines[idx++]);
+        }
+        final mTrim = lines[idx++].trim();
+        final beforeEnd = mTrim.substring(0, mTrim.length - 2).trim();
+        if (beforeEnd.isNotEmpty) mathBuf.writeln(beforeEnd);
+        blocks.add(
+          _MdBlock(kind: _MdKind.math, text: mathBuf.toString().trim()),
+        );
+        markSafeAfterLine(closeIdx);
+        continue;
+      }
     }
 
     if (_mdDividerRe.hasMatch(trimmed)) {
@@ -1889,80 +2055,6 @@ List<String> _splitTableRow(String line) {
   return cells;
 }
 
-/// Converts common LaTeX math commands into clean Unicode mathematical typography
-/// for 100% native rendering without embedding a WebView.
-String formatLatexToReadable(String raw) {
-  var s = raw.trim();
-  const replacements = <String, String>{
-    r'\alpha': 'α',
-    r'\beta': 'β',
-    r'\gamma': 'γ',
-    r'\delta': 'δ',
-    r'\epsilon': 'ε',
-    r'\theta': 'θ',
-    r'\lambda': 'λ',
-    r'\mu': 'μ',
-    r'\pi': 'π',
-    r'\sigma': 'σ',
-    r'\tau': 'τ',
-    r'\phi': 'φ',
-    r'\omega': 'ω',
-    r'\Delta': 'Δ',
-    r'\Sigma': 'Σ',
-    r'\Omega': 'Ω',
-    r'\infty': '∞',
-    r'\sum': '∑',
-    r'\prod': '∏',
-    r'\int': '∫',
-    r'\partial': '∂',
-    r'\nabla': '∇',
-    r'\pm': '±',
-    r'\mp': '∓',
-    r'\times': '×',
-    r'\cdot': '·',
-    r'\div': '÷',
-    r'\leq': '≤',
-    r'\le': '≤',
-    r'\geq': '≥',
-    r'\ge': '≥',
-    r'\neq': '≠',
-    r'\ne': '≠',
-    r'\approx': '≈',
-    r'\equiv': '≡',
-    r'\in': '∈',
-    r'\notin': '∉',
-    r'\subset': '⊂',
-    r'\subseteq': '⊆',
-    r'\cup': '∪',
-    r'\cap': '∩',
-    r'\forall': '∀',
-    r'\exists': '∃',
-    r'\rightarrow': '→',
-    r'\to': '→',
-    r'\leftarrow': '←',
-    r'\Rightarrow': '⇒',
-    r'\Leftarrow': '⇐',
-    r'\Leftrightarrow': '⇔',
-    r'\sqrt': '√',
-    r'\left': '',
-    r'\right': '',
-  };
-  // Handle \frac{a}{b} -> (a)/(b)
-  s = s.replaceAllMapped(
-    RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
-    (m) => '(${m.group(1)}) / (${m.group(2)})',
-  );
-  // Handle \text{...} / \mathrm{...}
-  s = s.replaceAllMapped(
-    RegExp(r'\\(?:text|mathrm|mathbf)\{([^{}]+)\}'),
-    (m) => m.group(1)!,
-  );
-  replacements.forEach((k, v) {
-    s = s.replaceAll(k, v);
-  });
-  return s.replaceAll(RegExp(r'\s+'), ' ').trim();
-}
-
 class _MermaidDiagramCard extends StatefulWidget {
   const _MermaidDiagramCard({
     required this.source,
@@ -2039,7 +2131,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
               ),
             )
           else
-            NativeMermaidCanvas(graph: graph),
+            NativeMermaidCanvas(graph: graph, source: widget.source),
         ],
       ),
     );
@@ -2237,7 +2329,7 @@ class _MarkdownImageCard extends StatelessWidget {
                                   if (onOpenFile != null && localPath != null)
                                     TextButton(
                                       onPressed: () {
-                                        Navigator.of(context).pop();
+                                        Navigator.of(dialogContext).pop();
                                         onOpenFile!(source);
                                       },
                                       child: const Text('Open in Inspector'),

@@ -225,6 +225,9 @@ mixin ChatApi {
     attachments: attachments,
   );
 
+  bool? feedbackForMessage(String messageId) =>
+      chatController.feedbackForMessage(messageId);
+
   Future<void> sendFeedback(String messageId, {required bool positive}) =>
       chatController.sendFeedback(messageId, positive: positive);
 
