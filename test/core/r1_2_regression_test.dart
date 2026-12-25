@@ -1380,7 +1380,60 @@ void main() {
         'b',
         const ServerStatus(state: 'running', port: 9101, pid: 200),
       );
-      expect(closedB, ['Worker restarted']);
+      expect(closedB, ['Server restarted']);
+
+      // Verify the ClusterTurns onClose path treats the restart reason as failover-eligible.
+      final host = _TestClusterHost(
+        accounts: const [AccountProfile(id: 'b', appDataDir: 'b', label: 'B')],
+        onStartStream: (streamId, profileId, onMessage, onClose) =>
+            ctrl.startPoolStream(
+              streamId,
+              profileId,
+              kLanguageServerService,
+              'StreamAgentStateUpdates',
+              const {},
+              onMessage,
+              onClose: onClose,
+            ),
+      );
+      final turns = ClusterTurns(host);
+      Object? turnError;
+      final turnFuture = turns
+          .run(
+            workspaceMode: HarnessWorkspaceMode.readOnly,
+            workspaceUri: null,
+            runId: 1,
+            streamTag: 'restart_failover',
+            profileId: 'b',
+            prompt: 'go',
+            modelId: null,
+            workspaceUriOverride: null,
+            includeWorkspace: false,
+            onCascadeStarted: (_) {},
+            onProgress: (_, _, _, _, _) {},
+            onWaitingChanged: (_, _) {},
+            isCancelled: () => false,
+          )
+          .then<String?>(
+            (_) => null,
+            onError: (Object e) {
+              turnError = e;
+              return null;
+            },
+          );
+      await tester.pump();
+
+      ctrl.pool.updatePoolWorker(
+        'b',
+        const ServerStatus(state: 'running', port: 9101, pid: 300),
+      );
+      await turnFuture;
+      expect(turnError, isA<StateError>());
+      expect(
+        (turnError! as StateError).message,
+        'Worker unavailable: Server restarted',
+      );
+      expect(isFailoverEligibleError(turnError!), isTrue);
     },
   );
 }

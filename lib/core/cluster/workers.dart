@@ -91,7 +91,7 @@ class WorkerPool {
             previous.status.sameRunningProcess(status));
     if (!sameSession && previous != null) {
       if (id != _readPrimaryProfileId()) {
-        _closeCustomStreamsForProfile(id, 'Worker restarted');
+        _closeCustomStreamsForProfile(id, 'Server restarted');
       }
       removePoolWorker(id);
       if (isProbe) quotaProbeWorkers.add(id);
