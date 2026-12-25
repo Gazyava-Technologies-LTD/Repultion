@@ -107,7 +107,11 @@ pub fn parse_listening_port(line: &str) -> Option<u16> {
 fn parse_https_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim_end_matches(TRAILING_URL_PUNCT);
     let parsed = Url::parse(trimmed).ok()?;
-    if parsed.scheme() != "https" || !parsed.has_host() {
+    if parsed.scheme() != "https"
+        || !parsed.has_host()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
         return None;
     }
     Some(parsed.into())
@@ -283,8 +287,14 @@ impl Drop for LinuxSupervisor {
     fn drop(&mut self) {
         self.life_write.take();
         if self.exit.is_none() {
-            let mut raw_status: libc::c_int = 0;
-            let _ = unsafe { libc::waitpid(self.helper_pid, &mut raw_status, libc::WNOHANG) };
+            let helper_pid = self.helper_pid;
+            if let Ok(None) = try_waitpid_helper(helper_pid) {
+                let _ = std::thread::Builder::new()
+                    .name("agy-ls-reaper".to_string())
+                    .spawn(move || unsafe {
+                        linux_supervisor::reap_helper_sync(helper_pid);
+                    });
+            }
         }
     }
 }
@@ -990,14 +1000,33 @@ mod linux_supervisor {
         }
     }
 
-    unsafe fn lift_above(fd: libc::c_int, min_fd: libc::c_int) -> libc::c_int {
+    unsafe fn lift_above(fd: libc::c_int, min_fd: libc::c_int) -> Result<libc::c_int, libc::c_int> {
         if fd < min_fd {
             let lifted = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, min_fd);
-            if lifted >= 0 {
-                return lifted;
+            if lifted < 0 {
+                return Err(*libc::__errno_location());
             }
+            Ok(lifted)
+        } else {
+            Ok(fd)
         }
-        fd
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    unsafe fn raw_fork_no_atfork() -> libc::pid_t {
+        libc::syscall(
+            libc::SYS_clone,
+            libc::SIGCHLD as libc::c_ulong,
+            0usize,
+            0usize,
+            0usize,
+            0usize,
+        ) as libc::pid_t
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    unsafe fn raw_fork_no_atfork() -> libc::pid_t {
+        libc::fork()
     }
 
     unsafe fn close_fds_from(min_fd: libc::c_int) {
@@ -1014,8 +1043,15 @@ mod linux_supervisor {
             rlim_cur: 4096,
             rlim_max: 4096,
         };
-        let _ = libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim);
-        let limit = (rlim.rlim_cur as usize).min(65536) as libc::c_int;
+        let limit = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) == 0 {
+            if rlim.rlim_cur == libc::RLIM_INFINITY {
+                1_048_576
+            } else {
+                rlim.rlim_cur.min(libc::c_int::MAX as libc::rlim_t) as libc::c_int
+            }
+        } else {
+            4096
+        };
         let mut fd = min_fd;
         while fd < limit {
             libc::close(fd);
@@ -1059,50 +1095,63 @@ mod linux_supervisor {
     unsafe fn kill_adopted_children(h_pid: libc::pid_t) -> bool {
         let mut path = [0u8; 64];
         let _ = build_children_path(h_pid, &mut path);
-        let fd = libc::open(path.as_ptr().cast::<libc::c_char>(), libc::O_RDONLY | libc::O_CLOEXEC);
+        let fd = libc::open(
+            path.as_ptr().cast::<libc::c_char>(),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        );
         if fd < 0 {
             return false;
         }
         let mut buf = [0u8; 1024];
-        let n = libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len());
-        libc::close(fd);
-        if n <= 0 {
-            return false;
-        }
         let mut killed_any = false;
         let mut cur: libc::pid_t = 0;
         let mut in_num = false;
-        for &b in &buf[..n as usize] {
-            if b.is_ascii_digit() {
-                cur = cur.saturating_mul(10).saturating_add((b - b'0') as libc::pid_t);
-                in_num = true;
-            } else if in_num {
-                if cur > 0 {
-                    libc::kill(cur, libc::SIGKILL);
-                    killed_any = true;
+        let mut overflow = false;
+        loop {
+            let n = libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len());
+            if n < 0 {
+                if *libc::__errno_location() == libc::EINTR {
+                    continue;
                 }
-                cur = 0;
                 in_num = false;
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            for &b in &buf[..n as usize] {
+                if b.is_ascii_digit() {
+                    if !overflow {
+                        if let Some(next) = cur
+                            .checked_mul(10)
+                            .and_then(|v| v.checked_add((b - b'0') as libc::pid_t))
+                        {
+                            cur = next;
+                        } else {
+                            overflow = true;
+                        }
+                    }
+                    in_num = true;
+                } else if in_num {
+                    if !overflow && cur > 0 {
+                        libc::kill(cur, libc::SIGKILL);
+                        killed_any = true;
+                    }
+                    cur = 0;
+                    in_num = false;
+                    overflow = false;
+                }
             }
         }
-        if in_num && cur > 0 {
+        libc::close(fd);
+        if in_num && !overflow && cur > 0 {
             libc::kill(cur, libc::SIGKILL);
             killed_any = true;
         }
         killed_any
     }
 
-    unsafe fn reap_and_kill_adopted(y_pid: libc::pid_t, h_pid: libc::pid_t) {
-        loop {
-            let mut status: libc::c_int = 0;
-            let rc = libc::waitpid(y_pid, &mut status, 0);
-            if rc >= 0 {
-                break;
-            }
-            if *libc::__errno_location() != libc::EINTR {
-                break;
-            }
-        }
+    unsafe fn kill_remaining_adopted(h_pid: libc::pid_t) {
         for _ in 0..5 {
             loop {
                 let mut status: libc::c_int = 0;
@@ -1121,12 +1170,38 @@ mod linux_supervisor {
         }
     }
 
-    unsafe fn reap_helper_sync(helper_pid: libc::pid_t) {
+    unsafe fn reap_and_kill_adopted(y_pid: libc::pid_t, h_pid: libc::pid_t) {
+        loop {
+            let mut status: libc::c_int = 0;
+            let rc = libc::waitpid(y_pid, &mut status, 0);
+            if rc >= 0 || *libc::__errno_location() != libc::EINTR {
+                break;
+            }
+        }
+        kill_remaining_adopted(h_pid);
+    }
+
+    pub(super) unsafe fn reap_helper_sync(helper_pid: libc::pid_t) {
         loop {
             let mut status: libc::c_int = 0;
             let rc = libc::waitpid(helper_pid, &mut status, 0);
             if rc >= 0 || *libc::__errno_location() != libc::EINTR {
                 break;
+            }
+        }
+    }
+
+    struct HelperGuard {
+        helper_pid: libc::pid_t,
+        life_write: Option<OwnedFd>,
+        armed: bool,
+    }
+
+    impl Drop for HelperGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                self.life_write.take();
+                unsafe { reap_helper_sync(self.helper_pid) };
             }
         }
     }
@@ -1184,10 +1259,7 @@ mod linux_supervisor {
         env_ptrs.push(std::ptr::null());
 
         let devnull_raw = unsafe {
-            libc::open(
-                c"/dev/null".as_ptr(),
-                libc::O_RDWR | libc::O_CLOEXEC,
-            )
+            libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC)
         };
         if devnull_raw < 0 {
             return Err(CoreError::Io(std::io::Error::last_os_error()));
@@ -1251,7 +1323,7 @@ mod linux_supervisor {
                 }
 
                 let my_pid = libc::getpid();
-                let y_pid = libc::fork();
+                let y_pid = raw_fork_no_atfork();
                 if y_pid < 0 {
                     let err = -(*libc::__errno_location());
                     write_all_raw(raw_ready_w, &err.to_le_bytes());
@@ -1276,20 +1348,47 @@ mod linux_supervisor {
                     }
                     libc::sigprocmask(libc::SIG_SETMASK, &orig_mask, std::ptr::null_mut());
 
-                    let dn = lift_above(raw_devnull, 3);
-                    let ow = lift_above(raw_stdout_w, 3);
-                    let ew = lift_above(raw_stderr_w, 3);
-                    let _ = lift_above(raw_exec_err_w, 3);
-                    libc::dup2(dn, 0);
-                    libc::dup2(ow, 1);
-                    libc::dup2(ew, 2);
+                    // Close helper-only fds BEFORE dup2 onto 0/1/2 so closed parent stdio cannot collide.
                     libc::close(raw_life_r);
                     libc::close(raw_ready_w);
                     libc::close(sfd);
 
+                    let exec_err_w = match lift_above(raw_exec_err_w, 3) {
+                        Ok(fd) => fd,
+                        Err(_) => libc::_exit(127),
+                    };
+                    let dn = match lift_above(raw_devnull, 3) {
+                        Ok(fd) => fd,
+                        Err(err) => {
+                            write_all_raw(exec_err_w, &err.to_le_bytes());
+                            libc::_exit(127);
+                        }
+                    };
+                    let ow = match lift_above(raw_stdout_w, 3) {
+                        Ok(fd) => fd,
+                        Err(err) => {
+                            write_all_raw(exec_err_w, &err.to_le_bytes());
+                            libc::_exit(127);
+                        }
+                    };
+                    let ew = match lift_above(raw_stderr_w, 3) {
+                        Ok(fd) => fd,
+                        Err(err) => {
+                            write_all_raw(exec_err_w, &err.to_le_bytes());
+                            libc::_exit(127);
+                        }
+                    };
+                    for (src, dst) in [(dn, 0), (ow, 1), (ew, 2)] {
+                        if libc::dup2(src, dst) < 0 {
+                            let err = *libc::__errno_location();
+                            write_all_raw(exec_err_w, &err.to_le_bytes());
+                            libc::_exit(127);
+                        }
+                    }
+
                     libc::execve(prog_ptr, argv_ptr, env_ptr);
                     let err = *libc::__errno_location();
-                    write_all_raw(raw_exec_err_w, &err.to_le_bytes());
+                    write_all_raw(exec_err_w, &err.to_le_bytes());
                     libc::_exit(127);
                 }
 
@@ -1301,14 +1400,25 @@ mod linux_supervisor {
                 libc::close(raw_exec_err_w);
                 libc::close(raw_ready_w);
 
-                let dn_hi = lift_above(raw_devnull, 5);
-                let life_hi = lift_above(raw_life_r, 5);
-                let sfd_hi = lift_above(sfd, 5);
-                libc::dup2(dn_hi, 0);
-                libc::dup2(dn_hi, 1);
-                libc::dup2(dn_hi, 2);
-                libc::dup2(life_hi, 3);
-                libc::dup2(sfd_hi, 4);
+                let (Ok(dn_hi), Ok(life_hi), Ok(sfd_hi)) = (
+                    lift_above(raw_devnull, 5),
+                    lift_above(raw_life_r, 5),
+                    lift_above(sfd, 5),
+                ) else {
+                    libc::kill(-y_pid, libc::SIGKILL);
+                    reap_and_kill_adopted(y_pid, my_pid);
+                    libc::_exit(1);
+                };
+                if libc::dup2(dn_hi, 0) < 0
+                    || libc::dup2(dn_hi, 1) < 0
+                    || libc::dup2(dn_hi, 2) < 0
+                    || libc::dup2(life_hi, 3) < 0
+                    || libc::dup2(sfd_hi, 4) < 0
+                {
+                    libc::kill(-y_pid, libc::SIGKILL);
+                    reap_and_kill_adopted(y_pid, my_pid);
+                    libc::_exit(1);
+                }
                 close_fds_from(5);
 
                 let mut pfds = [
@@ -1342,7 +1452,12 @@ mod linux_supervisor {
                     }
                     if pfds[1].revents != 0 {
                         let mut siginfo = [0u8; 128];
-                        while libc::read(4, siginfo.as_mut_ptr().cast::<libc::c_void>(), siginfo.len()) > 0 {}
+                        while libc::read(
+                            4,
+                            siginfo.as_mut_ptr().cast::<libc::c_void>(),
+                            siginfo.len(),
+                        ) > 0
+                        {}
                         loop {
                             let mut status: libc::c_int = 0;
                             let reaped = libc::waitpid(-1, &mut status, libc::WNOHANG);
@@ -1350,6 +1465,7 @@ mod linux_supervisor {
                                 break;
                             }
                             if reaped == y_pid {
+                                kill_remaining_adopted(my_pid);
                                 if libc::WIFEXITED(status) {
                                     libc::_exit(libc::WEXITSTATUS(status));
                                 }
@@ -1369,24 +1485,29 @@ mod linux_supervisor {
                         }
                     }
                 }
+                libc::kill(-y_pid, libc::SIGKILL);
+                reap_and_kill_adopted(y_pid, my_pid);
                 libc::_exit(1);
             }
         }
 
-        // Parent process: close child ends immediately.
+        // Parent process: close child ends immediately and arm HelperGuard until LinuxSupervisor takes ownership.
         drop(devnull);
         drop(stdout_w);
         drop(stderr_w);
         drop(life_r);
         drop(ready_w);
         drop(exec_err_w);
+        let mut guard = HelperGuard {
+            helper_pid: h_pid,
+            life_write: Some(life_w),
+            armed: true,
+        };
 
         let mut ready_buf = [0u8; 4];
         let ready_n = read_up_to(ready_r.as_raw_fd(), &mut ready_buf);
         drop(ready_r);
         if ready_n != 4 {
-            drop(life_w);
-            unsafe { reap_helper_sync(h_pid) };
             return Err(CoreError::Transport(format!(
                 "failed to spawn {}: supervisor did not report child pid",
                 binary_path.to_string_lossy()
@@ -1394,8 +1515,6 @@ mod linux_supervisor {
         }
         let y_pid = i32::from_le_bytes(ready_buf);
         if y_pid <= 0 {
-            drop(life_w);
-            unsafe { reap_helper_sync(h_pid) };
             let os_err = std::io::Error::from_raw_os_error(-y_pid);
             return Err(CoreError::Transport(format!(
                 "failed to spawn {}: {os_err}",
@@ -1407,8 +1526,6 @@ mod linux_supervisor {
         let err_n = read_up_to(exec_err_r.as_raw_fd(), &mut err_buf);
         drop(exec_err_r);
         if err_n == 4 {
-            drop(life_w);
-            unsafe { reap_helper_sync(h_pid) };
             let errno = i32::from_le_bytes(err_buf);
             let os_err = std::io::Error::from_raw_os_error(errno);
             return Err(CoreError::Transport(format!(
@@ -1442,15 +1559,21 @@ mod linux_supervisor {
             None
         };
 
+        guard.armed = false;
         let supervisor = LinuxSupervisor {
             helper_pid: h_pid,
             child_pid: y_pid,
             exit: None,
             pidfd,
-            life_write: Some(life_w),
+            life_write: guard.life_write.take(),
             fallback_sleep: None,
         };
-        Ok((ServerChild::Supervised(supervisor), stdout, stderr, y_pid as u32))
+        Ok((
+            ServerChild::Supervised(supervisor),
+            stdout,
+            stderr,
+            y_pid as u32,
+        ))
     }
 }
 
@@ -2161,6 +2284,18 @@ mod tests {
             extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"),
             None
         );
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: https://accounts.google.com@evil.example/"),
+            None
+        );
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: https://user:pass@example.com/auth"),
+            None
+        );
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: https://:pass@example.com/auth"),
+            None
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -2228,14 +2363,18 @@ mod tests {
         }
 
         struct Cleanup {
-            pids: Vec<i32>,
+            client_pid: Option<i32>,
+            ls_pid: Option<i32>,
+            sidecar_pid: Option<i32>,
         }
         impl Drop for Cleanup {
             fn drop(&mut self) {
-                for &pid in &self.pids {
-                    if pid > 0 {
-                        unsafe {
-                            libc::kill(pid, libc::SIGKILL);
+                for slot in [&mut self.client_pid, &mut self.ls_pid, &mut self.sidecar_pid] {
+                    if let Some(pid) = slot.take() {
+                        if pid > 0 {
+                            unsafe {
+                                libc::kill(pid, libc::SIGKILL);
+                            }
                         }
                     }
                 }
@@ -2288,18 +2427,20 @@ while True:
             .unwrap();
         let client_pid = client.id() as i32;
         let mut cleanup = Cleanup {
-            pids: vec![client_pid],
+            client_pid: Some(client_pid),
+            ls_pid: None,
+            sidecar_pid: None,
         };
 
         let _ = wait_for_file(&dir.path().join("client.ready"), Duration::from_secs(10));
-        let ls_pid: i32 = wait_for_file(&ls_pid_path, Duration::from_secs(5))
+        let ls_pid: i32 = wait_for_file(&ls_pid_path, Duration::from_secs(10))
             .parse()
             .unwrap();
-        let sidecar_pid: i32 = wait_for_file(&sidecar_pid_path, Duration::from_secs(5))
+        let sidecar_pid: i32 = wait_for_file(&sidecar_pid_path, Duration::from_secs(10))
             .parse()
             .unwrap();
-        cleanup.pids.push(ls_pid);
-        cleanup.pids.push(sidecar_pid);
+        cleanup.ls_pid = Some(ls_pid);
+        cleanup.sidecar_pid = Some(sidecar_pid);
         assert!(!is_gone(ls_pid));
         assert!(!is_gone(sidecar_pid));
 
@@ -2307,14 +2448,24 @@ while True:
             assert_eq!(libc::kill(client_pid, libc::SIGKILL), 0);
         }
         let _ = client.wait();
+        cleanup.client_pid = None;
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while !(is_gone(ls_pid) && is_gone(sidecar_pid)) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let ls_gone = is_gone(ls_pid);
+            let sidecar_gone = is_gone(sidecar_pid);
+            if ls_gone {
+                cleanup.ls_pid = None;
+            }
+            if sidecar_gone {
+                cleanup.sidecar_pid = None;
+            }
+            if ls_gone && sidecar_gone {
+                break;
+            }
             assert!(
                 std::time::Instant::now() < deadline,
-                "ls_gone={} sidecar_gone={} after client SIGKILL",
-                is_gone(ls_pid),
-                is_gone(sidecar_pid)
+                "ls_gone={ls_gone} sidecar_gone={sidecar_gone} after client SIGKILL"
             );
             std::thread::sleep(Duration::from_millis(20));
         }

@@ -62,9 +62,39 @@ impl AgyService {
         lock_or_recover(&self.rpcs).ensure_open()?;
 
         if *lock_or_recover(&self.active_profile_id) == profile_id {
-            let primary = lock_or_recover(&self.server);
-            if matches!(primary.status.state.as_str(), "running" | "starting") {
-                let status = primary.status.clone();
+            let (binary, requested_opts) = self.resolve_start_options(&opts, &profile_id, true);
+            let primary_active = {
+                let primary = lock_or_recover(&self.server);
+                if matches!(primary.status.state.as_str(), "running" | "starting") {
+                    if requested_opts.is_some() && primary.start_options == requested_opts {
+                        let status = primary.status.clone();
+                        let wakeup = lock_or_recover(&self.events).push_owned(
+                            primary.owner(),
+                            CoreEvent::PoolWorkerStatus {
+                                profile_id,
+                                status: status.clone(),
+                            },
+                        );
+                        drop(primary);
+                        EventQueue::notify_wakeup(&self.events, wakeup);
+                        return Ok(status);
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if primary_active {
+                let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
+                let (status, _) = self.queue_start_resolved(
+                    Arc::clone(&self.server),
+                    profile_lock,
+                    &profile_id,
+                    opts,
+                    binary,
+                    requested_opts,
+                );
+                let primary = lock_or_recover(&self.server);
                 let wakeup = lock_or_recover(&self.events).push_owned(
                     primary.owner(),
                     CoreEvent::PoolWorkerStatus {

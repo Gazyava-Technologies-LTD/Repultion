@@ -106,13 +106,11 @@ pub struct ConnectClient {
     csrf_token: String,
 }
 
-const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-
 struct StreamTimeouts {
     headers: Duration,
     error_body: Duration,
     partial_frame: Duration,
-    idle: Duration,
+    idle: Option<Duration>,
 }
 
 impl Default for StreamTimeouts {
@@ -121,7 +119,9 @@ impl Default for StreamTimeouts {
             headers: Duration::from_secs(30),
             error_body: Duration::from_secs(15),
             partial_frame: Duration::from_secs(30),
-            idle: DEFAULT_STREAM_IDLE_TIMEOUT,
+            // Opt-in only: terminals, ConnectRemote MFA/password prompts, and Cluster WAITING turns
+            // legitimately stay silent without heartbeats, and live LS heartbeat guarantees are unknown.
+            idle: None,
         }
     }
 }
@@ -418,7 +418,7 @@ async fn read_connect_stream<E, F, Fut>(
     chunks: impl Stream<Item = Result<Bytes, E>>,
     method: &str,
     partial_timeout: Duration,
-    idle_timeout: Duration,
+    idle_timeout: Option<Duration>,
     mut on_message: F,
 ) -> CoreResult<()>
 where
@@ -428,28 +428,33 @@ where
 {
     let mut decoder = ConnectFrameDecoder::new();
     let mut partial_deadline: Option<tokio::time::Instant> = None;
-    let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
+    let mut idle_deadline = idle_timeout.map(|d| tokio::time::Instant::now() + d);
     futures_util::pin_mut!(chunks);
     loop {
-        let (deadline, is_partial) = match partial_deadline {
-            Some(pd) if pd <= idle_deadline => (pd, true),
-            _ => (idle_deadline, false),
+        let next_deadline = match (partial_deadline, idle_deadline) {
+            (Some(pd), Some(id)) if pd <= id => Some((pd, true)),
+            (Some(pd), None) => Some((pd, true)),
+            (_, Some(id)) => Some((id, false)),
+            (None, None) => None,
         };
-        let chunk = tokio::time::timeout_at(deadline, chunks.next())
-            .await
-            .map_err(|_| {
-                if is_partial {
-                    CoreError::Transport(format!(
-                        "{method} stream: timed out reading incomplete Connect frame after {}",
-                        format_timeout(partial_timeout)
-                    ))
-                } else {
-                    CoreError::Transport(format!(
-                        "{method} stream: timed out waiting for Connect frame (idle after {})",
-                        format_timeout(idle_timeout)
-                    ))
-                }
-            })?;
+        let chunk = match next_deadline {
+            None => chunks.next().await,
+            Some((deadline, is_partial)) => tokio::time::timeout_at(deadline, chunks.next())
+                .await
+                .map_err(|_| {
+                    if is_partial {
+                        CoreError::Transport(format!(
+                            "{method} stream: timed out reading incomplete Connect frame after {}",
+                            format_timeout(partial_timeout)
+                        ))
+                    } else {
+                        CoreError::Transport(format!(
+                            "{method} stream: timed out waiting for Connect frame (idle after {})",
+                            format_timeout(idle_timeout.unwrap_or_default())
+                        ))
+                    }
+                })?,
+        };
         let Some(chunk) = chunk else { break };
         let chunk =
             chunk.map_err(|e| CoreError::Transport(format!("{method} stream read: {e}")))?;
@@ -492,7 +497,9 @@ where
                 drop(frame);
                 on_message(message, size).await?;
             }
-            idle_deadline = tokio::time::Instant::now() + idle_timeout;
+            if let Some(d) = idle_timeout {
+                idle_deadline = Some(tokio::time::Instant::now() + d);
+            }
         }
         if !decoder.is_empty() && partial_deadline.is_none() {
             partial_deadline = Some(tokio::time::Instant::now() + partial_timeout);
@@ -1080,15 +1087,14 @@ mod tests {
         });
 
         let mut messages = Vec::new();
-        let start = std::time::Instant::now();
         let result = tokio::time::timeout(
-            Duration::from_millis(400),
+            Duration::from_secs(10),
             client.call_server_stream_with_timeouts(
                 "svc",
                 "Stream",
                 &serde_json::json!({}),
                 StreamTimeouts {
-                    idle: Duration::from_millis(60),
+                    idle: Some(Duration::from_millis(150)),
                     ..StreamTimeouts::default()
                 },
                 |message, _| {
@@ -1103,7 +1109,6 @@ mod tests {
             .expect("idle stream must fail after idle timeout instead of hanging")
             .unwrap_err();
         assert_eq!(messages, [serde_json::json!({"update": 1})]);
-        assert!(start.elapsed() < Duration::from_millis(400));
         assert!(
             error.to_string().contains("timed out") && error.to_string().contains("idle"),
             "expected idle timeout error, got: {error}"

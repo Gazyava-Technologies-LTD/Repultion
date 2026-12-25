@@ -406,3 +406,74 @@ fn pool_start_with_different_options_restarts_the_worker() {
         });
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn pool_start_with_different_options_restarts_active_primary() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+    let (path_a, mut opts) = stalled_backend(&dir, "primary-opt-a");
+    let (path_b, _) = stalled_backend(&dir, "primary-opt-b");
+    opts.profile_id = Some("default".to_owned());
+    opts.disable_sidecars = true;
+
+    let read_pid = |path: &std::path::Path, prev: Option<i32>| {
+        until(|| {
+            let pid = std::fs::read_to_string(path.with_extension("pid"))
+                .ok()?
+                .trim()
+                .parse::<i32>()
+                .ok()?;
+            (prev != Some(pid)).then_some(pid)
+        })
+    };
+    let assert_reaped = |old_pid: i32| {
+        until(|| {
+            (unsafe { libc::kill(old_pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+            .then_some(())
+        });
+    };
+
+    service.start_server_async(opts.clone());
+    let pid_1 = read_pid(&path_a, None);
+    let gen_1 = lock_or_recover(&service.server).generation;
+
+    // Matching options reuse the active primary without restarting.
+    assert_eq!(
+        service.pool_start_worker_async(opts.clone()).unwrap().state,
+        "starting"
+    );
+    assert_eq!(lock_or_recover(&service.server).generation, gen_1);
+    assert_eq!(unsafe { libc::kill(pid_1, 0) }, 0);
+
+    // Differing disable_sidecars restarts the active primary.
+    let mut full_opts = opts.clone();
+    full_opts.disable_sidecars = false;
+    assert_eq!(
+        service
+            .pool_start_worker_async(full_opts.clone())
+            .unwrap()
+            .state,
+        "starting"
+    );
+    let gen_2 = lock_or_recover(&service.server).generation;
+    assert_ne!(gen_2, gen_1, "disable_sidecars change must restart primary");
+    assert_reaped(pid_1);
+    let pid_2 = read_pid(&path_a, Some(pid_1));
+    assert_ne!(pid_2, pid_1);
+
+    // Differing binary_path restarts the active primary.
+    let mut other_bin = full_opts;
+    other_bin.binary_path = Some(path_b.to_string_lossy().into_owned());
+    assert_eq!(
+        service.pool_start_worker_async(other_bin).unwrap().state,
+        "starting"
+    );
+    let gen_3 = lock_or_recover(&service.server).generation;
+    assert_ne!(gen_3, gen_2, "binary_path change must restart primary");
+    assert_reaped(pid_2);
+    let _pid_3 = read_pid(&path_b, None);
+
+    service.stop_server().unwrap();
+}
