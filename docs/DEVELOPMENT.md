@@ -14,9 +14,14 @@
   rustup toolchain install stable-x86_64-pc-windows-msvc
   ```
 
-### Linux / macOS
+### Linux
 - На Debian и Ubuntu для сборки и тестов установите `clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev`. Заголовки GTK 3, X11 и Xi нужны хуку нативной сборки `cnativeapi`, от которого зависит `window_manager`.
-- На macOS установите Xcode Command Line Tools.
+- Опциональные зависимости во время выполнения (в Nix-пакете `flake.nix` уже подключены):
+  - `xdg-utils` (`xdg-open`) — открытие ссылок и файлов во внешних приложениях;
+  - `wl-clipboard` (`wl-paste`) для Wayland или `xclip` для X11 — вставка изображений и файлов из буфера обмена по `Ctrl+V`;
+  - `tar` (`gnutar`) и `bzip2` — распаковка архивов `sherpa-onnx` и моделей голосового ввода;
+  - `libpulse-simple.so.0` (`libpulseaudio`) либо `pw-record` / `parec` / `arecord` и `pactl` (`alsa-lib` / PulseAudio) — запись с микрофона для голосового ввода.
+- macOS не поддерживается (см. `README.md`).
 
 ### Опционально (для панели Sidecars)
 - `adb` и `emulator` (Android SDK Platform-Tools / Emulator) в `PATH` — для **Android Device Hub**.
@@ -24,28 +29,44 @@
 
 ## Сборка и запуск в режиме разработки
 
-1. Соберите нативную библиотеку Rust:
-   ```powershell
-   cd rust
-   cargo +stable-x86_64-pc-windows-msvc build --release
-   cd ..
-   ```
-2. Установите зависимости Dart/Flutter и запустите приложение:
-   ```powershell
-   flutter pub get
-   flutter run -d windows
-   ```
+Из корня репозитория:
+
+### Windows (PowerShell)
+```powershell
+cargo +stable-x86_64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml
+flutter pub get --enforce-lockfile
+flutter run -d windows --no-pub
+```
+
+### Linux (Bash)
+```bash
+cargo build --release --locked --manifest-path rust/Cargo.toml
+flutter pub get --enforce-lockfile
+flutter run -d linux --no-pub
+```
+
+При запуске из корня репозитория `lib/core/agy_ffi.dart` подгружает `libagy_core.so` из `rust/target/release`.
 
 ## Локальный `language_server`
 
 Для работы клиента требуется совместимый бинарник `language_server` (или установленный официальный Antigravity, или скачанный через встроенный менеджер версий в `Settings → Application → Language Server`). Клиент автоматически определяет локальный протокол по логу запуска сервера (`http://` в `language_server >= 2.42.0`, `https://` в более ранних версиях).
 
-Для изолированных аккаунтов (добавленных через переключатель внизу сайдбара) OAuth-токен хранится в отдельном каталоге профиля (`profiles/<id>/home/.gemini/jetski-standalone-oauth-token`), тогда как история чатов, проекты и плагины остаются общими в `--gemini_dir`.
+Для изолированных аккаунтов (добавленных через переключатель внизу сайдбара) OAuth-токен хранится в отдельном каталоге профиля `profiles/<folder>/home/.gemini/jetski-standalone-oauth-token` (а блокировка `.lease` — в `profiles/<folder>/.lease`), тогда как история чатов, проекты и плагины остаются общими в `--gemini_dir`. Каталог `profiles/` создаётся относительно базового каталога конфигурации клиента (`ProjectDirs::from("dev", "gitveu", "AgyClient").config_dir()` в `rust/src/config.rs`, резервный вариант — `~/.agy_client`):
+- Windows: `%APPDATA%\gitveu\AgyClient\config`
+- Linux: `$XDG_CONFIG_HOME/agyclient` (по умолчанию `~/.config/agyclient`)
+
+Если `<id>` профиля пуст, содержит символы вне `[A-Za-z0-9_-]` или совпадает с зарезервированным именем Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), `profile_gemini_dir` добавляет 16-символьный hex-суффикс FNV-1a 64-bit: `<safe_id>-<fnv64>` или `profile-<fnv64>` (для пустого или зарезервированного имени).
 
 При первом запуске клиент автоматически ищет бинарник в стандартных путях установки и в каталоге, указанном в `Settings → Application → Backends folder`. Для работы с отдельным воркспейсом из CLI можно передать:
 
 ```powershell
+# Windows
 repultion.exe --workspace file:///path/to/project
+```
+
+```bash
+# Linux
+./repultion --workspace file:///path/to/project
 ```
 
 ## Проверки качества

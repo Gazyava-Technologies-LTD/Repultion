@@ -10,7 +10,7 @@ Chat with your agent, review changes and run tests in one window. Use Repultion 
 
 [![Flutter](https://img.shields.io/badge/Flutter-3.50-02569B?logo=flutter&logoColor=white)](pubspec.lock)
 [![Dart](https://img.shields.io/badge/Dart-3.14-0175C2?logo=dart&logoColor=white)](pubspec.lock)
-[![Rust](https://img.shields.io/badge/Rust-stable-b65c30?logo=rust&logoColor=white)](rust/Cargo.toml)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-b65c30?logo=rust&logoColor=white)](rust/Cargo.toml)
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](lib/ui/design/design.dart)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
@@ -28,17 +28,19 @@ Repultion runs the official Antigravity `language_server` on your computer. You 
 
 ### Download a release
 
-Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) and extract the entire archive. Keep the executable, libraries and data directory together. The server is installed separately.
+Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest). On Windows, run the installer, or extract the entire portable archive and keep the executable, libraries and data directory together. The server is installed separately.
 
-| Platform | Archive | Start |
+| Platform | Download | Start |
 | --- | --- | --- |
-| Windows x64 | `Repultion-windows-x64.zip` | `repultion.exe` |
+| Windows x64 (installer) | `Repultion-windows-x64-setup.exe` | Start menu / desktop shortcut |
+| Windows x64 (portable) | `Repultion-windows-x64.zip` | `repultion.exe` |
 | Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./repultion` |
 
 - **Windows** — Install [Git for Windows](https://git-scm.com/downloads/win) for Git operations. If the app reports a missing MSVC runtime, install the [Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 - **Ubuntu 24.04** — Install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
+  - **Optional for features** (already bundled in the [Nix package](flake.nix)): `xdg-utils` (`xdg-open`) for opening links and files; `wl-clipboard` (`wl-paste`) on Wayland or `xclip` on X11 for pasting images and files with `Ctrl+V`; `tar` (`gnutar`) and `bzip2` for extracting `sherpa-onnx` voice models and runtime; `libpulse-simple.so.0` (`libpulseaudio`) or `pw-record` / `parec` / `arecord` and `pactl` (`alsa-lib` / PulseAudio) for microphone capture.
 
-Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
+Each release includes `SHA256SUMS`. Check the downloaded file with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
 
 ### Nix and NixOS
 
@@ -134,7 +136,7 @@ The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` in `rust/targ
 3. Open the account card in Settings and select **Sign in**. Under **General → Permissions**, choose which actions require your approval.
 4. Choose **Create New Project** beside **Projects**, select a folder and start a conversation.
 
-**Check updates** manages the Antigravity server. To update Repultion itself, download the [latest desktop release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) or [update your Nix installation](#nix-and-nixos).
+**Check updates** manages the Antigravity server. To update Repultion itself, open **Settings → Application → Version & Updates** and click **Check for updates** (then **Update** for Windows installer, Windows portable, or Linux portable installs). For Nix or read-only/package installs, update through your package manager (for example, [Nix](#nix-and-nixos)) or download the [latest desktop release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest).
 
 Try a first request that you can check against the code.
 
@@ -223,7 +225,7 @@ The connection to the server is local. Signing in and using hosted models still 
 
 ## Development
 
-The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives and their SHA-256 checksums. The current release series starts at `v0.2`. Subsequent tags increment the latest published `v0.2.x` tag by one. Reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.2.x` tag already covers the commit.
+The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`) and their SHA-256 checksums. The current release series starts at `v0.2`. Subsequent tags increment the latest published `v0.2.x` tag by one. Reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.2.x` tag already covers the commit.
 
 After a change to `pubspec.lock`, regenerate the Nix dependency snapshot with [yq v4](https://github.com/mikefarah/yq):
 
