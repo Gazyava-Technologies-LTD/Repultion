@@ -710,12 +710,11 @@ void main() {
       expect(find.byType(AlertDialog), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, 'Revert'));
       await tester.pumpAndSettle();
-      for (var i = 0; i < 200 && created.existsSync() && ctrl.lastError == null; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
-      }
+      await pumpWidgetUntil(
+        tester,
+        () => !created.existsSync() || ctrl.lastError != null,
+        step: const Duration(milliseconds: 20),
+      );
 
       expect(created.existsSync(), isFalse, reason: 'lastError=${ctrl.lastError}');
       await tester.pumpWidget(const SizedBox.shrink());

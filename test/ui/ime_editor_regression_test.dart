@@ -143,6 +143,7 @@ void main() {
 
       final ctrl = _ImeTestController()..startServer();
       addTearDown(ctrl.dispose);
+      await pumpUntilRunning(tester, ctrl);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -251,6 +252,7 @@ void main() {
 
       final ctrl = _ImeTestController()..startServer();
       addTearDown(ctrl.dispose);
+      await pumpUntilRunning(tester, ctrl);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -316,6 +318,7 @@ void main() {
 
       final ctrl = _ImeTestController()..startServer();
       addTearDown(ctrl.dispose);
+      await pumpUntilRunning(tester, ctrl);
 
       final fileUri = pathToFileUri(
         p.join(Directory.systemTemp.path, 'agy-ime-test', 'main.dart'),

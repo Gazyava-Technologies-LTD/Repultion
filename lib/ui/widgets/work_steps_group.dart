@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/services.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -93,10 +94,10 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
 
   void _syncLiveTiming({required bool wasLive}) {
     if (_isLive) {
-      _localActiveStart ??= _earliestStepStart() ?? DateTime.now();
+      _localActiveStart ??= _earliestStepStart() ?? clock.now();
       _localCapturedDuration = null;
     } else if (wasLive && _localActiveStart != null) {
-      final diff = DateTime.now().difference(_localActiveStart!);
+      final diff = clock.now().difference(_localActiveStart!);
       if (!diff.isNegative) _localCapturedDuration = diff;
     }
   }
@@ -127,7 +128,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     if (_isLive) {
       final start = firstStart ?? _localActiveStart;
       if (start != null) {
-        final elapsedMs = DateTime.now().difference(start).inMilliseconds;
+        final elapsedMs = clock.now().difference(start).inMilliseconds;
         if (elapsedMs >= 0) {
           // Round to nearest whole second so 1s periodic ticks never repeat
           // or skip a second due to ±50ms event-loop jitter.

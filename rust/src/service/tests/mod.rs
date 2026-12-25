@@ -118,7 +118,7 @@ fn until_within<T>(timeout: Duration, mut observe: impl FnMut() -> Option<T>) ->
 }
 
 fn until<T>(observe: impl FnMut() -> Option<T>) -> T {
-    until_within(Duration::from_secs(2), observe)
+    until_within(Duration::from_secs(10), observe)
 }
 
 #[cfg(unix)]

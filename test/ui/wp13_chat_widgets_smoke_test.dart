@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/layout_fixtures.dart';
+import '../helpers/test_controller.dart';
 
 class _ConversationController extends LayoutSweepController {
   @override
@@ -94,6 +95,7 @@ void main() {
     final controller = LayoutSweepController();
     addTearDown(controller.dispose);
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await _pump(
       tester,
       AgyAppShell(controller: controller),
@@ -112,6 +114,7 @@ void main() {
     final controller = _ConversationController();
     addTearDown(controller.dispose);
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     controller.showConversation();
     await _pump(tester, AgyAppShell(controller: controller));
 

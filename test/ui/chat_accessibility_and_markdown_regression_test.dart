@@ -202,7 +202,8 @@ void main() {
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
         PathAccessException? lastError;
-        for (var i = 0; i < 20; i++) {
+        final cleanupDeadline = Stopwatch()..start();
+        while (cleanupDeadline.elapsed < const Duration(seconds: 10)) {
           try {
             if (directory.existsSync()) directory.deleteSync(recursive: true);
             return;
@@ -215,7 +216,7 @@ void main() {
           throw PathAccessException(
             directory.path,
             lastError.osError ?? const OSError(),
-            'Failed to delete temp dir after 20 retries: ${lastError.message}',
+            'Failed to delete temp dir within 10s: ${lastError.message}',
           );
         }
       });
@@ -250,7 +251,13 @@ void main() {
           ),
         );
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-        for (var i = 0; i < 40 && find.byType(Dialog).evaluate().isEmpty; i++) {
+        final dialogStopwatch = Stopwatch()..start();
+        while (find.byType(Dialog).evaluate().isEmpty) {
+          if (dialogStopwatch.elapsed >= const Duration(seconds: 10)) {
+            throw TimeoutException(
+              'Image preview dialog did not open within 10s',
+            );
+          }
           await Future<void>.delayed(const Duration(milliseconds: 10));
           await tester.pump();
         }

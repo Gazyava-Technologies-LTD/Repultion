@@ -174,7 +174,8 @@ void main() {
       );
       expect((await Process.run(path, const [])).exitCode, 0);
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and /bin/true' : false,
+    tags: const ['system'],
   );
 
   test(
@@ -296,7 +297,8 @@ void main() {
         isEmpty,
       );
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and /bin/true' : false,
+    tags: const ['system'],
   );
 
   test(
@@ -497,7 +499,7 @@ void main() {
       );
       expect(existingBin.readAsStringSync(), 'keep-old');
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   test(
@@ -566,7 +568,7 @@ void main() {
         realBin.path,
       );
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   test(
@@ -607,7 +609,8 @@ void main() {
         isFalse,
       );
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and POSIX symlinks' : false,
+    tags: const ['system'],
   );
 
   test(
@@ -721,6 +724,7 @@ void main() {
         isNull,
       );
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux /bin/true and chmod' : false,
+    tags: const ['system'],
   );
 }

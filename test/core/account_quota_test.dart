@@ -34,7 +34,6 @@ class _QuotaBackend extends FakeNativeBackend {
   final quotaGroupOverrides = <String, List<Map<String, dynamic>>>{};
   final nestedQuotaProfiles = <String>{};
   final quotaCalls = <({String id, bool pool, bool forceRefresh})>[];
-  final _events = <CoreEvent>[];
   final workerStatuses = <String, ServerStatus>{};
   int poolStartCalls = 0;
   int probeStartCalls = 0;
@@ -52,22 +51,7 @@ class _QuotaBackend extends FakeNativeBackend {
   Completer<void>? holdNextPoll;
   bool signedIn = true;
 
-  void _pushEvent(CoreEvent event) {
-    final wasEmpty = _events.isEmpty;
-    _events.add(event);
-    if (supportsEventWakeup && wasEmpty) {
-      eventWakeup?.call();
-    }
-  }
-
-  @override
-  bool hasPendingEvents() => !supportsEventWakeup || _events.isNotEmpty;
-
-  @override
-  void setEventWakeup(void Function()? onWakeup) {
-    eventWakeup = onWakeup;
-    if (_events.isNotEmpty) onWakeup?.call();
-  }
+  void _pushEvent(CoreEvent event) => enqueueEvent(event);
 
   @override
   ServerStatus getServerStatus() {
@@ -259,13 +243,6 @@ class _QuotaBackend extends FakeNativeBackend {
         'ok': ok,
         if (ok) 'data': data else 'error': 'Quota unavailable',
       });
-
-  @override
-  List<CoreEvent> pollEvents() {
-    final events = _events.toList();
-    _events.clear();
-    return events;
-  }
 
   @override
   Future<List<CoreEvent>> pollEventsAsync() async {

@@ -39,7 +39,7 @@ class _TerminalBackend extends FakeNativeBackend {
 
   @override
   List<CoreEvent> pollEvents() {
-    final pending = List<CoreEvent>.of(events);
+    final pending = <CoreEvent>[...super.pollEvents(), ...events];
     events.clear();
     return pending;
   }
@@ -127,6 +127,7 @@ void main() {
     addTearDown(controller.dispose);
     await controller.initialize();
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await controller.refreshTerminals();
     controller.selectTerminal('two');
     controller.selectTerminal('unknown');
@@ -169,6 +170,7 @@ void main() {
     final backend = _TerminalBackend();
     final controller = _TerminalController(backend)..startServer();
     addTearDown(controller.dispose);
+    await pumpUntil(() => controller.serverStatus.isRunning);
     await controller.refreshTerminals();
     controller.setTerminalDraft('one', 'old server draft');
     final oldList = Completer<Map<String, dynamic>>();
@@ -179,6 +181,7 @@ void main() {
     expect(controller.activeTerminalId, isNull);
     expect(backend.stops, ['term_one', 'term_two', 'term_three']);
     controller.startServer();
+    await pumpUntil(() => controller.serverStatus.isRunning);
     controller.remote = [];
     await controller.refreshTerminals();
     oldList.complete({
@@ -197,6 +200,7 @@ void main() {
       final backend = _TerminalBackend();
       final controller = _TerminalController(backend)..startServer();
       addTearDown(controller.dispose);
+      await pumpUntil(() => controller.serverStatus.isRunning);
       await controller.refreshTerminals();
       controller.rejectClose = true;
       await controller.closeTerminal('one');
@@ -214,6 +218,7 @@ void main() {
     (tester) async {
       final controller = _TerminalController(_TerminalBackend())..startServer();
       addTearDown(controller.dispose);
+      await pumpUntilRunning(tester, controller);
       await _pumpTerminal(tester, controller);
       await _tap(tester, find.byTooltip('Split terminals'));
       await _tap(tester, find.text('Second'));
@@ -239,6 +244,7 @@ void main() {
     (tester) async {
       final controller = _TerminalController(_TerminalBackend())..startServer();
       addTearDown(controller.dispose);
+      await pumpUntilRunning(tester, controller);
       await _pumpTerminal(tester, controller);
       await tester.enterText(_command, 'first command');
       await _tap(tester, find.text('Second'));
@@ -274,6 +280,7 @@ void main() {
     testWidgets('clipboard response after $change', (tester) async {
       final controller = _TerminalController(_TerminalBackend())..startServer();
       addTearDown(controller.dispose);
+      await pumpUntilRunning(tester, controller);
       await _pumpTerminal(tester, controller);
       final clipboard = Completer<Object?>();
       final messenger =
@@ -348,6 +355,7 @@ void main() {
     (tester) async {
       final controller = _TerminalController(_TerminalBackend())..startServer();
       addTearDown(controller.dispose);
+      await pumpUntilRunning(tester, controller);
       await _pumpTerminal(tester, controller);
       await _tap(tester, _terminal);
 
@@ -403,6 +411,7 @@ void main() {
 
       await controller.initialize();
       controller.startServer();
+      await pumpUntilRunning(tester, controller);
       await controller.refreshTerminals();
       await _pumpTerminal(tester, controller);
       backend.emit('streamMessage', {

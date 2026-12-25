@@ -118,7 +118,7 @@ class TrayLifecycle {
     try {
       await _trayChannel.invokeMethod<void>(method, arguments);
     } on MissingPluginException {
-      // Headless tests and non-runner hosts do not register the native tray channel.
+      // ignore-silent-catch: Headless tests and non-runner hosts do not register the native tray channel.
     } catch (e) {
       _reportCaught('TRAY', e, null, 'DEBUG');
     }

@@ -220,6 +220,7 @@ void main() {
 
       await controller.switchAccount('second');
       await tester.pump();
+      await pumpWidgetUntil(tester, () => controller.serverStatus.isRunning);
       backend.agentState('same-chat', idle: true);
       await tester.pump();
       expect(backend.sends, isEmpty);
@@ -229,6 +230,7 @@ void main() {
 
       await controller.switchAccount('default');
       await tester.pump();
+      await pumpWidgetUntil(tester, () => controller.serverStatus.isRunning);
       final reselected = controller.selectConversation('same-chat');
       await tester.pump();
       await reselected;
@@ -405,18 +407,19 @@ void main() {
   testWidgets('disposing during worker startup stops the async continuation', (
     tester,
   ) async {
-    final controller = createHermeticController(
-      backend: _RaceBackend()..workerStarting = true,
-    );
-    try {
-      await controller.initialize();
-      final poweringOn = controller.harness.powerOnNode('worker');
-      controller.dispose();
-      await tester.pump(const Duration(milliseconds: 150));
-      await poweringOn;
-    } finally {
-      controller.dispose();
-    }
+    final backend = _RaceBackend()..workerStarting = true;
+    final controller = createHermeticController(backend: backend);
+    await controller.initialize();
+    final poweringOn = controller.harness.powerOnNode('worker');
+    final startsBeforeDispose = backend.startedWorkers.length;
+    final stopsBeforeDispose = backend.stoppedWorkers.length;
+    final callsBeforeDispose = backend.calls.length;
+    controller.dispose();
+    await tester.pump(const Duration(milliseconds: 150));
+    await poweringOn;
+    expect(backend.startedWorkers, hasLength(startsBeforeDispose));
+    expect(backend.stoppedWorkers, hasLength(stopsBeforeDispose));
+    expect(backend.calls, hasLength(callsBeforeDispose));
   });
 
   test(
@@ -498,6 +501,7 @@ class _RaceBackend extends FakeNativeBackend {
   final calls = <_Call>[];
   Iterable<_Call> get sends =>
       calls.where((call) => call.method == 'SendUserCascadeMessage');
+  final startedWorkers = <String>[];
   final stoppedWorkers = <String>[];
   final cancelledRequests = <String>[];
   final diagnostics = <(String, String)>[];
@@ -545,9 +549,12 @@ class _RaceBackend extends FakeNativeBackend {
     String? binaryPath,
     String? appDataDir,
     bool isolated = true,
-  }) => workerStarting
-      ? const ServerStatus(state: 'starting')
-      : const ServerStatus(state: 'running', port: 5555, pid: 555);
+  }) {
+    startedWorkers.add(profileId);
+    return workerStarting
+        ? const ServerStatus(state: 'starting')
+        : const ServerStatus(state: 'running', port: 5555, pid: 555);
+  }
 
   @override
   ServerStatus poolStopWorker(String profileId) {

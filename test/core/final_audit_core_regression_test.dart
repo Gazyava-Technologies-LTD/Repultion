@@ -272,8 +272,10 @@ void main() {
           backend.failStart = false;
           controller.startServer();
         }
-        final probe = controller.rpc('Probe');
         await tester.pump();
+        await pumpWidgetUntil(tester, () => controller.serverStatus.isRunning);
+        final probe = controller.rpc('Probe');
+        await _settle(tester, probe);
         expect((await probe)['profile'], 'b');
         expect(backend.startServerCalls, 1);
       },

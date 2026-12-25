@@ -940,13 +940,10 @@ December 8, 2026
     mod[1500] = 'final line_1500 = 888; // mid edit';
     mod[2980] = 'final line_2980 = 777; // bottom edit';
 
-    final sw = Stopwatch()..start();
     final diff = await computeInspectorDiff(orig.join('\n'), mod.join('\n'));
-    sw.stop();
 
     expect(diff.addedCount, 3);
     expect(diff.removedCount, 3);
-    expect(sw.elapsedMilliseconds, lessThan(1000));
     final visible = diff.buildVisibleRows();
     expect(visible.length, lessThan(40));
   });

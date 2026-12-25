@@ -175,6 +175,7 @@ void main() {
       ClientSettings(activeWorkspaceUri: _workspaceUri),
     );
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await controller.loadDirectory(_workspaceUri);
     await _pumpFiles(tester, controller, width: 340);
     await tester.pumpAndSettle();
@@ -259,6 +260,7 @@ void main() {
       ClientSettings(activeWorkspaceUri: _workspaceUri),
     );
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await controller.loadDirectory(_workspaceUri);
     await _pumpFiles(tester, controller, width: 340, textScale: 2);
 
@@ -285,6 +287,7 @@ void main() {
       ClientSettings(activeWorkspaceUri: _workspaceUri),
     );
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await controller.loadDirectory(_workspaceUri);
     await _pumpFiles(tester, controller);
     expect(find.text('visible.dart'), findsOneWidget);
@@ -341,6 +344,7 @@ void main() {
       final controller = _FilesController();
       addTearDown(controller.dispose);
       controller.startServer();
+      await pumpUntilRunning(tester, controller);
       await tester.runAsync(
         () => controller.openFile(
           pathToFileUri(p.join(_workspacePath, 'file.dart')),

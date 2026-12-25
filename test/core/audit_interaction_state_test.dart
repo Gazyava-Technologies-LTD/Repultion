@@ -699,6 +699,7 @@ void main() {
       await _waitUntil(() => ctrl.handleCount == 1);
 
       ctrl.startServer();
+      await _waitUntil(() => ctrl.serverStatus.isRunning);
       expect(ctrl.isInteractionPending('cid-1', 5), isFalse);
 
       final rpc2 = ctrl.respondToInteraction(

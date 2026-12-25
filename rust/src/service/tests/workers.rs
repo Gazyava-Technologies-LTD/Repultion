@@ -477,3 +477,60 @@ fn pool_start_with_different_options_restarts_active_primary() {
 
     service.stop_server().unwrap();
 }
+
+#[test]
+fn pool_worker_restart_emits_stream_closed_for_aborted_streams() {
+    let (dir, service) = test_service();
+    service.rt.block_on(async {
+        let generation = service.new_generation();
+        let worker = Arc::new(Mutex::new(ServerState {
+            pool_profile: Some("worker-a".to_owned()),
+            generation,
+            status: ServerStatus {
+                state: "running".to_owned(),
+                ..ServerStatus::default()
+            },
+            ..ServerState::default()
+        }));
+        lock_or_recover(&service.pool).insert("worker-a".to_owned(), Arc::clone(&worker));
+        register_test_stream(&worker, "pool-stream-1", 1);
+        let old_owner = lock_or_recover(&worker).owner();
+        {
+            let mut msg = QueuedEvent::new(
+                old_owner,
+                stream_message("pool-stream-1", json!({"stale": true})),
+            );
+            msg.stream_generation = Some(1);
+            msg.stream_bytes = 14;
+            assert!(lock_or_recover(&service.events)
+                .push_stream(msg)
+                .0
+                .is_none());
+        }
+
+        let _ = service.pool_start_worker_async(StartServerOptions {
+            profile_id: Some("worker-a".to_owned()),
+            binary_path: Some(dir.path().join("missing").to_string_lossy().into_owned()),
+            ..StartServerOptions::default()
+        });
+
+        let events = service.poll_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                CoreEvent::StreamClosed {
+                    stream_id,
+                    error: Some(err),
+                } if stream_id == "pool-stream-1" && err == "server stopped"
+            )),
+            "expected StreamClosed for restarted pool worker, got: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, CoreEvent::StreamMessage { stream_id, .. } if stream_id == "pool-stream-1")),
+            "stale pool StreamMessage must be discarded on restart: {events:?}"
+        );
+        assert!(lock_or_recover(&worker).subscriptions.is_empty());
+    });
+}

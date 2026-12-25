@@ -21,7 +21,10 @@ const _imageUri = 'file:///workspace/preview.png';
 const _branch = '__create__';
 
 class _Controller extends HermeticTestController {
-  _Controller() : super(backend: FakeNativeBackend(nativeLoaded: false));
+  _Controller() : this._(FakeNativeBackend(nativeLoaded: false));
+  _Controller._(this.fakeBackend) : super(backend: fakeBackend);
+
+  final FakeNativeBackend fakeBackend;
 
   final List<String> checkedOut = [];
   final List<(String, String)> sent = [];
@@ -349,6 +352,11 @@ void main() {
   ) async {
     final controller = _Controller()..startServer();
     addTearDown(controller.dispose);
+    await pumpUntilRunning(
+      tester,
+      controller,
+      isReady: () => controller.fakeBackend.serverState == 'running',
+    );
     await controller.refreshTerminals();
     controller.selectTerminal('one');
     await _pumpInspector(tester, controller, InspectorTab.terminal);

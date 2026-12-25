@@ -810,7 +810,7 @@ void main() {
       expect(startedArgs!.first, 'sh');
       final scriptBody = await File(startedArgs![1]).readAsString();
       expect(scriptBody, contains('cp -a --remove-destination'));
-    });
+    }, tags: const ['system']);
 
     test('read-only Linux (Nix) opens release page in browser instead of downloading', () async {
       final tmp = await Directory.systemTemp.createTemp('repultion_ota_nix_');
@@ -1213,7 +1213,7 @@ void main() {
       await ctrl.checkForUpdates(force: true);
       expect(await ctrl.downloadAndInstall(), isTrue);
       expect(scriptExistedDuringBeforeRestart, isTrue);
-    });
+    }, tags: const ['system']);
 
     test('sanitizeAppReleaseNotes safely handles crafted NUL code token injection', () {
       const crafted =

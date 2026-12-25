@@ -24,6 +24,46 @@ Future<void> pumpUntil(
   }
 }
 
+Future<void> pumpWidgetUntil(
+  WidgetTester tester,
+  bool Function() cond, {
+  Duration budget = const Duration(seconds: 10),
+  Duration step = const Duration(milliseconds: 10),
+}) async {
+  final stopwatch = Stopwatch()..start();
+  while (!cond()) {
+    if (stopwatch.elapsed >= budget) {
+      throw TimeoutException(
+        'Widget condition was not met within ${budget.inMilliseconds}ms',
+        budget,
+      );
+    }
+    await tester.runAsync(() => Future<void>.delayed(step));
+    await tester.pump(Duration.zero);
+  }
+}
+
+Future<void> pumpUntilRunning(
+  WidgetTester tester,
+  AgyController controller, {
+  bool Function()? isReady,
+  Duration budget = const Duration(seconds: 10),
+  Duration step = const Duration(milliseconds: 10),
+}) async {
+  final ready = isReady ?? () => controller.serverStatus.isRunning;
+  var elapsed = Duration.zero;
+  while (!ready()) {
+    if (elapsed >= budget) {
+      throw TimeoutException(
+        'Server did not reach running within ${budget.inMilliseconds}ms',
+        budget,
+      );
+    }
+    await tester.pump(step);
+    elapsed += step;
+  }
+}
+
 const hermeticGitEnvironment = {
   'GIT_CONFIG_GLOBAL': '/dev/null',
   'GIT_CONFIG_NOSYSTEM': '1',

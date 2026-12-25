@@ -666,6 +666,22 @@ not json diagnostic line
     }
 
     #[test]
+    fn parse_sherpa_stdout_reads_real_v2_0_4_output() {
+        // Captured sherpa-onnx-offline v2.0.4 shape: JSON transcript on stdout,
+        // WAV filename and "----" separator on stderr.
+        let stdout = concat!(
+            r#"{"lang":"","emotion":"","event":"","text":" Привет, проверка записи. ","timestamps":[0.08,0.64,1.12],"tokens":[" При","вет",","," про","вер","ка"," за","пи","си","."],"words":[]}"#,
+            "\n",
+        );
+        let stderr = "/tmp/agy-voice-fixture/chunk_000.wav\n----\n";
+
+        assert_eq!(parse_sherpa_stdout(stdout), "Привет, проверка записи.");
+        // Even if stderr lines were merged into stdout, non-JSON lines are ignored.
+        let combined = format!("{stderr}{stdout}");
+        assert_eq!(parse_sherpa_stdout(&combined), "Привет, проверка записи.");
+    }
+
+    #[test]
     fn validate_api_url_enforces_https_except_local_and_lan() {
         assert!(validate_api_url("https://api.openai.com/v1/audio/transcriptions").is_ok());
         assert!(validate_api_url("http://localhost:8080/inference").is_ok());

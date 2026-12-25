@@ -210,6 +210,7 @@ void main() {
           await controller.refreshTerminals();
         case 'server restart':
           controller.startServer();
+          await pumpUntil(() => controller.serverStatus.isRunning);
           await controller.refreshTerminals();
         case 'host switch':
           await controller.selectRemoteHost('replacement');
@@ -281,6 +282,7 @@ void main() {
 
     backend.holdInputs = false;
     controller.startServer();
+    await pumpUntil(() => controller.serverStatus.isRunning);
     await controller.refreshTerminals();
     expect(controller.terminalGeneration, greaterThan(oldGeneration));
     await controller.sendTerminalInput('one', 'fresh');

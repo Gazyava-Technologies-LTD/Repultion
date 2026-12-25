@@ -17,15 +17,24 @@ fn live_language_server_connect_rpc_smoke() {
 
     std::thread::sleep(std::time::Duration::from_secs(3));
 
-    if let Ok(projs) = svc.rpc_unary(LS_SERVICE, "ListProjects", "{}") {
-        if let Some(ids) = projs.get("projectIds").and_then(|v| v.as_array()) {
-            let sample: Vec<serde_json::Value> = ids.iter().take(3).cloned().collect();
-            let body = serde_json::json!({ "ids": sample }).to_string();
-            if let Ok(read) = svc.rpc_unary(LS_SERVICE, "ReadProjects", &body) {
-                println!("ReadProjects(3): {}", serde_json::to_string_pretty(&read).unwrap_or_default());
-            }
+    let projs = svc
+        .rpc_unary(LS_SERVICE, "ListProjects", "{}")
+        .expect("ListProjects");
+    if let Some(ids) = projs.get("projectIds").and_then(|v| v.as_array()) {
+        let sample: Vec<serde_json::Value> = ids.iter().take(3).cloned().collect();
+        let body = serde_json::json!({ "ids": sample }).to_string();
+        if let Ok(read) = svc.rpc_unary(LS_SERVICE, "ReadProjects", &body) {
+            println!("ReadProjects(3): {}", serde_json::to_string_pretty(&read).unwrap_or_default());
         }
     }
+
+    let user = svc
+        .rpc_unary(LS_SERVICE, "GetUserStatus", "{}")
+        .expect("GetUserStatus");
+    println!(
+        "GetUserStatus: {}",
+        serde_json::to_string_pretty(&user).unwrap_or_default()
+    );
 
     if let Ok(quota) = svc.rpc_unary(LS_SERVICE, "RetrieveUserQuotaSummary", "{}") {
         println!("RetrieveUserQuotaSummary: {}", serde_json::to_string_pretty(&quota).unwrap_or_default());

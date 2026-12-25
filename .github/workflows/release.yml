@@ -60,6 +60,16 @@ jobs:
       - name: Run Rust Clippy
         shell: bash
         run: cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+      - name: Run shell tests and doc link checks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash tool/compute_version_test.sh
+          bash tool/check_doc_links.sh
+      - name: Test Windows portable handoff script
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -File tool/test_windows_handoff.ps1
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml
       - name: Build desktop app
         shell: bash
@@ -112,6 +122,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  darwin-clippy:
+    name: Darwin Clippy (x86_64-apple-darwin)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Add x86_64-apple-darwin target
+        run: rustup target add x86_64-apple-darwin
+      - name: Run Rust Clippy (x86_64-apple-darwin)
+        run: cargo clippy --locked --manifest-path rust/Cargo.toml --target x86_64-apple-darwin --lib -- -D warnings
+
   nix:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -126,7 +149,7 @@ jobs:
       - run: nix build --print-build-logs
 
   publish:
-    needs: [desktop, nix]
+    needs: [desktop, nix, darwin-clippy]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

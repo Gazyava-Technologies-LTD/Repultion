@@ -402,6 +402,8 @@ void main() {
 
     await ctrl.removeAccount('acc_2');
     await tester.pump();
+    await tester.pump(Duration.zero);
+    await tester.pump(Duration.zero);
 
     expect(
       backend.rpcLog.any(
@@ -630,6 +632,8 @@ void main() {
 
     await ctrl.switchAccount('b');
     await tester.pump();
+    await tester.pump(Duration.zero);
+    await tester.pump(Duration.zero);
 
     expect(backend.cancelVoiceCalls, 1);
     expect(ctrl.voiceState.isRecording, isFalse);

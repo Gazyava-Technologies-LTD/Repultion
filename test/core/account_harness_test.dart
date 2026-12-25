@@ -468,14 +468,14 @@ void main() {
       final runFuture = ctrl.harness.startRun('Run checks across modules');
 
       // Wait for acc_2 to enter WAITING state.
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (DateTime.now().isBefore(deadline)) {
-        final slice2 = ctrl.harness.slices
-            .where((s) => s.profileId == 'acc_2')
-            .firstOrNull;
-        if (slice2?.status == HarnessNodeRunStatus.waiting) break;
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-      }
+      await pumpUntil(
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
 
       final waitingSlice = ctrl.harness.slices.firstWhere((s) => s.profileId == 'acc_2');
       expect(waitingSlice.status, HarnessNodeRunStatus.waiting);
@@ -517,14 +517,14 @@ void main() {
       ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
       final runFuture = ctrl.harness.startRun('Verify cluster trajectory lookup');
 
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (DateTime.now().isBefore(deadline)) {
-        final slice2 = ctrl.harness.slices
-            .where((s) => s.profileId == 'acc_2')
-            .firstOrNull;
-        if (slice2?.status == HarnessNodeRunStatus.waiting) break;
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-      }
+      await pumpUntil(
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
 
       final waitingSlice = ctrl.harness.slices.firstWhere(
         (s) => s.profileId == 'acc_2',
@@ -743,9 +743,7 @@ void main() {
         probeSleeping: true,
       );
       // Wait for probe worker to start and reach held RetrieveUserQuotaSummary.
-      for (var i = 0; i < 30 && backend.heldQuota == null; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-      }
+      await pumpUntil(() => backend.heldQuota != null);
       expect(backend.heldQuota, isNotNull);
       expect(ctrl.isQuotaProbeWorker('acc_2'), isTrue);
       expect(ctrl.poolWorkerStatusFor('acc_2').isRunning, isTrue);

@@ -2648,4 +2648,35 @@ while True:
             ]
         );
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn attach_kill_on_close_job_attaches_child_and_rejects_null_handle() {
+        assert!(attach_kill_on_close_job(std::ptr::null_mut(), 0).is_none());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.args(["/C", "ping -n 30 127.0.0.1 >nul"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut child = cmd.spawn().expect("spawn cmd.exe");
+            let pid = child.id().expect("child pid");
+            let handle = retain_process_handle(&child).expect("retain process handle");
+            let raw = std::os::windows::io::AsRawHandle::as_raw_handle(&handle);
+
+            let job = attach_kill_on_close_job(raw, pid)
+                .expect("attach_kill_on_close_job should succeed for a fresh child");
+            drop(job);
+
+            let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+                .await
+                .expect("closing kill-on-close job should terminate child")
+                .unwrap();
+            assert!(!status.success(), "expected terminated exit status, got {status:?}");
+        });
+    }
 }

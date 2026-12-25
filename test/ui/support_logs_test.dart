@@ -230,12 +230,10 @@ void main() {
       await tester.pump();
 
       final snackFinder = find.textContaining('Saved diagnostics to');
-      for (var i = 0; i < 200 && snackFinder.evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
+      await pumpWidgetUntil(
+        tester,
+        () => snackFinder.evaluate().isNotEmpty,
+      );
       await tester.pump(const Duration(milliseconds: 250));
 
       expect(picker.calls, 1);
