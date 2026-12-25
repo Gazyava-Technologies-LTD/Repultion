@@ -449,6 +449,35 @@ pub fn parse_api_response_body(body: &str) -> String {
     clean_transcript_text(trimmed)
 }
 
+const MAX_STT_REDIRECTS: usize = 10;
+
+fn stt_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_STT_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        if let Err(err) = validate_api_url(attempt.url().as_str()) {
+            let reason = match err {
+                CoreError::InvalidInput(msg) => msg,
+                other => other.to_string(),
+            };
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    })
+}
+
+fn format_request_error(err: &reqwest::Error, api_key: &str) -> String {
+    let mut msg = format!("Transcription request failed: {err}");
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    redact_secret(&msg, api_key)
+}
+
 pub async fn transcribe_openai_compatible(
     url_raw: &str,
     model: &str,
@@ -467,6 +496,7 @@ pub async fn transcribe_openai_compatible(
         false,
     );
     let client = reqwest::Client::builder()
+        .redirect(stt_redirect_policy())
         .connect_timeout(Duration::from_secs(15))
         .timeout(api_timeout)
         .user_agent("Repultion/0.2.0")
@@ -497,9 +527,7 @@ pub async fn transcribe_openai_compatible(
         _ = cancel_rx.changed() => {
             return Err(CoreError::InvalidInput("Transcription cancelled".to_string()));
         }
-        res = req.send() => res.map_err(|e| {
-            CoreError::Transport(redact_secret(&format!("Transcription request failed: {e}"), api_key))
-        })?,
+        res = req.send() => res.map_err(|e| CoreError::Transport(format_request_error(&e, api_key)))?,
     };
 
     let status = response.status();
@@ -806,5 +834,147 @@ not json diagnostic line
             let alive = unsafe { libc::kill(pid, 0) == 0 };
             assert!(!alive, "child process {pid} must be terminated and reaped");
         }
+    }
+
+    async fn spawn_one_shot_http_server(
+        response: &'static str,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hit = Arc::new(AtomicBool::new(false));
+        let hit_task = Arc::clone(&hit);
+        let handle = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                hit_task.store(true, Ordering::Release);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (port, hit, handle)
+    }
+
+    #[tokio::test]
+    async fn stt_redirect_to_http_is_refused() {
+        use std::sync::atomic::Ordering;
+
+        let samples: Vec<i16> = vec![1000; 1600];
+
+        // 1) 307 redirect from loopback HTTP to remote plain HTTP must be refused by validate_api_url.
+        let (redir_http_port, redir_http_hit, redir_http_task) = spawn_one_shot_http_server(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://198.51.100.1:9/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (_tx1, rx1) = watch::channel(false);
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            transcribe_openai_compatible(
+                &format!("http://127.0.0.1:{redir_http_port}/v1/audio/transcriptions"),
+                "whisper-1",
+                "en",
+                "sk-test-secret",
+                &samples,
+                rx1,
+            ),
+        )
+        .await
+        .expect("redirect refusal should not hang")
+        .expect_err("redirect to remote HTTP must be refused");
+        assert!(redir_http_hit.load(Ordering::Acquire));
+        redir_http_task.await.unwrap();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("HTTP is only allowed for localhost or private LAN endpoints"),
+            "unexpected error for remote HTTP redirect: {msg}"
+        );
+        assert!(!msg.contains("sk-test-secret"));
+
+        // 2) 308 redirect carrying embedded credentials must be refused before connecting to target.
+        let (sink_port, sink_hit, sink_task) = spawn_one_shot_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"text\":\"bad\"}",
+        )
+        .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_cred_port = listener.local_addr().unwrap().port();
+        let redir_cred_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 308 Permanent Redirect\r\nLocation: http://user:pass@127.0.0.1:{sink_port}/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        });
+        let (_tx2, rx2) = watch::channel(false);
+        let cred_err = tokio::time::timeout(
+            Duration::from_secs(10),
+            transcribe_openai_compatible(
+                &format!("http://127.0.0.1:{redir_cred_port}/v1/audio/transcriptions"),
+                "whisper-1",
+                "en",
+                "sk-test-secret",
+                &samples,
+                rx2,
+            ),
+        )
+        .await
+        .expect("credentialed redirect refusal should not hang")
+        .expect_err("redirect with embedded credentials must be refused");
+        redir_cred_task.await.unwrap();
+        sink_task.abort();
+        assert!(
+            !sink_hit.load(Ordering::Acquire),
+            "target must not receive WAV payload on refused redirect"
+        );
+        assert!(
+            cred_err.to_string().contains("must not embed credentials"),
+            "unexpected error for credentialed redirect: {cred_err}"
+        );
+
+        // 3) Valid 307 redirect to loopback HTTP still succeeds.
+        let (ok_port, ok_hit, ok_task) = spawn_one_shot_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"text\":\"good\"}",
+        )
+        .await;
+        let ok_redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_redir_port = ok_redir_listener.local_addr().unwrap().port();
+        let ok_redir_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = ok_redir_listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{ok_port}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        });
+        let (_tx3, rx3) = watch::channel(false);
+        let transcript = tokio::time::timeout(
+            Duration::from_secs(10),
+            transcribe_openai_compatible(
+                &format!("http://127.0.0.1:{ok_redir_port}/start"),
+                "whisper-1",
+                "en",
+                "sk-test-secret",
+                &samples,
+                rx3,
+            ),
+        )
+        .await
+        .expect("valid local redirect should not hang")
+        .expect("valid local redirect must succeed");
+        ok_redir_task.await.unwrap();
+        ok_task.await.unwrap();
+        assert!(ok_hit.load(Ordering::Acquire));
+        assert_eq!(transcript, "good");
     }
 }

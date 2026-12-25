@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{BorrowedHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(any(test, not(target_os = "linux")))]
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -1229,22 +1229,13 @@ mod linux_supervisor {
         argv_ptrs.push(std::ptr::null());
 
         let mut env_map: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
-        env_map.insert(
-            OsString::from("ANTIGRAVITY_SERVER_CSRF_TOKEN"),
-            OsString::from(csrf_token),
-        );
-        env_map.insert(
-            OsString::from("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP"),
-            OsString::from("1"),
-        );
-        if force_file_token_storage {
-            env_map.insert(
-                OsString::from("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
-                OsString::from("1"),
-            );
-        }
-        if let Some(home_dir) = profile_home_dir {
-            env_map.insert(OsString::from("HOME"), home_dir.as_os_str().to_owned());
+        for (key, value) in build_server_env_overrides(
+            csrf_token,
+            force_file_token_storage,
+            profile_home_dir,
+            false,
+        ) {
+            env_map.insert(OsString::from(key), value);
         }
         let mut env_cstrs = Vec::with_capacity(env_map.len());
         for (k, v) in env_map {
@@ -1577,6 +1568,66 @@ mod linux_supervisor {
     }
 }
 
+fn profile_env_overrides(
+    home_dir: &Path,
+    is_windows: bool,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    if is_windows {
+        vec![
+            ("USERPROFILE", home_dir.as_os_str().to_owned()),
+            (
+                "APPDATA",
+                home_dir.join("AppData").join("Roaming").into_os_string(),
+            ),
+            (
+                "LOCALAPPDATA",
+                home_dir.join("AppData").join("Local").into_os_string(),
+            ),
+        ]
+    } else {
+        vec![
+            ("HOME", home_dir.as_os_str().to_owned()),
+            ("XDG_CONFIG_HOME", home_dir.join(".config").into_os_string()),
+            (
+                "XDG_DATA_HOME",
+                home_dir.join(".local").join("share").into_os_string(),
+            ),
+            (
+                "XDG_STATE_HOME",
+                home_dir.join(".local").join("state").into_os_string(),
+            ),
+        ]
+    }
+}
+
+pub(crate) fn build_server_env_overrides(
+    csrf_token: &str,
+    force_file_token_storage: bool,
+    profile_home_dir: Option<&Path>,
+    is_windows: bool,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut vars = vec![
+        (
+            "ANTIGRAVITY_SERVER_CSRF_TOKEN",
+            std::ffi::OsString::from(csrf_token),
+        ),
+        (
+            "AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP",
+            std::ffi::OsString::from("1"),
+        ),
+    ];
+    if force_file_token_storage {
+        vars.push((
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+            std::ffi::OsString::from("1"),
+        ));
+    }
+    if let Some(home_dir) = profile_home_dir {
+        vars.extend(profile_env_overrides(home_dir, is_windows));
+    }
+    vars
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_language_server_cancellable<F>(
     binary_path: PathBuf,
@@ -1604,13 +1655,17 @@ where
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_APP_DATA_DIR_NAME.to_string());
 
-    // When running an isolated account profile, point `USERPROFILE` / `HOME` to the
-    // profile's own home directory (where `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` stores
+    // When running an isolated account profile, point `USERPROFILE` / `HOME` (plus
+    // XDG dirs on Unix and APPDATA/LOCALAPPDATA on Windows) to the profile's own
+    // directory (where `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` stores
     // `.gemini/jetski-standalone-oauth-token`) while keeping `--gemini_dir` pointed
     // directly at the user's real `~/.gemini` so conversations, projects, brain, and
     // MCP configs remain 100% shared across all accounts.
     let native_gemini_str = if let Some(ref home_dir) = profile_home_dir {
         std::fs::create_dir_all(home_dir.join(".gemini"))?;
+        for (_, dir) in profile_env_overrides(home_dir, cfg!(target_os = "windows")) {
+            std::fs::create_dir_all(dir)?;
+        }
         BaseDirs::new().map(|b| b.home_dir().join(".gemini").to_string_lossy().to_string())
     } else {
         None
@@ -1688,24 +1743,17 @@ where
     let parts = {
         let mut cmd = Command::new(&binary_path);
         cmd.args(&args)
-            .env("ANTIGRAVITY_SERVER_CSRF_TOKEN", &csrf_token)
-            .env("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if force_file_token_storage {
-            cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
-        }
-        if let Some(ref home_dir) = profile_home_dir {
-            #[cfg(target_os = "windows")]
-            {
-                cmd.env("USERPROFILE", home_dir);
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                cmd.env("HOME", home_dir);
-            }
+        for (key, value) in build_server_env_overrides(
+            &csrf_token,
+            force_file_token_storage,
+            profile_home_dir.as_deref(),
+            cfg!(target_os = "windows"),
+        ) {
+            cmd.env(key, value);
         }
 
         #[cfg(unix)]
@@ -2469,5 +2517,135 @@ while True:
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn server_env_overrides_isolate_profile_xdg_and_appdata() {
+        use std::collections::BTreeMap;
+        use std::ffi::OsString;
+
+        let non_isolated: BTreeMap<&'static str, OsString> =
+            build_server_env_overrides("csrf-tok", false, None, false)
+                .into_iter()
+                .collect();
+        assert_eq!(
+            non_isolated.get("ANTIGRAVITY_SERVER_CSRF_TOKEN"),
+            Some(&OsString::from("csrf-tok"))
+        );
+        assert_eq!(
+            non_isolated.get("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP"),
+            Some(&OsString::from("1"))
+        );
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        ] {
+            assert!(
+                !non_isolated.contains_key(key),
+                "non-isolated env must not override {key}"
+            );
+        }
+
+        let profile = PathBuf::from("/tmp/agy-test-profile/home");
+        let linux_iso: BTreeMap<&'static str, OsString> =
+            build_server_env_overrides("csrf-tok", true, Some(&profile), false)
+                .into_iter()
+                .collect();
+        assert_eq!(
+            linux_iso.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+            Some(&OsString::from("1"))
+        );
+        assert_eq!(linux_iso.get("HOME"), Some(&profile.as_os_str().to_owned()));
+        assert_eq!(
+            linux_iso.get("XDG_CONFIG_HOME"),
+            Some(&profile.join(".config").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("XDG_DATA_HOME"),
+            Some(&profile.join(".local").join("share").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("XDG_STATE_HOME"),
+            Some(&profile.join(".local").join("state").into_os_string())
+        );
+        assert!(!linux_iso.contains_key("USERPROFILE"));
+        assert!(!linux_iso.contains_key("APPDATA"));
+        assert!(!linux_iso.contains_key("LOCALAPPDATA"));
+
+        let win_iso: BTreeMap<&'static str, OsString> =
+            build_server_env_overrides("csrf-tok", true, Some(&profile), true)
+                .into_iter()
+                .collect();
+        assert_eq!(
+            win_iso.get("USERPROFILE"),
+            Some(&profile.as_os_str().to_owned())
+        );
+        assert_eq!(
+            win_iso.get("APPDATA"),
+            Some(&profile.join("AppData").join("Roaming").into_os_string())
+        );
+        assert_eq!(
+            win_iso.get("LOCALAPPDATA"),
+            Some(&profile.join("AppData").join("Local").into_os_string())
+        );
+        assert!(!win_iso.contains_key("HOME"));
+        assert!(!win_iso.contains_key("XDG_CONFIG_HOME"));
+        assert!(!win_iso.contains_key("XDG_DATA_HOME"));
+        assert!(!win_iso.contains_key("XDG_STATE_HOME"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_supervisor_applies_isolated_xdg_env_to_child() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile-home");
+        let script = dir.path().join("print-env.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\n%s\n%s\n%s\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (mut child, mut stdout, _stderr, _pid) =
+            linux_supervisor::spawn(&script, &[], "csrf-test", true, Some(&profile)).unwrap();
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(10), stdout.read_to_string(&mut out))
+            .await
+            .expect("child stdout timed out")
+            .unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("child wait timed out")
+            .unwrap();
+        assert!(status.success());
+
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                profile.to_string_lossy().as_ref(),
+                profile.join(".config").to_string_lossy().as_ref(),
+                profile
+                    .join(".local")
+                    .join("share")
+                    .to_string_lossy()
+                    .as_ref(),
+                profile
+                    .join(".local")
+                    .join("state")
+                    .to_string_lossy()
+                    .as_ref(),
+            ]
+        );
     }
 }
