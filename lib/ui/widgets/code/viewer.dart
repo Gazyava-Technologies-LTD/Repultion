@@ -76,6 +76,16 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
     }
   }
 
+  static bool _isWideRune(int rune) =>
+      (rune >= 0x1100 && rune <= 0x115F) ||
+      (rune >= 0x2E80 && rune <= 0xA4CF) ||
+      (rune >= 0xAC00 && rune <= 0xD7A3) ||
+      (rune >= 0xF900 && rune <= 0xFAFF) ||
+      (rune >= 0xFE10 && rune <= 0xFE6F) ||
+      (rune >= 0xFF00 && rune <= 0xFF60) ||
+      (rune >= 0xFFE0 && rune <= 0xFFE6) ||
+      rune >= 0x1F000;
+
   double _maxCodeLineWidth(
     BuildContext context,
     TextStyle codeStyle,
@@ -87,19 +97,28 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
     var widest = '';
     var bestScore = -1;
     for (final line in _lines) {
-      var score = line.length;
-      for (var i = 0; i < line.length; i++) {
-        if (line.codeUnitAt(i) > 0x7F) score++;
+      var score = 0;
+      for (final rune in line.runes) {
+        if (rune == 0x09) {
+          score += 4 - (score % 4);
+        } else if (_isWideRune(rune)) {
+          score += 2;
+        } else {
+          score += 1;
+        }
       }
       if (score > bestScore) {
         bestScore = score;
         widest = line;
       }
     }
-    final width = widest.isEmpty
+    final measurable = widest.contains('\t')
+        ? widest.replaceAll('\t', '    ')
+        : widest;
+    final width = measurable.isEmpty
         ? 0.0
         : TextPainter.computeWidth(
-            text: TextSpan(text: widest, style: codeStyle),
+            text: TextSpan(text: measurable, style: codeStyle),
             textDirection: direction,
             textScaler: scaler,
           );

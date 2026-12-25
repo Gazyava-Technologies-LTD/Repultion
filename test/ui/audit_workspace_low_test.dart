@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,7 +7,8 @@ import 'package:agy_client/ui/pages/inspector/diff_store.dart';
 import 'package:agy_client/ui/pages/inspector/previews.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
-import 'package:agy_client/ui/widgets/code/viewer.dart';
+import 'package:agy_client/ui/widgets/code_syntax.dart';
+import 'package:agy_client/ui/widgets/editor_tools.dart';
 import 'package:agy_client/ui/widgets/remote_image_gate.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -87,6 +89,7 @@ void main() {
         await outsideDoc.writeAsString('# Secret\n');
         await mdFile.writeAsString('Guide');
         await Link(p.join(assetsDir.path, 'escape_link.png')).create(outsideImg.path);
+        await Link(p.join(docsDir.path, 'escape_link.md')).create(outsideDoc.path);
       });
 
       addTearDown(() async {
@@ -112,6 +115,8 @@ void main() {
 [SiblingLine](a.md#L3)
 
 [Escape](../../outside/secret.md)
+
+[SymEscape](escape_link.md)
 ''';
 
       await tester.pumpWidget(
@@ -143,6 +148,10 @@ void main() {
           .toList();
       expect(fileImages, [p.normalize(relImg.path)]);
 
+      // Only the verified inside-workspace image shows an Inspect button;
+      // blocked symlink and traversal images hide Inspect.
+      expect(find.text('Inspect'), findsOneWidget);
+
       // UR-1 remote image gate remains intact.
       expect(find.byType(RemoteImageGate), findsOneWidget);
       expect(
@@ -152,19 +161,44 @@ void main() {
 
       // Relative link opens resolved file URI inside workspace.
       await tester.tap(find.text('Sibling'));
-      await tester.pump();
+      for (var i = 0; i < 400 && ctrl.openedFiles.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
       expect(ctrl.openedFiles, contains(pathToFileUri(siblingDoc.path)));
 
       // Line fragment is preserved on relative links.
+      final countBeforeLine = ctrl.openedFiles.length;
       await tester.tap(find.text('SiblingLine'));
-      await tester.pump();
+      for (var i = 0; i < 400 && ctrl.openedFiles.length == countBeforeLine; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
       expect(ctrl.openedFiles, contains('${pathToFileUri(siblingDoc.path)}#L3'));
 
-      // Traversal link outside workspace is rejected.
+      // Traversal link and symlink escaping workspace are both rejected.
       final countBeforeEscape = ctrl.openedFiles.length;
       await tester.tap(find.text('Escape'));
+      await tester.tap(find.text('SymEscape'));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
       await tester.pump();
       expect(ctrl.openedFiles.length, countBeforeEscape);
+
+      // Inspect button on valid image opens the resolved file URI.
+      await tester.tap(find.text('Inspect'));
+      for (var i = 0; i < 400 && ctrl.openedFiles.length == countBeforeEscape; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
+      expect(ctrl.openedFiles, contains(pathToFileUri(relImg.path)));
     },
   );
 
@@ -547,6 +581,235 @@ void main() {
         find.byType(HighlightedCodeViewer),
       );
       expect(viewer.addedLineNumbers, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'WS-17: notebook truncation preserves surrogate pairs and skips/handles empty or corrupt images',
+    (tester) async {
+      final ctrl = _TestWorkspaceController();
+      addTearDown(ctrl.dispose);
+      final previews = FilePreviews(() => ctrl);
+      final surrogateBoundary = '${'a' * 3999}😀${'b' * 20}';
+      final garbageBase64 = base64Encode(const [1, 2, 3, 4, 5, 6, 7, 8]);
+      final notebookJson = jsonEncode({
+        'cells': [
+          {
+            'cell_type': 'code',
+            'execution_count': 1,
+            'source': ['print("emoji and bad images")'],
+            'outputs': [
+              {'output_type': 'stream', 'text': surrogateBoundary},
+              {
+                'output_type': 'display_data',
+                'data': {'image/png': '   '},
+              },
+              {
+                'output_type': 'display_data',
+                'data': {'image/png': garbageBase64},
+              },
+            ],
+          },
+        ],
+      });
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Builder(
+            builder: (context) => previews.buildRichFilePreview(
+              context,
+              'file:///workspace/edge.ipynb',
+              notebookJson,
+              13,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Empty base64 entry is dropped, leaving only the garbage-bytes Image.
+      expect(find.byType(Image), findsOneWidget);
+
+      // Truncated output ends cleanly before the emoji with no lone surrogate.
+      final selectable = tester.widget<SelectableText>(
+        find.byWidgetPredicate(
+          (w) => w is SelectableText && (w.data?.startsWith('aaaa') ?? false),
+        ),
+      );
+      final rendered = selectable.data!;
+      expect(rendered.endsWith('…'), isTrue);
+      final body = rendered.substring(0, rendered.length - 1);
+      expect(body.length, 3999);
+      for (var i = 0; i < body.length; i++) {
+        final cu = body.codeUnitAt(i);
+        expect(cu >= 0xD800 && cu <= 0xDFFF, isFalse);
+      }
+
+      // Corrupt image bytes hit errorBuilder cleanly without crashing.
+      for (
+        var i = 0;
+        i < 40 && find.text('Unable to decode notebook image.').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
+      expect(find.text('Unable to decode notebook image.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WS-23: overview does not mark stale stable totals with ≥ and clears oversized flag on snapshot change',
+    (tester) async {
+      final ctrl = _TestWorkspaceController();
+      addTearDown(ctrl.dispose);
+      final pendingDiff = Completer<ComputedDiff>();
+      ctrl.activeDiffs = const [
+        FileDiffItem(
+          uri: 'file:///workspace/a.dart',
+          originalContent: 'a\nb\n',
+          modifiedContent: 'a\nc\nd\n',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrapApp(
+          InspectorPanel(
+            controller: ctrl,
+            activeTab: InspectorTab.overview,
+            onTabChanged: (_) {},
+            onClose: () {},
+            debugComputeReviewDiff: (_, _) => pendingDiff.future,
+          ),
+        ),
+      );
+      await tester.pump();
+      // Baseline stable totals: +2 -1 (exact, no ≥).
+      expect(find.text('+2'), findsOneWidget);
+      expect(find.text('-1'), findsOneWidget);
+
+      // Update to a large (non-oversized) diff while async stats are pending.
+      final largeText = 'x' * 5000;
+      ctrl.activeDiffs = [
+        FileDiffItem(
+          uri: 'file:///workspace/a.dart',
+          originalContent: largeText,
+          modifiedContent: '$largeText\ny',
+        ),
+      ];
+      ctrl.notifyListeners();
+      await tester.pump();
+      // Fallback displays lastStableOverviewTotals WITHOUT ≥ prefix.
+      expect(find.text('+2'), findsOneWidget);
+      expect(find.text('-1'), findsOneWidget);
+      expect(find.text('≥+2'), findsNothing);
+      expect(find.text('≥-1'), findsNothing);
+      pendingDiff.complete(
+        const ComputedDiff(rawRows: [], addedCount: 1, removedCount: 0),
+      );
+      await tester.pumpAndSettle();
+
+      // Oversized flag is cleared when the same URI shrinks below the limit.
+      final huge = List.generate(60000, (i) => 'line_$i = $i').join('\n');
+      final store = ReviewDiffStore(
+        readController: () => ctrl,
+        isMounted: () => true,
+        showsDiffs: () => false,
+        showsOverview: () => true,
+        readDiffComputer: () => null,
+        onChanged: () {},
+      );
+      expect(
+        store.diffStatsOrScheduleAsync(
+          FileDiffItem(
+            uri: 'file:///workspace/b.txt',
+            originalContent: huge,
+            modifiedContent: '$huge\nextra',
+          ),
+        ),
+        isNull,
+      );
+      expect(store.isStatsOversized('file:///workspace/b.txt'), isTrue);
+      final smallCounts = store.diffStatsOrScheduleAsync(
+        const FileDiffItem(
+          uri: 'file:///workspace/b.txt',
+          originalContent: 'a\n',
+          modifiedContent: 'a\nb\n',
+        ),
+      );
+      expect(smallCounts, (added: 1, removed: 0));
+      expect(store.isStatsOversized('file:///workspace/b.txt'), isFalse);
+    },
+  );
+
+  test(
+    'WS-24: buildEditorSearchRegex supports Unicode word boundaries and trailing punctuation',
+    () {
+      const sample = 'мир мирный id idЯ foo(x) barfoo(y)';
+      final ruMatches = buildEditorSearchRegex(
+        'мир',
+        wholeWord: true,
+      ).allMatches(sample).toList();
+      expect(ruMatches.map((m) => m.group(0)), ['мир']);
+
+      final mixedMatches = buildEditorSearchRegex(
+        'id',
+        wholeWord: true,
+      ).allMatches(sample).toList();
+      expect(mixedMatches.map((m) => m.group(0)), ['id']);
+
+      final callMatches = buildEditorSearchRegex(
+        'foo(',
+        wholeWord: true,
+      ).allMatches(sample).toList();
+      expect(callMatches.map((m) => m.group(0)), ['foo(']);
+    },
+  );
+
+  testWidgets(
+    'WS-25: viewer horizontal extent accounts for tabs and wide CJK/emoji lines',
+    (tester) async {
+      Future<double> measureExtent(String content) async {
+        await tester.pumpWidget(
+          _wrapApp(
+            Center(
+              child: SizedBox(
+                width: 240,
+                height: 160,
+                child: HighlightedCodeViewer(
+                  key: ValueKey(content),
+                  content: content,
+                  filePath: '/workspace/wide.txt',
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final hScroll = tester
+            .widgetList<Scrollable>(find.byType(Scrollable))
+            .firstWhere((s) => s.axisDirection == AxisDirection.right);
+        return tester
+            .state<ScrollableState>(find.byWidget(hScroll))
+            .position
+            .maxScrollExtent;
+      }
+
+      final asciiExtent = await measureExtent('a' * 40);
+      final tabbedExtent = await measureExtent('${'\t' * 20}${'a' * 20}');
+      final mixedWideExtent = await measureExtent('${'a' * 35}\n${'漢' * 30}');
+      final cjkOnlyExtent = await measureExtent('漢' * 30);
+      final emojiExtent = await measureExtent('😀' * 40);
+      expect(asciiExtent, greaterThan(200));
+      expect(tabbedExtent, greaterThan(asciiExtent));
+      // Under Flutter's square Ahem test font, '漢'*30 (score 60) measures narrower
+      // than 'a'*35 (score 35), confirming wide runes outscore ASCII for selection.
+      expect(mixedWideExtent, cjkOnlyExtent);
+      expect(emojiExtent, greaterThan(200));
     },
   );
 }

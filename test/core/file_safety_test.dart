@@ -13,18 +13,64 @@ import 'package:path/path.dart' as p;
 import '../helpers/fake_backend.dart';
 import '../helpers/test_controller.dart';
 
-class _Controller extends HermeticTestController {
-  _Controller(Directory root)
+class _SafetyBackend extends FakeNativeBackend {
+  _SafetyBackend(Directory root)
     : super(
-        backend: FakeNativeBackend(
-          serverState: 'running',
-          initialSettings: ClientSettings(
-            autoStartServer: false,
-            activeWorkspaceUri: root.uri.toString(),
-          ),
+        serverState: 'running',
+        initialSettings: ClientSettings(
+          autoStartServer: false,
+          activeWorkspaceUri: root.uri.toString(),
         ),
       );
 
+  final watches = <String>[];
+  final events = <CoreEvent>[];
+
+  @override
+  List<CoreEvent> pollEvents() {
+    final queued = [...super.pollEvents(), ...events];
+    events.clear();
+    return queued;
+  }
+
+  @override
+  void startStream(
+    String id,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    if (method == 'WatchVersionControlState') {
+      watches.add(id);
+    }
+  }
+
+  void publishWorkingChange(String id, Directory repo, String relPath) {
+    events.add(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': id,
+          'payload': {
+            'state': {
+              'repoPath': repo.path,
+              'workingDirectoryChanges': [
+                {'path': relPath},
+              ],
+            },
+          },
+        },
+      ),
+    );
+  }
+}
+
+class _Controller extends HermeticTestController {
+  _Controller(Directory root) : this._(_SafetyBackend(root));
+
+  _Controller._(this.safetyBackend) : super(backend: safetyBackend);
+
+  final _SafetyBackend safetyBackend;
   final writes = <String>[];
   final writing = Completer<void>();
   final responses = <String, Completer<Map<String, dynamic>>>{};
@@ -267,6 +313,23 @@ void main() {
       );
       expect(head.exitCode, 0, reason: head.stderr.toString());
       expect(head.stdout, '  original\n');
+      await ctrl.openWorkspace(root.path);
+      await pumpUntil(() => ctrl.safetyBackend.watches.isNotEmpty);
+      ctrl.safetyBackend.publishWorkingChange(
+        ctrl.safetyBackend.watches.last,
+        root,
+        'doc[1].txt',
+      );
+      await pumpUntil(
+        () => ctrl.vcsState.workingChanges.any((c) => c.path == 'doc[1].txt'),
+      );
+      final diff = await ctrl.gitChangeDiff(
+        ctrl.vcsState,
+        const VcsChangeItem(path: 'doc[1].txt', status: 'M'),
+      );
+      expect(diff, isNotNull);
+      expect(utf8.decode(diff!.original!), '  original\n');
+      expect(utf8.decode(diff.modified!), 'first');
       final result = await ctrl.gitDiscardFile('doc[1].txt');
       expect(result.ok, isTrue, reason: result.output);
       expect(file('doc[1].txt').readAsStringSync(), '  original\n');

@@ -278,18 +278,22 @@ class InspectorOverviewTab extends StatelessWidget {
         }
       }
     }
+    final usedStableFallback =
+        !allStatsReady &&
+        !hasOversizedDiff &&
+        state.diffs.lastStableOverviewTotals?.cascadeId == activeId;
     if (allStatsReady) {
       state.diffs.lastStableOverviewTotals = (
         cascadeId: activeId,
         added: totalAdded,
         removed: totalRemoved,
       );
-    } else if (!hasOversizedDiff &&
-        state.diffs.lastStableOverviewTotals?.cascadeId == activeId) {
+    } else if (usedStableFallback) {
       totalAdded = state.diffs.lastStableOverviewTotals!.added;
       totalRemoved = state.diffs.lastStableOverviewTotals!.removed;
     }
-    final totalsPartial = hasOversizedDiff || (!allStatsReady && hasTextDiff);
+    final totalsPartial =
+        hasOversizedDiff || (!allStatsReady && hasTextDiff && !usedStableFallback);
 
     // Collect Subagents for this conversation.
     final subagents = ctrl.conversations

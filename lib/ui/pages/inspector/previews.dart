@@ -454,7 +454,10 @@ class _ParsedNotebookCell {
           final b64 = (rawImg is List ? rawImg.join() : rawImg.toString())
               .replaceAll(_whitespaceRe, '');
           try {
-            outImages.add(MemoryImage(base64Decode(b64)));
+            final bytes = base64Decode(b64);
+            if (bytes.isNotEmpty) {
+              outImages.add(MemoryImage(bytes));
+            }
           } catch (e) {
             reportCaughtError('NOTEBOOK_IMAGE', e, null, 'DEBUG');
           }
@@ -522,6 +525,13 @@ class _NotebookCellState extends State<_NotebookCell> {
           cutoff = i;
           break;
         }
+      }
+    }
+    if (cutoff > 0 && cutoff < raw.length) {
+      final prev = raw.codeUnitAt(cutoff - 1);
+      final next = raw.codeUnitAt(cutoff);
+      if (prev >= 0xD800 && prev <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) {
+        cutoff--;
       }
     }
     if (cutoff < raw.length) {
@@ -653,6 +663,28 @@ class _NotebookCellState extends State<_NotebookCell> {
                       provider,
                     ),
                     fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) => Container(
+                      padding: const EdgeInsets.all(10),
+                      color: scheme.surfaceContainerHigh,
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.broken_image_outlined,
+                            size: 16,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Unable to decode notebook image.',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),

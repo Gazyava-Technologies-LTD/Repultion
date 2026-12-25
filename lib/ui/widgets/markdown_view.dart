@@ -2250,6 +2250,21 @@ const int kMaxMarkdownLocalImageBytes = 15 * 1024 * 1024;
 Future<File?> checkLocalImageFile(String target) =>
     _statLocalImageFile(fileUriToPath(target));
 
+Future<bool> _isResolvedPathWithinBound(
+  String targetPath,
+  String bound, {
+  String tag = 'MARKDOWN_LINK_RESOLVE',
+}) async {
+  try {
+    final resolvedRoot = await Directory(bound).resolveSymbolicLinks();
+    final resolvedFile = await File(targetPath).resolveSymbolicLinks();
+    return p.isWithin(resolvedRoot, resolvedFile);
+  } on FileSystemException catch (error, stack) {
+    reportCaughtError(tag, error, stack, 'DEBUG');
+    return false;
+  }
+}
+
 Future<File?> _statLocalImageFile(
   String localPath, {
   String? allowedRoot,
@@ -2266,10 +2281,14 @@ Future<File?> _statLocalImageFile(
         stat.size > kMaxMarkdownLocalImageBytes) {
       return null;
     }
-    if (allowedRoot != null && allowedRoot.isNotEmpty) {
-      final resolvedRoot = await Directory(allowedRoot).resolveSymbolicLinks();
-      final resolvedFile = await file.resolveSymbolicLinks();
-      if (!p.isWithin(resolvedRoot, resolvedFile)) return null;
+    if (allowedRoot != null &&
+        allowedRoot.isNotEmpty &&
+        !await _isResolvedPathWithinBound(
+          localPath,
+          allowedRoot,
+          tag: 'LOCAL_IMAGE_STAT',
+        )) {
+      return null;
     }
     return file;
   } on FileSystemException catch (error, stack) {
@@ -2324,6 +2343,51 @@ class _CheckedLocalImageState extends State<CheckedLocalImage> {
           : null;
       return file == null ? widget.placeholder : widget.buildImage(file);
     },
+  );
+}
+
+class _CheckedLocalMarkdownImageCard extends StatefulWidget {
+  const _CheckedLocalMarkdownImageCard({
+    required this.path,
+    required this.allowedRoot,
+    required this.builder,
+  });
+
+  final String path;
+  final String? allowedRoot;
+  final Widget Function(BuildContext context, File? verifiedFile) builder;
+
+  @override
+  State<_CheckedLocalMarkdownImageCard> createState() =>
+      _CheckedLocalMarkdownImageCardState();
+}
+
+class _CheckedLocalMarkdownImageCardState
+    extends State<_CheckedLocalMarkdownImageCard> {
+  late Future<File?> _file;
+
+  @override
+  void initState() {
+    super.initState();
+    _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CheckedLocalMarkdownImageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path ||
+        oldWidget.allowedRoot != widget.allowedRoot) {
+      _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<File?>(
+    future: _file,
+    builder: (context, snapshot) => widget.builder(
+      context,
+      snapshot.connectionState == ConnectionState.done ? snapshot.data : null,
+    ),
   );
 }
 
@@ -2409,128 +2473,150 @@ class _MarkdownImageCard extends StatelessWidget {
         ? builder(context)
         : RemoteImageGate(uri: remoteUri, builder: builder);
 
-    return Material(
-      color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          guardPreview((context) => ChatImagePreview(
-            label: label,
-            onTap: (remoteUri != null || localPath != null)
-                ? () async {
-                    final file = localPath == null
-                        ? null
-                        : await _statLocalImageFile(
-                            localPath,
-                            allowedRoot: allowedRoot,
-                          );
-                    if (remoteUri == null && file == null) return;
-                    if (!context.mounted) return;
-                    await showDialog<void>(
-                      context: context,
-                      animationStyle: MediaQuery.disableAnimationsOf(context)
-                          ? AnimationStyle.noAnimation
-                          : null,
-                      builder: (dialogContext) => Dialog(
-                        backgroundColor: scheme.surface,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: InteractiveViewer(
-                                minScale: 0.5,
-                                maxScale: 4.0,
-                                child: buildImage(
-                                  dialogContext,
-                                  file: file,
-                                  zoomable: true,
+    Future<void> openVerifiedFile() async {
+      final opener = onOpenFile;
+      if (opener == null || localPath == null) return;
+      if (allowedRoot != null &&
+          !await _isResolvedPathWithinBound(
+            localPath,
+            allowedRoot,
+            tag: 'LOCAL_IMAGE_STAT',
+          )) {
+        return;
+      }
+      opener(openTarget);
+    }
+
+    Widget buildCard(BuildContext context, File? verifiedFile) {
+      final canOpen =
+          onOpenFile != null && localPath != null && verifiedFile != null;
+      return Material(
+        color: scheme.surfaceContainerLow,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            guardPreview((context) => ChatImagePreview(
+              label: label,
+              onTap: (remoteUri != null || localPath != null)
+                  ? () async {
+                      final file = localPath == null
+                          ? null
+                          : await _statLocalImageFile(
+                              localPath,
+                              allowedRoot: allowedRoot,
+                            );
+                      if (remoteUri == null && file == null) return;
+                      if (!context.mounted) return;
+                      await showDialog<void>(
+                        context: context,
+                        animationStyle: MediaQuery.disableAnimationsOf(context)
+                            ? AnimationStyle.noAnimation
+                            : null,
+                        builder: (dialogContext) => Dialog(
+                          backgroundColor: scheme.surface,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: InteractiveViewer(
+                                  minScale: 0.5,
+                                  maxScale: 4.0,
+                                  child: buildImage(
+                                    dialogContext,
+                                    file: file,
+                                    zoomable: true,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      label,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: textTheme.bodySmall,
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.bodySmall,
+                                      ),
                                     ),
-                                  ),
-                                  if (onOpenFile != null && localPath != null)
-                                    TextButton(
-                                      onPressed: () {
-                                        Navigator.of(dialogContext).pop();
-                                        onOpenFile!(openTarget);
-                                      },
-                                      child: const Text('Open in Inspector'),
-                                    ),
-                                ],
+                                    if (onOpenFile != null && localPath != null)
+                                      TextButton(
+                                        onPressed: () {
+                                          Navigator.of(dialogContext).pop();
+                                          unawaited(openVerifiedFile());
+                                        },
+                                        child: const Text('Open in Inspector'),
+                                      ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+                  : null,
+              image: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 340),
+                child: localPath == null
+                    ? buildImage(context)
+                    : (verifiedFile == null
+                        ? _brokenPlaceholder(context, localPath)
+                        : buildImage(context, file: verifiedFile)),
+              ),
+            )),
+            if (alt.isNotEmpty || canOpen)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        alt.isNotEmpty ? alt : (localPath ?? source),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
-                    );
-                  }
-                : null,
-            image: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 340),
-              child: localPath == null
-                  ? buildImage(context)
-                  : CheckedLocalImage(
-                      path: localPath,
-                      allowedRoot: allowedRoot,
-                      placeholder: _brokenPlaceholder(context, localPath),
-                      buildImage: (file) => buildImage(context, file: file),
                     ),
-            ),
-          )),
-          if (alt.isNotEmpty || (onOpenFile != null && localPath != null))
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      alt.isNotEmpty ? alt : (localPath ?? source),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  if (onOpenFile != null && localPath != null)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () => onOpenFile!(openTarget),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        child: Text(
-                          'Inspect',
-                          style: textTheme.labelSmall?.copyWith(
-                            color: scheme.primary,
-                            fontWeight: FontWeight.w600,
+                    if (canOpen)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => unawaited(openVerifiedFile()),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            'Inspect',
+                            style: textTheme.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-        ],
-      ),
+          ],
+        ),
+      );
+    }
+
+    if (localPath == null) return buildCard(context, null);
+    return _CheckedLocalMarkdownImageCard(
+      path: localPath,
+      allowedRoot: allowedRoot,
+      builder: buildCard,
     );
   }
 
@@ -2684,6 +2770,9 @@ Future<bool> launchSafeMarkdownLink(
       workspaceRoot: workspaceRoot,
     );
     if (resolved == null) return false;
+    if (!await _isResolvedPathWithinBound(resolved.path, resolved.bound)) {
+      return false;
+    }
     final hashIdx = trimmed.indexOf('#');
     final frag = hashIdx >= 0 ? trimmed.substring(hashIdx + 1) : '';
     final lineFrag = _markdownLineFragmentRe.hasMatch(frag) ? '#$frag' : '';

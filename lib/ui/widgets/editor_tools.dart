@@ -610,14 +610,31 @@ class CodeEditingController extends TextEditingController {
   }
 }
 
+final RegExp _editorWordCharRe = RegExp(r'[\p{L}\p{N}_]', unicode: true);
+
 RegExp buildEditorSearchRegex(
   String query, {
   bool caseSensitive = false,
   bool wholeWord = false,
 }) {
   final escaped = RegExp.escape(query);
-  final pattern = wholeWord ? r'(?<!\w)' '$escaped' r'(?!\w)' : escaped;
-  return RegExp(pattern, caseSensitive: caseSensitive);
+  if (!wholeWord || query.isEmpty) {
+    return RegExp(escaped, caseSensitive: caseSensitive, unicode: true);
+  }
+  final runes = query.runes;
+  final startsWithWord = _editorWordCharRe.hasMatch(
+    String.fromCharCode(runes.first),
+  );
+  final endsWithWord = _editorWordCharRe.hasMatch(
+    String.fromCharCode(runes.last),
+  );
+  final prefix = startsWithWord ? r'(?<![\p{L}\p{N}_])' : '';
+  final suffix = endsWithWord ? r'(?![\p{L}\p{N}_])' : '';
+  return RegExp(
+    '$prefix$escaped$suffix',
+    caseSensitive: caseSensitive,
+    unicode: true,
+  );
 }
 
 class _EditorSearchPattern implements Pattern {

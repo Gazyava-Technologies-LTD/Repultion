@@ -465,9 +465,15 @@ void main() {
       expect(ctrl.generationRequests, 2);
       await ctrl.openWorkspace('/other-workspace');
       await ctrl.openWorkspace('/workspace');
-      ctrl.generatedResult.complete('Generated in an earlier workspace visit');
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      await tester.enterText(field, 'New workspace draft');
+      ctrl.generatedResult.complete('Generated in an earlier workspace visit');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'New workspace draft',
+      );
 
       ctrl.generatedResult = Completer<String?>();
       await tester.tap(generate);
