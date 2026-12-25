@@ -26,7 +26,6 @@ class AppUpdateState {
     this.errorMessage,
     this.skippedVersion,
     this.lastCheckedAt,
-    this.lastAutoPromptAt,
     this.bannerDismissed = false,
   });
 
@@ -39,7 +38,6 @@ class AppUpdateState {
   final String? errorMessage;
   final String? skippedVersion;
   final DateTime? lastCheckedAt;
-  final DateTime? lastAutoPromptAt;
   final bool bannerDismissed;
 
   bool get isChecking => phase == AppUpdatePhase.checking;
@@ -73,7 +71,6 @@ class AppUpdateState {
     String? skippedVersion,
     bool clearSkippedVersion = false,
     DateTime? lastCheckedAt,
-    DateTime? lastAutoPromptAt,
     bool? bannerDismissed,
   }) => AppUpdateState(
     phase: phase ?? this.phase,
@@ -87,7 +84,6 @@ class AppUpdateState {
         ? null
         : (skippedVersion ?? this.skippedVersion),
     lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
-    lastAutoPromptAt: lastAutoPromptAt ?? this.lastAutoPromptAt,
     bannerDismissed: bannerDismissed ?? this.bannerDismissed,
   );
 }

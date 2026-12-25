@@ -29,7 +29,6 @@ class AppUpdateHandoff {
     required this._processStarter,
     required this._beforeRestart,
     required this._exitProcess,
-    required this._isOstreeSystem,
     required this._dataDir,
     required this._tempDir,
     required this._openReleasePage,
@@ -43,7 +42,6 @@ class AppUpdateHandoff {
   final ProcessStarterFn _processStarter;
   final Future<void> Function()? _beforeRestart;
   final Future<void> Function() _exitProcess;
-  final bool Function() _isOstreeSystem;
   final Future<Directory> Function() _dataDir;
   final Future<Directory> Function() _tempDir;
   final Future<bool> Function() _openReleasePage;
@@ -81,15 +79,6 @@ class AppUpdateHandoff {
     return cleaned;
   }
 
-  Future<void> _deleteQuietly(File? file) async {
-    if (file == null) return;
-    try {
-      if (await file.exists()) await file.delete();
-    } catch (e, st) {
-      reportCaughtError('APP_UPDATER_DELETE', e, st, 'DEBUG');
-    }
-  }
-
   Future<bool> applyVerifiedAsset(
     File assetFile, {
     required Directory downloadDir,
@@ -117,21 +106,6 @@ class AppUpdateHandoff {
     }
 
     if (_operatingSystem == 'linux') {
-      if (lowerName.endsWith('.appimage')) {
-        return _applyLinuxAppImage(
-          assetFile,
-          asset.name,
-          downloadDir: downloadDir,
-          targetVersion: targetVersion,
-        );
-      }
-      if (lowerName.endsWith('.deb') || lowerName.endsWith('.rpm')) {
-        return _applyLinuxPackage(
-          assetFile,
-          asset.name,
-          downloadDir: downloadDir,
-        );
-      }
       if (lowerName.endsWith('.tar.gz')) {
         return _applyLinuxPortableTarball(
           assetFile,
@@ -341,161 +315,6 @@ class AppUpdateHandoff {
       await deleteUpdateDirectory(scriptFile?.parent);
       rethrow;
     }
-  }
-
-  Future<bool> _applyLinuxAppImage(
-    File newImage,
-    String assetName, {
-    required Directory downloadDir,
-    required String targetVersion,
-  }) async {
-    final target = (_effectiveEnvironment['APPIMAGE'] ?? '').trim();
-    final appDir = (_effectiveEnvironment['APPDIR'] ?? '').trim();
-    final insideAppDir = isExecutableInsideAppDir(
-      _effectiveExecutablePath,
-      appDir,
-    );
-    if (target.isNotEmpty &&
-        insideAppDir &&
-        await File(target).exists() &&
-        await probeWritableDir(p.posix.dirname(target))) {
-      File? scriptFile;
-      try {
-        final resultFilePath = await _resultFilePath();
-        scriptFile = await _writePosixUpdaterScript(
-          buildLinuxAppImageUpdaterScript(),
-        );
-        await _ensureNoStaleMarker(scriptFile.parent);
-        final proc = await _startPosixUpdaterScript(scriptFile, [
-          newImage.path,
-          target,
-          downloadDir.path,
-          resultFilePath,
-          targetVersion,
-        ]);
-        await _waitForHelperStarted(
-          scriptFile.parent,
-          proc,
-          isWindows: false,
-          trackExitCode: false,
-        );
-        await _beforeRestart?.call();
-        await _exitProcess();
-        return true;
-      } catch (_) {
-        await deleteUpdateDirectory(scriptFile?.parent);
-        rethrow;
-      }
-    }
-
-    final saved = await _saveToLinuxDownloads(
-      newImage,
-      assetName,
-      executable: true,
-    );
-    if (!insideAppDir) {
-      throw StateError(
-        'Running executable is outside APPDIR; refusing to overwrite AppImage. '
-        'Saved new AppImage to $saved.',
-      );
-    }
-    throw StateError(
-      'Current AppImage path is not writable. Saved new AppImage to $saved.',
-    );
-  }
-
-  Future<bool> _applyLinuxPackage(
-    File packageFile,
-    String assetName, {
-    required Directory downloadDir,
-  }) async {
-    final isRpm = assetName.toLowerCase().endsWith('.rpm');
-    if (isRpm && _isOstreeSystem()) {
-      final saved = await _saveToLinuxDownloads(packageFile, assetName);
-      throw StateError(
-        'This immutable ostree system installs packages with rpm-ostree. '
-        'Saved package to $saved.',
-      );
-    }
-
-    final args = isRpm
-        ? ['rpm', '-U', '--nosignature', packageFile.path]
-        : ['apt-get', 'install', '-y', packageFile.path];
-    final ProcessResult res;
-    try {
-      res = await _processRunner('pkexec', args);
-    } on ProcessException {
-      final saved = await _saveToLinuxDownloads(packageFile, assetName);
-      throw StateError('pkexec is not available. Saved package to $saved.');
-    }
-
-    if (res.exitCode == 126) {
-      // Polkit authentication cancelled by user.
-      return false;
-    }
-    if (res.exitCode != 0) {
-      final detail = '${res.stderr}'.trim();
-      throw StateError(
-        detail.isEmpty
-            ? 'Package installation failed (exit ${res.exitCode}).'
-            : detail,
-      );
-    }
-
-    await deleteUpdateDirectory(downloadDir);
-    File? scriptFile;
-    try {
-      scriptFile = await _writePosixUpdaterScript(buildLinuxRelaunchScript());
-      await _ensureNoStaleMarker(scriptFile.parent);
-      final proc = await _startPosixUpdaterScript(scriptFile, [
-        _effectiveExecutablePath,
-      ]);
-      await _waitForHelperStarted(
-        scriptFile.parent,
-        proc,
-        isWindows: false,
-        trackExitCode: false,
-      );
-      await _beforeRestart?.call();
-      await _exitProcess();
-      return true;
-    } catch (_) {
-      await deleteUpdateDirectory(scriptFile?.parent);
-      rethrow;
-    }
-  }
-
-  Future<String> _saveToLinuxDownloads(
-    File source,
-    String fileName, {
-    bool executable = false,
-  }) async {
-    var targetDir = _effectiveEnvironment['HOME'] ?? (await _tempDir()).path;
-    try {
-      final res = await _processRunner('xdg-user-dir', ['DOWNLOAD']);
-      final resolved = '${res.stdout}'.trim();
-      if (res.exitCode == 0 &&
-          resolved.isNotEmpty &&
-          await Directory(resolved).exists()) {
-        targetDir = resolved;
-      }
-    } catch (e, st) {
-      reportCaughtError('APP_UPDATER_XDG', e, st, 'DEBUG');
-    }
-    final safeName = sanitizeUpdateFilename(
-      fileName.trim().isEmpty ? p.basename(source.path) : fileName,
-    );
-    final destPath = p.join(targetDir, safeName);
-    await source.copy(destPath);
-    await _deleteQuietly(source);
-    if (executable) {
-      try {
-        await _processRunner('chmod', ['+x', destPath]);
-      } catch (e, st) {
-        reportCaughtError('APP_UPDATER_CHMOD', e, st, 'DEBUG');
-      }
-    }
-    return destPath;
   }
 
   Future<File> _writePosixUpdaterScript(String scriptContent) async {

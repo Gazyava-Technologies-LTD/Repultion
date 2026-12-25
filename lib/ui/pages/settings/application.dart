@@ -906,6 +906,14 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
         if (versions.isNotEmpty && selected != null) ...[
           const SizedBox(height: 12),
           _buildVersionActions(context, versions, selected),
+          if (defaultTargetPlatform == TargetPlatform.linux &&
+              !(upd.releaseByVersion(selected)?.hasPackageSha256 ?? false)) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Linux check: format check only (no package hash in feed).',
+              style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
         ],
         if (ctrl.lastError case final error?
             when error.startsWith('Cannot reinstall ') ||

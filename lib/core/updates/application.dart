@@ -44,7 +44,6 @@ class AppUpdateController extends ChangeNotifier {
     Future<void> Function()? exitProcess,
     DateTime Function()? now,
     Future<String> Function(String path)? fileSha256,
-    bool Function()? isOstreeSystem,
     this._autoCheckThrottle = kAppUpdateAutoThrottle,
     this._autoCheckInterval = kAppUpdateAutoInterval,
     this._helperStartTimeout = kAppUpdateHelperStartTimeout,
@@ -63,7 +62,6 @@ class AppUpdateController extends ChangeNotifier {
        _exitProcess = exitProcess ?? _defaultExitProcess,
        _now = now ?? DateTime.now,
        _fileSha256 = fileSha256 ?? sha256FileInIsolate,
-       _isOstreeSystem = isOstreeSystem ?? _defaultIsOstreeSystem,
        _state = AppUpdateState(
          currentVersion: normalizeReleaseVersion(currentVersion),
        );
@@ -85,7 +83,6 @@ class AppUpdateController extends ChangeNotifier {
   final Future<void> Function() _exitProcess;
   final DateTime Function() _now;
   final Future<String> Function(String path) _fileSha256;
-  final bool Function() _isOstreeSystem;
   final Duration _autoCheckThrottle;
   final Duration _autoCheckInterval;
   final Duration _helperStartTimeout;
@@ -121,7 +118,6 @@ class AppUpdateController extends ChangeNotifier {
     processStarter: _processStarter,
     beforeRestart: _beforeRestart,
     exitProcess: _exitProcess,
-    isOstreeSystem: _isOstreeSystem,
     dataDir: _dataDir,
     tempDir: _tempDir,
     openReleasePage: openReleasePage,
@@ -143,9 +139,6 @@ class AppUpdateController extends ChangeNotifier {
   static Future<void> _defaultExitProcess() async {
     exit(0);
   }
-
-  static bool _defaultIsOstreeSystem() =>
-      File('/run/ostree-booted').existsSync();
 
   String get _effectiveExecutablePath =>
       _executablePath ?? Platform.resolvedExecutable;
@@ -231,7 +224,7 @@ class AppUpdateController extends ChangeNotifier {
     return Directory.systemTemp;
   }
 
-  /// Loads `skippedVersion`, `lastAutoPromptAt`, and commit-scoped resolved version from disk.
+  /// Loads `skippedVersion` and commit-scoped resolved version from disk.
   Future<void> loadPersistedState() {
     if (_disposed) return Future<void>.value();
     final existing = _persistedLoadFuture;
@@ -249,9 +242,6 @@ class AppUpdateController extends ChangeNotifier {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return;
       final skipped = decoded['skippedVersion']?.toString().trim();
-      final prompted = DateTime.tryParse(
-        decoded['lastAutoPromptAt']?.toString() ?? '',
-      );
       final savedGitRev = normalizeGitRev(
         decoded['resolvedGitRev']?.toString() ?? '',
       );
@@ -277,7 +267,6 @@ class AppUpdateController extends ChangeNotifier {
               ? normalizeReleaseVersion(skipped)
               : null,
           clearSkippedVersion: skipped == null || skipped.isEmpty,
-          lastAutoPromptAt: prompted,
         ),
       );
     } catch (e, st) {
@@ -298,10 +287,6 @@ class AppUpdateController extends ChangeNotifier {
       final payload = jsonEncode({
         if (_state.skippedVersion != null && _state.skippedVersion!.isNotEmpty)
           'skippedVersion': _state.skippedVersion,
-        if (_state.lastAutoPromptAt != null)
-          'lastAutoPromptAt': _state.lastAutoPromptAt!
-              .toUtc()
-              .toIso8601String(),
         if (_persistedResolvedGitRev != null &&
             _persistedResolvedGitRev!.isNotEmpty &&
             _persistedResolvedVersion != null &&
@@ -337,22 +322,7 @@ class AppUpdateController extends ChangeNotifier {
     }
   }
 
-  /// Returns true when an automatic update dialog prompt is due.
-  bool shouldAutoPrompt({Duration interval = const Duration(days: 3)}) {
-    if (!_state.hasUpdate || _state.isSkipped || _state.isBusy) return false;
-    final last = _state.lastAutoPromptAt;
-    if (last == null) return true;
-    final elapsed = _now().difference(last);
-    return elapsed.isNegative || elapsed >= interval;
-  }
-
-  /// Records that the automatic update prompt was displayed now.
-  Future<void> markAutoPrompted() async {
-    _emit(_state.copyWith(lastAutoPromptAt: _now()));
-    await _persistState();
-  }
-
-  /// Suppresses banners and auto-prompts for [version] (manual checks still show it).
+  /// Suppresses banners for [version] (manual checks still show it).
   Future<void> skipVersion(String version) async {
     final normalized = normalizeReleaseVersion(version);
     if (normalized.isEmpty) return;
@@ -407,6 +377,8 @@ class AppUpdateController extends ChangeNotifier {
   }
 
   Future<void> _startupCheck() async {
+    await sweepLeftovers();
+    if (_disposed) return;
     final lastResult = await readLastUpdateResult();
     if (_disposed) return;
     if (lastResult != null && !lastResult.ok) return;
@@ -450,11 +422,7 @@ class AppUpdateController extends ChangeNotifier {
       return detectWindowsInstallKind(executablePath: _effectiveExecutablePath);
     }
     if (_operatingSystem == 'linux') {
-      return detectLinuxInstallKind(
-        appImageEnv: _effectiveEnvironment['APPIMAGE'] ?? '',
-        appDirEnv: _effectiveEnvironment['APPDIR'] ?? '',
-        executablePath: _effectiveExecutablePath,
-      );
+      return detectLinuxInstallKind(executablePath: _effectiveExecutablePath);
     }
     return AppInstallKind.unsupported;
   }
@@ -865,17 +833,31 @@ class AppUpdateController extends ChangeNotifier {
     }
   }
 
-  /// Removes stale temporary OTA files/folders older than [_kLeftoverRetention].
+  /// Removes stale temporary OTA files/folders older than [_kLeftoverRetention]
+  /// without following symlinks.
   Future<void> sweepLeftovers({Directory? directory, DateTime? now}) async {
     try {
       final root = directory ?? await _tempDir();
-      if (!await root.exists()) return;
+      final rootType = await FileSystemEntity.type(
+        root.path,
+        followLinks: false,
+      );
+      if (rootType != FileSystemEntityType.directory) return;
       final cutoff = (now ?? _now()).subtract(_kLeftoverRetention);
       await for (final entity in root.list(followLinks: false)) {
         if (!p.basename(entity.path).startsWith(kRepultionOtaTempPrefix)) {
           continue;
         }
+        if (entity is Link) continue;
         try {
+          final entityType = await FileSystemEntity.type(
+            entity.path,
+            followLinks: false,
+          );
+          if (entityType != FileSystemEntityType.file &&
+              entityType != FileSystemEntityType.directory) {
+            continue;
+          }
           final stat = await entity.stat();
           if (stat.modified.isAfter(cutoff)) continue;
           await entity.delete(recursive: true);

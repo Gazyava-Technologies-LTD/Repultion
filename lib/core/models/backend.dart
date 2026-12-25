@@ -12,6 +12,8 @@ class HubReleaseInfo {
     this.improvements = const [],
     this.fixes = const [],
     this.patches = const [],
+    this.packageSha256 = '',
+    this.packageSize,
   });
 
   final String version;
@@ -26,8 +28,11 @@ class HubReleaseInfo {
   final List<String> improvements;
   final List<String> fixes;
   final List<String> patches;
+  final String packageSha256;
+  final int? packageSize;
 
   bool get canDirectInstall => executionId.isNotEmpty;
+  bool get hasPackageSha256 => packageSha256.isNotEmpty;
   bool get hasDetailedNotes =>
       summary.isNotEmpty ||
       improvements.isNotEmpty ||

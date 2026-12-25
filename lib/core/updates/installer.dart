@@ -133,6 +133,65 @@ bool _probeSevenZipExecutable(String executablePath) {
 /// Finds a working `7z` executable on Windows.
 String? _findSevenZipWindows() => findSevenZipWindows();
 
+const Duration kBackendLeftoverRetention = Duration(minutes: 60);
+
+/// Removes stale `agy_ls_install_*` entries from [tempDir] and
+/// `.agy-backend-*` staging entries from [managedRoot] older than [maxAge]
+/// (defaults to 60 minutes), without following symlinks.
+Future<void> sweepStaleBackendLeftovers({
+  Directory? managedRoot,
+  Directory? tempDir,
+  DateTime? now,
+  Duration maxAge = kBackendLeftoverRetention,
+}) async {
+  final cutoff = (now ?? DateTime.now()).subtract(maxAge);
+  await _sweepPrefixedDir(
+    tempDir ?? Directory.systemTemp,
+    'agy_ls_install_',
+    cutoff,
+  );
+  await _sweepPrefixedDir(
+    managedRoot ?? managedBackendsRootDir(),
+    '.agy-backend-',
+    cutoff,
+  );
+}
+
+Future<void> _sweepPrefixedDir(
+  Directory root,
+  String prefix,
+  DateTime cutoff,
+) async {
+  try {
+    final rootType = await FileSystemEntity.type(
+      root.path,
+      followLinks: false,
+    );
+    if (rootType != FileSystemEntityType.directory) return;
+    await for (final entity in root.list(followLinks: false)) {
+      if (!p.basename(entity.path).startsWith(prefix)) continue;
+      if (entity is Link) continue;
+      try {
+        final entityType = await FileSystemEntity.type(
+          entity.path,
+          followLinks: false,
+        );
+        if (entityType != FileSystemEntityType.file &&
+            entityType != FileSystemEntityType.directory) {
+          continue;
+        }
+        final stat = await entity.stat();
+        if (stat.modified.isAfter(cutoff)) continue;
+        await entity.delete(recursive: true);
+      } catch (e, st) {
+        reportCaughtError('UPDATE_SWEEP_ITEM', e, st, 'DEBUG');
+      }
+    }
+  } catch (e, st) {
+    reportCaughtError('UPDATE_SWEEP', e, st, 'DEBUG');
+  }
+}
+
 Future<void> _backendInstallCommit = Future.value();
 
 Future<bool> _isVerifiedManagedBackendReady(
@@ -404,6 +463,21 @@ Future<String> installLanguageServerVersion(
     }
 
     final totalBytes = resp.contentLength;
+    final expectedSize = release.packageSize;
+    final expectedSha256 = release.packageSha256.trim().toLowerCase();
+    if (expectedSha256.isNotEmpty &&
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(expectedSha256)) {
+      throw const FormatException('Invalid Antigravity package SHA-256 metadata');
+    }
+    if (expectedSize != null &&
+        expectedSize > 0 &&
+        totalBytes > 0 &&
+        totalBytes != expectedSize) {
+      throw FormatException(
+        'Antigravity package size mismatch '
+        '(expected $expectedSize bytes, server reported $totalBytes bytes)',
+      );
+    }
     var receivedBytes = 0;
     var lastProgressAt = elapsed.elapsed;
     int? lastProgressPercent = totalBytes > 0 ? 0 : null;
@@ -455,6 +529,24 @@ Future<String> installLanguageServerVersion(
     if (receivedBytes == 0 ||
         (totalBytes >= 0 && receivedBytes != totalBytes)) {
       throw const FormatException('Incomplete Antigravity package download');
+    }
+    if (expectedSize != null &&
+        expectedSize > 0 &&
+        receivedBytes != expectedSize) {
+      throw FormatException(
+        'Downloaded Antigravity package size mismatch '
+        '(expected $expectedSize bytes, got $receivedBytes bytes)',
+      );
+    }
+    if (expectedSha256.isNotEmpty) {
+      onProgress?.call('Checking SHA-256 for v${release.version}…', null);
+      final actualSha256 = await sha256FileInIsolate(archiveFile.path);
+      if (actualSha256.toLowerCase() != expectedSha256) {
+        throw FormatException(
+          'Antigravity package SHA-256 mismatch '
+          '(expected $expectedSha256, got $actualSha256)',
+        );
+      }
     }
 
     onProgress?.call('Extracting $binName only (skipping Electron app)…', null);
@@ -511,7 +603,16 @@ Future<String> installLanguageServerVersion(
           expected.path,
           runCommand: signatureCommandRunner,
         );
-        onProgress?.call('Publishing verified v${release.version}…', null);
+        final formatCheckOnly = isLanguageServerFormatCheckOnly(
+          operatingSystem: Platform.operatingSystem,
+          hasPackageSha256: expectedSha256.isNotEmpty,
+        );
+        onProgress?.call(
+          formatCheckOnly
+              ? 'Publishing v${release.version} (format check only)…'
+              : 'Publishing verified v${release.version}…',
+          null,
+        );
         await _publishPreparedBackend(
           prepared,
           destDir,

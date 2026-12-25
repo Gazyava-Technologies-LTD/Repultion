@@ -448,7 +448,9 @@ class BackendUpdates {
     } catch (e) {
       if (!_session.disposed && request == _backendSwitchRequest) {
         if (managedPath != null) _failedManagedVerification.add(managedPath);
-        _session.lastError = 'Failed to verify language_server: $e';
+        _session.lastError = Platform.isLinux
+            ? 'language_server format check failed: $e'
+            : 'Failed to verify language_server: $e';
         _notify({ChangeSlice.server});
       }
       return false;

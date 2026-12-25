@@ -152,6 +152,23 @@ jobs:
             exit 0
           fi
           tag="${{ needs.desktop.outputs.tag }}"
+          latest_tag=$(git tag -l 'v0.2' 'v0.2.*' --sort=-v:refname | awk '/^v0\.2(\.[0-9]+)?$/ && !seen { print; seen=1 }')
+          if [[ -n "$latest_tag" && "$latest_tag" != "$tag" ]]; then
+            latest_commit=$(git rev-list -1 "$latest_tag")
+            if [[ "$latest_commit" == "$head" ]]; then
+              echo "Latest tag $latest_tag already points to main HEAD. Skipping publication."
+              exit 0
+            fi
+            if git merge-base --is-ancestor "$GITHUB_SHA" "$latest_commit"; then
+              echo "A newer tag $latest_tag already includes this commit. Skipping publication."
+              exit 0
+            fi
+            highest=$(printf '%s\n%s\n' "$latest_tag" "$tag" | sort -V | tail -n1)
+            if [[ "$highest" == "$latest_tag" ]]; then
+              echo "Tag $tag is behind latest tag $latest_tag. Skipping publication."
+              exit 0
+            fi
+          fi
           if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
             test "$(git rev-list -1 "$tag")" = "$GITHUB_SHA"
             if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi

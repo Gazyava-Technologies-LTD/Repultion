@@ -193,46 +193,14 @@ class AppUpdateLastResult {
   }
 }
 
-/// Returns true only when [executablePath] resides strictly inside [appDirEnv].
-bool isExecutableInsideAppDir(String executablePath, String? appDirEnv) {
-  final appDirRaw = (appDirEnv ?? '').trim();
-  final exeRaw = executablePath.trim();
-  if (appDirRaw.isEmpty || exeRaw.isEmpty) return false;
-  if (!p.posix.isAbsolute(appDirRaw) || !p.posix.isAbsolute(exeRaw)) {
-    return false;
-  }
-  final normAppDir = p.posix.normalize(appDirRaw);
-  final normExe = p.posix.normalize(exeRaw);
-  if (normAppDir == '/') return false;
-  return p.posix.isWithin(normAppDir, normExe);
-}
-
 /// Classifies a Linux installation to pick the matching update mechanism.
 Future<AppInstallKind> detectLinuxInstallKind({
-  String? appImageEnv,
-  String? appDirEnv,
   String? executablePath,
-  Future<bool> Function(String path)? fileExists,
   Future<bool> Function(String tool, List<String> args)? ownsPackage,
   Future<bool> Function(String dir)? isWritableDir,
 }) async {
   final exe = executablePath ?? Platform.resolvedExecutable;
-  final checkFile = fileExists ?? (String path) => File(path).exists();
-  final appImage = (appImageEnv ?? Platform.environment['APPIMAGE'] ?? '').trim();
-  final appDir = (appDirEnv ?? Platform.environment['APPDIR'] ?? '').trim();
-  if (appImage.isNotEmpty &&
-      isExecutableInsideAppDir(exe, appDir) &&
-      await checkFile(appImage)) {
-    return AppInstallKind.linuxAppImage;
-  }
-
   final checkOwner = ownsPackage ?? _defaultLinuxPackageOwner;
-  if (await checkOwner('dpkg-query', ['-S', exe])) {
-    return AppInstallKind.linuxDeb;
-  }
-  if (await checkOwner('rpm', ['-qf', exe])) {
-    return AppInstallKind.linuxRpm;
-  }
   if (await checkOwner('pacman', ['-Qo', exe])) {
     return AppInstallKind.linuxPacman;
   }
@@ -869,62 +837,6 @@ esac
 rm -rf -- "$STAGING_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
 write_result "$RESULT_OK" "$RESULT_CODE" "$RESULT_MSG" "$TARGET_VERSION"
 relaunch_detached "$APP_EXE"
-''';
-
-/// Builds the POSIX shell script for replacing an AppImage atomically.
-String buildLinuxAppImageUpdaterScript() =>
-    '$_kPosixWaitPreamble'
-    r'''
-NEW_IMAGE="$1"
-TARGET_IMAGE="$2"
-DOWNLOAD_DIR="$3"
-RESULT_FILE="${4:-}"
-TARGET_VERSION="${5:-}"
-log_msg "Applying Linux AppImage update: $NEW_IMAGE -> $TARGET_IMAGE"
-RESULT_OK=false
-RESULT_CODE=1
-RESULT_MSG="AppImage replace failed"
-case "$TARGET_IMAGE" in
-  ""|*/)
-    RESULT_MSG="Invalid target AppImage path"
-    log_msg "$RESULT_MSG"
-    ;;
-  *)
-    TARGET_DIR="$(dirname -- "$TARGET_IMAGE")"
-    STAGE_IMAGE=""
-    if STAGE_IMAGE="$(mktemp "$TARGET_DIR/.repultion_ota_appimage.XXXXXX")"; then
-      if cp -f -- "$NEW_IMAGE" "$STAGE_IMAGE"; then
-        if (chmod 755 -- "$STAGE_IMAGE" 2>/dev/null || chmod +x -- "$STAGE_IMAGE") && mv -f -- "$STAGE_IMAGE" "$TARGET_IMAGE"; then
-          STAGE_IMAGE=""
-          RESULT_OK=true
-          RESULT_CODE=0
-          RESULT_MSG="AppImage replaced successfully"
-          log_msg "$RESULT_MSG"
-        else
-          rc=$?
-          RESULT_CODE=$rc
-          RESULT_MSG="AppImage swap failed (exit $rc)"
-          log_msg "$RESULT_MSG"
-        fi
-      else
-        rc=$?
-        RESULT_CODE=$rc
-        RESULT_MSG="AppImage copy failed (exit $rc)"
-        log_msg "$RESULT_MSG"
-      fi
-      [ -n "$STAGE_IMAGE" ] && rm -f -- "$STAGE_IMAGE" 2>/dev/null || true
-    else
-      rc=$?
-      RESULT_CODE=$rc
-      RESULT_MSG="Failed to create temporary AppImage in $TARGET_DIR (exit $rc)"
-      log_msg "$RESULT_MSG"
-    fi
-    ;;
-esac
-rm -f -- "$NEW_IMAGE" 2>/dev/null || true
-rm -rf -- "$DOWNLOAD_DIR" 2>/dev/null || true
-write_result "$RESULT_OK" "$RESULT_CODE" "$RESULT_MSG" "$TARGET_VERSION"
-relaunch_detached "$TARGET_IMAGE"
 ''';
 
 /// Builds the POSIX shell script that relaunches Repultion after package upgrade.

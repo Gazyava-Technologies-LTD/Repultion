@@ -14,6 +14,33 @@ typedef SignatureCommandRunner = Future<ProcessResult> Function(
   Map<String, String>? environment,
 });
 
+/// Google LLC Apple Developer Team ID observed on signed Google macOS binaries
+/// (including `agy_acp_server.par`; verify on an official macOS `language_server`
+/// binary on macOS hardware because CI only builds Linux and Windows).
+const String kGoogleMacOsTeamId = 'EQHXZ8M8AV';
+
+/// Returns true when [operatingSystem] performs only a binary format check
+/// because no signature verifier or feed SHA-256 hash is available.
+bool isLanguageServerFormatCheckOnly({
+  required String operatingSystem,
+  bool hasPackageSha256 = false,
+}) => operatingSystem == 'linux' && !hasPackageSha256;
+
+/// Returns a concise status label describing the check performed on a backend.
+String languageServerCheckLabel({
+  required String operatingSystem,
+  bool hasPackageSha256 = false,
+}) => isLanguageServerFormatCheckOnly(
+      operatingSystem: operatingSystem,
+      hasPackageSha256: hasPackageSha256,
+    )
+    ? 'format check'
+    : 'verified';
+
+/// Validates [path] as a regular executable matching the current platform.
+///
+/// On Linux without a feed-supplied SHA-256 hash this performs a format check
+/// only (ELF header/architecture), not cryptographic signature verification.
 Future<void> verifyInstalledLanguageServer(
   String path, {
   SignatureCommandRunner runCommand = Process.run,
@@ -65,8 +92,8 @@ Future<void> _validateExtractedBinary(File file) async {
             pe.getUint16(4, Endian.little) == (arm ? 0xaa64 : 0x8664);
       }
     } else if (bytes.length == 64 && Platform.isLinux) {
-      // The unsigned Linux binary relies on HTTPS to
-      // storage.googleapis.com/antigravity-public.
+      // Format check only: Linux binaries are unsigned and rely on HTTPS to
+      // storage.googleapis.com/antigravity-public unless the feed adds a hash.
       final type = header.getUint16(16, Endian.little);
       valid =
           header.getUint32(0) == 0x7f454c46 &&
@@ -173,6 +200,7 @@ Future<void> verifyLanguageServerSignature(
         '--verify',
         '--strict',
         '--deep',
+        '-R=anchor apple generic and certificate leaf[subject.OU] = "$kGoogleMacOsTeamId"',
         path,
       ]);
       if (verified.exitCode != 0) {
@@ -187,15 +215,22 @@ Future<void> verifyLanguageServerSignature(
           'codesign could not inspect the language_server signer',
         );
       }
-      final authority = const LineSplitter()
-          .convert('${details.stdout}\n${details.stderr}')
+      final detailLines = const LineSplitter().convert(
+        '${details.stdout}\n${details.stderr}',
+      );
+      final authority = detailLines
           .where((line) => line.startsWith('Authority='))
           .firstOrNull;
-      // TODO: Pin TeamIdentifier once confirmed from an official binary.
+      final teamId = detailLines
+          .where((line) => line.startsWith('TeamIdentifier='))
+          .firstOrNull;
       if (authority == null ||
           !RegExp(
-            r'^Authority=Developer ID Application: Google LLC(?: \([A-Z0-9]{10}\))?$',
-          ).hasMatch(authority)) {
+            r'^Authority=Developer ID Application: Google LLC(?: \(' +
+                kGoogleMacOsTeamId +
+                r'\))?$',
+          ).hasMatch(authority) ||
+          (teamId != null && teamId != 'TeamIdentifier=$kGoogleMacOsTeamId')) {
         throw const FormatException(
           'The language_server signer must be Google LLC',
         );

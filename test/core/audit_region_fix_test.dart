@@ -682,7 +682,7 @@ void main() {
               managedRootOverride: root,
               reinstallBinaryPath: reinstall ? original.path : null,
               onProgress: (stage, _) {
-                if (!stage.startsWith('Publishing verified ')) return;
+                if (!stage.startsWith('Publishing ')) return;
                 final staging = root
                     .listSync()
                     .whereType<Directory>()

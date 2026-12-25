@@ -40,9 +40,6 @@ const String kRepultionOtaTempPrefix = 'repultion-ota-';
 enum AppInstallKind {
   windowsInstaller,
   windowsPortable,
-  linuxAppImage,
-  linuxDeb,
-  linuxRpm,
   linuxPacman,
   linuxPortable,
   linuxReadOnly,
@@ -51,9 +48,6 @@ enum AppInstallKind {
   String get displayLabel => switch (this) {
     AppInstallKind.windowsInstaller => 'Windows Installer',
     AppInstallKind.windowsPortable => 'Windows Portable',
-    AppInstallKind.linuxAppImage => 'Linux AppImage',
-    AppInstallKind.linuxDeb => 'Debian Package',
-    AppInstallKind.linuxRpm => 'RPM Package',
     AppInstallKind.linuxPacman => 'Arch Package',
     AppInstallKind.linuxPortable => 'Linux Portable',
     AppInstallKind.linuxReadOnly => 'Read-Only',
@@ -63,9 +57,6 @@ enum AppInstallKind {
   bool get supportsInAppInstall => switch (this) {
     AppInstallKind.windowsInstaller ||
     AppInstallKind.windowsPortable ||
-    AppInstallKind.linuxAppImage ||
-    AppInstallKind.linuxDeb ||
-    AppInstallKind.linuxRpm ||
     AppInstallKind.linuxPortable => true,
     AppInstallKind.linuxPacman ||
     AppInstallKind.linuxReadOnly ||
@@ -423,15 +414,6 @@ AppUpdateAsset? selectReleaseAsset(
   return switch (kind) {
     AppInstallKind.windowsInstaller => matchWindowsSetup() ?? matchWindowsZip(),
     AppInstallKind.windowsPortable => matchWindowsZip(),
-    AppInstallKind.linuxAppImage =>
-      firstMatch((n) => n.endsWith('-x86_64.appimage')) ??
-          firstMatch((n) => n.endsWith('.appimage')),
-    AppInstallKind.linuxDeb =>
-      firstMatch((n) => n.endsWith('_amd64.deb')) ??
-          firstMatch((n) => n.endsWith('.deb')),
-    AppInstallKind.linuxRpm =>
-      firstMatch((n) => n.endsWith('.x86_64.rpm')) ??
-          firstMatch((n) => n.endsWith('.rpm')),
     AppInstallKind.linuxPortable ||
     AppInstallKind.linuxPacman ||
     AppInstallKind.linuxReadOnly => matchLinuxTarball(),

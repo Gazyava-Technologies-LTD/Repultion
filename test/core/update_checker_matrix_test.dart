@@ -206,13 +206,14 @@ void main() {
       );
     });
 
-    for (final (label, verifyExit, displayExit, authority, error) in [
-      ('Google', 0, 0, 'Google LLC', null),
-      ('Google with team', 0, 0, 'Google LLC (ABC123DE45)', null),
-      ('tampered', 1, 0, 'Google LLC', 'invalid'),
-      ('display failure', 0, 1, 'Google LLC', 'inspect'),
-      ('foreign signer', 0, 0, 'Other Corp', 'Google LLC'),
-      ('similar authority', 0, 0, 'Google LLC Fake', 'Google LLC'),
+    for (final (label, verifyExit, displayExit, authority, teamId, error) in [
+      ('Google', 0, 0, 'Google LLC', 'EQHXZ8M8AV', null),
+      ('Google with team', 0, 0, 'Google LLC (EQHXZ8M8AV)', 'EQHXZ8M8AV', null),
+      ('wrong team id', 0, 0, 'Google LLC (ABC123DE45)', 'ABC123DE45', 'Google LLC'),
+      ('tampered', 1, 0, 'Google LLC', 'EQHXZ8M8AV', 'invalid'),
+      ('display failure', 0, 1, 'Google LLC', 'EQHXZ8M8AV', 'inspect'),
+      ('foreign signer', 0, 0, 'Other Corp', 'OTHER12345', 'Google LLC'),
+      ('similar authority', 0, 0, 'Google LLC Fake', 'EQHXZ8M8AV', 'Google LLC'),
     ]) {
       test('codesign $label', () async {
         final calls = <List<String>>[];
@@ -228,7 +229,8 @@ void main() {
               displayExit,
               '',
               'Authority=Developer ID Application: $authority\n'
-                  'Authority=Developer ID Certification Authority\n',
+                  'Authority=Developer ID Certification Authority\n'
+                  'TeamIdentifier=$teamId\n',
             );
           },
         );
@@ -247,7 +249,13 @@ void main() {
           );
         }
         expect(calls, [
-          ['--verify', '--strict', '--deep', path],
+          [
+            '--verify',
+            '--strict',
+            '--deep',
+            '-R=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"',
+            path,
+          ],
           if (verifyExit == 0) ['-dv', '--verbose=2', path],
         ]);
       });

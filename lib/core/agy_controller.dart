@@ -44,6 +44,7 @@ import 'services/rpc.dart';
 import 'services/stream.dart';
 import 'services/tray.dart';
 import 'session.dart';
+import 'update_checker.dart' show sweepStaleBackendLeftovers;
 import 'updates/backend.dart';
 
 export 'controllers/workspace.dart' show FilePreviewKind;
@@ -202,6 +203,9 @@ class AgyController extends ControllerNotifications
     }
 
     if (_shouldRunAppAutoChecks && !_session.disposed) {
+      unawaited(
+        sweepStaleBackendLeftovers(managedRoot: managedBackendsOverrideDir),
+      );
       unawaited(checkBackendUpdates(silent: true));
       _appUpdater.startAutoChecks(checkImmediately: true);
     }

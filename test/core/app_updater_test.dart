@@ -262,39 +262,9 @@ void main() {
       expect(portable, AppInstallKind.windowsPortable);
     });
 
-    test('detectLinuxInstallKind classifies AppImage, deb, rpm, pacman, portable, read-only', () async {
+    test('detectLinuxInstallKind classifies pacman, Nix read-only, and portable', () async {
       expect(
         await detectLinuxInstallKind(
-          appImageEnv: '/home/u/Repultion.AppImage',
-          appDirEnv: '/tmp/.mount',
-          executablePath: '/tmp/.mount/repultion',
-          fileExists: (path) async => path == '/home/u/Repultion.AppImage',
-          ownsPackage: (_, _) async => false,
-          isWritableDir: (_) async => false,
-        ),
-        AppInstallKind.linuxAppImage,
-      );
-      expect(
-        await detectLinuxInstallKind(
-          appImageEnv: '',
-          executablePath: '/opt/repultion/repultion',
-          ownsPackage: (tool, _) async => tool == 'dpkg-query',
-          isWritableDir: (_) async => false,
-        ),
-        AppInstallKind.linuxDeb,
-      );
-      expect(
-        await detectLinuxInstallKind(
-          appImageEnv: '',
-          executablePath: '/opt/repultion/repultion',
-          ownsPackage: (tool, _) async => tool == 'rpm',
-          isWritableDir: (_) async => false,
-        ),
-        AppInstallKind.linuxRpm,
-      );
-      expect(
-        await detectLinuxInstallKind(
-          appImageEnv: '',
           executablePath: '/opt/repultion/repultion',
           ownsPackage: (tool, _) async => tool == 'pacman',
           isWritableDir: (_) async => false,
@@ -303,7 +273,6 @@ void main() {
       );
       expect(
         await detectLinuxInstallKind(
-          appImageEnv: '',
           executablePath: '/nix/store/abc123-repultion/bin/repultion',
           ownsPackage: (_, _) async => false,
           isWritableDir: (_) async => true,
@@ -312,7 +281,6 @@ void main() {
       );
       expect(
         await detectLinuxInstallKind(
-          appImageEnv: '',
           executablePath: '/home/u/apps/repultion/repultion',
           ownsPackage: (_, _) async => false,
           isWritableDir: (_) async => true,
@@ -476,10 +444,10 @@ void main() {
       expect(ctrl.state.errorMessage, contains('rate limit'));
     });
 
-    test('persists skippedVersion and lastAutoPromptAt across controller instances', () async {
+    test('persists skippedVersion across controller instances', () async {
       final tmp = await Directory.systemTemp.createTemp('repultion_ota_persist_');
       addTearDown(() => tmp.delete(recursive: true));
-      var clock = DateTime.utc(2026, 12, 20, 12, 0);
+      final clock = DateTime.utc(2026, 12, 20, 12, 0);
 
       AppUpdateController makeCtrl() => AppUpdateController(
         currentVersion: '0.2.0',
@@ -499,15 +467,8 @@ void main() {
 
       final c1 = makeCtrl();
       await c1.checkForUpdates(force: true);
-      expect(c1.shouldAutoPrompt(), isTrue);
-      await c1.markAutoPrompted();
-      expect(c1.shouldAutoPrompt(), isFalse);
-      clock = clock.add(const Duration(days: 3));
-      expect(c1.shouldAutoPrompt(), isTrue);
-
       await c1.skipCurrentVersion();
       expect(c1.state.isSkipped, isTrue);
-      expect(c1.shouldAutoPrompt(), isFalse);
       c1.dispose();
 
       final c2 = makeCtrl();
@@ -1049,7 +1010,7 @@ void main() {
       expect(ctrl.state.result?.latestVersion, '0.2.5');
     });
 
-    test('sanitizeUpdateFilename blocks path traversal and _saveToLinuxDownloads confines output to Downloads', () async {
+    test('sanitizeUpdateFilename blocks path traversal', () {
       expect(
         AppUpdateController.sanitizeUpdateFilename('../../../etc/passwd'),
         'passwd',
@@ -1059,86 +1020,11 @@ void main() {
         'evil.exe',
       );
       expect(
-        AppUpdateController.sanitizeUpdateFilename('/abs/path/Repultion.AppImage'),
-        'Repultion.AppImage',
+        AppUpdateController.sanitizeUpdateFilename('/abs/path/Repultion.tar.gz'),
+        'Repultion.tar.gz',
       );
       expect(AppUpdateController.sanitizeUpdateFilename('..'), 'repultion-update');
       expect(AppUpdateController.sanitizeUpdateFilename(''), 'repultion-update');
-
-      final tmp = await Directory.systemTemp.createTemp('repultion_ota_trav_');
-      addTearDown(() => tmp.delete(recursive: true));
-      final downloadsDir = await Directory(p.join(tmp.path, 'Downloads')).create();
-
-      const maliciousName = '../../escaped.AppImage';
-      final payloadBytes = utf8.encode('fake-appimage-bytes');
-      final payloadSha = sha256Bytes(payloadBytes);
-      final sumsBytes = utf8.encode('$payloadSha  $maliciousName\n');
-
-      final ctrl = AppUpdateController(
-        currentVersion: '0.2.0',
-        operatingSystem: 'linux',
-        environment: {'HOME': tmp.path, 'APPIMAGE': ''},
-        installKindDetector: () async => AppInstallKind.linuxAppImage,
-        dataDirResolver: () async => tmp,
-        tempDirResolver: () async => tmp,
-        processRunner: (exe, args, {stdoutEncoding}) async {
-          if (exe == 'xdg-user-dir') {
-            return ProcessResult(0, 0, '${downloadsDir.path}\n', '');
-          }
-          return ProcessResult(0, 0, '', '');
-        },
-        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
-          if (uri.host == 'api.github.com') {
-            final body = utf8.encode(
-              jsonEncode([
-                _releaseJson(
-                  tag: 'v0.2.2',
-                  assets: [
-                    {
-                      'name': maliciousName,
-                      'browser_download_url':
-                          'https://github.com/$kRepultionReleasesRepo/releases/download/v0.2.2/app.AppImage',
-                      'size': payloadBytes.length,
-                    },
-                    {
-                      'name': 'SHA256SUMS',
-                      'browser_download_url':
-                          'https://github.com/$kRepultionReleasesRepo/releases/download/v0.2.2/SHA256SUMS',
-                      'size': sumsBytes.length,
-                    },
-                  ],
-                ),
-              ]),
-            );
-            return _FakeResponse(
-              statusCode: 200,
-              contentLength: body.length,
-              stream: Stream.value(body),
-            );
-          }
-          if (uri.path.endsWith('SHA256SUMS')) {
-            return _FakeResponse(
-              statusCode: 200,
-              contentLength: sumsBytes.length,
-              stream: Stream.value(sumsBytes),
-            );
-          }
-          return _FakeResponse(
-            statusCode: 200,
-            contentLength: payloadBytes.length,
-            stream: Stream.value(payloadBytes),
-          );
-        }),
-      );
-      addTearDown(ctrl.dispose);
-
-      await ctrl.checkForUpdates(force: true);
-      expect(await ctrl.downloadAndInstall(), isFalse);
-      expect(
-        await File(p.join(downloadsDir.path, 'escaped.AppImage')).exists(),
-        isTrue,
-      );
-      expect(await File(p.join(tmp.path, 'escaped.AppImage')).exists(), isFalse);
     });
 
     test('Windows portable ZIP extraction uses BOM -File script (no -Command) inside private createTemp dir', () async {
@@ -1253,7 +1139,6 @@ void main() {
     test('Linux handoff writes apply.sh BEFORE calling beforeRestart and POSIX scripts support setsid/nohup fallback', () async {
       for (final script in [
         buildLinuxPortableUpdaterScript(),
-        buildLinuxAppImageUpdaterScript(),
         buildLinuxRelaunchScript(),
       ]) {
         expect(script, contains('command -v setsid'));
