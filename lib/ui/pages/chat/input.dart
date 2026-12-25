@@ -1559,7 +1559,7 @@ class ChatComposerState extends State<ChatComposer> {
     BuildContext context,
     PendingAttachment att,
   ) async {
-    final bytes = decodeBase64Cached(att.base64Data);
+    final bytes = decodeAttachmentBase64Cached(att);
     if (bytes == null || !context.mounted) return;
     await showDialog<void>(
       context: context,

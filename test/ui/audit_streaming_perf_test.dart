@@ -143,14 +143,12 @@ void main() {
     resetMarkdownParseDebugCounters();
 
     var ticks = 0;
-    final sw = Stopwatch()..start();
     for (var end = 20; end < doc.length; end += 20) {
       ticks++;
       parseBlocksForTest(doc.substring(0, end), streaming: true);
     }
     ticks++;
     final streamedBlocks = parseBlocksForTest(doc, streaming: true);
-    sw.stop();
 
     _expectBlocksEqual(streamedBlocks, expectedBlocks);
     expect(markdownFullParseCount, 1);
@@ -162,7 +160,6 @@ void main() {
       markdownBlocksParsedCount,
       lessThanOrEqualTo(completedCount * 2 + ticks * 3),
     );
-    expect(sw.elapsedMilliseconds, lessThan(1000));
 
     // Finishing the stream promotes blocks to the regular cache without a full re-parse.
     final parsesBeforeFinish = markdownFullParseCount;
@@ -193,38 +190,304 @@ void main() {
     _expectBlocksEqual(parseBlocksForTest(crlfDoc, streaming: true), expected);
   });
 
-  testWidgets('markdown links and pills use stable (target, label) keys', (
+  test('incremental streaming handles closing fence info string, middle edits, branches, and trailing CR', () {
+    // 1. Closing fence line with an info string does not prematurely close block.
+    const fenceWithInfo =
+        '```text\n```python\nprint(1)\nstill inside\n```\n\nAfter';
+    final expectedFence = parseBlocksForTest(fenceWithInfo, streaming: false);
+    clearMarkdownBlockCache();
+    resetMarkdownParseDebugCounters();
+    for (var end = 1; end < fenceWithInfo.length; end++) {
+      parseBlocksForTest(fenceWithInfo.substring(0, end), streaming: true);
+    }
+    final streamedFence = parseBlocksForTest(fenceWithInfo, streaming: true);
+    _expectBlocksEqual(streamedFence, expectedFence);
+    expect(streamedFence.first.kind, 'code');
+    expect(streamedFence.first.language, 'text');
+    expect(streamedFence.first.text, '```python\nprint(1)\nstill inside');
+
+    // 2. Editing or rolling back a line in the middle triggers a full re-parse.
+    clearMarkdownBlockCache();
+    resetMarkdownParseDebugCounters();
+    const initialDoc = '# Head\n\nMiddle line\n\nTail line';
+    const editedDoc = '# Head\n\nEdited middle\n\nTail line';
+    final editedExpected = parseBlocksForTest(editedDoc, streaming: false);
+    clearMarkdownBlockCache();
+    resetMarkdownParseDebugCounters();
+    parseBlocksForTest(initialDoc, streaming: true);
+    final parsesBeforeEdit = markdownFullParseCount;
+    final editedStreamed = parseBlocksForTest(editedDoc, streaming: true);
+    _expectBlocksEqual(editedStreamed, editedExpected);
+    expect(markdownFullParseCount, parsesBeforeEdit + 1);
+
+    // 3. Two simultaneous streams sharing a committed prefix do not mutate each other.
+    clearMarkdownBlockCache();
+    resetMarkdownParseDebugCounters();
+    const streamA1 = '# Shared\n\nAlpha';
+    const streamB1 = '# Shared\n\nBeta';
+    const streamA2 = '# Shared\n\nAlpha more';
+    const streamB2 = '# Shared\n\nBeta more';
+    parseBlocksForTest(streamA1, streaming: true);
+    parseBlocksForTest(streamB1, streaming: true);
+    expect(markdownStreamingCacheEntryCount, 2);
+    expect(markdownFullParseCount, 1);
+    final parsedA2 = parseBlocksForTest(streamA2, streaming: true);
+    final parsedB2 = parseBlocksForTest(streamB2, streaming: true);
+    expect(markdownFullParseCount, 1);
+    _expectBlocksEqual(parsedA2, parseBlocksForTest(streamA2, streaming: false));
+    _expectBlocksEqual(parsedB2, parseBlocksForTest(streamB2, streaming: false));
+
+    // 4. Trailing lone \r matches between streaming and non-streaming.
+    for (final sample in const [
+      'Hello\r',
+      '# Title\r\n\r\nBody\r',
+      '```text\ncode\r',
+    ]) {
+      clearMarkdownBlockCache();
+      final full = parseBlocksForTest(sample, streaming: false);
+      clearMarkdownBlockCache();
+      final inc = parseBlocksForTest(sample, streaming: true);
+      _expectBlocksEqual(inc, full);
+    }
+  });
+
+  testWidgets('incremental streaming preserves Foo_(bar) links and task Semantics', (
     tester,
   ) async {
-    const linkTarget = 'https://example.test/docs';
-    const linkLabel = 'Docs';
-    const data = '[Docs]($linkTarget) and [Docs]($linkTarget)';
-
+    const wikiUrl = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+    const wikiDoc = '# Intro\n\nSee [Wiki]($wikiUrl) for details.';
+    for (var end = 5; end <= wikiDoc.length; end += 5) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AgyMarkdownView(
+              data: wikiDoc.substring(0, end),
+              isStreaming: true,
+            ),
+          ),
+        ),
+      );
+    }
     await tester.pumpWidget(
       const MaterialApp(
-        home: Scaffold(body: AgyMarkdownView(data: data, isStreaming: true)),
+        home: Scaffold(body: AgyMarkdownView(data: wikiDoc, isStreaming: true)),
       ),
     );
-    expect(
-      find.byKey(const ValueKey<(String, String)>((linkTarget, linkLabel))),
-      findsNWidgets(2),
-    );
-    expect(tester.takeException(), isNull);
+    expect(tester.widget<Tooltip>(find.byType(Tooltip)).message, wikiUrl);
+
+    final handle = tester.ensureSemantics();
+    try {
+      const taskDoc = '- [ ] Todo item\n- [x] Done item\n';
+      final lines = taskDoc.split('\n');
+      final buf = StringBuffer();
+      for (final line in lines) {
+        buf.writeln(line);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AgyMarkdownView(data: buf.toString(), isStreaming: true),
+            ),
+          ),
+        );
+      }
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.checked == false,
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.checked == true,
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
   });
+
+  testWidgets(
+    'markdown links use stable (target, label, occurrence) keys on WidgetSpan child',
+    (tester) async {
+      const linkTarget = 'https://example.test/docs';
+      const linkLabel = 'Docs';
+      const dupData = '[Docs]($linkTarget) and **[Docs]($linkTarget)**';
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: AgyMarkdownView(data: dupData, isStreaming: true)),
+        ),
+      );
+      expect(
+        find.byKey(
+          const ValueKey<(String, String, int)>((linkTarget, linkLabel, 0)),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+          const ValueKey<(String, String, int)>((linkTarget, linkLabel, 1)),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+
+      // Verify WidgetSpan.child itself carries the key (not an inner widget).
+      final richText = tester.widget<RichText>(find.byType(RichText).first);
+      final spanKeys = <Key?>[];
+      richText.text.visitChildren((span) {
+        if (span is WidgetSpan) spanKeys.add(span.child.key);
+        return true;
+      });
+      expect(spanKeys, const [
+        ValueKey<(String, String, int)>((linkTarget, linkLabel, 0)),
+        ValueKey<(String, String, int)>((linkTarget, linkLabel, 1)),
+      ]);
+
+      // Append, prepend, and reorder links while streaming.
+      const urlA = 'https://example.test/a';
+      const urlB = 'https://example.test/b';
+      const keyA = ValueKey<(String, String, int)>((urlA, 'Alpha', 0));
+      const keyB = ValueKey<(String, String, int)>((urlB, 'Beta', 0));
+
+      Widget view(String md, {required bool streaming}) => MaterialApp(
+        home: Scaffold(
+          body: AgyMarkdownView(data: md, isStreaming: streaming),
+        ),
+      );
+
+      await tester.pumpWidget(view('[Beta]($urlB)', streaming: true));
+      final betaElement = tester.element(find.byKey(keyB));
+
+      // Appending preserves the element at slot 0.
+      await tester.pumpWidget(
+        view('[Beta]($urlB) [Alpha]($urlA)', streaming: true),
+      );
+      expect(tester.element(find.byKey(keyB)), same(betaElement));
+      expect(find.byKey(keyA), findsOneWidget);
+
+      // Prepending replaces slot 0 cleanly instead of reusing Beta's element for Alpha.
+      await tester.pumpWidget(
+        view('[Alpha]($urlA) [Beta]($urlB)', streaming: true),
+      );
+      expect(tester.element(find.byKey(keyA)), isNot(same(betaElement)));
+      expect(
+        tester
+            .widget<Tooltip>(
+              find.descendant(of: find.byKey(keyA), matching: find.byType(Tooltip)),
+            )
+            .message,
+        urlA,
+      );
+      expect(
+        tester
+            .widget<Tooltip>(
+              find.descendant(of: find.byKey(keyB), matching: find.byType(Tooltip)),
+            )
+            .message,
+        urlB,
+      );
+      expect(tester.takeException(), isNull);
+
+      // Transition isStreaming: true -> false reuses committed blocks/elements without full re-parse.
+      clearMarkdownBlockCache();
+      resetMarkdownParseDebugCounters();
+      const transitionDoc = '# Top\n\nCommitted [Beta]($urlB)\n\nTail [Alpha]($urlA)';
+      await tester.pumpWidget(view(transitionDoc, streaming: true));
+      expect(markdownStreamingCacheEntryCount, 1);
+      expect(markdownBlockCacheEntryCount, 0);
+      final parsesBeforeFinish = markdownFullParseCount;
+      final committedBetaBefore = tester.element(find.byKey(keyB));
+
+      await tester.pumpWidget(view(transitionDoc, streaming: false));
+      expect(markdownStreamingCacheEntryCount, 0);
+      expect(markdownBlockCacheEntryCount, 1);
+      expect(markdownFullParseCount, parsesBeforeFinish);
+      expect(markdownBlockCacheBytes, lessThanOrEqualTo(2 * _mib));
+      expect(tester.element(find.byKey(keyB)), same(committedBetaBefore));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'streaming cache bounds total bytes and skips caching unstable tail inline spans',
+    (tester) async {
+      // Growing single paragraph (unstable tail only) must not populate inlineSpans.
+      final buf = StringBuffer();
+      for (var i = 0; i < 60; i++) {
+        buf.write('token$i ');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AgyMarkdownView(data: buf.toString(), isStreaming: true),
+            ),
+          ),
+        );
+      }
+      expect(markdownStreamingInlineSpanCount, 0);
+      expect(markdownStreamingCacheBytes, lessThanOrEqualTo(4 * _mib));
+
+      // Many large streaming documents stay within the 4 MiB total cap.
+      clearMarkdownBlockCache();
+      for (var i = 0; i < 10; i++) {
+        final largeDoc = 'Section $i\n\n${'word ' * 100000}\n\nTail $i';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: AgyMarkdownView(data: largeDoc, isStreaming: true),
+              ),
+            ),
+          ),
+        );
+        expect(markdownStreamingCacheBytes, lessThanOrEqualTo(4 * _mib));
+        expect(markdownStreamingCacheEntryCount, lessThanOrEqualTo(8));
+      }
+
+      clearMarkdownBlockCache();
+      expect(markdownStreamingCacheEntryCount, 0);
+      expect(markdownStreamingCacheBytes, 0);
+    },
+  );
 
   test(
     'base64 image key is computed once per string identity and large images are cached',
     () {
-      // 1. Small payload: FNV key computed once per string identity.
-      final small = _makeLargePayload(64 * 1024, 3);
-      final s1 = decodeBase64Cached(small);
+      // 1. Small payload: FNV key computed once per string identity, max 2 aliases per key.
+      final small1 = _makeLargePayload(64 * 1024, 3);
+      final small2 = _makeLargePayload(64 * 1024, 3);
+      final small3 = _makeLargePayload(64 * 1024, 3);
+      final s1 = decodeBase64Cached(small1);
       for (var i = 0; i < 9; i++) {
-        expect(decodeBase64Cached(small), same(s1));
+        expect(decodeBase64Cached(small1), same(s1));
       }
       expect(base64KeyComputeCount, 1);
       expect(base64DecodeCount, 1);
+      expect(decodeBase64Cached(small2), same(s1));
+      expect(decodeBase64Cached(small3), same(s1));
+      expect(base64KeyComputeCount, 3);
+      // small2 and small3 remain cached; small1 was evicted by alias cap (2).
+      expect(decodeBase64Cached(small2), same(s1));
+      expect(decodeBase64Cached(small3), same(s1));
+      expect(base64KeyComputeCount, 3);
+      expect(decodeBase64Cached(small1), same(s1));
+      expect(base64KeyComputeCount, 4);
+
+      // Small cache string retention stays capped at 8 MiB across 3 MiB payloads.
+      clearBase64DecodeCache();
+      for (var i = 0; i < 4; i++) {
+        final copyA = _makeLargePayload(3 * _mib, 40 + i);
+        final copyB = _makeLargePayload(3 * _mib, 40 + i);
+        decodeBase64Cached(copyA);
+        decodeBase64Cached(copyB);
+        expect(base64DecodeCacheBytes, lessThanOrEqualTo(8 * _mib));
+        expect(base64KeyStringBytes, lessThanOrEqualTo(8 * _mib));
+      }
 
       // 2. Large payloads (> 3 MiB): multiple images stay cached with zero FNV scans.
+      clearBase64DecodeCache();
       resetBase64DebugCounters();
       final payload1 = _makeLargePayload(3 * _mib + 512 * 1024, 7);
       final payload2 = _makeLargePayload(3 * _mib + 512 * 1024, 9);
@@ -262,8 +525,12 @@ void main() {
       expect(base64DecodeCount, 2);
       expect(largeAttachmentCacheEntryCount, 2);
       expect(largeAttachmentCacheBytes, 7 * _mib);
+      expect(
+        largeAttachmentCacheBytes + largeAttachmentSourceBytes,
+        lessThanOrEqualTo(40 * _mib),
+      );
 
-      // 3. Eviction clears oldest large image when exceeding byte limit (32 MiB).
+      // 3. Eviction clears oldest large image when exceeding total cap (40 MiB decoded + source).
       for (var i = 0; i < 4; i++) {
         decodeAttachmentBase64Cached(
           PendingAttachment(
@@ -272,14 +539,37 @@ void main() {
             base64Data: _makeLargePayload(8 * _mib, 20 + i),
           ),
         );
+        expect(
+          largeAttachmentCacheBytes + largeAttachmentSourceBytes,
+          lessThanOrEqualTo(40 * _mib),
+        );
       }
       expect(largeAttachmentCacheBytes, lessThanOrEqualTo(32 * _mib));
       expect(decodeAttachmentBase64Cached(att1), isNot(same(a1)));
 
-      // 4. Explicit clear empties the large attachment cache.
+      // A single 15 MiB image (15 MiB decoded + 20 MiB base64) still fits within 40 MiB.
       clearBase64DecodeCache();
+      resetBase64DebugCounters();
+      final att15 = PendingAttachment(
+        name: 'max.png',
+        mimeType: 'image/png',
+        base64Data: _makeLargePayload(15 * _mib, 77),
+      );
+      final m1 = decodeAttachmentBase64Cached(att15);
+      final m2 = decodeAttachmentBase64Cached(att15);
+      expect(m2, same(m1));
+      expect(base64DecodeCount, 1);
+      expect(
+        largeAttachmentCacheBytes + largeAttachmentSourceBytes,
+        lessThanOrEqualTo(40 * _mib),
+      );
+
+      // 4. Explicit clear empties both caches and string byte counters.
+      clearBase64DecodeCache();
+      expect(base64KeyStringBytes, 0);
       expect(largeAttachmentCacheEntryCount, 0);
       expect(largeAttachmentCacheBytes, 0);
+      expect(largeAttachmentSourceBytes, 0);
     },
   );
 

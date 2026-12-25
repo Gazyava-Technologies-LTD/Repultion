@@ -28,16 +28,25 @@ var _mdBlockCacheBytes = 0;
 
 final _mdStreamingCache = <_MdStreamingEntry>[];
 const _mdStreamingCacheMaxEntries = 8;
+const _mdStreamingCacheMaxBytes = 4 * 1024 * 1024;
 const _mdStreamingInlineMaxBytes = 2 * 1024 * 1024;
+var _mdStreamingCacheBytes = 0;
 
 var _markdownFullParseCount = 0;
 var _markdownBlocksParsedCount = 0;
 var _markdownCompletedBlocksReusedCount = 0;
 
 void clearMarkdownBlockCache() {
+  for (final entry in _mdBlockCache.values) {
+    entry.cacheKey = null;
+  }
   _mdBlockCache.clear();
   _mdBlockCacheBytes = 0;
+  for (final entry in _mdStreamingCache) {
+    entry.lastEntry.streamOwner = null;
+  }
   _mdStreamingCache.clear();
+  _mdStreamingCacheBytes = 0;
   clearRichRendererCaches();
   clearPluginLogoCache();
 }
@@ -50,6 +59,13 @@ int get markdownBlockCacheBytes => _mdBlockCacheBytes;
 
 @visibleForTesting
 int get markdownStreamingCacheEntryCount => _mdStreamingCache.length;
+
+@visibleForTesting
+int get markdownStreamingCacheBytes => _mdStreamingCacheBytes;
+
+@visibleForTesting
+int get markdownStreamingInlineSpanCount =>
+    _mdStreamingCache.fold(0, (sum, e) => sum + e.lastEntry.inlineSpans.length);
 
 @visibleForTesting
 int get markdownFullParseCount => _markdownFullParseCount;
@@ -73,64 +89,134 @@ class _MdCacheEntry {
     this.blocks, {
     this.bytes = 0,
     this.isStreaming = false,
+    this.cacheKey,
+    this.committedBlockCount = 0,
+    this.streamOwner,
     Map<(String, TextStyle?, TextStyle), List<InlineSpan>>? inlineSpans,
-    Map<(String, String, TextStyle?), WidgetSpan>? linkSpans,
+    Map<(String, TextStyle?, TextStyle), int>? inlineSpanBytes,
   }) : inlineSpans = inlineSpans ?? {},
-       linkSpans = linkSpans ?? {};
+       inlineSpanBytes = inlineSpanBytes ?? {};
 
   final List<_MdBlock> blocks;
   final Map<(String, TextStyle?, TextStyle), List<InlineSpan>> inlineSpans;
-  final Map<(String, String, TextStyle?), WidgetSpan> linkSpans;
+  final Map<(String, TextStyle?, TextStyle), int> inlineSpanBytes;
+  // For streaming entries, tracks only inlineSpans bytes (baseBytes lives on _MdStreamingEntry).
+  // For regular cache entries, tracks blockBytes + inlineSpans bytes.
   int bytes;
   final bool isStreaming;
+  String? cacheKey;
+  int committedBlockCount;
+  _MdStreamingEntry? streamOwner;
 }
 
 class _MdStreamingEntry {
   _MdStreamingEntry({
     required this.committedBlocks,
+    required this.committedBlocksBytes,
     required this.committedOffset,
     required this.committedPrefix,
     required this.listContentIndent,
     required this.listIndentLevel,
     required this.sawBlankAfterList,
     required this.lastRawData,
+    required this.baseBytes,
     required this.lastEntry,
   });
 
   final List<_MdBlock> committedBlocks;
+  int committedBlocksBytes;
   int committedOffset;
   String committedPrefix;
   int? listContentIndent;
   int? listIndentLevel;
   bool sawBlankAfterList;
   String lastRawData;
+  int baseBytes;
   _MdCacheEntry lastEntry;
+
+  int get totalBytes => baseBytes + lastEntry.bytes;
 }
 
 void _evictOldestMarkdownEntry() {
   final oldest = _mdBlockCache.remove(_mdBlockCache.keys.first)!;
+  oldest.cacheKey = null;
   _mdBlockCacheBytes -= oldest.bytes;
 }
 
-int _estimateBlocksBytes(String data, List<_MdBlock> parsed) {
-  var bytes = 64 + 2 * data.length;
-  for (final block in parsed) {
-    bytes +=
-        96 +
-        2 * (block.text.length + block.language.length + block.prefix.length);
-    for (final row in block.tableRows) {
-      bytes += 32;
-      for (final cell in row) {
-        bytes += 32 + 2 * cell.length;
-      }
+void _removeStreamingEntryAt(int index) {
+  final removed = _mdStreamingCache.removeAt(index);
+  _mdStreamingCacheBytes -= removed.totalBytes;
+  removed.lastEntry.streamOwner = null;
+}
+
+void _evictOldestStreamingInline(_MdCacheEntry entry) {
+  final oldestKey = entry.inlineSpans.keys.first;
+  entry.inlineSpans.remove(oldestKey);
+  final removedBytes = entry.inlineSpanBytes.remove(oldestKey) ?? 0;
+  entry.bytes -= removedBytes;
+  _mdStreamingCacheBytes -= removedBytes;
+}
+
+void _trimStreamingCacheBytes({required _MdStreamingEntry keep}) {
+  while (_mdStreamingCache.length > _mdStreamingCacheMaxEntries ||
+      (_mdStreamingCache.length > 1 &&
+          _mdStreamingCacheBytes > _mdStreamingCacheMaxBytes)) {
+    final evictIdx = identical(_mdStreamingCache.first, keep) ? 1 : 0;
+    _removeStreamingEntryAt(evictIdx);
+  }
+  while (keep.lastEntry.inlineSpans.isNotEmpty &&
+      _mdStreamingCacheBytes > _mdStreamingCacheMaxBytes) {
+    _evictOldestStreamingInline(keep.lastEntry);
+  }
+  if (_mdStreamingCacheBytes > _mdStreamingCacheMaxBytes) {
+    final keepIdx = _mdStreamingCache.indexWhere((e) => identical(e, keep));
+    if (keepIdx != -1) {
+      _removeStreamingEntryAt(keepIdx);
+    }
+  }
+}
+
+int _estimateBlockBytes(_MdBlock block) {
+  var bytes =
+      96 +
+      2 * (block.text.length + block.language.length + block.prefix.length);
+  for (final row in block.tableRows) {
+    bytes += 32;
+    for (final cell in row) {
+      bytes += 32 + 2 * cell.length;
     }
   }
   return bytes;
 }
 
+int _estimateBlockListBytes(List<_MdBlock> blocks, [int start = 0, int? end]) {
+  final stop = end ?? blocks.length;
+  var bytes = 0;
+  for (var i = start; i < stop; i++) {
+    bytes += _estimateBlockBytes(blocks[i]);
+  }
+  return bytes;
+}
+
+int _estimateBlocksBytes(String data, List<_MdBlock> parsed) =>
+    64 + 2 * data.length + _estimateBlockListBytes(parsed);
+
+int _estimateStreamingBaseBytes({
+  required String data,
+  required String committedPrefix,
+  required int committedBlocksBytes,
+  required int tailBlocksBytes,
+}) =>
+    128 +
+    2 * data.length +
+    2 * committedPrefix.length +
+    committedBlocksBytes +
+    tailBlocksBytes;
+
 _MdCacheEntry _parseStreamingCached(String data) {
-  _MdStreamingEntry? best;
-  var bestIdx = -1;
+  _MdStreamingEntry? bestExtend;
+  var bestExtendIdx = -1;
+  _MdStreamingEntry? bestBranch;
   for (var i = _mdStreamingCache.length - 1; i >= 0; i--) {
     final entry = _mdStreamingCache[i];
     if (entry.lastRawData == data) {
@@ -139,48 +225,149 @@ _MdCacheEntry _parseStreamingCached(String data) {
       _markdownCompletedBlocksReusedCount += entry.committedBlocks.length;
       return entry.lastEntry;
     }
-    if (data.length >= entry.committedOffset &&
-        (best == null || entry.committedOffset > best.committedOffset) &&
+    if (data.length >= entry.lastRawData.length &&
+        data.startsWith(entry.lastRawData)) {
+      if (bestExtend == null ||
+          entry.lastRawData.length > bestExtend.lastRawData.length ||
+          (entry.lastRawData.length == bestExtend.lastRawData.length &&
+              entry.committedOffset > bestExtend.committedOffset)) {
+        bestExtend = entry;
+        bestExtendIdx = i;
+      }
+    } else if (entry.committedOffset > 0 &&
+        data.length >= entry.committedOffset &&
+        (bestBranch == null ||
+            entry.committedOffset > bestBranch.committedOffset) &&
         data.startsWith(entry.committedPrefix)) {
-      best = entry;
-      bestIdx = i;
+      bestBranch = entry;
     }
   }
 
-  if (best != null) {
-    _mdStreamingCache.removeAt(bestIdx);
+  if (bestExtend != null) {
+    _mdStreamingCache.removeAt(bestExtendIdx);
+    _mdStreamingCacheBytes -= bestExtend.totalBytes;
     final tail = _parseBlocksRange(
       data,
-      startOffset: best.committedOffset,
-      initialListContentIndent: best.listContentIndent,
-      initialListIndentLevel: best.listIndentLevel,
-      initialSawBlankAfterList: best.sawBlankAfterList,
+      startOffset: bestExtend.committedOffset,
+      initialListContentIndent: bestExtend.listContentIndent,
+      initialListIndentLevel: bestExtend.listIndentLevel,
+      initialSawBlankAfterList: bestExtend.sawBlankAfterList,
       trackCommitPoint: true,
     );
     _markdownBlocksParsedCount += tail.blocks.length;
-    _markdownCompletedBlocksReusedCount += best.committedBlocks.length;
-    final combined = <_MdBlock>[...best.committedBlocks, ...tail.blocks];
-    if (tail.safeOffset > best.committedOffset) {
+    _markdownCompletedBlocksReusedCount += bestExtend.committedBlocks.length;
+    final combined = <_MdBlock>[...bestExtend.committedBlocks, ...tail.blocks];
+    if (tail.safeOffset > bestExtend.committedOffset) {
       if (tail.safeBlockCount > 0) {
-        best.committedBlocks.addAll(tail.blocks.sublist(0, tail.safeBlockCount));
+        bestExtend.committedBlocksBytes += _estimateBlockListBytes(
+          tail.blocks,
+          0,
+          tail.safeBlockCount,
+        );
+        bestExtend.committedBlocks.addAll(
+          tail.blocks.sublist(0, tail.safeBlockCount),
+        );
       }
-      best.committedOffset = tail.safeOffset;
-      best.committedPrefix = data.substring(0, tail.safeOffset);
-      best.listContentIndent = tail.safeListContentIndent;
-      best.listIndentLevel = tail.safeListIndentLevel;
-      best.sawBlankAfterList = tail.safeSawBlankAfterList;
+      bestExtend.committedOffset = tail.safeOffset;
+      bestExtend.committedPrefix = data.substring(0, tail.safeOffset);
+      bestExtend.listContentIndent = tail.safeListContentIndent;
+      bestExtend.listIndentLevel = tail.safeListIndentLevel;
+      bestExtend.sawBlankAfterList = tail.safeSawBlankAfterList;
     }
-    final prev = best.lastEntry;
+    final tailBlocksBytes = _estimateBlockListBytes(
+      tail.blocks,
+      tail.safeBlockCount,
+    );
+    final prev = bestExtend.lastEntry;
     final nextEntry = _MdCacheEntry(
       combined,
       bytes: prev.bytes,
       isStreaming: true,
+      committedBlockCount: bestExtend.committedBlocks.length,
+      streamOwner: bestExtend,
       inlineSpans: prev.inlineSpans,
-      linkSpans: prev.linkSpans,
+      inlineSpanBytes: prev.inlineSpanBytes,
     );
-    best.lastRawData = data;
-    best.lastEntry = nextEntry;
-    _mdStreamingCache.add(best);
+    prev.streamOwner = null;
+    bestExtend.lastRawData = data;
+    bestExtend.baseBytes = _estimateStreamingBaseBytes(
+      data: data,
+      committedPrefix: bestExtend.committedPrefix,
+      committedBlocksBytes: bestExtend.committedBlocksBytes,
+      tailBlocksBytes: tailBlocksBytes,
+    );
+    bestExtend.lastEntry = nextEntry;
+    _mdStreamingCache.add(bestExtend);
+    _mdStreamingCacheBytes += bestExtend.totalBytes;
+    _trimStreamingCacheBytes(keep: bestExtend);
+    return nextEntry;
+  }
+
+  if (bestBranch != null) {
+    // Clone committed state so concurrent streams sharing committedPrefix never mutate each other.
+    final tail = _parseBlocksRange(
+      data,
+      startOffset: bestBranch.committedOffset,
+      initialListContentIndent: bestBranch.listContentIndent,
+      initialListIndentLevel: bestBranch.listIndentLevel,
+      initialSawBlankAfterList: bestBranch.sawBlankAfterList,
+      trackCommitPoint: true,
+    );
+    _markdownBlocksParsedCount += tail.blocks.length;
+    _markdownCompletedBlocksReusedCount += bestBranch.committedBlocks.length;
+    final committedBlocks = List<_MdBlock>.of(bestBranch.committedBlocks);
+    var committedBlocksBytes = bestBranch.committedBlocksBytes;
+    var committedOffset = bestBranch.committedOffset;
+    var committedPrefix = bestBranch.committedPrefix;
+    var listContentIndent = bestBranch.listContentIndent;
+    var listIndentLevel = bestBranch.listIndentLevel;
+    var sawBlankAfterList = bestBranch.sawBlankAfterList;
+    final combined = <_MdBlock>[...committedBlocks, ...tail.blocks];
+    if (tail.safeOffset > committedOffset) {
+      if (tail.safeBlockCount > 0) {
+        committedBlocksBytes += _estimateBlockListBytes(
+          tail.blocks,
+          0,
+          tail.safeBlockCount,
+        );
+        committedBlocks.addAll(tail.blocks.sublist(0, tail.safeBlockCount));
+      }
+      committedOffset = tail.safeOffset;
+      committedPrefix = data.substring(0, tail.safeOffset);
+      listContentIndent = tail.safeListContentIndent;
+      listIndentLevel = tail.safeListIndentLevel;
+      sawBlankAfterList = tail.safeSawBlankAfterList;
+    }
+    final tailBlocksBytes = _estimateBlockListBytes(
+      tail.blocks,
+      tail.safeBlockCount,
+    );
+    final nextEntry = _MdCacheEntry(
+      combined,
+      isStreaming: true,
+      committedBlockCount: committedBlocks.length,
+    );
+    final branchEntry = _MdStreamingEntry(
+      committedBlocks: committedBlocks,
+      committedBlocksBytes: committedBlocksBytes,
+      committedOffset: committedOffset,
+      committedPrefix: committedPrefix,
+      listContentIndent: listContentIndent,
+      listIndentLevel: listIndentLevel,
+      sawBlankAfterList: sawBlankAfterList,
+      lastRawData: data,
+      baseBytes: _estimateStreamingBaseBytes(
+        data: data,
+        committedPrefix: committedPrefix,
+        committedBlocksBytes: committedBlocksBytes,
+        tailBlocksBytes: tailBlocksBytes,
+      ),
+      lastEntry: nextEntry,
+    );
+    nextEntry.streamOwner = branchEntry;
+    _mdStreamingCache.add(branchEntry);
+    _mdStreamingCacheBytes += branchEntry.totalBytes;
+    _trimStreamingCacheBytes(keep: branchEntry);
     return nextEntry;
   }
 
@@ -190,23 +377,40 @@ _MdCacheEntry _parseStreamingCached(String data) {
   final committedBlocks = parsed.safeBlockCount > 0
       ? List<_MdBlock>.of(parsed.blocks.sublist(0, parsed.safeBlockCount))
       : <_MdBlock>[];
-  final entry = _MdCacheEntry(parsed.blocks, isStreaming: true);
+  final committedBlocksBytes = _estimateBlockListBytes(committedBlocks);
+  final tailBlocksBytes = _estimateBlockListBytes(
+    parsed.blocks,
+    parsed.safeBlockCount,
+  );
+  final committedPrefix = parsed.safeOffset > 0
+      ? data.substring(0, parsed.safeOffset)
+      : '';
+  final entry = _MdCacheEntry(
+    parsed.blocks,
+    isStreaming: true,
+    committedBlockCount: committedBlocks.length,
+  );
   final streamEntry = _MdStreamingEntry(
     committedBlocks: committedBlocks,
+    committedBlocksBytes: committedBlocksBytes,
     committedOffset: parsed.safeOffset,
-    committedPrefix: parsed.safeOffset > 0
-        ? data.substring(0, parsed.safeOffset)
-        : '',
+    committedPrefix: committedPrefix,
     listContentIndent: parsed.safeListContentIndent,
     listIndentLevel: parsed.safeListIndentLevel,
     sawBlankAfterList: parsed.safeSawBlankAfterList,
     lastRawData: data,
+    baseBytes: _estimateStreamingBaseBytes(
+      data: data,
+      committedPrefix: committedPrefix,
+      committedBlocksBytes: committedBlocksBytes,
+      tailBlocksBytes: tailBlocksBytes,
+    ),
     lastEntry: entry,
   );
-  if (_mdStreamingCache.length >= _mdStreamingCacheMaxEntries) {
-    _mdStreamingCache.removeAt(0);
-  }
+  entry.streamOwner = streamEntry;
   _mdStreamingCache.add(streamEntry);
+  _mdStreamingCacheBytes += streamEntry.totalBytes;
+  _trimStreamingCacheBytes(keep: streamEntry);
   return entry;
 }
 
@@ -219,30 +423,44 @@ _MdCacheEntry _parseBlocksCached(String data, {required bool isStreaming}) {
     _mdBlockCache[data] = cached;
     return cached;
   }
-  List<_MdBlock>? parsed;
+  _MdStreamingEntry? finished;
   for (var i = _mdStreamingCache.length - 1; i >= 0; i--) {
     if (_mdStreamingCache[i].lastRawData == data) {
-      final finished = _mdStreamingCache.removeAt(i);
-      parsed = finished.lastEntry.blocks;
+      finished = _mdStreamingCache.removeAt(i);
+      _mdStreamingCacheBytes -= finished.totalBytes;
+      finished.lastEntry.streamOwner = null;
       break;
     }
   }
-  if (parsed == null) {
+  final parsed = finished?.lastEntry.blocks ?? _parseBlocks(data);
+  if (finished == null) {
     _markdownFullParseCount++;
-    parsed = _parseBlocks(data);
     _markdownBlocksParsedCount += parsed.length;
   }
   if (parsed.isEmpty) return _MdCacheEntry(parsed);
-  final bytes = _estimateBlocksBytes(data, parsed);
-  if (bytes > _mdBlockCacheMaxBytes) return _MdCacheEntry(parsed);
+  final blockBytes = _estimateBlocksBytes(data, parsed);
+  if (blockBytes > _mdBlockCacheMaxBytes) return _MdCacheEntry(parsed);
+
+  final canPromoteInline = finished != null &&
+      finished.lastEntry.inlineSpans.isNotEmpty &&
+      blockBytes + finished.lastEntry.bytes <= _mdBlockCacheMaxBytes;
+  final totalBytes = canPromoteInline
+      ? blockBytes + finished.lastEntry.bytes
+      : blockBytes;
 
   while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
-      _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
+      _mdBlockCacheBytes + totalBytes > _mdBlockCacheMaxBytes) {
     _evictOldestMarkdownEntry();
   }
-  final entry = _MdCacheEntry(parsed, bytes: bytes);
+  final entry = _MdCacheEntry(
+    parsed,
+    bytes: totalBytes,
+    cacheKey: data,
+    inlineSpans: canPromoteInline ? finished.lastEntry.inlineSpans : null,
+    inlineSpanBytes: canPromoteInline ? finished.lastEntry.inlineSpanBytes : null,
+  );
   _mdBlockCache[data] = entry;
-  _mdBlockCacheBytes += bytes;
+  _mdBlockCacheBytes += totalBytes;
   return entry;
 }
 
@@ -250,44 +468,70 @@ List<InlineSpan> _parseInlineCached(
   _MdCacheEntry entry,
   String text,
   TextStyle? base,
-  TextStyle code,
-) {
-  if (!entry.isStreaming && entry.bytes == 0) {
+  TextStyle code, {
+  bool cacheInline = true,
+}) {
+  if (!cacheInline ||
+      (entry.isStreaming && entry.streamOwner == null) ||
+      (!entry.isStreaming && entry.bytes == 0)) {
     return _parseInline(text, base, code);
   }
   final key = (text, base, code);
-  final cached = entry.inlineSpans[key];
-  if (cached != null) return cached;
+  final cached = entry.inlineSpans.remove(key);
+  if (cached != null) {
+    entry.inlineSpans[key] = cached;
+    final sz = entry.inlineSpanBytes.remove(key);
+    if (sz != null) entry.inlineSpanBytes[key] = sz;
+    return cached;
+  }
 
-  final spans = _parseInline(
-    text,
-    base,
-    code,
-    linkSpanCache: entry.linkSpans,
-  );
+  final spans = _parseInline(text, base, code);
   // Account for the key, styles, span objects and text slices.
   final bytes = 256 + 2 * text.length + 192 * spans.length;
   if (entry.isStreaming) {
-    if (entry.bytes + bytes > _mdStreamingInlineMaxBytes) {
-      entry.inlineSpans.clear();
-      entry.linkSpans.clear();
-      entry.bytes = 0;
+    final owner = entry.streamOwner;
+    if (owner == null ||
+        bytes > _mdStreamingInlineMaxBytes ||
+        owner.baseBytes + bytes > _mdStreamingCacheMaxBytes) {
+      return spans;
     }
-    if (bytes <= _mdStreamingInlineMaxBytes) {
+    while (entry.inlineSpans.isNotEmpty &&
+        entry.bytes + bytes > _mdStreamingInlineMaxBytes) {
+      _evictOldestStreamingInline(entry);
+    }
+    while (_mdStreamingCache.length > 1 &&
+        _mdStreamingCacheBytes + bytes > _mdStreamingCacheMaxBytes) {
+      final evictIdx = identical(_mdStreamingCache.first, owner) ? 1 : 0;
+      _removeStreamingEntryAt(evictIdx);
+    }
+    while (entry.inlineSpans.isNotEmpty &&
+        _mdStreamingCacheBytes + bytes > _mdStreamingCacheMaxBytes) {
+      _evictOldestStreamingInline(entry);
+    }
+    if (_mdStreamingCacheBytes + bytes <= _mdStreamingCacheMaxBytes &&
+        entry.streamOwner != null) {
       entry.inlineSpans[key] = spans;
+      entry.inlineSpanBytes[key] = bytes;
       entry.bytes += bytes;
+      _mdStreamingCacheBytes += bytes;
     }
     return spans;
   }
-  if (entry.bytes + bytes <= _mdBlockCacheMaxBytes) {
-    // _parseBlocksCached made this document most recent before the build.
-    while (_mdBlockCache.isNotEmpty &&
+  final cacheKey = entry.cacheKey;
+  if (entry.bytes + bytes <= _mdBlockCacheMaxBytes &&
+      cacheKey != null &&
+      identical(_mdBlockCache[cacheKey], entry)) {
+    while (_mdBlockCache.length > 1 &&
         _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
       _evictOldestMarkdownEntry();
     }
-    entry.inlineSpans[key] = spans;
-    entry.bytes += bytes;
-    _mdBlockCacheBytes += bytes;
+    if (identical(_mdBlockCache[cacheKey], entry) &&
+        _mdBlockCacheBytes + bytes <= _mdBlockCacheMaxBytes) {
+      entry.inlineSpans[key] = spans;
+      entry.inlineSpanBytes[key] = bytes;
+      entry.bytes += bytes;
+      _mdBlockCacheBytes += bytes;
+    }
   }
   return spans;
 }
@@ -365,7 +609,12 @@ class AgyMarkdownView extends StatelessWidget {
             for (var i = 0; i < blocks.length; i++) ...[
               if (i > 0)
                 SizedBox(height: _spacingBefore(blocks[i - 1], blocks[i])),
-              _buildBlock(context, blocks[i], entry),
+              _buildBlock(
+                context,
+                blocks[i],
+                entry,
+                cacheInline: !entry.isStreaming || i < entry.committedBlockCount,
+              ),
             ],
           ],
         ),
@@ -384,8 +633,9 @@ class AgyMarkdownView extends StatelessWidget {
   Widget _buildBlock(
     BuildContext context,
     _MdBlock block,
-    _MdCacheEntry entry,
-  ) {
+    _MdCacheEntry entry, {
+    bool cacheInline = true,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -420,7 +670,15 @@ class AgyMarkdownView extends StatelessWidget {
               color: scheme.onSurfaceVariant,
             ),
         };
-        return Text.rich(_inlineSpans(context, entry, block.text, style));
+        return Text.rich(
+          _inlineSpans(
+            context,
+            entry,
+            block.text,
+            style,
+            cacheInline: cacheInline,
+          ),
+        );
 
       case _MdKind.divider:
         return Padding(
@@ -455,6 +713,7 @@ class AgyMarkdownView extends StatelessWidget {
                       color: scheme.onSurfaceVariant,
                       height: 1.5,
                     ),
+                    cacheInline: cacheInline,
                   ),
                 ),
         );
@@ -520,6 +779,7 @@ class AgyMarkdownView extends StatelessWidget {
                       height: 1.55,
                       color: scheme.onSurface,
                     ),
+                    cacheInline: cacheInline,
                   ),
                 ),
               ),
@@ -548,7 +808,12 @@ class AgyMarkdownView extends StatelessWidget {
         );
 
       case _MdKind.table:
-        return _buildTable(context, block.tableRows, entry);
+        return _buildTable(
+          context,
+          block.tableRows,
+          entry,
+          cacheInline: cacheInline,
+        );
 
       case _MdKind.paragraph:
         return Text.rich(
@@ -560,6 +825,7 @@ class AgyMarkdownView extends StatelessWidget {
               height: 1.55,
               color: scheme.onSurface,
             ),
+            cacheInline: cacheInline,
           ),
         );
     }
@@ -568,8 +834,9 @@ class AgyMarkdownView extends StatelessWidget {
   Widget _buildTable(
     BuildContext context,
     List<List<String>> rows,
-    _MdCacheEntry entry,
-  ) {
+    _MdCacheEntry entry, {
+    bool cacheInline = true,
+  }) {
     if (rows.isEmpty) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -610,6 +877,7 @@ class AgyMarkdownView extends StatelessWidget {
                             : FontWeight.w400,
                         height: 1.45,
                       ),
+                      cacheInline: cacheInline,
                     ),
                   ),
                 ),
@@ -635,8 +903,9 @@ class AgyMarkdownView extends StatelessWidget {
     BuildContext context,
     _MdCacheEntry entry,
     String text,
-    TextStyle? base,
-  ) {
+    TextStyle? base, {
+    bool cacheInline = true,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final code = TextStyle(
       fontFamily: kCodeFontFamily,
@@ -647,7 +916,13 @@ class AgyMarkdownView extends StatelessWidget {
     );
     return TextSpan(
       style: base,
-      children: _parseInlineCached(entry, text, base, code),
+      children: _parseInlineCached(
+        entry,
+        text,
+        base,
+        code,
+        cacheInline: cacheInline,
+      ),
     );
   }
 
@@ -661,7 +936,6 @@ class AgyMarkdownView extends StatelessWidget {
       final dir = parseCustomizationDir(target);
       if (dir != null) {
         return Padding(
-          key: ValueKey<(String, String)>((target, label)),
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           child: InlineCustomizationPill(
             label: label,
@@ -682,7 +956,6 @@ class AgyMarkdownView extends StatelessWidget {
       );
       if (parsed != null) {
         return Padding(
-          key: ValueKey<(String, String)>((target, label)),
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           child: InlineSidecarPill(
             label: label,
@@ -700,7 +973,6 @@ class AgyMarkdownView extends StatelessWidget {
       final convId = parseConversationId(target);
       if (convId != null) {
         return Padding(
-          key: ValueKey<(String, String)>((target, label)),
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           child: InlineConversationPill(
             label: label,
@@ -717,7 +989,6 @@ class AgyMarkdownView extends StatelessWidget {
     final isFile = target.startsWith('file://');
 
     return Tooltip(
-      key: ValueKey<(String, String)>((target, label)),
       message: isFile
           ? safeDecodeUri(target.replaceFirst('file:///', ''))
           : target,
@@ -812,7 +1083,7 @@ class _MarkdownLinkScope extends InheritedWidget {
 
 // Cached spans carry only the link data. Each mounted link uses its own view.
 class _MarkdownLink extends StatelessWidget {
-  const _MarkdownLink(this.label, this.target, this.style);
+  const _MarkdownLink(this.label, this.target, this.style, {super.key});
 
   final String label;
   final String target;
@@ -915,8 +1186,9 @@ List<InlineSpan> _parseInline(
   String text,
   TextStyle? base,
   TextStyle codeStyle, {
-  Map<(String, String, TextStyle?), WidgetSpan>? linkSpanCache,
+  Map<(String, String), int>? linkOccurrences,
 }) {
+  final occurrences = linkOccurrences ?? <(String, String), int>{};
   final spans = <InlineSpan>[];
   final links = _scanInlineLinks(text);
   final formattingText = _maskLinksForFormatting(text, links);
@@ -948,17 +1220,20 @@ List<InlineSpan> _parseInline(
     } else if (link != null) {
       final label = text.substring(offset + 1, link.labelEnd);
       final target = text.substring(link.labelEnd + 2, link.targetEnd);
-      final cacheKey = (target, label, base);
-      final cachedSpan = linkSpanCache?[cacheKey];
-      final linkSpan = cachedSpan ??
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            child: _MarkdownLink(label, target, base),
-          );
-      if (cachedSpan == null && linkSpanCache != null) {
-        linkSpanCache[cacheKey] = linkSpan;
-      }
-      spans.add(linkSpan);
+      final occKey = (target, label);
+      final occurrence = occurrences[occKey] ?? 0;
+      occurrences[occKey] = occurrence + 1;
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: _MarkdownLink(
+            label,
+            target,
+            base,
+            key: ValueKey<(String, String, int)>((target, label, occurrence)),
+          ),
+        ),
+      );
       offset = link.targetEnd + 1;
     } else {
       final match = formatting!;
@@ -976,7 +1251,7 @@ List<InlineSpan> _parseInline(
               text.substring(offset + 2, match.end - 2),
               style.copyWith(fontWeight: FontWeight.w700),
               codeStyle,
-              linkSpanCache: linkSpanCache,
+              linkOccurrences: occurrences,
             ),
           );
         } else if (match.group(3) != null) {
@@ -985,7 +1260,7 @@ List<InlineSpan> _parseInline(
               text.substring(offset + 2, match.end - 2),
               style.copyWith(decoration: TextDecoration.lineThrough),
               codeStyle,
-              linkSpanCache: linkSpanCache,
+              linkOccurrences: occurrences,
             ),
           );
         } else {
@@ -994,7 +1269,7 @@ List<InlineSpan> _parseInline(
               text.substring(offset + 1, match.end - 1),
               style.copyWith(fontStyle: FontStyle.italic),
               codeStyle,
-              linkSpanCache: linkSpanCache,
+              linkOccurrences: occurrences,
             ),
           );
         }
@@ -1146,7 +1421,7 @@ _ParseTailResult _parseBlocksRange(
   while (pos < raw.length) {
     final nl = raw.indexOf('\n', pos);
     if (nl == -1) {
-      final end = (trackCommitPoint && raw.codeUnitAt(raw.length - 1) == 0x0d)
+      final end = raw.codeUnitAt(raw.length - 1) == 0x0d
           ? raw.length - 1
           : raw.length;
       lineStarts.add(pos);
