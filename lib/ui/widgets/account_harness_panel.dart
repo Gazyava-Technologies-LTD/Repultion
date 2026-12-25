@@ -304,6 +304,10 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         final selectedCount = selectedIds.length;
         final onlineCount = _harness.onlineSelectedCount;
         final slices = _harness.slices;
+        final controlsLocked =
+            _harness.isRunning ||
+            _harness.phase == HarnessPhase.awaitingPlanApproval;
+        final runnableCount = _harness.runnableSliceCount;
         final hasPoolWorkers = ctrl.poolWorkerStatuses.values
             .any((s) => s.isRunning || s.isStarting);
 
@@ -337,7 +341,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   FilledButton.tonalIcon(
-                    onPressed: selectedCount == 0 || _harness.isRunning
+                    onPressed: selectedCount == 0 || controlsLocked
                         ? null
                         : _harness.powerOnSelectedNodes,
                     icon: const Icon(
@@ -348,7 +352,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   ),
                   if (hasPoolWorkers)
                     OutlinedButton.icon(
-                      onPressed: _harness.isRunning
+                      onPressed: controlsLocked
                           ? null
                           : _harness.powerOffAllPoolNodes,
                       icon: const Icon(Icons.stop_circle_outlined, size: 15),
@@ -356,7 +360,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     ),
                   if (selectedCount < accounts.length)
                     TextButton(
-                      onPressed: _harness.isRunning
+                      onPressed: controlsLocked
                           ? null
                           : _harness.selectAllProfiles,
                       child: Text('Select all (${accounts.length})'),
@@ -441,6 +445,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   context,
                   account,
                   selectedIds.contains(account.id),
+                  controlsLocked: controlsLocked,
                 ),
               ],
               const Divider(height: 17),
@@ -465,6 +470,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 selected: _harness.mode,
                 onSelected: _harness.setMode,
                 accent: ExpressiveAccent.secondary,
+                enabled: !controlsLocked,
               ),
               const SizedBox(height: 8),
               _buildSelector<HarnessWorkspaceMode>(
@@ -490,12 +496,13 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 selected: _harness.workspaceMode,
                 onSelected: _harness.setWorkspaceMode,
                 accent: ExpressiveAccent.primary,
+                enabled: !controlsLocked,
               ),
               const SizedBox(height: 10),
               if (_harness.mode != HarnessMode.customSlices) ...[
                 TextField(
                   controller: _promptCtrl,
-                  enabled: !_harness.isRunning,
+                  enabled: !controlsLocked,
                   minLines: 2,
                   maxLines: 5,
                   style: textTheme.bodyMedium,
@@ -517,7 +524,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     FilterChip(
                       label: const Text('Review plan'),
                       selected: _harness.reviewPlanBeforeRun,
-                      onSelected: _harness.isRunning
+                      onSelected: controlsLocked
                           ? null
                           : _harness.setReviewPlanBeforeRun,
                       visualDensity: VisualDensity.compact,
@@ -525,7 +532,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   FilterChip(
                     label: const Text('Workspace context'),
                     selected: _harness.includeWorkspaceContext,
-                    onSelected: _harness.isRunning
+                    onSelected: controlsLocked
                         ? null
                         : _harness.setIncludeWorkspaceContext,
                     visualDensity: VisualDensity.compact,
@@ -544,7 +551,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                                 HarnessWorkspaceMode.sharedWorkspace ||
                             _harness.attachWorkspaceToWorkers,
                         onSelected:
-                            _harness.isRunning ||
+                            controlsLocked ||
                                 _harness.workspaceMode ==
                                     HarnessWorkspaceMode.sharedWorkspace
                             ? null
@@ -555,7 +562,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   FilterChip(
                     label: const Text('Auto-failover'),
                     selected: _harness.autoFailover,
-                    onSelected: _harness.isRunning
+                    onSelected: controlsLocked
                         ? null
                         : _harness.setAutoFailover,
                     visualDensity: VisualDensity.compact,
@@ -581,9 +588,15 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       HarnessPhase.awaitingPlanApproval) ...[
                     Expanded(
                       child: FilledButton.icon(
-                        onPressed: _harness.approvePlanAndExecute,
+                        onPressed: runnableCount == 0
+                            ? null
+                            : _harness.approvePlanAndExecute,
                         icon: const Icon(Icons.play_arrow_rounded, size: 16),
-                        label: Text('Launch ${_harness.slices.length} Nodes'),
+                        label: Text(
+                          runnableCount == 1
+                              ? 'Launch 1 Node'
+                              : 'Launch $runnableCount Nodes',
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -767,7 +780,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (_harness.hasActiveWorktrees && !_harness.isRunning) ...[
+                    if (_harness.hasActiveWorktrees && !controlsLocked) ...[
                       TextButton.icon(
                         onPressed: () =>
                             _cleanupWorktrees(context, force: false),
@@ -839,7 +852,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
               // 5b. Tracked worktrees not shown on current slice cards (previous runs, restored, or history view)
-              ..._buildTrackedWorktreesSection(context, scheme, textTheme),
+              ..._buildTrackedWorktreesSection(
+                context,
+                scheme,
+                textTheme,
+                controlsLocked: controlsLocked,
+              ),
 
               // 6. Synthesized Result + Chat Integration
               if (_harness.synthesizedOutput.isNotEmpty) ...[
@@ -850,7 +868,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               // 7. Persistent Run History
               if (_harness.runHistory.isNotEmpty) ...[
                 const SizedBox(height: 14),
-                _buildHistorySection(context, scheme, textTheme),
+                _buildHistorySection(
+                  context,
+                  scheme,
+                  textTheme,
+                  controlsLocked: controlsLocked,
+                ),
               ],
                   ],
                 ),
@@ -865,8 +888,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   List<Widget> _buildTrackedWorktreesSection(
     BuildContext context,
     ColorScheme scheme,
-    TextTheme textTheme,
-  ) {
+    TextTheme textTheme, {
+    required bool controlsLocked,
+  }) {
     final currentRunId = _harness.currentWorktreeRunId;
     final otherWorktrees = _harness.knownWorktrees.where((entry) {
       if (!_harness.isViewingHistory && entry.runId == currentRunId) {
@@ -899,7 +923,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               fontWeight: FontWeight.w600,
             ),
           ),
-          if (_harness.slices.isEmpty && !_harness.isRunning) ...[
+          if (_harness.slices.isEmpty && !controlsLocked) ...[
             TextButton.icon(
               onPressed: () => _cleanupWorktrees(context, force: false),
               icon: const Icon(Icons.cleaning_services_outlined, size: 14),
@@ -957,7 +981,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 )
               else if (!entry.worktree.detached &&
                   !entry.worktree.removed &&
-                  !_harness.isRunning)
+                  !controlsLocked)
                 FilledButton.tonal(
                   onPressed: () => _mergeWorktree(
                     context,
@@ -966,7 +990,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   ),
                   child: const Text('Merge'),
                 ),
-              if (!_harness.isRunning) ...[
+              if (!controlsLocked) ...[
                 const SizedBox(width: 4),
                 TextButton(
                   onPressed: () => _discardWorktree(context, entry),
@@ -982,8 +1006,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   Widget _buildAccountNodeCard(
     BuildContext context,
     AccountProfile acc,
-    bool selected,
-  ) {
+    bool selected, {
+    required bool controlsLocked,
+  }) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -1021,7 +1046,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 height: 32,
                 child: Checkbox(
                   value: selected,
-                  onChanged: _harness.isRunning
+                  onChanged: controlsLocked
                       ? null
                       : (_) => _harness.toggleProfileSelected(acc.id),
                   visualDensity: VisualDensity.compact,
@@ -1090,7 +1115,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               ),
               if (!isPrimary)
                 IconButton(
-                  onPressed: _harness.isRunning
+                  onPressed: controlsLocked
                       ? null
                       : () {
                           if (status.isRunning || status.isStarting) {
@@ -1152,7 +1177,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         ),
                       ),
                   ],
-                  onChanged: _harness.isRunning
+                  onChanged: controlsLocked
                       ? null
                       : (v) => _harness.setNodeModelOverride(
                             acc.id,
@@ -1166,7 +1191,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
             const SizedBox(height: 6),
             TextField(
               controller: _customControllerFor(acc.id),
-              enabled: !_harness.isRunning,
+              enabled: !controlsLocked,
               minLines: 1,
               maxLines: 3,
               onChanged: (v) => _harness.setCustomPrompt(acc.id, v),
@@ -1189,6 +1214,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     required T selected,
     required ValueChanged<T> onSelected,
     required ExpressiveAccent accent,
+    required bool enabled,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -1220,7 +1246,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   type: MaterialType.transparency,
                   child: InkWell(
                     borderRadius: shape,
-                    onTap: _harness.isRunning ? null : () => onSelected(value),
+                    onTap: !enabled ? null : () => onSelected(value),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: 32),
                       child: Padding(
@@ -1267,6 +1293,18 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     ColorScheme scheme,
     TextTheme textTheme,
   ) {
+    final completedDuration = _formatDuration(
+      _harness.runStartedAt != null && _harness.runFinishedAt != null
+          ? _harness.runFinishedAt!.difference(_harness.runStartedAt!)
+          : null,
+    );
+    final completedOutputCount = _harness.slices
+        .where(
+          (s) =>
+              s.status == HarnessNodeRunStatus.completed &&
+              s.outputText.trim().isNotEmpty,
+        )
+        .length;
     final (label, icon, showProgress) = switch (_harness.phase) {
       HarnessPhase.booting => (
         'Booting account workers in parallel…',
@@ -1289,7 +1327,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         false,
       ),
       HarnessPhase.running => (
-        'Running ${_harness.slices.where((s) => s.status == HarnessNodeRunStatus.running || s.status == HarnessNodeRunStatus.waiting).length} / ${_harness.slices.length} accounts in parallel…',
+        'Running ${_harness.slices.where((s) => s.status == HarnessNodeRunStatus.running || s.status == HarnessNodeRunStatus.waiting).length} / ${_harness.slices.where((s) => s.status != HarnessNodeRunStatus.skipped).length} accounts in parallel…',
         Icons.bolt_rounded,
         true,
       ),
@@ -1304,7 +1342,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         true,
       ),
       HarnessPhase.completed => (
-        'Cluster run complete (${_formatDuration(_harness.runStartedAt != null && _harness.runFinishedAt != null ? _harness.runFinishedAt!.difference(_harness.runStartedAt!) : null)})',
+        completedDuration.isNotEmpty
+            ? 'Cluster run complete ($completedDuration)'
+            : 'Cluster run complete',
         Icons.check_circle_outline_rounded,
         false,
       ),
@@ -1342,8 +1382,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   ),
                 ),
               ),
-              if (_harness.phase == HarnessPhase.completed &&
-                  _harness.slices.length > 1)
+              if ((_harness.phase == HarnessPhase.completed ||
+                      _harness.phase == HarnessPhase.error) &&
+                  completedOutputCount > 1)
                 TextButton(
                   onPressed: () => _harness.synthesizeNow(),
                   child: const Text('Re-merge'),
@@ -1390,6 +1431,10 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         Icons.pan_tool_alt_outlined,
       ),
       HarnessNodeRunStatus.running => (scheme.primary, Icons.bolt_rounded),
+      HarnessNodeRunStatus.skipped => (
+        scheme.onSurfaceVariant,
+        Icons.skip_next_rounded,
+      ),
       _ => (scheme.onSurfaceVariant, Icons.schedule_rounded),
     };
 
@@ -1657,6 +1702,13 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       ],
                     ),
                   ],
+                  if (slice.interactionError != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      slice.interactionError!,
+                      style: textTheme.labelSmall?.copyWith(color: scheme.error),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1686,7 +1738,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     activeWorktree != null &&
                     !activeWorktree.detached &&
                     activeWorktree.branch == slice.worktreeBranch &&
-                    !_harness.isRunning;
+                    !_harness.isRunning &&
+                    _harness.phase != HarnessPhase.awaitingPlanApproval;
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(4, 8, 4, 2),
                   child: Row(
@@ -1795,7 +1848,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
             ),
           ],
 
-          if (isPlanEdit) ...[
+          if (isPlanEdit && slice.status == HarnessNodeRunStatus.queued) ...[
             const SizedBox(height: 8),
             TextFormField(
               key: ValueKey('plan_${slice.profileId}_${slice.title}'),
@@ -1806,26 +1859,36 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               style: textTheme.bodySmall,
               decoration: agyFieldDecoration(context),
             ),
-          ] else if (slice.error != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              slice.error!,
-              style: textTheme.labelSmall?.copyWith(color: scheme.error),
-            ),
-          ] else if (expanded && slice.outputText.isNotEmpty) ...[
-            const Divider(height: 13),
-            AgyMarkdownView(data: slice.outputText),
-          ] else if (expanded && slice.thinkingText.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              slice.thinkingText,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontStyle: FontStyle.italic,
+          ] else ...[
+            if (slice.error != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                slice.error!,
+                style: textTheme.labelSmall?.copyWith(color: scheme.error),
               ),
-            ),
+            ],
+            if (!isWaiting && slice.interactionError != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                slice.interactionError!,
+                style: textTheme.labelSmall?.copyWith(color: scheme.error),
+              ),
+            ],
+            if (expanded && slice.outputText.isNotEmpty) ...[
+              const Divider(height: 13),
+              AgyMarkdownView(data: slice.outputText),
+            ] else if (expanded && slice.thinkingText.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                slice.thinkingText,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -1837,6 +1900,21 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       child: content,
     );
   }
+
+  String _historyStatusLabel(HarnessRunRecord rec) => switch (rec.outcome) {
+    HarnessRunOutcome.success => 'Completed',
+    HarnessRunOutcome.partial => 'Partial',
+    HarnessRunOutcome.failed => 'Failed',
+    HarnessRunOutcome.timedOut => 'Timed out',
+    HarnessRunOutcome.cancelled => 'Cancelled',
+    null => switch (rec.phase) {
+      HarnessPhase.completed => 'Completed',
+      HarnessPhase.cancelled => 'Cancelled',
+      HarnessPhase.error => 'Failed',
+      HarnessPhase.awaitingPlanApproval => 'Plan review',
+      _ => 'Idle',
+    },
+  };
 
   Widget _buildSynthesizedResultCard(
     BuildContext context,
@@ -1897,8 +1975,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   Widget _buildHistorySection(
     BuildContext context,
     ColorScheme scheme,
-    TextTheme textTheme,
-  ) {
+    TextTheme textTheme, {
+    required bool controlsLocked,
+  }) {
     final history = _harness.runHistory;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1926,7 +2005,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               ),
               if (_historyExpanded)
                 TextButton(
-                  onPressed: _harness.isRunning
+                  onPressed: controlsLocked
                       ? null
                       : _harness.clearRunHistory,
                   child: const Text('Clear'),
@@ -1951,7 +2030,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 borderRadius: BorderRadius.circular(7),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
-                  onTap: _harness.isRunning
+                  onTap: controlsLocked
                       ? null
                       : () => _harness.loadHistoryRun(rec),
                   child: Padding(
@@ -1976,7 +2055,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                                 ),
                               ),
                               Text(
-                                '${_formatTimestamp(rec.timestamp)} · ${rec.slices.length} nodes · ${rec.phase.name}',
+                                '${_formatTimestamp(rec.timestamp)} · ${rec.slices.length == 1 ? '1 node' : '${rec.slices.length} nodes'} · ${_historyStatusLabel(rec)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: textTheme.labelSmall?.copyWith(

@@ -83,6 +83,7 @@ class SwarmSnapshot {
     this.workers = const [],
     this.threads = const [],
     this.messages = const [],
+    this.messagesTruncated = false,
     this.screenshots = const [],
   });
 
@@ -92,11 +93,13 @@ class SwarmSnapshot {
   final List<SwarmWorkerInfo> workers;
   final List<SwarmThreadInfo> threads;
   final List<SwarmBoardMessage> messages;
+  final bool messagesTruncated;
   final List<SwarmScreenshotEntry> screenshots;
 
   bool get isEmpty =>
       title.isEmpty &&
       goalTitle.isEmpty &&
+      goalLine.isEmpty &&
       workers.isEmpty &&
       threads.isEmpty &&
       messages.isEmpty &&
@@ -107,14 +110,27 @@ class SwarmSnapshot {
     multiLine: true,
     caseSensitive: false,
   );
-  static final RegExp _mentionRe = RegExp(r'@([a-z0-9_-]+)');
+  static final RegExp _mentionRe = RegExp(
+    r'(?<![a-z0-9_.-])@([a-z0-9_-]+)',
+    caseSensitive: false,
+  );
+  static final RegExp _windowsAbsPathRe = RegExp(r'^[a-zA-Z]:[\\/]');
+
+  static String _normalizeMemberState(Map<dynamic, dynamic> member) =>
+      (member['state'] ?? member['phase'] ?? member['status'] ?? 'waiting')
+          .toString()
+          .trim()
+          .toLowerCase()
+          .replaceAll('swarm_member_phase_', '');
 
   /// Parses raw `swarm.json`, `plan.json`, and `board.jsonl` contents into a
-  /// structured [SwarmSnapshot].
+  /// structured [SwarmSnapshot]. When [baseDir] is provided, relative
+  /// screenshot paths are resolved against it instead of the process CWD.
   static SwarmSnapshot parse({
     Map<String, dynamic>? swarmJson,
     Map<String, dynamic>? planJson,
     String? boardJsonl,
+    String? baseDir,
   }) {
     final title = swarmJson?['title']?.toString().trim() ?? '';
     final goal = planJson?['goal'] as Map<String, dynamic>?;
@@ -158,15 +174,11 @@ class SwarmSnapshot {
         if (m is! Map) continue;
         final name = (m['name'] ?? m['memberName'] ?? '').toString().trim();
         if (name.isEmpty) continue;
-        final state = (m['state'] ?? m['phase'] ?? m['status'] ?? 'waiting')
-            .toString()
-            .toLowerCase()
-            .replaceAll('swarm_member_phase_', '');
         workersByName[name] = SwarmWorkerInfo(
           name: name,
           role: m['role']?.toString() ?? '',
           model: m['model']?.toString() ?? '',
-          state: state,
+          state: _normalizeMemberState(m),
           conversationId:
               (m['conversationId'] ?? m['conversation_id'] ?? '').toString(),
           task: taskMap[name] ?? '',
@@ -176,14 +188,11 @@ class SwarmSnapshot {
       rawMembers.forEach((k, v) {
         final name = k.toString().trim();
         if (name.isEmpty || v is! Map) return;
-        final state = (v['state'] ?? v['phase'] ?? v['status'] ?? 'waiting')
-            .toString()
-            .toLowerCase();
         workersByName[name] = SwarmWorkerInfo(
           name: name,
           role: v['role']?.toString() ?? '',
           model: v['model']?.toString() ?? '',
-          state: state,
+          state: _normalizeMemberState(v),
           conversationId:
               (v['conversationId'] ?? v['conversation_id'] ?? '').toString(),
           task: taskMap[name] ?? '',
@@ -200,6 +209,7 @@ class SwarmSnapshot {
     }
 
     const maxMessages = 500;
+    var messagesTruncated = false;
     final messages = ListQueue<SwarmBoardMessage>();
     if (boardJsonl != null) {
       for (final rawLine in LineSplitter.split(boardJsonl)) {
@@ -233,7 +243,7 @@ class SwarmSnapshot {
 
           final mentions = _mentionRe
               .allMatches(body)
-              .map((m) => m.group(1) ?? '')
+              .map((m) => (m.group(1) ?? '').toLowerCase())
               .where((s) => s.isNotEmpty)
               .toSet()
               .toList();
@@ -243,8 +253,14 @@ class SwarmSnapshot {
             final shotPath = (match.group(1) ?? '').trim();
             final caption = (match.group(2) ?? '').trim();
             if (shotPath.isNotEmpty) {
+              final resolvedPath = (baseDir != null &&
+                      baseDir.isNotEmpty &&
+                      !p.isAbsolute(shotPath) &&
+                      !_windowsAbsPathRe.hasMatch(shotPath))
+                  ? p.normalize(p.join(baseDir, shotPath))
+                  : shotPath;
               final entry = SwarmScreenshotEntry(
-                path: shotPath,
+                path: resolvedPath,
                 caption: caption.isEmpty ? p.basename(shotPath) : caption,
                 author: author,
                 timestamp: ts,
@@ -253,7 +269,10 @@ class SwarmSnapshot {
             }
           }
 
-          if (messages.length == maxMessages) messages.removeFirst();
+          if (messages.length == maxMessages) {
+            messages.removeFirst();
+            messagesTruncated = true;
+          }
           messages.addLast(
             SwarmBoardMessage(
               author: author,
@@ -276,6 +295,7 @@ class SwarmSnapshot {
       workers: workersByName.values.toList(),
       threads: threads,
       messages: messages.toList(),
+      messagesTruncated: messagesTruncated,
       screenshots: [for (final message in messages) ...message.screenshots],
     );
   }
@@ -291,6 +311,7 @@ Future<SwarmSnapshot> _parseSwarmBoard(
     swarmJson: swarmJson,
     planJson: planJson,
     boardJsonl: await file.exists() ? await file.readAsString() : null,
+    baseDir: p.dirname(boardPath),
   );
 });
 
@@ -434,7 +455,11 @@ class _SwarmPanelState extends State<SwarmPanel> {
 
       final snapshot =
           parsed ??
-          SwarmSnapshot.parse(swarmJson: swarmJson, planJson: planJson);
+          SwarmSnapshot.parse(
+            swarmJson: swarmJson,
+            planJson: planJson,
+            baseDir: dir?.path,
+          );
       if (isCurrent()) {
         setState(() {
           _snapshot = snapshot;
@@ -541,7 +566,13 @@ class _SwarmPanelState extends State<SwarmPanel> {
             runSpacing: 4,
             children: [
               _pillTab(context, 0, 'Overview'),
-              _pillTab(context, 1, 'Board (${snap.messages.length})'),
+              _pillTab(
+                context,
+                1,
+                snap.messagesTruncated
+                    ? 'Board (${snap.messages.length}+)'
+                    : 'Board (${snap.messages.length})',
+              ),
               _pillTab(context, 2, 'Timeline (${snap.screenshots.length})'),
             ],
           ),
@@ -744,16 +775,30 @@ class _SwarmPanelState extends State<SwarmPanel> {
 
   Widget _buildBoard(BuildContext context, SwarmSnapshot snap) {
     final scheme = Theme.of(context).colorScheme;
-    final filtered = _filterWorker.isEmpty
+    final filterLower = _filterWorker.toLowerCase();
+    final filtered = filterLower.isEmpty
         ? snap.messages
         : snap.messages
             .where((m) =>
-                m.author == _filterWorker ||
-                m.mentions.contains(_filterWorker))
+                m.author.toLowerCase() == filterLower ||
+                m.mentions.any((name) => name.toLowerCase() == filterLower))
             .toList();
 
     return Column(
       children: [
+        if (snap.messagesTruncated)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                'Showing latest ${snap.messages.length} messages',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
         if (_filterWorker.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),

@@ -29,6 +29,7 @@ abstract interface class ClusterHost {
   /// the account menu opens. Preflight still gets the original RPC response.
   Future<Map<String, dynamic>> readPreflightQuota(String id);
   Future<void> refreshActiveDiffs();
+  List<ModelOption> get models;
   ModelOption? get selectedModelOption;
   ClientSettings get settings;
   void startPoolStream(

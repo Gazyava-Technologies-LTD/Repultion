@@ -164,6 +164,9 @@ class _PerfClusterHost implements ClusterHost {
   Future<void> refreshActiveDiffs() => _noop.future;
 
   @override
+  List<ModelOption> get models => const [];
+
+  @override
   ModelOption? get selectedModelOption => null;
 
   @override

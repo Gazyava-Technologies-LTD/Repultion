@@ -140,6 +140,9 @@ class _FailoverClusterHost implements ClusterHost {
   Future<void> refreshActiveDiffs() async {}
 
   @override
+  List<ModelOption> get models => const [];
+
+  @override
   ModelOption? get selectedModelOption => null;
 
   @override

@@ -8,19 +8,116 @@ import '../models.dart';
 
 import 'host.dart';
 
+final _metaTokenRe = RegExp(r'[a-z0-9]+');
+const _genericQuotaTokens = {
+  'model',
+  'models',
+  'quota',
+  'limit',
+  'limits',
+  'pro',
+  'flash',
+  'high',
+  'low',
+  'medium',
+  'xhigh',
+  'preview',
+  'thinking',
+  'latest',
+  'default',
+  'tier',
+  'window',
+  'weekly',
+  'rolling',
+  'hourly',
+  'cap',
+  'for',
+  'and',
+  'the',
+  'with',
+  'ai',
+};
+
+Set<String> _meaningfulTokens(String text) => _metaTokenRe
+    .allMatches(text.toLowerCase())
+    .map((m) => m.group(0)!)
+    .where((t) => t.length >= 2 && !_genericQuotaTokens.contains(t))
+    .toSet();
+
+Set<String> _providerMetadataTokens(String provider) {
+  final tokens = _meaningfulTokens(provider);
+  final expanded = <String>{...tokens};
+  if (tokens.contains('google')) expanded.add('gemini');
+  if (tokens.contains('anthropic')) expanded.add('claude');
+  if (tokens.contains('openai')) expanded.add('gpt');
+  return expanded;
+}
+
+List<QuotaSummaryGroup> matchQuotaGroupsForModel(
+  List<QuotaSummaryGroup> groups, {
+  ModelOption? model,
+}) {
+  if (groups.isEmpty || model == null) return groups;
+  final family = model.familyName.trim().toLowerCase();
+  final provider = model.provider.trim().toLowerCase();
+  if (family.isNotEmpty) {
+    final exact = groups
+        .where((g) => g.displayName.trim().toLowerCase() == family)
+        .toList();
+    if (exact.isNotEmpty) return exact;
+  }
+  final targetTokens = <String>{
+    ..._meaningfulTokens(family),
+    ..._providerMetadataTokens(provider),
+  };
+  if (targetTokens.isEmpty) return groups;
+
+  List<QuotaSummaryGroup> rankBy(String Function(QuotaSummaryGroup g) textOf) {
+    var bestScore = 0;
+    final matched = <QuotaSummaryGroup>[];
+    for (final g in groups) {
+      final groupTokens = _meaningfulTokens(textOf(g));
+      final score = targetTokens.intersection(groupTokens).length;
+      if (score > bestScore) {
+        bestScore = score;
+        matched
+          ..clear()
+          ..add(g);
+      } else if (score > 0 && score == bestScore) {
+        matched.add(g);
+      }
+    }
+    return matched;
+  }
+
+  final byGroupMeta = rankBy((g) => '${g.displayName} ${g.description}');
+  if (byGroupMeta.isNotEmpty) return byGroupMeta;
+
+  final byBucketMeta = rankBy(
+    (g) => g.buckets
+        .map((b) => '${b.bucketId} ${b.displayName} ${b.description}')
+        .join(' '),
+  );
+  return byBucketMeta.isNotEmpty ? byBucketMeta : groups;
+}
+
 class ClusterNodes {
   ClusterNodes(
     this._controller, {
     required this.isRunning,
+    this.isAwaitingPlanApproval,
     required this.notify,
     required this.readSelectedAccounts,
   });
 
   final ClusterHost _controller;
   final bool Function() isRunning;
+  final bool Function()? isAwaitingPlanApproval;
   final VoidCallback notify;
   final List<AccountProfile> Function() readSelectedAccounts;
   bool _disposed = false;
+
+  bool get _isPlanReview => isAwaitingPlanApproval?.call() ?? false;
 
   /// `0` = off, `-1` = immediately after run, `> 0` = minutes of idle time.
   int _autoSleepMinutes = 5;
@@ -67,15 +164,21 @@ class ClusterNodes {
     notify();
   }
 
-  void scheduleAutoSleepIfNeeded() {
+  void scheduleAutoSleepIfNeeded({bool afterRun = false}) {
     _idleSleepTimer?.cancel();
-    if (_disposed || _autoSleepMinutes == 0 || isRunning()) return;
+    if (_disposed ||
+        _autoSleepMinutes == 0 ||
+        isRunning() ||
+        _isPlanReview) {
+      return;
+    }
     final hasExtraWorkers = _controller.poolWorkerStatuses.values.any(
       (s) => s.isRunning || s.isStarting,
     );
     if (!hasExtraWorkers) return;
 
     if (_autoSleepMinutes < 0) {
+      if (!afterRun) return;
       _controller.logDiag(
         'INFO',
         'POOL',
@@ -85,7 +188,7 @@ class ClusterNodes {
       return;
     }
     _idleSleepTimer = Timer(Duration(minutes: _autoSleepMinutes), () {
-      if (isRunning()) return;
+      if (_disposed || isRunning() || _isPlanReview) return;
       final stillHasWorkers = _controller.poolWorkerStatuses.values.any(
         (s) => s.isRunning || s.isStarting,
       );
@@ -135,6 +238,7 @@ class ClusterNodes {
   Future<String?> preflightCheckNode(
     String profileId, {
     String? modelId,
+    ModelOption? modelOption,
     required bool Function() isCancelled,
   }) async {
     if (isCancelled()) return null;
@@ -170,23 +274,11 @@ class ClusterNodes {
       final rawGroups = quotaResp['groups'] as List<dynamic>? ?? const [];
       final groups = rawGroups
           .whereType<Map<String, dynamic>>()
-          .map(QuotaSummaryGroup.fromJson)
+          .map((g) => QuotaSummaryGroup.fromJson(g, requireFraction: true))
           .where((g) => g.buckets.isNotEmpty)
           .toList();
       if (groups.isNotEmpty) {
-        final target = (modelId ?? '').toLowerCase();
-        final relevant = groups.where((g) {
-          if (target.isEmpty) return true;
-          final label = g.displayName.toLowerCase();
-          if (target.contains('claude') || target.contains('gpt')) {
-            return label.contains('claude') || label.contains('gpt');
-          }
-          if (target.contains('gemini')) {
-            return label.contains('gemini');
-          }
-          return true;
-        }).toList();
-        final checked = relevant.isNotEmpty ? relevant : groups;
+        final checked = matchQuotaGroupsForModel(groups, model: modelOption);
         final allExhausted = checked.every(
           (g) => g.buckets.every((b) => b.remainingFraction <= 0.0),
         );

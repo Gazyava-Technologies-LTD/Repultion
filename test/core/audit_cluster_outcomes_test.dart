@@ -180,6 +180,9 @@ class _FakeClusterHost implements ClusterHost {
   Future<void> refreshActiveDiffs() => _noopCompleter.future;
 
   @override
+  List<ModelOption> get models => const [];
+
+  @override
   ModelOption? get selectedModelOption => null;
 
   @override
