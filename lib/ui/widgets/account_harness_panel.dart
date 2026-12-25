@@ -1407,6 +1407,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final isPlanEdit = _harness.phase == HarnessPhase.awaitingPlanApproval;
+    final controlsLocked = _harness.isRunning || isPlanEdit;
     final isWaiting = slice.status == HarnessNodeRunStatus.waiting;
     final expanded = _expandedOutputs.contains(slice.profileId) ||
         slice.status == HarnessNodeRunStatus.running ||
@@ -1528,7 +1529,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 if ((slice.status == HarnessNodeRunStatus.failed ||
                         slice.status == HarnessNodeRunStatus.timedOut ||
                         slice.status == HarnessNodeRunStatus.cancelled) &&
-                    !_harness.isRunning)
+                    !controlsLocked)
                   IconButton(
                     onPressed: () => _harness.retryNode(slice.profileId),
                     tooltip: 'Retry node',

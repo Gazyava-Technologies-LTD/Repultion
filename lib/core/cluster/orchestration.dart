@@ -364,7 +364,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   }
 
   void updatePlannedSlice(int index, {String? title, String? prompt}) {
+    if (_disposed || _phase != HarnessPhase.awaitingPlanApproval) return;
     if (index < 0 || index >= _slices.length) return;
+    if (_slices[index].status != HarnessNodeRunStatus.queued) return;
     final next = List<HarnessSlice>.of(_slices);
     next[index] = next[index].copyWith(title: title, prompt: prompt);
     _slices = next;
@@ -1409,6 +1411,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           error:
               _controller.poolWorkerStatusFor(profileId).lastError ??
               'Worker failed to start',
+          finishedAt: DateTime.now(),
         ),
       );
       _finishRun(HarnessRunOutcome.failed, 'Worker failed to start.');
@@ -1686,6 +1689,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _dirtyWorktreeWarning = null;
     _runStartedAt = null;
     _runFinishedAt = null;
+    _nodes.scheduleAutoSleepIfNeeded();
     notifyListeners();
   }
 

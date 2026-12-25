@@ -253,19 +253,28 @@ class SwarmSnapshot {
             final shotPath = (match.group(1) ?? '').trim();
             final caption = (match.group(2) ?? '').trim();
             if (shotPath.isNotEmpty) {
-              final resolvedPath = (baseDir != null &&
-                      baseDir.isNotEmpty &&
-                      !p.isAbsolute(shotPath) &&
-                      !_windowsAbsPathRe.hasMatch(shotPath))
-                  ? p.normalize(p.join(baseDir, shotPath))
-                  : shotPath;
-              final entry = SwarmScreenshotEntry(
-                path: resolvedPath,
-                caption: caption.isEmpty ? p.basename(shotPath) : caption,
-                author: author,
-                timestamp: ts,
-              );
-              msgShots.add(entry);
+              String? resolvedPath;
+              if (baseDir != null &&
+                  baseDir.isNotEmpty &&
+                  !p.isAbsolute(shotPath) &&
+                  !_windowsAbsPathRe.hasMatch(shotPath)) {
+                final normalizedBase = p.normalize(baseDir);
+                final candidate = p.normalize(p.join(normalizedBase, shotPath));
+                if (p.isWithin(normalizedBase, candidate)) {
+                  resolvedPath = candidate;
+                }
+              } else {
+                resolvedPath = shotPath;
+              }
+              if (resolvedPath != null) {
+                final entry = SwarmScreenshotEntry(
+                  path: resolvedPath,
+                  caption: caption.isEmpty ? p.basename(shotPath) : caption,
+                  author: author,
+                  timestamp: ts,
+                );
+                msgShots.add(entry);
+              }
             }
           }
 

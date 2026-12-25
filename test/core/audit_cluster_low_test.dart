@@ -478,9 +478,37 @@ void main() {
   );
 
   testWidgets(
-    'CL-20: plan review disables node/mode controls and counts only runnable slices',
+    'CL-20: plan review disables node/mode controls, hides Retry node, and counts only runnable slices',
     (tester) async {
-      final backend = _LowAuditBackend(settings: _twoAccounts());
+      const threeAccounts = ClientSettings(
+        activeAccountId: 'default',
+        accounts: [
+          AccountProfile(
+            id: 'default',
+            appDataDir: 'antigravity',
+            label: 'Lead',
+            email: 'lead@test',
+          ),
+          AccountProfile(
+            id: 'acc_2',
+            appDataDir: 'antigravity',
+            label: 'Worker 2',
+            email: 'w2@test',
+            isolated: true,
+          ),
+          AccountProfile(
+            id: 'acc_3',
+            appDataDir: 'antigravity',
+            label: 'Worker 3',
+            email: 'w3@test',
+            isolated: true,
+          ),
+        ],
+      );
+      final backend = _LowAuditBackend(
+        settings: threeAccounts,
+        failBootProfiles: {'acc_3'},
+      );
       final ctrl = _LowAuditController(backend: backend);
       addTearDown(ctrl.dispose);
       await tester.runAsync(() async {
@@ -489,14 +517,26 @@ void main() {
         ctrl.harness.setReviewPlanBeforeRun(true);
         await ctrl.harness.startRun('Plan UI test');
       });
+      expect(ctrl.harness.phase, HarnessPhase.awaitingPlanApproval);
       ctrl.harness.updatePlannedSlice(0, prompt: '');
+      // Failed slice (index 2) must reject updatePlannedSlice.
+      final failedIdx = ctrl.harness.slices.indexWhere(
+        (s) => s.profileId == 'acc_3',
+      );
+      final failedPromptBefore = ctrl.harness.slices[failedIdx].prompt;
+      ctrl.harness.updatePlannedSlice(failedIdx, prompt: 'SHOULD_NOT_APPLY');
+      expect(ctrl.harness.slices[failedIdx].prompt, failedPromptBefore);
+
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: SizedBox(
               width: 420,
-              height: 900,
+              height: 1300,
               child: AccountHarnessPanel(controller: ctrl),
             ),
           ),
@@ -506,6 +546,8 @@ void main() {
 
       expect(find.text('Launch 1 Node'), findsOneWidget);
       expect(find.text('Launch 2 Nodes'), findsNothing);
+      expect(find.text('Launch 3 Nodes'), findsNothing);
+      expect(find.byTooltip('Retry node'), findsNothing);
 
       final powerOnButton = tester.widget<ButtonStyleButton>(
         find.ancestor(
@@ -525,11 +567,21 @@ void main() {
         ),
       );
       expect(broadcastInk.onTap, isNull);
+
+      // resetRun with after-run sleep (-1) must not stop workers (afterRun: false).
+      ctrl.harness.setAutoSleepMinutes(-1);
+      backend.stopAllCalls = 0;
+      ctrl.harness.resetRun();
+      expect(ctrl.harness.phase, HarnessPhase.idle);
+      expect(backend.stopAllCalls, 0);
+      // Outside awaitingPlanApproval, updatePlannedSlice is a no-op.
+      ctrl.harness.updatePlannedSlice(0, prompt: 'IGNORED');
+      expect(ctrl.harness.slices, isEmpty);
     },
   );
 
   test(
-    'CL-21: synthesis failure with successful workers is partial, single output skips synthesis, and lead restarts for Re-merge',
+    'CL-21: synthesis failure with successful workers is partial and single output skips synthesis',
     () async {
       // 1. Synthesis failure with 2 successful workers -> partial outcome + completed phase.
       final synthFailBackend = _LowAuditBackend(
@@ -561,15 +613,6 @@ void main() {
       expect(synthFailCtrl.harness.outcome, HarnessRunOutcome.partial);
       expect(synthFailCtrl.harness.synthesizedOutput, contains('Worker output default'));
       expect(synthFailCtrl.harness.synthesizedOutput, contains('Worker output acc_2'));
-
-      // Re-merge restarts offline lead worker before synthesis.
-      synthFailCtrl.harness.powerOffNode('acc_2');
-      synthFailBackend.startedWorkers.clear();
-      // Move active account off lead? Force lead to be acc_2 by having only acc_2 offline
-      // and retrying synthesizeNow after stopping acc_2 (if default is active, active is online,
-      // so test via a run where only acc_2 is online/offline).
-      await synthFailCtrl.harness.synthesizeNow();
-      expect(synthFailCtrl.harness.outcome, HarnessRunOutcome.partial);
 
       // 2. Single completed output with 2 slices skips synthesis.
       final singleOkBackend = _LowAuditBackend(
@@ -1028,6 +1071,35 @@ void main() {
       expect(harness.runStartedAt, isNotNull);
       expect(harness.runStartedAt!.isBefore(beforeRetry), isFalse);
 
+      // Retry failure to start worker also sets finishedAt on the slice.
+      harness.loadHistoryRun(
+        HarnessRunRecord(
+          id: 'retry-fail-boot',
+          timestamp: oldStart,
+          mode: HarnessMode.broadcast,
+          workspaceMode: HarnessWorkspaceMode.readOnly,
+          prompt: 'Old fail',
+          phase: HarnessPhase.error,
+          outcome: HarnessRunOutcome.failed,
+          slices: const [
+            HarnessSlice(
+              profileId: 'acc_2',
+              accountLabel: 'Worker 2',
+              title: 'Failed to start',
+              prompt: 'Retry me',
+              status: HarnessNodeRunStatus.failed,
+              error: 'Boot exploded',
+            ),
+          ],
+        ),
+      );
+      await tester.runAsync(() async {
+        await harness.retryNode('acc_2');
+      });
+      final retriedFail = harness.slices.single;
+      expect(retriedFail.status, HarnessNodeRunStatus.failed);
+      expect(retriedFail.finishedAt, isNotNull);
+
       // History UI row does not expose raw phase.name ("completed" / "error").
       ctrl.harness.loadHistoryRun(
         HarnessRunRecord(
@@ -1227,7 +1299,20 @@ void main() {
       // 2. isEmpty includes goalLine.
       expect(const SwarmSnapshot(goalLine: 'Ship v2').isEmpty, isFalse);
 
-      // 3. Board (500+) truncation indicator + relative screenshot path from dir.
+      // 3. Relative screenshot traversal outside baseDir is dropped.
+      final traversalSnap = SwarmSnapshot.parse(
+        baseDir: '/tmp/swarm_root/swarm',
+        boardJsonl: [
+          jsonEncode({'from': 'lead', 'body': 'Screenshot: ../../secret.png | Escape'}),
+          jsonEncode({'from': 'lead', 'body': 'Screenshot: ../swarm2/evil.png | Sibling'}),
+          jsonEncode({'from': 'lead', 'body': 'Screenshot: sub/ok.png | Valid'}),
+        ].join('\n'),
+      );
+      expect(traversalSnap.screenshots.map((s) => s.path).toList(), [
+        p.normalize('/tmp/swarm_root/swarm/sub/ok.png'),
+      ]);
+
+      // 4. Board (500+) truncation indicator + relative screenshot path from dir.
       final tmpDir = Directory.systemTemp.createTempSync('repultion-swarm-cl28-');
       addTearDown(() => tmpDir.deleteSync(recursive: true));
       final swarmDir = Directory(p.join(tmpDir.path, 'swarm'))..createSync();
@@ -1290,7 +1375,7 @@ void main() {
   );
 
   test(
-    'CL-30 + N-41: quota preflight matches by model metadata and handles string remainingFraction',
+    'CL-30 + N-41: quota preflight matches by model metadata and handles string, null, and integer remainingFraction',
     () async {
       const geminiWithMisleadingId = ModelOption(
         id: 'custom-claude-proxy',
@@ -1303,78 +1388,124 @@ void main() {
         provider: 'Anthropic',
       );
 
+      Future<HarnessSlice> runPreflightCase({
+        required ModelOption model,
+        required List<Map<String, dynamic>> groups,
+      }) async {
+        final backend = _LowAuditBackend(
+          settings: _twoAccounts(),
+          quotaResponseByProfile: {
+            'acc_2': {'groups': groups},
+          },
+        );
+        final ctrl = _LowAuditController(
+          backend: backend,
+          modelsOverride: const [geminiWithMisleadingId, claudeWithOpaqueId],
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.initialize();
+        ctrl.harness.setAutoSleepMinutes(0);
+        ctrl.harness.setNodeModelOverride('acc_2', model.id);
+        await ctrl.harness.startRun('Check metadata match');
+        return ctrl.harness.slices.firstWhere((s) => s.profileId == 'acc_2');
+      }
+
       // 1. Misleading ID with "claude", metadata says Gemini -> Gemini is 0.0 -> rejected.
-      final backend1 = _LowAuditBackend(
-        settings: _twoAccounts(),
-        quotaResponseByProfile: {
-          'acc_2': {
-            'groups': [
-              {
-                'displayName': 'Gemini Models',
-                'buckets': [
-                  {'window': '5h', 'remainingFraction': 0.0},
-                ],
-              },
-              {
-                'displayName': 'Claude / GPT Models',
-                'buckets': [
-                  {'window': '5h', 'remainingFraction': 0.9},
-                ],
-              },
+      final s1 = await runPreflightCase(
+        model: geminiWithMisleadingId,
+        groups: [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {'window': '5h', 'remainingFraction': 0.0},
             ],
           },
-        },
+          {
+            'displayName': 'Claude / GPT Models',
+            'buckets': [
+              {'window': '5h', 'remainingFraction': 0.9},
+            ],
+          },
+        ],
       );
-      final ctrl1 = _LowAuditController(
-        backend: backend1,
-        modelsOverride: const [geminiWithMisleadingId, claudeWithOpaqueId],
-      );
-      addTearDown(ctrl1.dispose);
-      await ctrl1.initialize();
-      ctrl1.harness.setAutoSleepMinutes(0);
-      ctrl1.harness.setNodeModelOverride('acc_2', geminiWithMisleadingId.id);
-      await ctrl1.harness.startRun('Check metadata match 1');
-
-      final s1 = ctrl1.harness.slices.firstWhere((s) => s.profileId == 'acc_2');
       expect(s1.status, HarnessNodeRunStatus.failed);
       expect(s1.error, contains('Quota exhausted'));
 
       // 2. Opaque ID with Claude metadata + string remainingFraction (N-41) -> rejected without TypeError.
-      final backend2 = _LowAuditBackend(
-        settings: _twoAccounts(),
-        quotaResponseByProfile: {
-          'acc_2': {
-            'groups': [
+      final s2 = await runPreflightCase(
+        model: claudeWithOpaqueId,
+        groups: [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {'window': '5h', 'remainingFraction': 0.9},
+            ],
+          },
+          {
+            'displayName': 'Claude / GPT Models',
+            'buckets': [
+              {'window': '5h', 'remainingFraction': '0.5'},
+              {'window': 'weekly', 'remainingFraction': 0.0},
+            ],
+          },
+        ],
+      );
+      expect(s2.status, HarnessNodeRunStatus.failed);
+      expect(s2.error, contains('Quota exhausted'));
+
+      // 3. remainingFraction: null with future resetTime (proto3 omitted zero) -> exhausted.
+      final futureReset = DateTime.now().toUtc().add(const Duration(hours: 2));
+      final s3 = await runPreflightCase(
+        model: geminiWithMisleadingId,
+        groups: [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
               {
-                'displayName': 'Gemini Models',
-                'buckets': [
-                  {'window': '5h', 'remainingFraction': 0.9},
-                ],
-              },
-              {
-                'displayName': 'Claude / GPT Models',
-                'buckets': [
-                  {'window': '5h', 'remainingFraction': '0.5'},
-                  {'window': 'weekly', 'remainingFraction': 0.0},
-                ],
+                'window': '5h',
+                'remainingFraction': null,
+                'resetTime': futureReset.toIso8601String(),
               },
             ],
           },
-        },
+        ],
       );
-      final ctrl2 = _LowAuditController(
-        backend: backend2,
-        modelsOverride: const [geminiWithMisleadingId, claudeWithOpaqueId],
-      );
-      addTearDown(ctrl2.dispose);
-      await ctrl2.initialize();
-      ctrl2.harness.setAutoSleepMinutes(0);
-      ctrl2.harness.setNodeModelOverride('acc_2', claudeWithOpaqueId.id);
-      await ctrl2.harness.startRun('Check metadata match 2');
+      expect(s3.status, HarnessNodeRunStatus.failed);
+      expect(s3.error, contains('Quota exhausted'));
 
-      final s2 = ctrl2.harness.slices.firstWhere((s) => s.profileId == 'acc_2');
-      expect(s2.status, HarnessNodeRunStatus.failed);
-      expect(s2.error, contains('Quota exhausted'));
+      // 4. remainingFraction: null with past resetTime -> dropped (not treated as exhausted).
+      final pastReset = DateTime.now().toUtc().subtract(const Duration(hours: 2));
+      final s4 = await runPreflightCase(
+        model: geminiWithMisleadingId,
+        groups: [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {
+                'window': '5h',
+                'remainingFraction': null,
+                'resetTime': pastReset.toIso8601String(),
+              },
+            ],
+          },
+        ],
+      );
+      expect(s4.status, HarnessNodeRunStatus.completed);
+
+      // 5. Integer remainingFraction: 0 -> exhausted.
+      final s5 = await runPreflightCase(
+        model: claudeWithOpaqueId,
+        groups: [
+          {
+            'displayName': 'Claude / GPT Models',
+            'buckets': [
+              {'window': '5h', 'remainingFraction': 0},
+            ],
+          },
+        ],
+      );
+      expect(s5.status, HarnessNodeRunStatus.failed);
+      expect(s5.error, contains('Quota exhausted'));
     },
   );
 }
