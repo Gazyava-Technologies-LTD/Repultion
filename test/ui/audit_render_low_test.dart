@@ -864,4 +864,154 @@ void main() {
     final list = tester.widget<ListView>(find.byType(ListView));
     expect(list.semanticChildCount, 251);
   });
+
+  // Review round 1 — UR-15 depth bypass via non-braced command chains
+  testWidgets(
+    'latex depth limit catches non-braced command chains without overflow',
+    (tester) async {
+      for (final source in [
+        r'\hat' * 15000,
+        r'\frac' * 12000,
+        r'\sqrt' * 12000,
+      ]) {
+        final node = parseLatexExpression(source);
+        expect(node, isA<LatexText>());
+        expect((node as LatexText).text, source);
+      }
+
+      await tester.pumpWidget(
+        _wrap(NativeLatexMathView(source: r'\hat' * 15000)),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  // Review round 1 — UR-15 O(n^2) inline \(...\) scan
+  test('inline paren math scan stays linear with newlines before closing', () {
+    final input = '${'\\(\n' * 8000}${r'\)'}';
+    final sw = Stopwatch()..start();
+    final spans = parseInlineForTest(input);
+    sw.stop();
+    expect(spans.whereType<WidgetSpan>(), isEmpty);
+    expect(sw.elapsedMilliseconds, lessThan(500));
+  });
+
+  // Review round 1 — UR-15 streaming unclosed math & O(n^2) block math scan
+  test(
+    'streaming unclosed math promotes cleanly and repeated unclosed blocks stay linear',
+    () {
+      const partialDollar = '\$\$\na = 1\n\nb = 2\n';
+      const fullDollar = '\$\$\na = 1\n\nb = 2\n\$\$\n';
+      parseBlocksForTest(partialDollar, streaming: true);
+      parseBlocksForTest(fullDollar, streaming: true);
+      final promotedDollar = parseBlocksForTest(fullDollar);
+      clearMarkdownBlockCache();
+      final freshDollar = parseBlocksForTest(fullDollar);
+      expect(promotedDollar, freshDollar);
+      expect(promotedDollar.single.kind, 'math');
+
+      clearMarkdownBlockCache();
+      const partialBracket = '\\[\na = 1\n\nb = 2\n';
+      const fullBracket = '\\[\na = 1\n\nb = 2\n\\]\n';
+      parseBlocksForTest(partialBracket, streaming: true);
+      parseBlocksForTest(fullBracket, streaming: true);
+      final promotedBracket = parseBlocksForTest(fullBracket);
+      clearMarkdownBlockCache();
+      final freshBracket = parseBlocksForTest(fullBracket);
+      expect(promotedBracket, freshBracket);
+      expect(promotedBracket.single.kind, 'math');
+
+      final repeatedDollar = '\$\$ x\n' * 4000;
+      final repeatedBracket = '\\[ x\n' * 4000;
+      final sw = Stopwatch()..start();
+      parseBlocksForTest(repeatedDollar);
+      parseBlocksForTest(repeatedBracket);
+      sw.stop();
+      expect(sw.elapsedMilliseconds, lessThan(500));
+    },
+  );
+
+  // Review round 1 — UR-26 ANSI >4096 chars, rebuild caching, huge single line, CRLF overChars
+  testWidgets(
+    'virtualized code box preserves >4096-char ansi lines, caches rebuilds, handles huge lines and CRLF boundary',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final longAnsi = '\x1b[32m${'a' * 4993}TAILEND\x1b[0m';
+      VirtualizedStepCodeBox.debugAnsiParseCount = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          VirtualizedStepCodeBox(
+            text: longAnsi,
+            fontSize: 13,
+            diffMode: false,
+            maxHeight: 160,
+            maxPreviewChars: 4000,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Show full'), findsOneWidget);
+      await tester.tap(find.text('Show full'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('TAILEND', findRichText: true),
+        findsOneWidget,
+      );
+      final parsesAfterShowFull = VirtualizedStepCodeBox.debugAnsiParseCount;
+      expect(parsesAfterShowFull, 2); // preview once + full once
+
+      // Tapping Copy all triggers setState rebuild without re-parsing ANSI.
+      await tester.tap(find.text('Copy all'));
+      await tester.pump();
+      expect(VirtualizedStepCodeBox.debugAnsiParseCount, parsesAfterShowFull);
+      await tester.pump(const Duration(seconds: 2));
+
+      // Huge single-line output (250 KB) renders and expands without hang/exception.
+      final hugeLine = 'z' * 250000;
+      await tester.pumpWidget(
+        _wrap(
+          VirtualizedStepCodeBox(
+            text: hugeLine,
+            fontSize: 13,
+            diffMode: false,
+            maxHeight: 160,
+            maxPreviewChars: 20000,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Show full'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // CRLF boundary: raw length > 2000, normalized length <= 2000 -> no "Show full".
+      final crlfAtLimit = '${'a' * 19}\r\n' * 99;
+      await tester.pumpWidget(
+        _wrap(
+          VirtualizedStepCodeBox(
+            text: crlfAtLimit,
+            fontSize: 13,
+            diffMode: false,
+            maxHeight: 160,
+            maxPreviewChars: 2000,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(crlfAtLimit.length, greaterThan(2000));
+      expect(crlfAtLimit.replaceAll('\r\n', '\n').length, lessThanOrEqualTo(2000));
+      expect(find.text('Show full'), findsNothing);
+    },
+  );
 }

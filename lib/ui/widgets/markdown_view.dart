@@ -1185,7 +1185,8 @@ Map<int, _InlineMathBounds> _scanInlineMath(
 ) {
   if (!text.contains(r'$') && !text.contains(r'\(')) return const {};
   final math = <int, _InlineMathBounds>{};
-  var noMoreParenMath = false;
+  var nextParenClose = -2;
+  var nextNewline = -2;
   var failedDollarLineEnd = -1;
   var offset = 0;
 
@@ -1202,23 +1203,27 @@ Map<int, _InlineMathBounds> _scanInlineMath(
       continue;
     }
     if (cu == 0x5c && offset + 1 < text.length) {
-      if (!noMoreParenMath && text.codeUnitAt(offset + 1) == 0x28) {
-        final close = text.indexOf(r'\)', offset + 2);
-        if (close == -1) {
-          noMoreParenMath = true;
+      if (nextParenClose != -1 && text.codeUnitAt(offset + 1) == 0x28) {
+        final searchFrom = offset + 2;
+        if (nextParenClose < searchFrom) {
+          nextParenClose = text.indexOf(r'\)', searchFrom);
+        }
+        if (nextParenClose == -1) {
           offset += 2;
           continue;
         }
-        final nl = text.indexOf('\n', offset + 2);
-        if (nl == -1 || nl > close) {
-          final inner = text.substring(offset + 2, close).trim();
+        if (nextNewline != -1 && nextNewline < searchFrom) {
+          nextNewline = text.indexOf('\n', searchFrom);
+        }
+        if (nextNewline == -1 || nextNewline > nextParenClose) {
+          final inner = text.substring(searchFrom, nextParenClose).trim();
           if (inner.isNotEmpty) {
             math[offset] = (
-              contentStart: offset + 2,
-              contentEnd: close,
-              end: close + 2,
+              contentStart: searchFrom,
+              contentEnd: nextParenClose,
+              end: nextParenClose + 2,
             );
-            offset = close + 2;
+            offset = nextParenClose + 2;
             continue;
           }
         }
@@ -1616,6 +1621,9 @@ _ParseTailResult _parseBlocksRange(
   var safeListContentIndent = initialListContentIndent;
   var safeListIndentLevel = initialListIndentLevel;
   var safeSawBlankAfterList = initialSawBlankAfterList;
+  var unclosedMathOpen = false;
+  var noClosingDoubleDollar = false;
+  var noClosingDisplayBracket = false;
 
   void clearListContext() {
     activeListContentIndent = null;
@@ -1632,7 +1640,7 @@ _ParseTailResult _parseBlocksRange(
   }
 
   void markSafeAfterLine(int lineIdx) {
-    if (!trackCommitPoint) return;
+    if (!trackCommitPoint || unclosedMathOpen) return;
     final endOffset = lineEnds[lineIdx];
     if (endOffset == -1) return;
     safeOffset = endOffset;
@@ -1643,7 +1651,7 @@ _ParseTailResult _parseBlocksRange(
   }
 
   void markSafeBeforeLine(int lineIdx) {
-    if (!trackCommitPoint) return;
+    if (!trackCommitPoint || unclosedMathOpen) return;
     final start = lineStarts[lineIdx];
     if (start <= safeOffset) return;
     safeOffset = start;
@@ -1719,7 +1727,8 @@ _ParseTailResult _parseBlocksRange(
     }
 
     if (trimmed.startsWith(r'$$') || trimmed.startsWith(r'\[')) {
-      final closeDelim = trimmed.startsWith(r'$$') ? r'$$' : r'\]';
+      final isDoubleDollar = trimmed.startsWith(r'$$');
+      final closeDelim = isDoubleDollar ? r'$$' : r'\]';
       final firstRest = trimmed.substring(2).trim();
       if (trimmed.length >= 4 && trimmed.endsWith(closeDelim)) {
         final inner = trimmed.substring(2, trimmed.length - 2).trim();
@@ -1731,11 +1740,16 @@ _ParseTailResult _parseBlocksRange(
           continue;
         }
       }
+      final alreadyNoClose = isDoubleDollar
+          ? noClosingDoubleDollar
+          : noClosingDisplayBracket;
       var closeIdx = -1;
-      for (var scan = idx; scan < lines.length; scan++) {
-        if (lines[scan].trim().endsWith(closeDelim)) {
-          closeIdx = scan;
-          break;
+      if (!alreadyNoClose) {
+        for (var scan = idx; scan < lines.length; scan++) {
+          if (lines[scan].trim().endsWith(closeDelim)) {
+            closeIdx = scan;
+            break;
+          }
         }
       }
       if (closeIdx >= 0) {
@@ -1755,6 +1769,12 @@ _ParseTailResult _parseBlocksRange(
         markSafeAfterLine(closeIdx);
         continue;
       }
+      if (isDoubleDollar) {
+        noClosingDoubleDollar = true;
+      } else {
+        noClosingDisplayBracket = true;
+      }
+      unclosedMathOpen = true;
     }
 
     if (_mdDividerRe.hasMatch(trimmed)) {

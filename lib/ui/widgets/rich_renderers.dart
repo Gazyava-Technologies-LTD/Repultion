@@ -313,7 +313,12 @@ class _LatexParser {
       pos++;
       return parseSequence(stopChar: '}');
     }
-    return _parseAtom(singleToken: true) ?? const LatexText('');
+    if (++_depth > _latexMaxDepth) throw const _LatexDepthExceeded();
+    try {
+      return _parseAtom(singleToken: true) ?? const LatexText('');
+    } finally {
+      _depth--;
+    }
   }
 
   String _readCommandName() {

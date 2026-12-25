@@ -534,16 +534,24 @@ Color _readableAnsiForeground(Color foreground, Color background) {
 }
 
 /// Parses ANSI text for callers that need a single sequence of styled spans.
+/// Pass [maxColumn] as `null` when displaying static tool output that must not
+/// silently truncate lines wider than the default live-terminal limit (4096).
 List<TextSpan> parseAnsiToTextSpans(
   String raw, {
   bool liveTerminal = false,
   required TextStyle baseStyle,
   required bool isDark,
   Color? terminalBackground,
+  int? maxColumn = _AnsiLineBuffer._maxColumn,
 }) {
   final background =
       terminalBackground ?? (isDark ? const Color(0xFF0E1116) : Colors.white);
-  final buffer = _AnsiLineBuffer(baseStyle, isDark, background)..append(raw);
+  final buffer = _AnsiLineBuffer(
+    baseStyle,
+    isDark,
+    background,
+    maxColumn: maxColumn,
+  )..append(raw);
   if (!liveTerminal && buffer.progressUpdate && buffer.column > 0) {
     buffer.eraseLine(0);
   }
@@ -557,9 +565,13 @@ List<TextSpan> parseAnsiToTextSpans(
 }
 
 class _AnsiLineBuffer {
-  _AnsiLineBuffer(this.baseStyle, bool isDark, this.background)
-    : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
-      bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
+  _AnsiLineBuffer(
+    this.baseStyle,
+    bool isDark,
+    this.background, {
+    this.maxColumn = _maxColumn,
+  }) : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
+       bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
 
   static const _maxColumn = 4096;
   static const _maxPaddingCells = 256;
@@ -569,6 +581,7 @@ class _AnsiLineBuffer {
 
   final TextStyle baseStyle;
   final Color background;
+  final int? maxColumn;
   final List<Color> standard;
   final List<Color> bright;
   final lines =
@@ -647,6 +660,7 @@ class _AnsiLineBuffer {
   void _writeText(String text) {
     final style = _currentStyle;
     final blank = (rune: 0x20, style: style);
+    final colLimit = maxColumn;
     for (final rune in text.runes) {
       switch (rune) {
         case 0x0d: // Carriage return
@@ -667,7 +681,10 @@ class _AnsiLineBuffer {
         case 0x08: // Backspace
           if (column > 0) column--;
         default:
-          if ((rune < 0x20 && rune != 0x09) || column >= _maxColumn) continue;
+          if ((rune < 0x20 && rune != 0x09) ||
+              (colLimit != null && column >= colLimit)) {
+            continue;
+          }
           // Limit the work that one cursor jump can cause on the next write.
           column = math.min(column, _line.length + _maxPaddingCells);
           while (_line.length < column) {
@@ -746,20 +763,28 @@ class _AnsiLineBuffer {
     if (paramsRaw.isNotEmpty && '<=>?'.contains(paramsRaw[0])) return;
     final param = int.tryParse(paramsRaw) ?? 0;
     final distance = math.max(1, param);
+    final colLimit = maxColumn;
     switch (command) {
       case 'C':
       case 'a':
-        if (column < _maxColumn) {
+        if (colLimit == null) {
           column = math.min(
-            _maxColumn - 1,
-            column + math.min(distance, _maxColumn),
+            column + math.min(distance, _maxPaddingCells),
+            _line.length + _maxPaddingCells,
+          );
+        } else if (column < colLimit) {
+          column = math.min(
+            colLimit - 1,
+            column + math.min(distance, colLimit),
           );
         }
       case 'D':
         column = math.max(0, column - distance);
       case 'G':
       case '`':
-        column = math.min(_maxColumn - 1, distance - 1);
+        column = colLimit == null
+            ? math.min(distance - 1, _line.length + _maxPaddingCells)
+            : math.min(colLimit - 1, distance - 1);
       case 'K':
         eraseLine(param);
       case 'X':

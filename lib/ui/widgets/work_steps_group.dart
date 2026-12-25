@@ -591,18 +591,33 @@ class VirtualizedStepCodeBox extends StatefulWidget {
   final int maxPreviewLines;
   final int maxPreviewChars;
 
+  @visibleForTesting
+  static int debugAnsiParseCount = 0;
+
   @override
   State<VirtualizedStepCodeBox> createState() =>
       _VirtualizedStepCodeBoxState();
 }
 
+typedef _CachedCodeLine = ({
+  List<TextSpan>? spans,
+  int plainLength,
+  String plainText,
+});
+
 class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
+  static const int _maxMeasuredLineChars = 2048;
+
   late List<String> _allLines;
   late List<String> _visibleLines;
   late bool _isTruncated;
   bool _showFull = false;
   bool _copied = false;
   Timer? _copyReset;
+
+  final Map<int, _CachedCodeLine> _lineCache = {};
+  (bool, TextStyle, Color, TextDirection, TextScaler)? _styleCacheKey;
+  double? _cachedLineWidth;
 
   @override
   void initState() {
@@ -614,6 +629,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
   void didUpdateWidget(covariant VirtualizedStepCodeBox oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.text != widget.text ||
+        oldWidget.diffMode != widget.diffMode ||
         oldWidget.maxPreviewLines != widget.maxPreviewLines ||
         oldWidget.maxPreviewChars != widget.maxPreviewChars) {
       if (oldWidget.text != widget.text) _showFull = false;
@@ -627,30 +643,37 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
     super.dispose();
   }
 
+  void _invalidateParsedCache() {
+    _lineCache.clear();
+    _cachedLineWidth = null;
+  }
+
   void _prepareLines() {
-    _allLines = widget.text.replaceAll('\r\n', '\n').split('\n');
+    final normalized = widget.text.replaceAll('\r\n', '\n');
+    _allLines = normalized.split('\n');
     final overLines = _allLines.length > widget.maxPreviewLines;
-    final overChars = widget.text.length > widget.maxPreviewChars;
+    final overChars = normalized.length > widget.maxPreviewChars;
     _isTruncated = overLines || overChars;
     if (_showFull || !_isTruncated) {
       _visibleLines = _allLines;
-      return;
-    }
-    final limited = <String>[];
-    var chars = 0;
-    for (final line in _allLines) {
-      if (limited.length >= widget.maxPreviewLines) break;
-      final remaining = widget.maxPreviewChars - chars;
-      if (remaining <= 0) break;
-      if (line.length > remaining) {
-        limited.add(line.substring(0, remaining));
-        chars += remaining;
-        break;
+    } else {
+      final limited = <String>[];
+      var chars = 0;
+      for (final line in _allLines) {
+        if (limited.length >= widget.maxPreviewLines) break;
+        final remaining = widget.maxPreviewChars - chars;
+        if (remaining <= 0) break;
+        if (line.length > remaining) {
+          limited.add(line.substring(0, remaining));
+          chars += remaining;
+          break;
+        }
+        limited.add(line);
+        chars += line.length + 1;
       }
-      limited.add(line);
-      chars += line.length + 1;
+      _visibleLines = limited;
     }
-    _visibleLines = limited;
+    _invalidateParsedCache();
   }
 
   Future<void> _copyAll() async {
@@ -663,25 +686,107 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
     });
   }
 
-  static String _plainLine(
-    String raw,
-    TextStyle baseStyle,
-    bool isDark,
-    Color bg,
-  ) {
-    if (!raw.contains('\x1b') && !raw.contains('\r')) return raw;
-    final spans = parseAnsiToTextSpans(
-      raw,
-      liveTerminal: false,
-      baseStyle: baseStyle,
-      isDark: isDark,
-      terminalBackground: bg,
-    );
-    final buf = StringBuffer();
-    for (final span in spans) {
-      if (span.text != null) buf.write(span.text);
+  _CachedCodeLine _lineData(
+    int index, {
+    required TextStyle baseStyle,
+    required TextStyle addedStyle,
+    required TextStyle removedStyle,
+    required bool isDark,
+    required Color bg,
+  }) {
+    final cached = _lineCache[index];
+    if (cached != null) return cached;
+    final rawLine = _visibleLines[index];
+    final hasAnsiOrCr = rawLine.contains('\x1b') || rawLine.contains('\r');
+    final _CachedCodeLine entry;
+    if (!hasAnsiOrCr) {
+      entry = (spans: null, plainLength: rawLine.length, plainText: rawLine);
+    } else {
+      final isAdd = widget.diffMode && rawLine.startsWith('+ ');
+      final isRem = widget.diffMode && rawLine.startsWith('- ');
+      final lineStyle = isAdd
+          ? addedStyle
+          : (isRem ? removedStyle : baseStyle);
+      assert(() {
+        VirtualizedStepCodeBox.debugAnsiParseCount++;
+        return true;
+      }());
+      final spans = parseAnsiToTextSpans(
+        rawLine,
+        liveTerminal: false,
+        baseStyle: lineStyle,
+        isDark: isDark,
+        terminalBackground: bg,
+        maxColumn: null,
+      );
+      final buf = StringBuffer();
+      for (final span in spans) {
+        if (span.text != null) buf.write(span.text);
+      }
+      final plain = buf.toString();
+      entry = (spans: spans, plainLength: plain.length, plainText: plain);
     }
-    return buf.toString();
+    _lineCache[index] = entry;
+    return entry;
+  }
+
+  double _ensureLineWidth({
+    required TextStyle baseStyle,
+    required TextStyle addedStyle,
+    required TextStyle removedStyle,
+    required bool isDark,
+    required Color bg,
+    required TextDirection direction,
+    required TextScaler scaler,
+  }) {
+    final existing = _cachedLineWidth;
+    if (existing != null) return existing;
+
+    var longestIdx = -1;
+    var longestLen = 0;
+    for (var i = 0; i < _visibleLines.length; i++) {
+      final rawLen = _visibleLines[i].length;
+      if (rawLen <= longestLen) continue;
+      final data = _lineData(
+        i,
+        baseStyle: baseStyle,
+        addedStyle: addedStyle,
+        removedStyle: removedStyle,
+        isDark: isDark,
+        bg: bg,
+      );
+      if (data.plainLength > longestLen) {
+        longestLen = data.plainLength;
+        longestIdx = i;
+      }
+    }
+
+    final double width;
+    if (longestIdx == -1 || longestLen == 0) {
+      width = 0.0;
+    } else {
+      final plain = _lineCache[longestIdx]!.plainText;
+      if (plain.length <= _maxMeasuredLineChars) {
+        width = TextPainter.computeWidth(
+              text: TextSpan(text: plain, style: baseStyle),
+              textDirection: direction,
+              textScaler: scaler,
+            ).ceilToDouble() +
+            28;
+      } else {
+        final sample = plain.substring(0, _maxMeasuredLineChars);
+        final sampleWidth = TextPainter.computeWidth(
+          text: TextSpan(text: sample, style: baseStyle),
+          textDirection: direction,
+          textScaler: scaler,
+        );
+        width = (sampleWidth * (plain.length / _maxMeasuredLineChars))
+                .ceilToDouble() +
+            28;
+      }
+    }
+    _cachedLineWidth = width;
+    return width;
   }
 
   @override
@@ -694,6 +799,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
     final addedBg = added.withValues(alpha: 0.14);
     final removedBg = removed.withValues(alpha: 0.14);
     final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
     final lineHeight = (scaler.scale(widget.fontSize) * 1.38).ceilToDouble() + 2;
     final contentHeight = math.min(
       widget.maxHeight,
@@ -708,21 +814,21 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
     final addedStyle = baseStyle.copyWith(color: added);
     final removedStyle = baseStyle.copyWith(color: removed);
 
-    var longestPlain = '';
-    for (final line in _visibleLines) {
-      final candidate = line.length > longestPlain.length
-          ? _plainLine(line, baseStyle, isDark, bg)
-          : '';
-      if (candidate.length > longestPlain.length) longestPlain = candidate;
+    final styleKey = (isDark, baseStyle, bg, direction, scaler);
+    if (_styleCacheKey != styleKey) {
+      _styleCacheKey = styleKey;
+      _invalidateParsedCache();
     }
-    final measuredLineWidth = longestPlain.isEmpty
-        ? 0.0
-        : TextPainter.computeWidth(
-            text: TextSpan(text: longestPlain, style: baseStyle),
-            textDirection: Directionality.of(context),
-            textScaler: scaler,
-          ).ceilToDouble() +
-            28;
+
+    final measuredLineWidth = _ensureLineWidth(
+      baseStyle: baseStyle,
+      addedStyle: addedStyle,
+      removedStyle: removedStyle,
+      isDark: isDark,
+      bg: bg,
+      direction: direction,
+      scaler: scaler,
+    );
 
     final list = LayoutBuilder(
       builder: (context, constraints) {
@@ -750,25 +856,24 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
                     final lineStyle = isAdd
                         ? addedStyle
                         : (isRem ? removedStyle : baseStyle);
-                    final hasAnsiOrCr =
-                        rawLine.contains('\x1b') || rawLine.contains('\r');
+                    final data = _lineData(
+                      index,
+                      baseStyle: baseStyle,
+                      addedStyle: addedStyle,
+                      removedStyle: removedStyle,
+                      isDark: isDark,
+                      bg: bg,
+                    );
                     final Widget textChild;
-                    if (hasAnsiOrCr) {
-                      final spans = parseAnsiToTextSpans(
-                        rawLine,
-                        liveTerminal: false,
-                        baseStyle: lineStyle,
-                        isDark: isDark,
-                        terminalBackground: bg,
-                      );
+                    if (data.spans != null) {
                       textChild = Text.rich(
-                        TextSpan(children: spans, style: lineStyle),
+                        TextSpan(children: data.spans, style: lineStyle),
                         maxLines: 1,
                         softWrap: false,
                       );
                     } else {
                       textChild = Text(
-                        rawLine,
+                        data.plainText,
                         maxLines: 1,
                         softWrap: false,
                         style: lineStyle,
