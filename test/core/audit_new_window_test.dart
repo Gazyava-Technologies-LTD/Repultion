@@ -155,9 +155,18 @@ void main() {
       flutterWindowCpp,
       matches(RegExp(r'tray_icon_added_\s*=\s*false;\s*CreateTrayIcon\(\);')),
     );
+    expect(flutterWindowCpp, contains('ChangeWindowMessageFilterEx('));
+    expect(flutterWindowCpp, contains('if (!tray_channel_)'));
     expect(winMainCpp, contains('"--workspace="'));
     expect(winMainCpp, contains('SendMessageTimeoutW('));
     expect(winMainCpp, contains('return sent != 0 && result != 0;'));
+    expect(winMainCpp, contains('WaitForSingleObject(mutex_, 50)'));
+    expect(winMainCpp, contains('GetTickCount64()'));
+    expect(winMainCpp, contains('kMaxCopyDataWorkspaceBytes'));
+    expect(
+      winMainCpp,
+      contains('PostMessageW(target_hwnd, activate_msg, 0, 0) != 0'),
+    );
     expect(linuxAppCc, isNot(contains('gtk_drag_finish(')));
     expect(linuxCmake, contains('FATAL_ERROR'));
     expect(windowsCmake, contains('FATAL_ERROR'));

@@ -171,6 +171,16 @@ bool FlutterWindow::OnCreate() {
   activate_instance_message_ =
       RegisterWindowMessageW(kRepultionActivateInstanceMessageName);
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0601
+  if (GetHandle() != nullptr) {
+    ChangeWindowMessageFilterEx(GetHandle(), WM_COPYDATA, MSGFLT_ALLOW,
+                                 nullptr);
+    if (taskbar_created_message_ != 0) {
+      ChangeWindowMessageFilterEx(GetHandle(), taskbar_created_message_,
+                                   MSGFLT_ALLOW, nullptr);
+    }
+  }
+#endif
   CreateTrayIcon();
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -353,9 +363,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (cds != nullptr && cds->dwData == kRepultionOpenWorkspaceCopyDataTag &&
         cds->lpData != nullptr && cds->cbData > 0 &&
         cds->cbData <= kMaxCopyDataWorkspaceBytes) {
+      if (!tray_channel_) {
+        return FALSE;
+      }
       std::string workspace(static_cast<const char*>(cds->lpData), cds->cbData);
       ShowFromTray();
-      if (tray_channel_ && !workspace.empty()) {
+      if (!workspace.empty()) {
         tray_channel_->InvokeMethod(
             "onOpenWorkspace",
             std::make_unique<flutter::EncodableValue>(workspace));

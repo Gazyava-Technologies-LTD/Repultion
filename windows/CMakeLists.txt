@@ -103,7 +103,7 @@ elseif(NOT EXISTS "${RELEASE_DLL}")
   if(EXISTS "${DEBUG_DLL}")
     message(WARNING
       "Release Rust library not found at ${RELEASE_DLL}; "
-      "bundling debug library ${DEBUG_DLL} for ${CONFIG} build.")
+      "for ${CONFIG} builds, debug library will be bundled only if present at configure time (${DEBUG_DLL}).")
   else()
     message(WARNING
       "Rust library not found at ${RELEASE_DLL} or ${DEBUG_DLL}. "
