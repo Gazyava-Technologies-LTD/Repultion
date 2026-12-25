@@ -262,6 +262,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.text('Merge'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Merge'), findsOneWidget);
     } finally {
       await tester.runAsync(() async {
@@ -338,6 +344,7 @@ void main() {
       expect(find.text('Run anyway'), findsOneWidget);
 
       await tester.ensureVisible(find.text('Run anyway'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Run anyway'));
       final runDeadline = DateTime.now().add(const Duration(seconds: 10));
       while (DateTime.now().isBefore(runDeadline) &&
@@ -450,6 +457,12 @@ void main() {
             ),
           ),
         ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Merge'),
+        300,
+        scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
       expect(find.text('Merge'), findsOneWidget);

@@ -611,7 +611,7 @@ void main() {
   );
 
   testWidgets(
-    'large slice list uses lazy ListView.builder and preserves expanded state',
+    'large slice list uses lazy CustomScrollView + SliverList.builder and preserves expanded state',
     (tester) async {
       final controller = LayoutSweepController();
       addTearDown(controller.dispose);
@@ -650,10 +650,24 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final listFinder = find.byType(ListView);
-      expect(listFinder, findsOneWidget);
-      expect(find.text('Slice title 0'), findsOneWidget);
+      final scrollViewFinder = find.byType(CustomScrollView);
+      expect(scrollViewFinder, findsOneWidget);
+      expect(find.byType(ListView), findsNothing);
+      final scrollableFinder = find
+          .descendant(
+            of: scrollViewFinder,
+            matching: find.byType(Scrollable),
+          )
+          .first;
       expect(find.text('Slice title 29'), findsNothing);
+
+      await tester.scrollUntilVisible(
+        find.text('Slice title 0'),
+        300,
+        scrollable: scrollableFinder,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Slice title 0'), findsOneWidget);
 
       await tester.ensureVisible(find.text('Slice title 0'));
       await tester.pumpAndSettle();
@@ -664,10 +678,7 @@ void main() {
       await tester.scrollUntilVisible(
         find.text('Slice title 29'),
         400,
-        scrollable: find.descendant(
-          of: listFinder,
-          matching: find.byType(Scrollable),
-        ),
+        scrollable: scrollableFinder,
       );
       await tester.pumpAndSettle();
       expect(find.text('Slice title 29'), findsOneWidget);
@@ -676,13 +687,252 @@ void main() {
       await tester.scrollUntilVisible(
         find.text('Slice title 0'),
         -400,
-        scrollable: find.descendant(
-          of: listFinder,
-          matching: find.byType(Scrollable),
-        ),
+        scrollable: scrollableFinder,
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('Output text for slice 0'), findsOneWidget);
     },
   );
+
+  for (final viewportHeight in [400.0, 600.0]) {
+    testWidgets(
+      'large slice list stays lazy without overflow at height ${viewportHeight.toInt()}px and 2x text scale',
+      (tester) async {
+        tester.view.physicalSize = Size(440, viewportHeight);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final controller = LayoutSweepController();
+        addTearDown(controller.dispose);
+        final slices = [
+          for (var i = 0; i < 30; i++)
+            HarnessSlice(
+              profileId: 'acc_$i',
+              accountLabel: 'Worker $i',
+              title: 'Slice title $i',
+              prompt: 'Task $i',
+              status: HarnessNodeRunStatus.completed,
+              outputText: 'Output text for slice $i',
+            ),
+        ];
+        controller.harness.loadHistoryRun(
+          HarnessRunRecord(
+            id: 'many-slices-small-${viewportHeight.toInt()}',
+            timestamp: DateTime(2026, 1, 1),
+            mode: HarnessMode.broadcast,
+            workspaceMode: HarnessWorkspaceMode.readOnly,
+            prompt: 'Many slices small viewport',
+            phase: HarnessPhase.completed,
+            slices: slices,
+          ),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(2.0),
+              ),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 440,
+                height: viewportHeight,
+                child: AccountHarnessPanel(controller: controller),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final scrollViewFinder = find.byType(CustomScrollView);
+        expect(scrollViewFinder, findsOneWidget);
+        expect(find.byType(ListView), findsNothing);
+        expect(find.text('Slice title 29'), findsNothing);
+
+        final scrollableFinder = find
+            .descendant(
+              of: scrollViewFinder,
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text('Slice title 29'),
+          400,
+          scrollable: scrollableFinder,
+          maxScrolls: 120,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Slice title 29'), findsOneWidget);
+        expect(find.text('Slice title 0'), findsNothing);
+      },
+    );
+  }
+
+  testWidgets(
+    'waiting AskQuestionCard keeps answer draft when scrolled past cacheExtent',
+    (tester) async {
+      final accounts = [
+        for (var i = 0; i < 20; i++)
+          AccountProfile(
+            id: 'acc_$i',
+            appDataDir: 'acc_$i',
+            label: 'Worker $i',
+          ),
+      ];
+      final streams = <String, _PerfStreamHandle>{};
+      final startedAll = Completer<void>();
+      var startedCount = 0;
+      final host = _PerfClusterHost(
+        accounts: accounts,
+        onSendMessage: (profileId, cid, stream) {
+          streams[profileId] = stream;
+          if (profileId == 'acc_0') {
+            stream.emitStatus(
+              'CASCADE_RUN_STATUS_RUNNING',
+              indices: [0],
+              steps: [
+                {
+                  'index': 0,
+                  'type': 'CORTEX_STEP_TYPE_ASK_QUESTION',
+                  'status': 'CORTEX_STEP_STATUS_WAITING',
+                  'requestedInteraction': {
+                    'askQuestion': {
+                      'questions': [
+                        {
+                          'question': 'Deploy target?',
+                          'options': [
+                            {'id': 'staging', 'text': 'Staging'},
+                            {'id': 'prod', 'text': 'Production'},
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            );
+          } else {
+            stream.emitStatus(
+              'CASCADE_RUN_STATUS_IDLE',
+              indices: [0],
+              steps: [
+                {
+                  'status': 'CORTEX_STEP_STATUS_DONE',
+                  'plannerResponse': {'response': 'Done $profileId'},
+                },
+              ],
+            );
+          }
+          startedCount++;
+          if (startedCount == accounts.length && !startedAll.isCompleted) {
+            startedAll.complete();
+          }
+        },
+      );
+      final harness = AccountHarnessOrchestrator(host);
+      addTearDown(harness.dispose);
+      final controller = _OverrideHarnessController(harness);
+      addTearDown(controller.dispose);
+      harness.setMode(HarnessMode.broadcast);
+      harness.setAutoSleepMinutes(0);
+      harness.selectAllProfiles();
+
+      final runFuture = harness.startRun('ask keep-alive');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(startedAll.isCompleted, isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 440,
+              height: 600,
+              child: AccountHarnessPanel(controller: controller),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final scrollableFinder = find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Deploy target?'),
+        300,
+        scrollable: scrollableFinder,
+        maxScrolls: 120,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.ensureVisible(find.text('Staging'));
+      await tester.pump();
+      await tester.tap(find.text('Staging'));
+      await tester.pump();
+
+      final writeInFinder = find.widgetWithText(TextField, 'Other (optional)…');
+      await tester.ensureVisible(writeInFinder);
+      await tester.pump();
+      await tester.enterText(writeInFinder, 'canary draft');
+      await tester.pump();
+
+      // Scroll far past cacheExtent to the bottom slice.
+      final lastSliceFinder = find.byKey(const ValueKey('cluster_slice_acc_19'));
+      await tester.scrollUntilVisible(
+        lastSliceFinder,
+        400,
+        scrollable: scrollableFinder,
+        maxScrolls: 120,
+      );
+      await tester.pump();
+      expect(lastSliceFinder, findsOneWidget);
+
+      // Scroll back to the waiting slice and verify selection & draft survived.
+      await tester.scrollUntilVisible(
+        find.text('Deploy target?'),
+        -400,
+        scrollable: scrollableFinder,
+        maxScrolls: 120,
+      );
+      await tester.pump();
+      final field = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'canary draft'),
+      );
+      expect(field.controller?.text, 'canary draft');
+      final optionSemantics = tester.widget<Semantics>(
+        find
+            .ancestor(
+              of: find.text('Staging'),
+              matching: find.byWidgetPredicate(
+                (w) => w is Semantics && w.properties.inMutuallyExclusiveGroup == true,
+              ),
+            )
+            .first,
+      );
+      expect(optionSemantics.properties.selected, isTrue);
+      expect(find.byIcon(Icons.radio_button_checked_rounded), findsOneWidget);
+
+      await harness.cancelRun();
+      await tester.pump(const Duration(milliseconds: 200));
+      await runFuture;
+    },
+  );
+}
+
+class _OverrideHarnessController extends LayoutSweepController {
+  _OverrideHarnessController(this._overrideHarness);
+  final AccountHarnessOrchestrator _overrideHarness;
+
+  @override
+  AccountHarnessOrchestrator get harness => _overrideHarness;
 }

@@ -89,7 +89,13 @@ void main() {
     await tester.pumpAndSettle();
 
     final title = find.text('Summarize the files');
+    await tester.scrollUntilVisible(
+      title,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.ensureVisible(title);
+    await tester.pumpAndSettle();
     final element = tester.element(title);
     final surface = element.findAncestorWidgetOfExactType<Material>()!;
     expect(element.findAncestorWidgetOfExactType<InkWell>(), isNotNull);
@@ -137,6 +143,7 @@ void main() {
         matching: find.byType(InputDecorator),
       );
       await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
       final initial = tester.widget<InputDecorator>(decorator);
       expect(initial.isFocused, isFalse);
       final enabled = initial.decoration.enabledBorder! as OutlineInputBorder;
@@ -172,6 +179,7 @@ void main() {
     await checkFocusedOutline(find.byType(TextField));
     final customMode = find.text('Custom');
     await tester.ensureVisible(customMode);
+    await tester.pumpAndSettle();
     await tester.tap(customMode);
     await tester.pumpAndSettle();
     await checkFocusedOutline(
@@ -223,6 +231,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.byIcon(Icons.hourglass_disabled),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.byIcon(Icons.hourglass_disabled), findsOneWidget);
       expect(find.byTooltip('Retry node'), findsNWidgets(2));
     },

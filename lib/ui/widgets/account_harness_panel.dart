@@ -32,7 +32,6 @@ class AccountHarnessPanel extends StatefulWidget {
 
 class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   final TextEditingController _promptCtrl = TextEditingController();
-  final ScrollController _slicesScrollCtrl = ScrollController();
   final Map<String, TextEditingController> _customCtrls = {};
   final Set<String> _expandedOutputs = {};
   bool _historyExpanded = false;
@@ -42,7 +41,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   @override
   void dispose() {
     _promptCtrl.dispose();
-    _slicesScrollCtrl.dispose();
     for (final c in _customCtrls.values) {
       c.dispose();
     }
@@ -309,11 +307,14 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         final hasPoolWorkers = ctrl.poolWorkerStatuses.values
             .any((s) => s.isRunning || s.isStarting);
 
-        return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+        return CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
               // 1. Cluster status header + auto-sleep control
               Text(
                 'Repultion Cluster',
@@ -793,34 +794,50 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                if (slices.length > 6)
-                  SizedBox(
-                    height: 480,
-                    child: ListView.builder(
-                      controller: _slicesScrollCtrl,
-                      itemCount: slices.length,
-                      itemBuilder: (context, i) => KeyedSubtree(
-                        key: ValueKey('cluster_slice_${slices[i].profileId}'),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (i > 0) const Divider(height: 5),
-                            _buildSliceCard(context, i, slices[i]),
-                          ],
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  for (var i = 0; i < slices.length; i++) ...[
-                    if (i > 0) const Divider(height: 5),
-                    KeyedSubtree(
-                      key: ValueKey('cluster_slice_${slices[i].profileId}'),
-                      child: _buildSliceCard(context, i, slices[i]),
-                    ),
-                  ],
               ],
-
+                  ],
+                ),
+              ),
+            ),
+            if (slices.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                sliver: SliverList.builder(
+                  itemCount: slices.length,
+                  findChildIndexCallback: (key) {
+                    if (key is ValueKey<String> &&
+                        key.value.startsWith('cluster_slice_')) {
+                      final profileId =
+                          key.value.substring('cluster_slice_'.length);
+                      final idx = slices.indexWhere(
+                        (s) => s.profileId == profileId,
+                      );
+                      return idx >= 0 ? idx : null;
+                    }
+                    return null;
+                  },
+                  itemBuilder: (context, i) {
+                    final slice = slices[i];
+                    return _KeepAliveSlice(
+                      key: ValueKey('cluster_slice_${slice.profileId}'),
+                      keepAlive: slice.status == HarnessNodeRunStatus.waiting,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (i > 0) const Divider(height: 5),
+                          _buildSliceCard(context, i, slice),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 16),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
               // 5b. Tracked worktrees not shown on current slice cards (previous runs, restored, or history view)
               ..._buildTrackedWorktreesSection(context, scheme, textTheme),
 
@@ -835,8 +852,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 const SizedBox(height: 14),
                 _buildHistorySection(context, scheme, textTheme),
               ],
-            ],
-          ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
@@ -1980,5 +2000,39 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         ],
       ],
     );
+  }
+}
+
+class _KeepAliveSlice extends StatefulWidget {
+  const _KeepAliveSlice({
+    super.key,
+    required this.keepAlive,
+    required this.child,
+  });
+
+  final bool keepAlive;
+  final Widget child;
+
+  @override
+  State<_KeepAliveSlice> createState() => _KeepAliveSliceState();
+}
+
+class _KeepAliveSliceState extends State<_KeepAliveSlice>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => widget.keepAlive;
+
+  @override
+  void didUpdateWidget(covariant _KeepAliveSlice oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.keepAlive != widget.keepAlive) {
+      updateKeepAlive();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

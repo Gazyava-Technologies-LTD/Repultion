@@ -323,6 +323,12 @@ void main() {
       await tester.pumpAndSettle();
 
       // Previous run's branch must remain visible and mergeable in the panel.
+      await tester.scrollUntilVisible(
+        find.text(firstBranch),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text(firstBranch), findsOneWidget);
       final firstRow = find.ancestor(
         of: find.text(firstBranch),
@@ -335,6 +341,7 @@ void main() {
       expect(mergeBtn, findsOneWidget);
 
       await tester.ensureVisible(mergeBtn);
+      await tester.pumpAndSettle();
       final merge = (await tester.runAsync(() async {
         await tester.tap(mergeBtn);
         return await harness.lastMerge!;
@@ -504,6 +511,7 @@ void main() {
     final forceBtn = find.text('Force clean');
     expect(forceBtn, findsOneWidget);
     await tester.ensureVisible(forceBtn);
+    await tester.pumpAndSettle();
     await tester.runAsync(() => tester.tap(forceBtn));
     await tester.pumpAndSettle();
 
@@ -848,6 +856,7 @@ void main() {
       // Clear run shows warning dialog; Cancel keeps the run intact.
       final clearBtn = find.byTooltip('Clear run');
       await tester.ensureVisible(clearBtn);
+      await tester.pumpAndSettle();
       await tester.tap(clearBtn);
       await tester.pumpAndSettle();
       expect(find.text('Unmerged worktrees in current run'), findsOneWidget);
@@ -858,6 +867,7 @@ void main() {
       // Run on 1 Account shows warning dialog when unmerged worktrees exist.
       final runBtn = find.text('Run on 1 Account');
       await tester.ensureVisible(runBtn);
+      await tester.pumpAndSettle();
       await tester.tap(runBtn);
       await tester.pumpAndSettle();
       expect(find.text('Unmerged worktrees exist'), findsOneWidget);

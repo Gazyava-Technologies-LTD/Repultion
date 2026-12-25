@@ -833,6 +833,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
+      await tester.scrollUntilVisible(
+        find.text('Deploy target?'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+
       // Allow/Deny must be hidden; isolated worker must not show Open in chat / Split View.
       expect(find.widgetWithText(FilledButton, 'Allow'), findsNothing);
       expect(find.widgetWithText(TextButton, 'Deny'), findsNothing);
@@ -849,9 +856,11 @@ void main() {
       // Answering askQuestion routes directly to acc_2 via poolRpc (never primary RPC).
       backend.rpcLog.clear();
       await tester.ensureVisible(find.text('Staging'));
+      await tester.pump();
       await tester.tap(find.text('Staging'));
       await tester.pump();
       await tester.ensureVisible(find.widgetWithText(FilledButton, 'Submit'));
+      await tester.pump();
       await tester.tap(find.widgetWithText(FilledButton, 'Submit'));
       await tester.pump();
 

@@ -717,11 +717,17 @@ void main() {
           );
           await tester.pump();
 
+          expect(find.text('Workspace context'), findsOneWidget);
+          expect(find.text('Attach workspace'), findsOneWidget);
+          await tester.scrollUntilVisible(
+            find.widgetWithText(TextButton, 'Deny'),
+            300,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.pump();
           expect(find.widgetWithText(FilledButton, 'Allow'), findsNothing);
           expect(find.widgetWithText(TextButton, 'Deny'), findsOneWidget);
           expect(find.textContaining('Blocked in Read-Only mode'), findsOneWidget);
-          expect(find.text('Workspace context'), findsOneWidget);
-          expect(find.text('Attach workspace'), findsOneWidget);
           await ctrl.harness.respondToNodeInteraction('acc_2', allow: true);
           expect(
             backend.rpcLog.where((e) => e.method == 'HandleCascadeUserInteraction'),
