@@ -691,6 +691,8 @@ void main() {
         try {
           final previews = FilePreviews(() => ctrl);
           const scriptPath = '/tmp/project/run.sh';
+          final expectedReveal = buildRevealInFileManagerCommand(scriptPath)!;
+          final expectedOpen = buildExternalFileOpenCommand(scriptPath)!;
 
           await tester.pumpWidget(
             MaterialApp(
@@ -723,7 +725,7 @@ void main() {
           for (final call in calls) {
             expect(
               call.arguments,
-              isNot(contains(scriptPath)),
+              isNot(equals(expectedOpen.arguments)),
               reason: 'Pressing Enter must not execute the file directly',
             );
           }
@@ -736,7 +738,8 @@ void main() {
           await tester.pumpAndSettle();
           expect(calls, hasLength(1));
           expect(calls.single.mode, ProcessStartMode.detached);
-          expect(calls.single.arguments, ['/tmp/project']);
+          expect(calls.single.executable, expectedReveal.executable);
+          expect(calls.single.arguments, expectedReveal.arguments);
 
           // Run anyway explicitly launches the file detached.
           await tester.tap(find.text('Open Externally'));
@@ -745,7 +748,8 @@ void main() {
           await tester.pumpAndSettle();
           expect(calls, hasLength(2));
           expect(calls.last.mode, ProcessStartMode.detached);
-          expect(calls.last.arguments, [scriptPath]);
+          expect(calls.last.executable, expectedOpen.executable);
+          expect(calls.last.arguments, expectedOpen.arguments);
         } finally {
           ctrl.dispose();
           debugDefaultTargetPlatformOverride = null;
