@@ -172,6 +172,88 @@ void main() {
       bigSpan.children?.any((s) => (s as TextSpan).style?.backgroundColor != null),
       isTrue,
     );
+
+    // 8. Clear search and verify empty file, 1-char file, CRLF, undo/redo,
+    // duplicate middle-line edits, and config invalidation.
+    ctrl.searchQuery = '';
+    ctrl.clearRenderCache();
+    ctrl.text = '';
+    resetDebugHighlightLineTokenizeCount();
+    expect(build().toPlainText(), '');
+    expect(debugHighlightLineTokenizeCount, 0);
+
+    ctrl.text = 'a';
+    resetDebugHighlightLineTokenizeCount();
+    expect(build().toPlainText(), 'a');
+    expect(debugHighlightLineTokenizeCount, 1);
+
+    // CRLF line endings stay exact across single-line edits.
+    ctrl.text = 'final c0 = 0;\r\nfinal c1 = 1;\r\nfinal c2 = 2;\r\n';
+    expect(build().toPlainText(), ctrl.text);
+    resetDebugHighlightLineTokenizeCount();
+    ctrl.text = 'final c0 = 0;\r\nfinal c1 = 9;\r\nfinal c2 = 2;\r\n';
+    expect(build().toPlainText(), ctrl.text);
+    expect(debugHighlightLineTokenizeCount, 1);
+
+    // Undo / redo via value = ... keeps spans accurate and incremental.
+    final prevValue = ctrl.value;
+    final nextValue = prevValue.copyWith(
+      text: 'final c0 = 0;\r\nfinal c1 = 42;\r\nfinal c2 = 2;\r\n',
+    );
+    resetDebugHighlightLineTokenizeCount();
+    ctrl.value = nextValue;
+    expect(build().toPlainText(), nextValue.text);
+    expect(debugHighlightLineTokenizeCount, 1);
+    resetDebugHighlightLineTokenizeCount();
+    ctrl.value = prevValue;
+    expect(build().toPlainText(), prevValue.text);
+    expect(debugHighlightLineTokenizeCount, 1);
+
+    // Inserting and deleting duplicate lines in the middle.
+    ctrl.text = 'final dup = 1;\nfinal dup = 1;\nfinal end = 2;';
+    expect(build().toPlainText(), ctrl.text);
+    resetDebugHighlightLineTokenizeCount();
+    ctrl.text = 'final dup = 1;\nfinal dup = 1;\nfinal dup = 1;\nfinal end = 2;';
+    expect(build().toPlainText(), ctrl.text);
+    expect(debugHighlightLineTokenizeCount, 1);
+    resetDebugHighlightLineTokenizeCount();
+    ctrl.text = 'final dup = 1;\nfinal dup = 1;\nfinal end = 2;';
+    expect(build().toPlainText(), ctrl.text);
+    expect(debugHighlightLineTokenizeCount, 0);
+
+    // Changing language, fontSize, brightness, or clearRenderCache invalidates cache.
+    ctrl.language = 'python';
+    resetDebugHighlightLineTokenizeCount();
+    expect(build().toPlainText(), ctrl.text);
+    expect(debugHighlightLineTokenizeCount, 3);
+
+    resetDebugHighlightLineTokenizeCount();
+    ctrl.buildTextSpan(
+      context: context,
+      style: resolvedStyle.copyWith(fontSize: 18),
+      withComposing: true,
+    );
+    expect(debugHighlightLineTokenizeCount, 3);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.light),
+        home: Scaffold(
+          body: TextField(controller: ctrl, style: style, maxLines: null),
+        ),
+      ),
+    );
+    final lightContext = tester.element(find.byType(TextField));
+    final lightStyle =
+        tester.widget<EditableText>(find.byType(EditableText)).style;
+    resetDebugHighlightLineTokenizeCount();
+    ctrl.clearRenderCache();
+    ctrl.buildTextSpan(
+      context: lightContext,
+      style: lightStyle,
+      withComposing: true,
+    );
+    expect(debugHighlightLineTokenizeCount, 3);
   });
 
   test('workspace grep runs off the ui isolate and respects gitignore', () async {
@@ -387,7 +469,7 @@ void main() {
     );
     expect(fallbackCapped.length, 1);
 
-    // --- 3. Windows separator & colon-in-filename parsing ---
+    // --- 3. Windows separator, colon-in-filename, and absolute path parsing ---
     final winHit = parseGitGrepLine(
       r'sub\dir\a:b.dart' '\x0042\x00  final x = 1;\r',
       gitDir.path,
@@ -397,5 +479,90 @@ void main() {
     expect(winHit.filePath, p.join(gitDir.path, 'sub', 'dir', 'a:b.dart'));
     expect(winHit.lineNumber, 42);
     expect(winHit.lineText, 'final x = 1;');
+
+    // --- 4. Queries with newline, CR, or NUL return [] without spawning git ---
+    for (final badQuery in ['foo\nbar', 'foo\rbar', 'foo\x00bar']) {
+      var spawned = false;
+      final badHits = await withGitProcessStarter(
+        () => grepWorkspaceFiles(gitDir.path, badQuery),
+        (exe, args, {workingDirectory, environment}) {
+          spawned = true;
+          return Process.start(
+            exe,
+            args,
+            workingDirectory: workingDirectory,
+            environment: {...?environment, ..._hermeticGitEnv()},
+          );
+        },
+      );
+      expect(badHits, isEmpty, reason: 'Query $badQuery should return []');
+      expect(
+        spawned,
+        isFalse,
+        reason: 'Query $badQuery must not spawn git grep',
+      );
+    }
+
+    final absHit = parseGitGrepLine(
+      '/abs/path/file.dart\x007\x00final a = 1;',
+      gitDir.path,
+    );
+    expect(absHit, isNotNull);
+    expect(absHit!.filePath, '/abs/path/file.dart');
+
+    // --- 5. Cancellation mid-stream (isCurrent flips false after first hit) ---
+    var currentChecks = 0;
+    final cancelledMidStream = await withGitProcessStarter(
+      () => grepWorkspaceFiles(
+        gitDir.path,
+        'NeedleSym',
+        isCurrent: () {
+          currentChecks++;
+          // Allow initial checks and first hit, cancel on next record.
+          return currentChecks <= 4;
+        },
+      ),
+      (exe, args, {workingDirectory, environment}) => Process.start(
+        exe,
+        args,
+        workingDirectory: workingDirectory,
+        environment: {...?environment, ..._hermeticGitEnv()},
+      ),
+    );
+    expect(cancelledMidStream, isEmpty);
+    expect(currentChecks, greaterThan(4));
+
+    // --- 6. Non-UTF-8 text bytes in both git grep and Isolate.run fallback ---
+    final latinBytes = <int>[
+      ...utf8.encode('final nonUtf8 = "NonUtf8Token '),
+      0xFF,
+      0xFE,
+      ...utf8.encode('";\n'),
+    ];
+    File(p.join(gitDir.path, 'latin.dart')).writeAsBytesSync(latinBytes);
+    final gitNonUtf8 = await withGitProcessStarter(
+      () => grepWorkspaceFiles(gitDir.path, 'NonUtf8Token'),
+      (exe, args, {workingDirectory, environment}) => Process.start(
+        exe,
+        args,
+        workingDirectory: workingDirectory,
+        environment: {...?environment, ..._hermeticGitEnv()},
+      ),
+    );
+    expect(gitNonUtf8, hasLength(1));
+    expect(gitNonUtf8.single.relativePath, 'latin.dart');
+
+    File(p.join(plainDir.path, 'latin.dart')).writeAsBytesSync(latinBytes);
+    final fallbackNonUtf8 = await withGitProcessStarter(
+      () => grepWorkspaceFiles(plainDir.path, 'NonUtf8Token'),
+      (exe, args, {workingDirectory, environment}) => Process.start(
+        exe,
+        args,
+        workingDirectory: workingDirectory,
+        environment: {...?environment, ..._hermeticGitEnv()},
+      ),
+    );
+    expect(fallbackNonUtf8, hasLength(1));
+    expect(fallbackNonUtf8.single.relativePath, 'latin.dart');
   });
 }

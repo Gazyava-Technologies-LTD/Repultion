@@ -655,6 +655,7 @@ const Set<String> _kSearchableExts = {
 };
 
 const Duration _kGitGrepTimeout = Duration(seconds: 30);
+const Duration _kFallbackGrepTimeout = Duration(seconds: 15);
 const int _kGitGrepStderrLimit = 4096;
 const int _kBinarySniffBytes = 8192;
 
@@ -683,6 +684,8 @@ void _sortGrepHits(
 }
 
 /// Parses a single NUL-delimited `git grep -n -z` output record.
+/// Expects a path relative to [rootPath] (as emitted by `git grep`); if an
+/// absolute path is passed anyway, [rootPath] is not prepended.
 @visibleForTesting
 WorkspaceGrepHit? parseGitGrepLine(
   String rawLine,
@@ -700,7 +703,9 @@ WorkspaceGrepHit? parseGitGrepLine(
 
   final rel = rawRel.replaceAll('\\', '/');
   if (rel.isEmpty) return null;
-  final filePath = p.joinAll([rootPath, ...rel.split('/')]);
+  final filePath = p.isAbsolute(rel)
+      ? rel
+      : p.joinAll([rootPath, ...rel.split('/')]);
   final lineText = rawLine.substring(secondNul + 1).trim();
   final isDef = defRe?.hasMatch(lineText) ?? false;
   return WorkspaceGrepHit(
@@ -781,7 +786,6 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
 
   var timedOut = false;
   var stoppedEarly = false;
-  var cancelled = false;
   final hits = <WorkspaceGrepHit>[];
 
   void stopProcess() {
@@ -797,14 +801,12 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
 
   try {
     if (isCurrent?.call() == false) {
-      cancelled = true;
       stoppedEarly = true;
       stopProcess();
       return (handled: true, hits: const <WorkspaceGrepHit>[]);
     }
     while (await stdoutLines.moveNext()) {
       if (isCurrent?.call() == false) {
-        cancelled = true;
         stoppedEarly = true;
         stopProcess();
         return (handled: true, hits: const <WorkspaceGrepHit>[]);
@@ -825,7 +827,7 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
     }
   } finally {
     timer.cancel();
-    if (stoppedEarly) {
+    if (stoppedEarly || timedOut) {
       process.exitCode.ignore();
       stderrDone.ignore();
     } else {
@@ -833,14 +835,11 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
     }
   }
 
-  if (cancelled) {
-    return (handled: true, hits: const <WorkspaceGrepHit>[]);
-  }
-  if (stoppedEarly) {
-    return (handled: true, hits: hits);
-  }
   if (timedOut) {
     reportCaughtError('WORKSPACE_GREP', 'git grep timed out', null, 'WARN');
+    return (handled: true, hits: hits);
+  }
+  if (stoppedEarly) {
     return (handled: true, hits: hits);
   }
 
@@ -874,9 +873,20 @@ _grepWorkspaceInIsolate(
   final errors = <String>[];
   final normRoot = rootPath.replaceAll('\\', '/');
   final prefix = normRoot.endsWith('/') ? normRoot : '$normRoot/';
+  final stopwatch = Stopwatch()..start();
+  var timedOut = false;
+
+  bool isExpired() {
+    if (timedOut) return true;
+    if (stopwatch.elapsed >= _kFallbackGrepTimeout) {
+      timedOut = true;
+      return true;
+    }
+    return false;
+  }
 
   Future<void> walk(Directory dir, int depth) async {
-    if (depth > 8 || hits.length >= maxHits) return;
+    if (depth > 8 || hits.length >= maxHits || isExpired()) return;
     List<FileSystemEntity> entities;
     try {
       entities = await dir.list(followLinks: false).toList();
@@ -885,7 +895,7 @@ _grepWorkspaceInIsolate(
       return;
     }
     for (final entity in entities) {
-      if (hits.length >= maxHits) return;
+      if (hits.length >= maxHits || isExpired()) return;
       final name = p.basename(entity.path);
       if (entity is Directory) {
         if (_kIgnoredDirs.contains(name) || name.startsWith('.')) continue;
@@ -935,6 +945,9 @@ _grepWorkspaceInIsolate(
   }
 
   await walk(rootDir, 0);
+  if (timedOut && errors.length < 16) {
+    errors.add('fallback grep timed out after ${_kFallbackGrepTimeout.inSeconds}s');
+  }
   _sortGrepHits(hits, definitionsOnly: definitionsOnly);
   return (hits: hits, errors: errors);
 }
@@ -952,6 +965,11 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
 }) async {
   final q = query.trim();
   if (rootPath.isEmpty || q.isEmpty || maxHits <= 0) return const [];
+  // Single-line grep cannot match newlines or NUL; git grep treats \n in -e
+  // as pattern alternation and Process.start rejects \x00 with ArgumentError.
+  if (q.contains('\n') || q.contains('\r') || q.contains('\x00')) {
+    return const [];
+  }
   if (isCurrent?.call() == false) return const [];
   final rootDir = Directory(rootPath);
   if (!await rootDir.exists()) return const [];
@@ -974,6 +992,9 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
   }
 
   if (isCurrent?.call() == false) return const [];
+  // Note: Isolate.run cannot poll `isCurrent` mid-walk without switching to
+  // Isolate.spawn + kill(). The worker enforces _kFallbackGrepTimeout, and
+  // stale results are discarded below if `isCurrent` flipped before return.
   final fallback = await Isolate.run(
     () => _grepWorkspaceInIsolate(rootPath, q, definitionsOnly, maxHits),
   );
