@@ -166,12 +166,11 @@ class SingleInstanceGuard {
     if (mutex_ == nullptr) {
       if (last_err == ERROR_ACCESS_DENIED) {
         // Another instance is likely running at a higher integrity level.
-        // DT-25: If handoff still fails (elevated primary is hung or UIPI
-        // blocked SendMessageTimeoutW/PostMessageW), continue launching without
-        // mutex_ or shared_state_ so --workspace is not silently lost.
+        // DT-25: Only continue launching without mutex_/shared_state_ to avoid
+        // losing --workspace when an elevated primary is hung or blocked by UIPI.
         bool send_failed = false;
         ActivateExistingInstance(args, &send_failed);
-        return send_failed;
+        return send_failed && !ExtractWorkspaceArg(args).empty();
       }
       return true;
     }

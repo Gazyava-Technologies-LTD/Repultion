@@ -173,8 +173,14 @@ bool FlutterWindow::OnCreate() {
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
 #if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0601
   if (GetHandle() != nullptr) {
+    // DT-25: Allow non-elevated --workspace delivery and instance activation
+    // into an elevated window (intentional UIPI trade-off).
     ChangeWindowMessageFilterEx(GetHandle(), WM_COPYDATA, MSGFLT_ALLOW,
                                  nullptr);
+    if (activate_instance_message_ != 0) {
+      ChangeWindowMessageFilterEx(GetHandle(), activate_instance_message_,
+                                   MSGFLT_ALLOW, nullptr);
+    }
     if (taskbar_created_message_ != 0) {
       ChangeWindowMessageFilterEx(GetHandle(), taskbar_created_message_,
                                    MSGFLT_ALLOW, nullptr);
@@ -367,6 +373,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return FALSE;
       }
       std::string workspace(static_cast<const char*>(cds->lpData), cds->cbData);
+      if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, workspace.data(),
+                              static_cast<int>(workspace.size()), nullptr,
+                              0) <= 0) {
+        return FALSE;
+      }
       ShowFromTray();
       if (!workspace.empty()) {
         tray_channel_->InvokeMethod(
