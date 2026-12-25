@@ -59,7 +59,7 @@ std::wstring Utf8ToWide(const std::string& utf8) {
 
 template <size_t N>
 void CopyTruncatedWide(wchar_t (&dest)[N], const std::wstring& src) {
-  if (N == 0) return;
+  static_assert(N > 0, "Destination buffer must be non-empty");
   size_t len = src.size();
   if (len >= N) {
     len = N - 1;
