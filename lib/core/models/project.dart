@@ -96,13 +96,20 @@ class ProjectItem {
   }
 }
 
+bool _hasUriScheme(String value) {
+  final scheme = Uri.tryParse(value)?.scheme ?? '';
+  return scheme.length > 1;
+}
+
 void _collectUris(Object node, List<String> out) {
   if (node is Map) {
     for (final entry in node.entries) {
       final k = entry.key.toString().toLowerCase();
       final v = entry.value;
       if (v is String && (k.contains('uri') || k.contains('path')) && v.isNotEmpty) {
-        final uri = v.startsWith('file://') ? v : pathToFileUri(v);
+        final uri = v.startsWith('file://') || _hasUriScheme(v)
+            ? v
+            : pathToFileUri(v);
         if (!out.contains(uri)) out.add(uri);
       } else if (v != null) {
         _collectUris(v, out);

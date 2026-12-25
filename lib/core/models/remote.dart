@@ -8,7 +8,7 @@ final RegExp _kSshHostDirective = RegExp(
   caseSensitive: false,
 );
 final RegExp _kSshDestinationPattern = RegExp(
-  r'^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?$',
+  r'^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?$',
 );
 
 /// Normalizes a user-entered SSH destination (`user@host`, `host:2222`,

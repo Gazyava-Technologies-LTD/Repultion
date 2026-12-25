@@ -135,7 +135,8 @@ class ServerPreferences {
         if (_globalPermissionPreset == preset) {
           _globalPermissionPreset = _confirmedGlobalPermissionPreset;
         }
-        _session.lastError = 'Failed to save permission preset: $e';
+        _session.lastError =
+            'Failed to save permission preset: ${userMessage(e)}';
         _notify({ChangeSlice.mainConversation, ChangeSlice.settings});
       }
     }
@@ -176,7 +177,8 @@ class ServerPreferences {
       if (msg.contains('unimplemented')) {
         _cloudUnavailableReason = 'Cloud sandboxes are not supported by standalone local language_server (local backend only).';
       } else {
-        _cloudUnavailableReason = 'Cloud environments unavailable: $e';
+        _cloudUnavailableReason =
+            'Cloud environments unavailable: ${userMessage(e)}';
       }
     }
     _notify({ChangeSlice.server});

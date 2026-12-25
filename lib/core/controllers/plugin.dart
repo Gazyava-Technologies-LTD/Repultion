@@ -351,11 +351,13 @@ class PluginController {
     List<String> path,
     Object value, {
     bool mergeMap = false,
+    String? homeDir,
   }) => Isolate.run(
     () => SettingsController.editGeminiConfig(
       file,
       (root) =>
           _setExtensionConfigValue(root, path, value, mergeMap: mergeMap),
+      homeDir: homeDir,
     ),
   );
 
@@ -427,7 +429,13 @@ class PluginController {
       }
       final file = _settings.geminiConfigFile();
       if (file == null) throw StateError('Gemini config path is unavailable');
-      await _patchGeminiExtensionConfig(file, path, value, mergeMap: mergeMap);
+      await _patchGeminiExtensionConfig(
+        file,
+        path,
+        value,
+        mergeMap: mergeMap,
+        homeDir: _settings.geminiConfigHomeDir(),
+      );
       return !_session.disposed && context == _session.serverContext;
     });
     SettingsController.geminiSettingsWrite = write.then<void>(

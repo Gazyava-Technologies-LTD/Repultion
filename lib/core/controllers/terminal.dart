@@ -122,7 +122,7 @@ class TerminalController {
           .expectReplay(session.output);
     } catch (e) {
       _terminalStreams.remove(id);
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
     }
   }
 
@@ -174,7 +174,7 @@ class TerminalController {
       }
     } catch (e) {
       if (_session.disposed || generation != _terminalGeneration) return;
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
       _notify({});
     }
   }
@@ -222,7 +222,7 @@ class TerminalController {
             // ignore-silent-catch: a retired terminal's failure is stale.
             if (!isCurrent()) return;
             _reportCaught('TERMINAL_INPUT', e);
-            _session.lastError = e.toString();
+            _session.lastError = userMessage(e);
             _notify({});
           }
         })
@@ -270,7 +270,7 @@ class TerminalController {
       // ignore-silent-catch: a retired terminal's failure is stale.
       if (!isCurrent()) return;
       _reportCaught('TERMINAL_CLOSE', e);
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
     } finally {
       if (identical(_closingTerminals[terminalId], closing)) {
         _closingTerminals.remove(terminalId)?.complete();

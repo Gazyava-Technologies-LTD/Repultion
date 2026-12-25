@@ -407,7 +407,7 @@ class RemoteController {
     } catch (e) {
       _reportCaught('REMOTE_PROMPT', e);
       if (isCurrent()) {
-        _connectError = 'Prompt response failed: $e';
+        _connectError = 'Prompt response failed: ${userMessage(e)}';
         _notify({ChangeSlice.server, ChangeSlice.workspace});
       }
       return false;

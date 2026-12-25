@@ -679,9 +679,8 @@ class AccountController {
               if (!isCurrent()) return;
               loginInProgress = false;
               loginUrl = null;
-              final msg = e.toString();
-              if (!msg.toLowerCase().contains('cancel')) {
-                _session.lastError = msg;
+              if (!isCancelledError(e)) {
+                _session.lastError = userMessage(e);
               }
               unawaited(_callRefreshAuthAndProfile());
               _notify({ChangeSlice.server});
@@ -723,7 +722,7 @@ class AccountController {
     } catch (e) {
       if (!isCurrent()) return;
       loginInProgress = false;
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
       _notify({ChangeSlice.server});
     }
   }
@@ -776,7 +775,7 @@ class AccountController {
       await _callRefreshModels();
     } catch (e) {
       if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
       _notify({});
     }
   }
@@ -807,7 +806,7 @@ class AccountController {
       await _callRefreshAuthAndProfile();
     } catch (e) {
       if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
       _notify({});
     }
   }

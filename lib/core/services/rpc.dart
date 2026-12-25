@@ -215,8 +215,13 @@ class RpcDispatcher {
                 : <String, dynamic>{'value': data},
           );
         } else {
+          final rawError = ev.raw['error']?.toString() ?? 'RPC failed';
+          final code = ev.raw['code']?.toString() ?? parseRpcErrorCode(rawError);
+          final error = RpcError(rawError, code: code);
           completer.completeError(
-            StateError(ev.raw['error']?.toString() ?? 'RPC failed'),
+            error.isCancelled
+                ? RpcCancelledException(rawError, code)
+                : error,
           );
         }
       }

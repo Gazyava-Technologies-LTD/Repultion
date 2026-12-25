@@ -3,6 +3,7 @@ export 'models/attachment.dart';
 export 'models/backend.dart';
 export 'models/chat.dart';
 export 'models/conversation.dart';
+export 'models/errors.dart';
 export 'models/event.dart';
 export 'models/model.dart';
 export 'models/parsing.dart' hide parseTimestamp, shortFileName;

@@ -93,8 +93,10 @@ mixin AccountApi {
 
   /// Refreshes account quotas.
   ///
-  /// By default (`force: false, probeSleeping: false`), queries only already-running
-  /// servers outside the 1-minute cooldown without spawning sleeping profiles.
+  /// By default (`force: false, probeSleeping: false`), queries already-running
+  /// servers outside the 1-minute cooldown (or marked dirty / expired) and, when
+  /// persistent caching is active, selectively probes only sleeping accounts
+  /// whose limits could have changed (missing cache, dirty, or expired reset).
   /// Passing `force: true` bypasses the cooldown; passing `probeSleeping: true`
   /// additionally probes sleeping profiles via ephemeral lightweight pool workers.
   Future<void> refreshAccountQuotas({

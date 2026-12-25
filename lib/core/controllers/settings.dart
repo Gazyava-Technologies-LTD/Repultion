@@ -60,6 +60,7 @@ class SettingsController {
   _queuedClientSettings;
 
   bool _writingClientSettings = false;
+  bool _reloadPending = false;
   final _stopSettingsWatches = <void Function()>[];
 
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
@@ -71,12 +72,25 @@ class SettingsController {
 
   GeminiUserSettings geminiUserSettings = const GeminiUserSettings();
 
+  static String? _resolveHomeDir() {
+    final home =
+        Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+    return home == null || home.isEmpty ? null : home;
+  }
+
+  /// Returns the allowed root directory for Gemini config symlink checks:
+  /// the override's parent directory in tests, or HOME/USERPROFILE in production.
+  String? geminiConfigHomeDir() {
+    final override = _geminiConfigOverride;
+    if (override != null) return File(override).parent.path;
+    return _resolveHomeDir();
+  }
+
   File? geminiConfigFile() {
     final override = _geminiConfigOverride;
     if (override != null) return File(override);
-    final home =
-        Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
-    if (home == null || home.isEmpty) return null;
+    final home = _resolveHomeDir();
+    if (home == null) return null;
     final sep = Platform.pathSeparator;
     return File('$home$sep.gemini${sep}config${sep}config.json');
   }
@@ -182,7 +196,12 @@ class SettingsController {
     try {
       final file = geminiConfigFile();
       if (file == null) throw StateError('Gemini config path is unavailable');
-      final saved = await _persistGeminiConfig(file, after, edited);
+      final saved = await _persistGeminiConfig(
+        file,
+        after,
+        edited,
+        homeDir: geminiConfigHomeDir(),
+      );
       if (!_session.disposed) _adoptGeminiUserSettings(saved);
     } catch (e) {
       final error = sanitizeConfigError(e);
@@ -197,35 +216,49 @@ class SettingsController {
   static Future<GeminiUserSettings> _persistGeminiConfig(
     File file,
     Map<String, dynamic> after,
-    List<String> edited,
-  ) => Isolate.run(() => _saveGeminiConfig(file, after, edited));
+    List<String> edited, {
+    String? homeDir,
+  }) => Isolate.run(
+    () => _saveGeminiConfig(file, after, edited, homeDir: homeDir),
+  );
 
   static GeminiUserSettings _saveGeminiConfig(
     File file,
     Map<String, dynamic> after,
-    List<String> edited,
-  ) => editGeminiConfig(file, (root) {
-    final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
-    GeminiUserSettings.fromJson(userSettings);
-    for (final key in edited) {
-      if (after.containsKey(key)) {
-        userSettings[key] = after[key];
-      } else {
-        userSettings.remove(key);
+    List<String> edited, {
+    String? homeDir,
+  }) => editGeminiConfig(
+    file,
+    (root) {
+      final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
+      GeminiUserSettings.fromJson(userSettings);
+      for (final key in edited) {
+        if (after.containsKey(key)) {
+          userSettings[key] = after[key];
+        } else {
+          userSettings.remove(key);
+        }
       }
-    }
-    final saved = GeminiUserSettings.fromJson(userSettings);
-    root['userSettings'] = userSettings;
-    return saved;
-  });
+      final saved = GeminiUserSettings.fromJson(userSettings);
+      root['userSettings'] = userSettings;
+      return saved;
+    },
+    homeDir: homeDir,
+  );
 
   static T editGeminiConfig<T>(
     File file,
-    T Function(Map<String, dynamic>) edit,
-  ) {
-    _assertNoSymlinkPath(file);
+    T Function(Map<String, dynamic>) edit, {
+    String? homeDir,
+  }) {
+    final root = homeDir ?? _resolveHomeDir();
+    if (root == null || root.isEmpty) {
+      throw StateError('Gemini config path is unavailable');
+    }
+    final canonicalHome = _canonicalDirectoryPath(Directory(root));
+    _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
     file.parent.createSync(recursive: true);
-    _assertNoSymlinkPath(file);
+    _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
     final temporary = file.parent.createTempSync('.agy-gemini-');
     try {
       final staged = File(p.join(temporary.path, 'config.json'))..createSync();
@@ -237,18 +270,18 @@ class SettingsController {
           staged.path,
         );
       }
-      _assertNoSymlinkPath(file);
+      _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
       final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
       try {
         lock.lockSync(FileLock.blockingExclusive);
-        _assertNoSymlinkPath(file);
+        _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
         final root = _readGeminiConfig(file);
         final saved = edit(root);
         staged.writeAsStringSync(
           const JsonEncoder.withIndent('  ').convert(root),
           flush: true,
         );
-        _assertNoSymlinkPath(file);
+        _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
         staged.renameSync(file.path);
         return saved;
       } finally {
@@ -259,8 +292,33 @@ class SettingsController {
     }
   }
 
-  static void _assertNoSymlinkPath(File file) {
-    void check(String path) {
+  static String _canonicalDirectoryPath(Directory directory) {
+    var current = directory.absolute;
+    final tail = <String>[];
+    while (true) {
+      final type = FileSystemEntity.typeSync(current.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        final resolved = current.resolveSymbolicLinksSync();
+        return tail.isEmpty
+            ? resolved
+            : p.normalize(p.joinAll([resolved, ...tail.reversed]));
+      }
+      final parent = current.parent;
+      if (parent.path == current.path) {
+        return tail.isEmpty
+            ? current.path
+            : p.normalize(p.joinAll([current.path, ...tail.reversed]));
+      }
+      tail.add(p.basename(current.path));
+      current = parent;
+    }
+  }
+
+  static void _assertNoSymlinkPath(
+    File file, {
+    required String canonicalHome,
+  }) {
+    void checkLink(String path) {
       if (FileSystemEntity.typeSync(path, followLinks: false) ==
           FileSystemEntityType.link) {
         throw FileSystemException(
@@ -270,15 +328,16 @@ class SettingsController {
       }
     }
 
-    for (
-      var dir = file.parent.absolute;
-      dir.path != dir.parent.path;
-      dir = dir.parent
-    ) {
-      check(dir.path);
+    final canonicalParent = _canonicalDirectoryPath(file.parent);
+    if (!p.equals(canonicalParent, canonicalHome) &&
+        !p.isWithin(canonicalHome, canonicalParent)) {
+      throw FileSystemException(
+        'Refusing to operate outside home directory',
+        file.parent.path,
+      );
     }
-    check(file.path);
-    check('${file.path}.lock');
+    checkLink(file.path);
+    checkLink('${file.path}.lock');
   }
 
   void updateClientSettings(ClientSettings next) {
@@ -392,6 +451,10 @@ class SettingsController {
     // A failed switch must see the settled local selection, even with more writes queued.
     for (final done in failedWrites) {
       done.complete(false);
+    }
+    if (_reloadPending) {
+      _reloadPending = false;
+      _reloadClientSettings();
     }
   }
 
@@ -520,7 +583,11 @@ class SettingsController {
   }
 
   void _reloadClientSettings() {
-    if (_session.disposed || _writingClientSettings) return;
+    if (_session.disposed) return;
+    if (_writingClientSettings) {
+      _reloadPending = true;
+      return;
+    }
     try {
       _adoptClientSettings(
         _backend.getClientSettings(),
