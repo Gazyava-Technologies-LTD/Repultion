@@ -3,6 +3,7 @@
 #include <flutter/method_result_functions.h>
 #include <shellapi.h>
 
+#include <climits>
 #include <cwchar>
 #include <optional>
 #include <string>
@@ -16,7 +17,7 @@ namespace {
 constexpr UINT kTrayIconMessage = WM_APP + 101;
 constexpr UINT kTrayMenuOpenId = 1001;
 constexpr UINT kTrayMenuQuitId = 1002;
-constexpr UINT_PTR kQuitFallbackTimerId = 1;
+constexpr UINT_PTR kQuitFallbackTimerId = 2;  // Keep distinct from Win32Window's kResizeTimerId (1).
 constexpr UINT kQuitFallbackTimeoutMs = 3000;
 constexpr DWORD kMaxCopyDataWorkspaceBytes = 32768;
 
@@ -43,13 +44,16 @@ std::string WideToUtf8(const std::wstring& wide) {
 }
 
 std::wstring Utf8ToWide(const std::string& utf8) {
-  if (utf8.empty()) return {};
+  if (utf8.empty() || utf8.size() > static_cast<size_t>(INT_MAX)) return {};
   int size_needed = MultiByteToWideChar(
       CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
   if (size_needed <= 0) return {};
   std::wstring out(size_needed, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
-                      out.data(), size_needed);
+  int written = MultiByteToWideChar(
+      CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(),
+      size_needed);
+  if (written <= 0) return {};
+  out.resize(written);
   return out;
 }
 
@@ -140,6 +144,9 @@ bool FlutterWindow::OnCreate() {
           if (title_it != args->end()) {
             if (const auto* s = std::get_if<std::string>(&title_it->second)) {
               title = *s;
+            } else {
+              result->Error("INVALID_ARGS", "Expected string title");
+              return;
             }
           }
           auto body_it = args->find(flutter::EncodableValue("body"));
@@ -369,7 +376,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
 
     case WM_TIMER:
-      if (wparam == kQuitFallbackTimerId) {
+      if (wparam == kQuitFallbackTimerId && quit_requested_) {
         ForceDestroyWindow();
         return 0;
       }

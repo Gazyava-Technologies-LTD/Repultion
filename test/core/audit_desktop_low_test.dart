@@ -544,6 +544,54 @@ void main() {
 
           expect(calls, hasLength(3));
           expect(calls[2].mode, ProcessStartMode.detached);
+          expect(calls[2].arguments, [tmp.path]);
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+
+    testWidgets(
+      'ApplicationSettings SSH launch uses startDetachedProcess',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        final calls = <_RecordedProcess>[];
+        debugExternalProcessStarter = (
+          String executable,
+          List<String> arguments, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          calls.add((
+            executable: executable,
+            arguments: List<String>.of(arguments),
+            mode: mode,
+          ));
+        };
+
+        final ctrl = _DesktopAuditController(backend: _DesktopAuditBackend());
+        try {
+          await ctrl.initialize();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ApplicationSettings(ctrl, ApplicationDraft()),
+              ),
+            ),
+          );
+          await tester.pump();
+          final connectHostButton = find.text('Connect host…');
+          await tester.ensureVisible(connectHostButton);
+          await tester.pumpAndSettle();
+          await tester.tap(connectHostButton);
+          await tester.pumpAndSettle();
+          await tester.enterText(find.byType(TextField).last, 'dev@192.168.1.10');
+          await tester.tap(find.text('Connect'));
+          await tester.pumpAndSettle();
+
+          expect(calls, hasLength(1));
+          expect(calls.single.mode, ProcessStartMode.detached);
+          expect(calls.single.arguments, contains('dev@192.168.1.10'));
         } finally {
           ctrl.dispose();
           debugDefaultTargetPlatformOverride = null;
@@ -586,6 +634,26 @@ void main() {
         expect(
           isExecutableFilePath(r'C:\work\run.BAT. .', isWindows: true),
           isTrue,
+        );
+        expect(
+          isExecutableFilePath(r'C:\work\.exe', isWindows: true),
+          isTrue,
+        );
+        expect(
+          isExecutableFilePath(r'C:\work\.EXE. .', isWindows: true),
+          isTrue,
+        );
+        expect(
+          isExecutableFilePath('/tmp/.sh', isWindows: false),
+          isTrue,
+        );
+        expect(
+          isExecutableFilePath('/tmp/.sh.', isWindows: false),
+          isFalse,
+        );
+        expect(
+          isExecutableFilePath('/tmp/.gitignore', isWindows: false),
+          isFalse,
         );
         expect(
           isExecutableFilePath('/tmp/run.sh.', isWindows: false),
@@ -796,6 +864,75 @@ void main() {
           ctrl.dispose();
           debugDefaultTargetPlatformOverride = null;
         }
+      },
+    );
+
+    test(
+      'prepareForExit flushes quota updates marked during settings flush',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('agy_db15_late_quota_');
+        addTearDown(() {
+          if (tmp.existsSync()) {
+            tmp.deleteSync(recursive: true);
+          }
+        });
+        final cacheFile = File(p.join(tmp.path, 'quotas.json'));
+        final persistGate = Completer<ClientSettings>();
+        final backend = _DesktopAuditBackend();
+        final ctrl = _DesktopAuditController(
+          backend: backend,
+          quotaCacheFile: cacheFile,
+        );
+        addTearDown(ctrl.dispose);
+        ctrl.debugPersistClientSettings = (_, _) => persistGate.future;
+
+        await ctrl.initialize(dataDir: tmp.path);
+        ctrl.updateClientSettings(
+          ctrl.settings.copyWith(sendKeyMode: 'ctrl_enter'),
+        );
+
+        final exitFuture = ctrl.prepareForExit(
+          flushTimeout: const Duration(seconds: 5),
+        );
+        // Simulate a quota becoming dirty while awaiting settings flush.
+        ctrl.markActiveQuotaDirty();
+        expect(cacheFile.existsSync(), isFalse);
+
+        persistGate.complete(ctrl.settings);
+        await exitFuture;
+
+        expect(cacheFile.existsSync(), isTrue);
+        expect(backend.shutdownCalls, 1);
+      },
+    );
+
+    test(
+      'Windows runner quit fallback timer ID does not collide with resize timer ID',
+      () {
+        final win32Source =
+            File('windows/runner/win32_window.cpp').readAsStringSync();
+        final flutterSource =
+            File('windows/runner/flutter_window.cpp').readAsStringSync();
+
+        final resizeMatch = RegExp(
+          r'kResizeTimerId\s*=\s*(\d+)',
+        ).firstMatch(win32Source);
+        final quitMatch = RegExp(
+          r'kQuitFallbackTimerId\s*=\s*(\d+)',
+        ).firstMatch(flutterSource);
+        expect(resizeMatch, isNotNull);
+        expect(quitMatch, isNotNull);
+        expect(
+          int.parse(quitMatch!.group(1)!),
+          isNot(int.parse(resizeMatch!.group(1)!)),
+        );
+        expect(
+          flutterSource,
+          contains('wparam == kQuitFallbackTimerId && quit_requested_'),
+        );
+        expect(flutterSource, contains('static_cast<size_t>(INT_MAX)'));
+        expect(flutterSource, contains('if (written <= 0) return {};'));
+        expect(flutterSource, contains('Expected string title'));
       },
     );
   });

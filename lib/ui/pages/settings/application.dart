@@ -565,11 +565,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     ProcessException? lastNonEnoentError;
     for (final cmd in candidates) {
       try {
-        await Process.start(
-          cmd.executable,
-          cmd.arguments,
-          mode: ProcessStartMode.detached,
-        );
+        await startDetachedProcess(cmd.executable, cmd.arguments);
         return;
       } on ProcessException catch (e) {
         lastProcessError = e;

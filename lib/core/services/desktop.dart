@@ -187,6 +187,9 @@ bool isExecutableFilePath(String rawPath, {bool? isWindows}) {
     // Windows ignores trailing dots and spaces when matching file extensions.
     base = base.replaceFirst(RegExp(r'[. ]+$'), '');
   }
+  if (kExecutableFileExtensions.contains(base.toLowerCase())) {
+    return true;
+  }
   final ext = ctx.extension(base).toLowerCase();
   return kExecutableFileExtensions.contains(ext);
 }

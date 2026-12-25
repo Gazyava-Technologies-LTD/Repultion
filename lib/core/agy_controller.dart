@@ -247,6 +247,7 @@ class AgyController extends ControllerNotifications
     } catch (e, st) {
       _reportCaught('EXIT_FLUSH', e, st);
     }
+    quotaService.flushPersistedQuotasSync();
     _shutdownBackendOnce('EXIT_SHUTDOWN');
   }
 
