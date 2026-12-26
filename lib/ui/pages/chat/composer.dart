@@ -494,8 +494,10 @@ class ComposerSendButton extends StatelessWidget {
         ),
       );
     } else if (useVoiceModeSlot) {
-      final activeBg = voiceModeActive ? scheme.errorContainer : scheme.onSurface;
-      final activeFg = voiceModeActive ? scheme.onErrorContainer : scheme.surface;
+      final activeBg = voiceModeActive
+          ? scheme.error.withValues(alpha: 0.16)
+          : scheme.onSurface;
+      final activeFg = voiceModeActive ? scheme.error : scheme.surface;
       child = Tooltip(
         key: const ValueKey('btn_voice_mode'),
         message: voiceModeActive

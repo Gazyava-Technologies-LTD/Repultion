@@ -631,16 +631,15 @@ async fn run_voice_mode_session(
                                             }
                                         }
                                         proto::ServerMessage::UserSpeech { text, seq, .. } => {
-                                            if !text.is_empty() {
+                                            let trimmed = text.trim();
+                                            if !trimmed.is_empty() {
                                                 update_state(&inner, &events, generation, |st| {
-                                                    let next = merge_transcript_piece(
-                                                        st.user_transcript.as_deref(),
-                                                        last_user_seq,
-                                                        seq,
-                                                        &text,
-                                                    );
+                                                    if last_user_seq != Some(seq) {
+                                                        st.agent_transcript = None;
+                                                        last_agent_seq = None;
+                                                    }
                                                     last_user_seq = Some(seq);
-                                                    st.user_transcript = Some(next);
+                                                    st.user_transcript = Some(trimmed.to_string());
                                                 });
                                             }
                                         }
@@ -766,6 +765,23 @@ fn update_state(
     }
 }
 
+fn normalize_for_prefix(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim_end().to_string()
+}
+
 fn merge_transcript_piece(
     existing: Option<&str>,
     last_seq: Option<i32>,
@@ -785,7 +801,12 @@ fn merge_transcript_piece(
     if trimmed.starts_with(prev) {
         return trimmed.to_string();
     }
-    if prev.ends_with(trimmed) {
+    let norm_prev = normalize_for_prefix(prev);
+    let norm_in = normalize_for_prefix(trimmed);
+    if !norm_prev.is_empty() && norm_in.starts_with(&norm_prev) {
+        return trimmed.to_string();
+    }
+    if prev.ends_with(trimmed) || (!norm_in.is_empty() && norm_prev.ends_with(&norm_in)) {
         return prev.to_string();
     }
     // Incremental delta chunk within the same utterance sequence.
@@ -1887,6 +1908,25 @@ mod tests {
         assert_eq!(
             merge_transcript_piece(Some("Hello"), Some(1), 1, " world"),
             "Hello world"
+        );
+        // Punctuation and casing revisions in cumulative ASR updates must replace, not duplicate.
+        assert_eq!(
+            merge_transcript_piece(
+                Some("Привет,"),
+                Some(1),
+                1,
+                "Привет. Проверь, сколько"
+            ),
+            "Привет. Проверь, сколько"
+        );
+        assert_eq!(
+            merge_transcript_piece(
+                Some("Привет. Проверь, сколько"),
+                Some(1),
+                1,
+                "Привет, проверь, сколько места на диске C."
+            ),
+            "Привет, проверь, сколько места на диске C."
         );
         assert_eq!(
             merge_transcript_piece(Some("Hello world"), Some(1), 2, "Next turn"),

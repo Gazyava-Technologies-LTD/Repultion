@@ -1060,6 +1060,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     reportUserError: _reportUserError,
     readInTray: () => _tray.inTray,
+    readWindowFocused: () => _tray.windowFocused,
     showTrayNotification: _tray.showNotification,
   );
 

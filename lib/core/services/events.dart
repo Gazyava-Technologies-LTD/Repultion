@@ -61,6 +61,8 @@ class EventPoller {
   final void Function(Map<String, dynamic>)? _handleVoiceModeState;
   final void Function(Map<String, dynamic>)? _handleVoiceTranscript;
   Timer? _pollTimer;
+  Timer? _yieldTimer;
+  Completer<void>? _yieldCompleter;
   bool _pollInFlight = false;
   bool _pollQueued = false;
   bool _wakeupRegistered = false;
@@ -189,7 +191,16 @@ class EventPoller {
           break;
         }
         // Give the UI event loop a turn during a sustained burst.
-        await Future<void>.delayed(Duration.zero);
+        final yieldCompleter = Completer<void>();
+        _yieldCompleter = yieldCompleter;
+        _yieldTimer = Timer(Duration.zero, () {
+          _yieldTimer = null;
+          if (identical(_yieldCompleter, yieldCompleter)) {
+            _yieldCompleter = null;
+          }
+          if (!yieldCompleter.isCompleted) yieldCompleter.complete();
+        });
+        await yieldCompleter.future;
       } while (!_session.disposed);
     } catch (e, stack) {
       _reportCaught('POLL_EVENTS', e, stack);
@@ -293,5 +304,12 @@ class EventPoller {
   void cancelPoll() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _yieldTimer?.cancel();
+    _yieldTimer = null;
+    final yieldCompleter = _yieldCompleter;
+    _yieldCompleter = null;
+    if (yieldCompleter != null && !yieldCompleter.isCompleted) {
+      yieldCompleter.complete();
+    }
   }
 }

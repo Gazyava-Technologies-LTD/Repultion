@@ -250,7 +250,7 @@ void main() {
           await tester.pump();
 
           expect(spawned.where((c) => c.executable == 'notify-send'), isEmpty);
-          expect(ctrl.inAppNotice, 'Agent completed response');
+          expect(ctrl.inAppNotice, isNull);
         } finally {
           ctrl.dispose();
           debugDefaultTargetPlatformOverride = null;
@@ -296,7 +296,43 @@ void main() {
         await pumpEventQueue();
 
         expect(session.lastError, isNull);
-        expect(desktop.inAppNotice, 'Agent completed response');
+        expect(desktop.inAppNotice, isNull);
+      },
+    );
+
+    test(
+      'completed turn while unfocused triggers native OS notification without top banner',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        final sent = <({String title, String body})>[];
+        final session = ServerSession()
+          ..settings = const ClientSettings(notifyTaskComplete: true);
+        final desktop = DesktopService(
+          backend: MockAgyCoreBackend(),
+          session: session,
+          notify: (_, {bool shellVisible = false}) {},
+          settings: _FakeSettingsController(),
+          reportCaught: (_, _, [_, _ = '']) {},
+          reportUserError: (_, _, _, [_]) {},
+          readInTray: () => false,
+          readWindowFocused: () => false,
+          showTrayNotification: ({required title, required body}) async {
+            sent.add((title: title, body: body));
+          },
+        );
+        addTearDown(() {
+          desktop.cancelNotice();
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        desktop.triggerNotification(
+          isPermission: false,
+          message: 'Agent completed response',
+        );
+        await pumpEventQueue();
+
+        expect(sent, [(title: 'Repultion', body: 'Agent completed response')]);
+        expect(desktop.inAppNotice, isNull);
       },
     );
 

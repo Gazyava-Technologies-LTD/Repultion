@@ -468,7 +468,6 @@ void main() {
       expect(tester.binding.transientCallbackCount, 0);
       expect(find.text('Speaking'), findsOneWidget);
       expect(find.text('0:14'), findsOneWidget);
-      expect(find.text('Can you check the build?'), findsOneWidget);
       expect(
         find.text('Checking the latest release build now.'),
         findsOneWidget,
@@ -477,9 +476,25 @@ void main() {
       ctrl.emitVoiceModeState({
         'type': 'voiceModeState',
         'state': const VoiceModeState(
+          phase: VoiceModePhase.listening,
+          cascadeId: 'main-chat',
+          micLevel: 0.45,
+          elapsedMs: 16000,
+          userTranscript: 'Can you check the build?',
+          playbackSpeed: 1.0,
+          generation: 2,
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(find.text('Listening'), findsOneWidget);
+      expect(find.text('Can you check the build?'), findsOneWidget);
+
+      ctrl.emitVoiceModeState({
+        'type': 'voiceModeState',
+        'state': const VoiceModeState(
           phase: VoiceModePhase.idle,
           error: 'Voice mode access denied.',
-          generation: 2,
+          generation: 3,
         ).toJson(),
       });
       await tester.pump();
