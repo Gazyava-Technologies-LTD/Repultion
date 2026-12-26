@@ -146,6 +146,21 @@ async fn kill_and_reap(
     let _ = stderr_task.await;
 }
 
+const MAX_COMMAND_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+async fn read_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if reader.take(limit as u64).read_to_end(&mut buf).await.is_err() || buf.len() < limit {
+        return buf;
+    }
+    let mut discard = [0_u8; 8192];
+    while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
+    buf
+}
+
 pub(super) async fn run_command_cancellable(
     mut cmd: Command,
     timeout: Option<Duration>,
@@ -167,18 +182,16 @@ pub(super) async fn run_command_cancellable(
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
     let stdout_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut out) = stdout_pipe {
-            let _ = out.read_to_end(&mut buf).await;
+        match stdout_pipe {
+            Some(ref mut out) => read_pipe_bounded(out, MAX_COMMAND_OUTPUT_BYTES).await,
+            None => Vec::new(),
         }
-        buf
     });
     let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut err) = stderr_pipe {
-            let _ = err.read_to_end(&mut buf).await;
+        match stderr_pipe {
+            Some(ref mut err) => read_pipe_bounded(err, MAX_COMMAND_OUTPUT_BYTES).await,
+            None => Vec::new(),
         }
-        buf
     });
 
     let status = if let Some(limit) = timeout {
@@ -1609,5 +1622,40 @@ mod tests {
         }
 
         assert!(transcript_gens[1] > transcript_gens[0]);
+    }
+
+    #[tokio::test]
+    async fn read_pipe_bounded_caps_and_drains_reader() {
+        let short = b"hello".to_vec();
+        let mut short_cursor = std::io::Cursor::new(short.clone());
+        assert_eq!(read_pipe_bounded(&mut short_cursor, 16).await, short);
+
+        let large = vec![b'x'; 20_000];
+        let mut large_cursor = std::io::Cursor::new(large.clone());
+        let got = read_pipe_bounded(&mut large_cursor, 128).await;
+        assert_eq!(got.len(), 128);
+        assert_eq!(large_cursor.position(), large.len() as u64);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_cancellable_caps_stdout_without_deadlock() {
+        let bytes = MAX_COMMAND_OUTPUT_BYTES + 128 * 1024;
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(format!("head -c {bytes} /dev/zero"));
+        let (_tx, mut rx) = watch::channel(false);
+        let outcome = run_command_cancellable(cmd, Some(Duration::from_secs(10)), &mut rx).await;
+        match outcome {
+            CommandOutcome::Exited(out) => {
+                assert!(out.status.success(), "expected exit 0, got {}", out.status);
+                assert_eq!(out.stdout.len(), MAX_COMMAND_OUTPUT_BYTES);
+                assert!(out.stderr.is_empty());
+            }
+            CommandOutcome::Cancelled => panic!("unexpected cancel"),
+            CommandOutcome::TimedOut => panic!("unexpected timeout"),
+            CommandOutcome::SpawnFailed(e) | CommandOutcome::WaitFailed(e) => {
+                panic!("unexpected io error: {e}")
+            }
+        }
     }
 }

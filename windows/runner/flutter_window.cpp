@@ -153,6 +153,9 @@ bool FlutterWindow::OnCreate() {
           if (body_it != args->end()) {
             if (const auto* s = std::get_if<std::string>(&body_it->second)) {
               body = *s;
+            } else {
+              result->Error("INVALID_ARGS", "Expected string body");
+              return;
             }
           }
           if (body.empty()) {

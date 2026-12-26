@@ -1046,6 +1046,18 @@ not json diagnostic line
         )
         .is_err());
 
+        // Isolated HTTPS -> HTTP downgrade on loopback (not covered by remote/SSRF checks).
+        let local_https = Url::parse("https://127.0.0.1:8443/start").unwrap();
+        let local_http_downgrade = Url::parse("http://127.0.0.1:8080/next").unwrap();
+        assert!(
+            validate_stt_redirect(
+                std::slice::from_ref(&local_https),
+                &local_http_downgrade,
+            )
+            .is_err(),
+            "expected loopback HTTPS -> HTTP downgrade to be refused"
+        );
+
         // Positive cases.
         assert!(validate_stt_redirect(std::slice::from_ref(&remote_https), &remote_cdn).is_ok());
         assert!(validate_stt_redirect(std::slice::from_ref(&local_http), &local_http_2).is_ok());

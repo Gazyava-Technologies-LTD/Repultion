@@ -128,6 +128,7 @@ static void on_drag_data_received(GtkWidget* widget,
                                   guint time,
                                   gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  gboolean success = FALSE;
   gchar** uris = gtk_selection_data_get_uris(selection_data);
   if (uris != nullptr) {
     g_autoptr(FlValue) paths = fl_value_new_list();
@@ -136,12 +137,16 @@ static void on_drag_data_received(GtkWidget* widget,
       append_utf8_path(paths, path);
       g_free(path);
     }
-    if (fl_value_get_length(paths) > 0 && self->drop_channel != nullptr) {
-      fl_method_channel_invoke_method(self->drop_channel, "onFilesDropped",
-                                      paths, nullptr, nullptr, nullptr);
+    if (fl_value_get_length(paths) > 0) {
+      success = TRUE;
+      if (self->drop_channel != nullptr) {
+        fl_method_channel_invoke_method(self->drop_channel, "onFilesDropped",
+                                        paths, nullptr, nullptr, nullptr);
+      }
     }
     g_strfreev(uris);
   }
+  gtk_drag_finish(context, success, FALSE, time);
 }
 
 static void file_picker_method_call_cb(FlMethodChannel* channel,
