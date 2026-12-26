@@ -323,7 +323,12 @@ class AgyController extends ControllerNotifications
   }
 
   bool get isInTray => _tray.inTray;
+  bool get isWindowFocused => _tray.windowFocused;
   ValueListenable<bool> get trayMode => _tray.mode;
+  void setWindowFocused(bool focused) {
+    if (_session.disposed) return;
+    _tray.setWindowFocused(focused);
+  }
   Future<void> hideToTray() => _tray.hideToTray();
   Future<void> quitApp() => _tray.quitApp();
   Future<void> setTrayThemeMode(String mode) => _tray.setThemeMode(mode);
