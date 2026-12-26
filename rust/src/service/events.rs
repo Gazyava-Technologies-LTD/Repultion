@@ -57,6 +57,7 @@ pub enum CoreEvent {
     VoiceTranscript {
         target_key: String,
         text: String,
+        is_final: bool,
         #[serde(default)]
         generation: u64,
     },

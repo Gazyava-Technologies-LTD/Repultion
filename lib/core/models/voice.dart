@@ -104,11 +104,13 @@ class VoiceTranscript {
   const VoiceTranscript({
     required this.targetKey,
     required this.text,
+    this.isFinal = true,
     this.generation = 0,
   });
 
   final String targetKey;
   final String text;
+  final bool isFinal;
   final int generation;
 
   factory VoiceTranscript.fromJson(Map<String, dynamic> json) {
@@ -116,6 +118,7 @@ class VoiceTranscript {
     return VoiceTranscript(
       targetKey: json['targetKey']?.toString() ?? '',
       text: json['text']?.toString() ?? '',
+      isFinal: json['isFinal'] != false,
       generation: rawGeneration < 0 ? 0 : rawGeneration,
     );
   }
@@ -123,6 +126,7 @@ class VoiceTranscript {
   Map<String, dynamic> toJson() => {
     'targetKey': targetKey,
     'text': text,
+    'isFinal': isFinal,
     'generation': generation,
   };
 
@@ -132,10 +136,11 @@ class VoiceTranscript {
       other is VoiceTranscript &&
           other.targetKey == targetKey &&
           other.text == text &&
+          other.isFinal == isFinal &&
           other.generation == generation;
 
   @override
-  int get hashCode => Object.hash(targetKey, text, generation);
+  int get hashCode => Object.hash(targetKey, text, isFinal, generation);
 }
 
 class VoiceInputDevice {

@@ -31,7 +31,7 @@ class ClientSettings {
     this.conversationWidth = 'standard',
     this.showContextWindow = true,
     this.loadRemoteImages = false,
-    this.voiceEngine = 'local',
+    this.voiceEngine = 'antigravity',
     this.voiceModelId = 'giga-am-v4-ru-en',
     this.voiceLanguage = 'auto',
     this.voiceInputDevice,
@@ -224,9 +224,7 @@ class ClientSettings {
         conversationWidth: json['conversationWidth'] as String? ?? 'standard',
         showContextWindow: json['showContextWindow'] as bool? ?? true,
         loadRemoteImages: json['loadRemoteImages'] == true,
-        voiceEngine: json['voiceEngine'] == 'openai_compatible'
-            ? 'openai_compatible'
-            : 'local',
+        voiceEngine: 'antigravity',
         voiceModelId: json['voiceModelId'] as String? ?? 'giga-am-v4-ru-en',
         voiceLanguage: json['voiceLanguage'] as String? ?? 'auto',
         voiceInputDevice: json['voiceInputDevice'] as String?,

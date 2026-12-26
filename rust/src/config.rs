@@ -155,7 +155,7 @@ fn default_conversation_width() -> String {
 }
 
 fn default_voice_engine() -> String {
-    "local".to_string()
+    "antigravity".to_string()
 }
 
 fn default_voice_model_id() -> String {
@@ -1512,7 +1512,7 @@ mod tests {
         let settings_dir = Some(dir.path());
         fs::write(settings_file_path(settings_dir), r#"{"themeMode":"dark"}"#).unwrap();
         let legacy = load_settings(settings_dir).unwrap();
-        assert_eq!(legacy.voice_engine, "local");
+        assert_eq!(legacy.voice_engine, "antigravity");
         assert_eq!(legacy.voice_model_id, "giga-am-v4-ru-en");
         assert_eq!(legacy.voice_language, "auto");
         assert_eq!(legacy.voice_input_device, None);

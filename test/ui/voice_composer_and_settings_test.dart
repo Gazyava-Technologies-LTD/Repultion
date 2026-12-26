@@ -2,7 +2,6 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/pages/chat/voice_controls.dart';
 import 'package:agy_client/ui/pages/settings/general.dart';
-import 'package:agy_client/ui/shell/navigation.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/split_chat_pane.dart';
 import 'package:flutter/services.dart';
@@ -226,18 +225,12 @@ void main() {
   });
 
   testWidgets(
-    'GeneralSettings Voice Input switches local/API, hides secret key, and has no overflow at 2x scale',
+    'GeneralSettings Voice Input renders streaming dictation settings with no overflow at 2x scale',
     (tester) async {
       final backend = FakeNativeBackend(
         supportsVoiceInput: true,
         serverState: 'running',
-        initialVoiceStatus: _voiceStatus(
-          runtimeInstalled: false,
-          modelInstalled: false,
-        ),
-        initialSettings: const ClientSettings(
-          voiceApiKey: 'super-secret-token',
-        ),
+        initialVoiceStatus: _voiceStatus(),
       );
       final ctrl = _VoiceUiController(backend);
       addTearDown(ctrl.dispose);
@@ -265,92 +258,52 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Voice Input'), findsOneWidget);
-      expect(find.text('Install'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
-      // Switch to API mode and ensure raw API key is never rendered.
-      await tester.scrollUntilVisible(
-        find.text('API'),
-        150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('API'));
-      await tester.pump();
-      await tester.tap(find.text('API'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(ctrl.settings.voiceEngine, 'openai_compatible');
-      expect(find.text('Configured'), findsOneWidget);
-      expect(find.textContaining('super-secret-token'), findsNothing);
-      expect(find.text('Groq'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
-      // Return to Local mode and trigger install.
-      await tester.scrollUntilVisible(
-        find.text('Local (Offline)'),
-        -150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('Local (Offline)'));
-      await tester.pump();
-      await tester.tap(find.text('Local (Offline)'));
-      await tester.pump();
-      await tester.scrollUntilVisible(
-        find.text('Install'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('Install'));
-      await tester.pump();
-      await tester.tap(find.text('Install'));
-      await tester.pump();
-      expect(backend.installVoiceCalls, 1);
+      expect(ctrl.settings.voiceEngine, 'antigravity');
+      expect(find.text('Local (Offline)'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'ComposerVoiceStrip handles installing/transcribing/error/setup prompt at narrow 2x scale with reduced motion',
+    'ComposerVoiceStrip handles recording/interim/transcribing/cancelling/error at narrow 2x scale with reduced motion',
     (tester) async {
       final backend = FakeNativeBackend(
         supportsVoiceInput: true,
         serverState: 'running',
-        initialVoiceStatus: _voiceStatus(
-          runtimeInstalled: false,
-          modelInstalled: false,
-        ),
+        initialVoiceStatus: _voiceStatus(),
       );
       final ctrl = _VoiceUiController(backend);
       addTearDown(ctrl.dispose);
 
-      var settingsOpened = 0;
       await tester.pumpWidget(
         _wrap(
-          _FakeShellHost(
-            onOpenSettings: () => settingsOpened++,
-            child: SizedBox(
-              width: 340,
-              child: ComposerVoiceStrip(controller: ctrl, targetKey: 'main'),
-            ),
+          SizedBox(
+            width: 340,
+            child: ComposerVoiceStrip(controller: ctrl, targetKey: 'main'),
           ),
           textScale: 2.0,
           disableAnimations: true,
         ),
       );
 
-      // Indeterminate installing state has 0 repeating animations under reduced motion.
+      // Recording state with live interim transcript has no overflow under reduced motion.
       ctrl.emitVoiceState({
         'type': 'voiceState',
         'state': const VoiceState(
-          phase: VoicePhase.installing,
-          progress: 0.0,
-          statusMessage: 'Downloading speech engine…',
+          phase: VoicePhase.recording,
+          targetKey: 'main',
+          elapsedMs: 3000,
         ).toJson(),
+      });
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'live streaming words',
+        'isFinal': false,
       });
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(tester.binding.transientCallbackCount, 0);
-      expect(find.textContaining('Downloading speech engine'), findsOneWidget);
+      expect(find.text('live streaming words'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pump();
       expect(backend.cancelVoiceCalls, 1);
@@ -396,40 +349,7 @@ void main() {
       await tester.pump();
       expect(ctrl.voiceError, isNull);
       expect(find.text('Microphone access denied.'), findsNothing);
-
-      // Setup prompt resolves ancestor ShellNavigation.openSettings().
-      await ctrl.toggleVoiceInput(targetKey: 'main');
-      await tester.pump();
-      expect(ctrl.voiceNeedsLocalSetupPrompt, isTrue);
-      expect(find.text('Settings'), findsOneWidget);
-      await tester.tap(find.text('Settings'));
-      await tester.pump();
-      expect(settingsOpened, 1);
-      expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
       expect(tester.takeException(), isNull);
     },
   );
-}
-
-class _FakeShellHost extends StatefulWidget {
-  const _FakeShellHost({required this.onOpenSettings, required this.child});
-
-  final VoidCallback onOpenSettings;
-  final Widget child;
-
-  @override
-  State<_FakeShellHost> createState() => _FakeShellHostState();
-}
-
-class _FakeShellHostState extends State<_FakeShellHost> with ShellNavigation {
-  @override
-  Future<void> openSettings({bool openAccount = false}) async {
-    widget.onOpenSettings();
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.child;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

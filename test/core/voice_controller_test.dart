@@ -49,7 +49,7 @@ void main() {
     'ClientSettings voice defaults, copyWith clear flags, and JSON round-trip',
     () {
       const defaults = ClientSettings();
-      expect(defaults.voiceEngine, 'local');
+      expect(defaults.voiceEngine, 'antigravity');
       expect(defaults.voiceModelId, 'giga-am-v4-ru-en');
       expect(defaults.voiceLanguage, 'auto');
       expect(defaults.voiceInputDevice, isNull);
@@ -62,7 +62,7 @@ void main() {
       expect(defaults.voiceApiKey, '');
 
       final legacyDecoded = ClientSettings.fromJson(const {});
-      expect(legacyDecoded.voiceEngine, 'local');
+      expect(legacyDecoded.voiceEngine, 'antigravity');
       expect(legacyDecoded.voiceModelId, 'giga-am-v4-ru-en');
       expect(legacyDecoded.voiceLanguage, 'auto');
 
@@ -77,7 +77,7 @@ void main() {
         voiceApiKey: 'test-token-value',
       );
       final roundTrip = ClientSettings.fromJson(custom.toJson());
-      expect(roundTrip.voiceEngine, 'openai_compatible');
+      expect(roundTrip.voiceEngine, 'antigravity');
       expect(roundTrip.voiceModelId, 'whisper-small');
       expect(roundTrip.voiceLanguage, 'ru');
       expect(roundTrip.voiceInputDevice, 'mic-usb');
@@ -98,48 +98,59 @@ void main() {
     },
   );
 
-  test('VoiceController prompts when local engine missing, then installs and records', () async {
-    final backend = FakeNativeBackend(
-      supportsVoiceInput: true,
-      serverState: 'running',
-      initialVoiceStatus: const VoiceStatus(
-        runtimeInstalled: false,
-        activeModelInstalled: false,
-      ),
-    );
-    final ctrl = _VoiceTestController(backend);
-    addTearDown(ctrl.dispose);
+  test(
+    'VoiceController starts live streaming immediately without local install prompt and delivers interim/final transcripts',
+    () async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: const VoiceStatus(
+          runtimeInstalled: false,
+          activeModelInstalled: false,
+        ),
+      );
+      final ctrl = _VoiceTestController(backend);
+      addTearDown(ctrl.dispose);
 
-    await ctrl.toggleVoiceInput(targetKey: 'main');
-    expect(ctrl.voiceNeedsLocalSetupPrompt, isTrue);
-    expect(ctrl.voiceSetupPromptTargetKey, 'main');
-    expect(backend.startVoiceCalls, 0);
+      final received = <String>[];
+      final unregister = ctrl.registerVoiceTranscriptHandler('main', (text) {
+        received.add(text);
+        return true;
+      });
+      addTearDown(unregister);
 
-    await ctrl.installLocalVoiceEngine();
-    expect(backend.installVoiceCalls, 1);
-    expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
-    expect(ctrl.voiceState.isInstalling, isTrue);
+      await ctrl.toggleVoiceInput(targetKey: 'main');
+      expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
+      expect(backend.startVoiceCalls, 1);
+      expect(ctrl.voiceState.isRecording, isTrue);
 
-    backend.voiceStatus = _readyStatus();
-    ctrl.emitVoiceState({
-      'type': 'voiceState',
-      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
-    });
-    await Future<void>.delayed(Duration.zero);
-    expect(ctrl.voiceStatus.localReady, isTrue);
+      // Interim transcript updates live preview without committing to composer yet.
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'hello wor',
+        'isFinal': false,
+      });
+      expect(ctrl.voiceInterimTranscript, 'hello wor');
+      expect(received, isEmpty);
 
-    await ctrl.toggleVoiceInput(targetKey: 'main');
-    expect(backend.startVoiceCalls, 1);
-    expect(ctrl.voiceState.isRecording, isTrue);
+      // Final transcript clears interim preview and inserts text.
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'hello world',
+        'isFinal': true,
+      });
+      expect(ctrl.voiceInterimTranscript, '');
+      expect(received, ['hello world']);
 
-    await ctrl.stopVoiceRecording();
-    expect(backend.stopVoiceCalls, 1);
-    expect(ctrl.voiceState.isTranscribing, isTrue);
+      await ctrl.stopVoiceRecording();
+      expect(backend.stopVoiceCalls, 1);
+      expect(ctrl.voiceState.isTranscribing, isTrue);
 
-    ctrl.cancelVoiceInput();
-    expect(backend.cancelVoiceCalls, 1);
-    expect(ctrl.voiceState.isIdle, isTrue);
-  });
+      ctrl.cancelVoiceInput();
+      expect(backend.cancelVoiceCalls, 1);
+      expect(ctrl.voiceState.isIdle, isTrue);
+    },
+  );
 
   test('Voice transcript writes to active handler or captured draft after conversation switch', () async {
     final backend = FakeNativeBackend(

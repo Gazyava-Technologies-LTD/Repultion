@@ -39,6 +39,7 @@ class VoiceController {
   bool needsLocalSetupPrompt = false;
   String? setupPromptTargetKey;
   String? transientError;
+  String liveInterimText = '';
 
   ChatDraftTarget? _capturedMainDraft;
   ChatDraftTarget? _capturedSplitDraft;
@@ -107,10 +108,8 @@ class VoiceController {
         }
       }
       statusLoaded = true;
-      if (_session.settings.voiceEngine != 'local' || fetched.localReady) {
-        needsLocalSetupPrompt = false;
-        setupPromptTargetKey = null;
-      }
+      needsLocalSetupPrompt = false;
+      setupPromptTargetKey = null;
       _emit();
     } catch (e, st) {
       _reportCaught('VOICE_STATUS', e, st);
@@ -153,10 +152,6 @@ class VoiceController {
     if (!statusLoaded) {
       await refreshVoiceStatus();
       if (_session.disposed) return;
-    } else if (_session.settings.voiceEngine == 'local' && !status.localReady) {
-      // Re-check disk state once in case model or binary was added externally.
-      await refreshVoiceStatus();
-      if (_session.disposed) return;
     }
 
     if (state.isRecording ||
@@ -167,17 +162,11 @@ class VoiceController {
       return;
     }
 
-    if (_session.settings.voiceEngine == 'local' && !status.localReady) {
-      needsLocalSetupPrompt = true;
-      setupPromptTargetKey = targetKey;
-      _emit();
-      return;
-    }
-
     _startingRecording = true;
     final cancelEpoch = _startCancelEpoch;
     needsLocalSetupPrompt = false;
     setupPromptTargetKey = null;
+    liveInterimText = '';
     _activeTargetKey = targetKey;
     if (isSplit) {
       _capturedSplitDraft = _drafts.captureSplitDraft(_readSplitCascadeId());
@@ -290,6 +279,7 @@ class VoiceController {
     _startCancelEpoch++;
     _droppedAfterCancel = true;
     _clearCapturedTarget();
+    liveInterimText = '';
     transientError = null;
     needsLocalSetupPrompt = false;
     setupPromptTargetKey = null;
@@ -409,7 +399,14 @@ class VoiceController {
       _capturedTargetGeneration = next.generation;
     }
     if (next.isIdle && previousPhase != VoicePhase.idle) {
-      if (_capturedTargetGeneration == null ||
+      final leftoverInterim = liveInterimText.trim();
+      final targetKey = next.targetKey ?? _activeTargetKey ?? 'main';
+      liveInterimText = '';
+      if (leftoverInterim.isNotEmpty &&
+          !_droppedAfterCancel &&
+          (next.error == null || next.error!.isEmpty)) {
+        _deliverTranscript(targetKey, leftoverInterim, clearTarget: true);
+      } else if (_capturedTargetGeneration == null ||
           next.generation > _capturedTargetGeneration!) {
         _clearCapturedTarget();
       }
@@ -429,11 +426,36 @@ class VoiceController {
         ? transcript.targetKey
         : (_activeTargetKey ?? 'main');
     final text = transcript.text.trim();
+    if (!transcript.isFinal) {
+      if (text != liveInterimText) {
+        liveInterimText = text;
+        _emit();
+      }
+      return;
+    }
+    if (liveInterimText.isNotEmpty) {
+      liveInterimText = '';
+      _emit();
+    }
     if (text.isEmpty) return;
 
+    _deliverTranscript(
+      targetKey,
+      text,
+      clearTarget: !state.isRecording,
+    );
+  }
+
+  void _deliverTranscript(
+    String targetKey,
+    String text, {
+    required bool clearTarget,
+  }) {
     final mainTarget = _capturedMainDraft;
     final splitTarget = _capturedSplitDraft;
-    _clearCapturedTarget();
+    if (clearTarget) {
+      _clearCapturedTarget();
+    }
 
     // If the user switched conversations or accounts while transcribing, keep
     // the transcript bound to the captured draft instead of leaking it.

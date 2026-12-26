@@ -23,6 +23,8 @@ mixin VoiceApi {
 
   String? get voiceError => voiceController.activeError;
 
+  String get voiceInterimTranscript => voiceController.liveInterimText;
+
   VoidCallback registerVoiceTranscriptHandler(
     String targetKey,
     VoiceTranscriptHandler handler,

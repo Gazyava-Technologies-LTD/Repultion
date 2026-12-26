@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(status_val["ok"], true);
         assert_eq!(status_val["data"]["state"]["phase"], "idle");
         assert_eq!(status_val["data"]["devices"][0]["id"], "test-mic");
-        assert!(status_val["data"]["models"].as_array().is_some_and(|m| !m.is_empty()));
+        assert!(status_val["data"]["models"].is_array());
 
         let ptr = agy_core_voice_cancel();
         let cancel_json = unsafe { read_c_str(ptr) };

@@ -405,28 +405,39 @@ pub fn list_input_devices() -> Vec<VoiceInputDevice> {
     }
 }
 
+pub type PcmChunkCallback = Arc<dyn Fn(&[i16]) + Send + Sync>;
+
+#[allow(dead_code)]
 pub fn spawn_capture(
     device_id: Option<String>,
     on_progress: impl Fn(f32, u64) + Send + 'static,
+) -> CoreResult<CaptureHandle> {
+    spawn_capture_with_chunks(device_id, on_progress, None)
+}
+
+pub fn spawn_capture_with_chunks(
+    device_id: Option<String>,
+    on_progress: impl Fn(f32, u64) + Send + 'static,
+    on_chunk: Option<PcmChunkCallback>,
 ) -> CoreResult<CaptureHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Arc::new(AtomicBool::new(false));
 
     #[cfg(target_os = "windows")]
     {
-        winmm::spawn_capture(device_id, stop, cancel, on_progress)
+        winmm::spawn_capture(device_id, stop, cancel, on_progress, on_chunk)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::spawn_capture(device_id, stop, cancel, on_progress)
+        linux::spawn_capture(device_id, stop, cancel, on_progress, on_chunk)
     }
     #[cfg(target_os = "macos")]
     {
-        macos::spawn_capture(device_id, stop, cancel, on_progress)
+        macos::spawn_capture(device_id, stop, cancel, on_progress, on_chunk)
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        let _ = (device_id, on_progress, stop, cancel);
+        let _ = (device_id, on_progress, on_chunk, stop, cancel);
         Err(CoreError::InvalidInput(
             "Voice recording is not supported on this platform".to_string(),
         ))
@@ -769,6 +780,7 @@ mod winmm {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
     ) -> CoreResult<CaptureHandle> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<CoreResult<()>>(1);
         let thread_stop = Arc::clone(&stop);
@@ -777,7 +789,14 @@ mod winmm {
         let join = std::thread::Builder::new()
             .name("agy-voice-winmm".to_string())
             .spawn(move || {
-                capture_thread(device_id, thread_stop, thread_cancel, on_progress, ready_tx)
+                capture_thread(
+                    device_id,
+                    thread_stop,
+                    thread_cancel,
+                    on_progress,
+                    on_chunk,
+                    ready_tx,
+                )
             })
             .map_err(CoreError::Io)?;
 
@@ -809,6 +828,7 @@ mod winmm {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
         ready_tx: mpsc::SyncSender<CoreResult<()>>,
     ) -> CoreResult<CaptureOutcome> {
         let event = unsafe { CreateEventW(ptr::null_mut(), 0, 0, ptr::null()) };
@@ -951,6 +971,11 @@ mod winmm {
                     &mut samples,
                     VOICE_MAX_SAMPLES,
                 );
+                if samples.len() > prev_len && !cancel.load(Ordering::Acquire) {
+                    if let Some(cb) = &on_chunk {
+                        cb(&samples[prev_len..]);
+                    }
+                }
                 headers[idx].dw_bytes_recorded = 0;
                 headers[idx].dw_flags &= !WHDR_DONE;
                 next_idx = (idx + 1) % BUFFER_COUNT;
@@ -1172,6 +1197,7 @@ mod linux {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
     ) -> CoreResult<CaptureHandle> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<CoreResult<()>>(1);
         let thread_stop = Arc::clone(&stop);
@@ -1180,7 +1206,14 @@ mod linux {
         let join = std::thread::Builder::new()
             .name("agy-voice-linux".to_string())
             .spawn(move || {
-                capture_thread(device_id, thread_stop, thread_cancel, on_progress, ready_tx)
+                capture_thread(
+                    device_id,
+                    thread_stop,
+                    thread_cancel,
+                    on_progress,
+                    on_chunk,
+                    ready_tx,
+                )
             })
             .map_err(CoreError::Io)?;
 
@@ -1220,20 +1253,21 @@ mod linux {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
         ready_tx: mpsc::SyncSender<CoreResult<()>>,
     ) -> CoreResult<CaptureOutcome> {
         let dev = normalized_device(device_id.as_deref());
         let mut errors = Vec::new();
 
-        match try_capture_pulse(dev, &stop, &cancel, &on_progress, &ready_tx) {
+        match try_capture_pulse(dev, &stop, &cancel, &on_progress, on_chunk.as_ref(), &ready_tx) {
             PulseOrAlsa::Done(res) => return res,
             PulseOrAlsa::Unavailable(reason) => errors.push(reason),
         }
-        match try_capture_alsa(dev, &stop, &cancel, &on_progress, &ready_tx) {
+        match try_capture_alsa(dev, &stop, &cancel, &on_progress, on_chunk.as_ref(), &ready_tx) {
             PulseOrAlsa::Done(res) => return res,
             PulseOrAlsa::Unavailable(reason) => errors.push(reason),
         }
-        match try_capture_cli(dev, &stop, &cancel, &on_progress, &ready_tx) {
+        match try_capture_cli(dev, &stop, &cancel, &on_progress, on_chunk.as_ref(), &ready_tx) {
             PulseOrAlsa::Done(res) => return res,
             PulseOrAlsa::Unavailable(reason) => errors.push(reason),
         }
@@ -1264,6 +1298,7 @@ mod linux {
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         type PaSimpleNewFn = unsafe extern "C" fn(
@@ -1379,6 +1414,11 @@ mod linux {
             }
             let prev_len = samples.len();
             decode_pcm16_le_bytes(&buf, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
+            if samples.len() > prev_len {
+                if let Some(cb) = on_chunk {
+                    cb(&samples[prev_len..]);
+                }
+            }
             if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
                 on_progress(
                     compute_rms_level(&samples[prev_len..]),
@@ -1406,6 +1446,7 @@ mod linux {
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         type SndPcmOpenFn = unsafe extern "C" fn(
@@ -1546,6 +1587,11 @@ mod linux {
             let take = frames.min(VOICE_MAX_SAMPLES.saturating_sub(samples.len()));
             let prev_len = samples.len();
             samples.extend_from_slice(&chunk[..take]);
+            if samples.len() > prev_len {
+                if let Some(cb) = on_chunk {
+                    cb(&samples[prev_len..]);
+                }
+            }
             if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
                 on_progress(
                     compute_rms_level(&samples[prev_len..]),
@@ -1575,6 +1621,7 @@ mod linux {
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
@@ -1621,22 +1668,44 @@ mod linux {
         }
         candidates.push(("arecord".to_string(), arecord_args));
 
-        try_capture_cli_candidates(
+        try_capture_cli_candidates_with_chunks(
             candidates,
             CLI_FIRST_DATA_TIMEOUT,
             stop,
             cancel,
             on_progress,
+            on_chunk,
             ready_tx,
         )
     }
 
+    #[cfg(test)]
     pub(super) fn try_capture_cli_candidates(
         candidates: Vec<(String, Vec<String>)>,
         first_data_timeout: Duration,
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        ready_tx: &mpsc::SyncSender<CoreResult<()>>,
+    ) -> PulseOrAlsa {
+        try_capture_cli_candidates_with_chunks(
+            candidates,
+            first_data_timeout,
+            stop,
+            cancel,
+            on_progress,
+            None,
+            ready_tx,
+        )
+    }
+
+    fn try_capture_cli_candidates_with_chunks(
+        candidates: Vec<(String, Vec<String>)>,
+        first_data_timeout: Duration,
+        stop: &AtomicBool,
+        cancel: &AtomicBool,
+        on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         for (program, args) in candidates {
@@ -1732,6 +1801,11 @@ mod linux {
                         }
                         let prev_len = samples.len();
                         decode_pcm16_le_bytes(slice, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
+                        if samples.len() > prev_len {
+                            if let Some(cb) = on_chunk {
+                                cb(&samples[prev_len..]);
+                            }
+                        }
                         if !got_first_data {
                             if samples.is_empty() {
                                 continue;
@@ -1864,6 +1938,7 @@ mod macos {
         last_level: f32,
         stopping: bool,
         hit_max: bool,
+        on_chunk: Option<PcmChunkCallback>,
     }
 
     unsafe extern "C" fn input_callback(
@@ -1888,6 +1963,9 @@ mod macos {
                 decode_pcm16_le_bytes(bytes, &mut carry, &mut guard.samples, VOICE_MAX_SAMPLES);
                 if guard.samples.len() > prev {
                     guard.last_level = compute_rms_level(&guard.samples[prev..]);
+                    if let Some(cb) = guard.on_chunk.clone() {
+                        cb(&guard.samples[prev..]);
+                    }
                 }
                 if guard.samples.len() >= VOICE_MAX_SAMPLES {
                     guard.hit_max = true;
@@ -1908,6 +1986,7 @@ mod macos {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
     ) -> CoreResult<CaptureHandle> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<CoreResult<()>>(1);
         let thread_stop = Arc::clone(&stop);
@@ -1915,7 +1994,9 @@ mod macos {
 
         let join = std::thread::Builder::new()
             .name("agy-voice-macos".to_string())
-            .spawn(move || capture_thread(thread_stop, thread_cancel, on_progress, ready_tx))
+            .spawn(move || {
+                capture_thread(thread_stop, thread_cancel, on_progress, on_chunk, ready_tx)
+            })
             .map_err(CoreError::Io)?;
 
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -1945,6 +2026,7 @@ mod macos {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
         ready_tx: mpsc::SyncSender<CoreResult<()>>,
     ) -> CoreResult<CaptureOutcome> {
         let format = AudioStreamBasicDescription {
@@ -1964,6 +2046,7 @@ mod macos {
             last_level: 0.0,
             stopping: false,
             hit_max: false,
+            on_chunk,
         }));
         let state_ptr = (&*state as *const Mutex<MacState>) as *mut c_void;
         let mut aq: *mut c_void = ptr::null_mut();

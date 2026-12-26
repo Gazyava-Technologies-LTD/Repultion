@@ -387,12 +387,17 @@ impl AgyService {
     ) -> CoreResult<crate::voice::VoiceState> {
         let settings = self.get_settings();
         let data_dir = lock_or_recover(&self.data_dir).clone();
+        let client = lock_or_recover(&self.server)
+            .running
+            .as_ref()
+            .map(|r| r.client.clone());
         self.voice.start_recording(
             self.rt.handle(),
             Arc::clone(&self.events),
             target_key,
             settings,
             data_dir,
+            client,
         )
     }
 
