@@ -10,6 +10,16 @@ import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 
+final _cronPattern = RegExp(
+  r'^[0-9*/,?-]+(\s+[0-9*/,?-]+){4}$',
+);
+
+bool _isValidFiveFieldCron(String raw) {
+  final trimmed = raw.trim();
+  if (!_cronPattern.hasMatch(trimmed)) return false;
+  return !trimmed.contains('?');
+}
+
 Future<void> _createAutomationDialog(
   VoidCallback onBackToChat,
   BuildContext context,
@@ -17,53 +27,84 @@ Future<void> _createAutomationDialog(
 ) async {
   final cronCtrl = TextEditingController(text: '0 9 * * 1-5');
   final promptCtrl = TextEditingController();
+  String? validationError;
   final created = await showManagedDialog<bool>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('New Scheduled Automation'),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: cronCtrl,
-              decoration: agyFieldDecoration(
-                ctx,
-                labelText: 'Cron schedule (5-field)',
-                hintText: '0 9 * * 1-5',
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => AlertDialog(
+        title: const Text('New Scheduled Automation'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: cronCtrl,
+                decoration: agyFieldDecoration(
+                  ctx,
+                  labelText: 'Cron schedule (5-field)',
+                  hintText: '0 9 * * 1-5',
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: promptCtrl,
-              maxLines: 3,
-              decoration: agyFieldDecoration(
-                ctx,
-                labelText: 'Prompt / instruction',
-                hintText: 'Summarize open PRs and send a brief report.',
+              const SizedBox(height: 12),
+              TextField(
+                controller: promptCtrl,
+                maxLines: 3,
+                decoration: agyFieldDecoration(
+                  ctx,
+                  labelText: 'Prompt / instruction',
+                  hintText: 'Summarize open PRs and send a brief report.',
+                ),
               ),
-            ),
-          ],
+              if (validationError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  validationError!,
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.error,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => popRouteOnce(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final cron = cronCtrl.text.trim();
+              final prompt = promptCtrl.text.trim();
+              if (!_isValidFiveFieldCron(cron)) {
+                setState(
+                  () => validationError =
+                      'Enter a valid 5-field cron expression (e.g. 0 9 * * 1-5).',
+                );
+                return;
+              }
+              if (prompt.isEmpty) {
+                setState(() => validationError = 'Enter a prompt.');
+                return;
+              }
+              popRouteOnce(ctx, true);
+            },
+            child: const Text('Create via /schedule'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: const Text('Create via /schedule'),
-        ),
-      ],
     ),
   );
   final cron = cronCtrl.text.trim();
   final prompt = promptCtrl.text.trim();
   cronCtrl.dispose();
   promptCtrl.dispose();
-  if (context.mounted && created == true && prompt.isNotEmpty) {
+  if (context.mounted &&
+      created == true &&
+      _isValidFiveFieldCron(cron) &&
+      prompt.isNotEmpty) {
     onBackToChat();
     await ctrl.sendMessage('/schedule $cron $prompt');
   }
@@ -75,6 +116,7 @@ Future<void> _showSidecarLogs(
   SidecarStatusItem sidecar,
 ) async {
   final logs = await ctrl.fetchSidecarLogs(sidecar.sidecarId);
+  final error = ctrl.sidecarLogsErrorFor(sidecar.sidecarId);
   if (!context.mounted) return;
   await showManagedDialog<void>(
     context: context,
@@ -83,7 +125,15 @@ Future<void> _showSidecarLogs(
       content: SizedBox(
         width: 600,
         height: 360,
-        child: logs.trim().isEmpty
+        child: error != null
+            ? Center(
+                child: Text(
+                  error,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                ),
+              )
+            : logs.trim().isEmpty
             ? const Center(child: Text('No logs recorded yet.'))
             : SingleChildScrollView(
                 child: SelectableText(
@@ -175,22 +225,6 @@ Widget buildAutomationList(
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: ctrl.serverStatus.isRunning
-                          ? () {
-                              final prompt =
-                                  t['prompt']?.toString() ??
-                                  t['name']?.toString() ??
-                                  '';
-                              if (prompt.isNotEmpty) {
-                                onBackToChat();
-                                ctrl.sendMessage(prompt);
-                              }
-                            }
-                          : null,
-                      child: const Text('Run now'),
-                    ),
                   ],
                 ),
               ),
@@ -233,16 +267,19 @@ Widget buildAutomationList(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
                               s.effectiveDisplayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: textTheme.titleSmall?.copyWith(
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            const SizedBox(width: 6),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
@@ -304,12 +341,16 @@ Widget buildAutomationList(
                             child: const Text('Web UI'),
                           ),
                         TextButton(
-                          onPressed: () => unawaited(
-                            ctrl.manageSidecar(
-                              s.sidecarId,
-                              'SIDECAR_ACTION_RESTART',
-                            ),
-                          ),
+                          onPressed:
+                              !ctrl.serverStatus.isRunning ||
+                                  ctrl.isSidecarBusy(s.sidecarId)
+                              ? null
+                              : () => unawaited(
+                                  ctrl.manageSidecar(
+                                    s.sidecarId,
+                                    'SIDECAR_ACTION_RESTART',
+                                  ),
+                                ),
                           child: const Text('Restart'),
                         ),
                         TextButton(

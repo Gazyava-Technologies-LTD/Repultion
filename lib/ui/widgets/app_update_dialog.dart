@@ -102,6 +102,7 @@ class AppUpdateDialog extends StatefulWidget {
 
 class _AppUpdateDialogState extends State<AppUpdateDialog> {
   bool _startedHere = false;
+  bool _openingReleasePage = false;
 
   @override
   void dispose() {
@@ -116,9 +117,15 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     final result = state.result;
     if (result == null) return;
     if (result.openInBrowser) {
-      final opened = await widget.updater.openReleasePage();
-      if (opened && mounted) {
-        Navigator.of(context).pop();
+      if (_openingReleasePage) return;
+      _openingReleasePage = true;
+      try {
+        final opened = await widget.updater.openReleasePage();
+        if (opened && mounted) {
+          popRouteOnce(context);
+        }
+      } finally {
+        _openingReleasePage = false;
       }
       return;
     }
@@ -217,9 +224,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         icon: openInBrowser
                             ? Icons.open_in_new_rounded
                             : Icons.inventory_2_outlined,
-                        label: openInBrowser
-                            ? 'Manual download'
-                            : result.installKind.displayLabel,
+                        label:
+                            !openInBrowser ||
+                                (result.installKind ==
+                                        AppInstallKind.linuxReadOnly &&
+                                    result.isNixInstall)
+                            ? result.installKindLabel
+                            : 'Manual download',
                       ),
                       if (result.formattedSize.isNotEmpty)
                         _MetaBadge(
@@ -233,6 +244,53 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         ),
                     ],
                   ),
+                if (result != null &&
+                    result.installKind == AppInstallKind.linuxReadOnly &&
+                    result.isNixInstall) ...[
+                  const SizedBox(height: ExpressiveSpacing.medium),
+                  Container(
+                    padding: const EdgeInsets.all(ExpressiveSpacing.medium),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer.withValues(alpha: 0.72),
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.small,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.terminal_rounded,
+                          size: 18,
+                          color: scheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: ExpressiveSpacing.small),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Installed from the Nix store. Upgrade with:',
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              SelectableText(
+                                'nix profile upgrade',
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontFamily: kCodeFontFamily,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: ExpressiveSpacing.medium),
                 Text(
                   'Release notes',
@@ -307,7 +365,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     ? null
                     : () async {
                         await widget.updater.skipCurrentVersion();
-                        if (context.mounted) Navigator.of(context).pop();
+                        if (context.mounted) popRouteOnce(context);
                       },
                 child: Text(
                   'Skip this version',
@@ -319,7 +377,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     ? null
                     : () {
                         widget.updater.dismissBanner();
-                        Navigator.of(context).pop();
+                        popRouteOnce(context);
                       },
                 child: const Text('Later'),
               ),

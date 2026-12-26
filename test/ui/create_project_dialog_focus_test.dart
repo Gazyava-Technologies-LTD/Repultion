@@ -1,17 +1,17 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/create_project_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 void main() {
   for (final brightness in Brightness.values) {
     testWidgets('Project name keeps its outline on focus in $brightness', (
       tester,
     ) async {
-      final controller = AgyController(
+      final controller = createHermeticController(
         backend: FakeNativeBackend(nativeLoaded: false, serverState: 'running'),
       );
       addTearDown(controller.dispose);

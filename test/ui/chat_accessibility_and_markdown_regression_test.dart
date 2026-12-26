@@ -40,10 +40,15 @@ Widget _app(
   home: Scaffold(body: SingleChildScrollView(child: child)),
 );
 
-Widget _card(ChatStep step, {VoidCallback? onEditMessage}) => ChatStepCard(
+Widget _card(
+  ChatStep step, {
+  VoidCallback? onEditMessage,
+  bool conversationRunning = false,
+}) => ChatStepCard(
   step: step,
   showThinking: true,
   codeFontSize: 13,
+  conversationRunning: conversationRunning,
   onEditMessage: onEditMessage,
 );
 
@@ -197,7 +202,8 @@ void main() {
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
         PathAccessException? lastError;
-        for (var i = 0; i < 20; i++) {
+        final cleanupDeadline = Stopwatch()..start();
+        while (cleanupDeadline.elapsed < const Duration(seconds: 10)) {
           try {
             if (directory.existsSync()) directory.deleteSync(recursive: true);
             return;
@@ -210,7 +216,7 @@ void main() {
           throw PathAccessException(
             directory.path,
             lastError.osError ?? const OSError(),
-            'Failed to delete temp dir after 20 retries: ${lastError.message}',
+            'Failed to delete temp dir within 10s: ${lastError.message}',
           );
         }
       });
@@ -234,6 +240,16 @@ void main() {
         await _tabTo(tester, find.widgetWithText(InkWell, 'Open file'));
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         expect(opened, 'file:///src/example.dart');
+        final imgStopwatch = Stopwatch()..start();
+        while (find.byType(Image).evaluate().isEmpty) {
+          if (imgStopwatch.elapsed >= const Duration(seconds: 10)) {
+            throw TimeoutException(
+              'Local image verification did not complete within 10s',
+            );
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
         await _tabTo(
           tester,
           find.descendant(
@@ -245,7 +261,13 @@ void main() {
           ),
         );
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-        for (var i = 0; i < 40 && find.byType(Dialog).evaluate().isEmpty; i++) {
+        final dialogStopwatch = Stopwatch()..start();
+        while (find.byType(Dialog).evaluate().isEmpty) {
+          if (dialogStopwatch.elapsed >= const Duration(seconds: 10)) {
+            throw TimeoutException(
+              'Image preview dialog did not open within 10s',
+            );
+          }
           await Future<void>.delayed(const Duration(milliseconds: 10));
           await tester.pump();
         }
@@ -317,7 +339,7 @@ void main() {
       _app(
         Column(
           children: [
-            _card(_running),
+            _card(_running, conversationRunning: true),
             const WorkStepsGroupCard(
               steps: [_running],
               showThinking: true,
@@ -382,7 +404,7 @@ void main() {
           enabled: enabled,
           child: Column(
             children: [
-              _card(step),
+              _card(step, conversationRunning: true),
               WorkStepsGroupCard(
                 steps: [step],
                 showThinking: true,

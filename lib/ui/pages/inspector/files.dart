@@ -12,6 +12,7 @@ import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/agy_search_field.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
 import '../../widgets/code_syntax.dart';
+import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
 
 import 'navigation.dart';
@@ -34,17 +35,25 @@ class _WorkspaceFileTree extends ChangeNotifier {
         : ctrl.currentDirUri;
   }
 
+  static void _evict(AgyController ctrl) {
+    final previous = _trees[ctrl];
+    if (previous == null) return;
+    _trees[ctrl] = null;
+    previous._evictAndDispose();
+  }
+
   static _WorkspaceFileTree? forController(AgyController ctrl) {
     final root = _workspaceRoot(ctrl);
     if (root == null) {
-      _trees[ctrl] = null;
+      _evict(ctrl);
       return null;
     }
     final cached = _trees[ctrl];
     if (cached != null && cached.isCurrent(ctrl)) return cached;
+    _evict(ctrl);
     if (_listeningControllers[ctrl] != true) {
       _listeningControllers[ctrl] = true;
-      ctrl.cacheEvictionSignal.addListener(() => _trees[ctrl] = null);
+      ctrl.cacheEvictionSignal.addListener(() => _evict(ctrl));
     }
     return _trees[ctrl] = _WorkspaceFileTree(root, ctrl.workspaceGeneration);
   }
@@ -58,6 +67,36 @@ class _WorkspaceFileTree extends ChangeNotifier {
   List<WorkspaceEntry>? _rowsRoot;
   List<_FileTreeRow>? _rows;
   bool refreshing = false;
+  bool _disposed = false;
+
+  void _clear() {
+    _children.clear();
+    _expanded.clear();
+    _requests.clear();
+    _failed.clear();
+    _rows = null;
+    _rowsRoot = null;
+  }
+
+  void _evictAndDispose() {
+    _clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed) dispose();
+    });
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _clear();
+    super.dispose();
+  }
 
   bool isCurrent(AgyController ctrl) =>
       identical(_trees[ctrl], this) &&
@@ -657,6 +696,11 @@ class InspectorFilesTab extends StatelessWidget {
         children: [
           if (state.openFileTabs.length > 1) _fileTabs(context),
           _editorToolbar(context),
+          if (ctrl.openedFileReadOnlyEncoding)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text('Not UTF-8, editing disabled'),
+            ),
           if (ctrl.openedFileConflict != null)
             TextButton.icon(
               onPressed: () => state.compareFileConflict(ctrl),
@@ -683,6 +727,60 @@ class InspectorFilesTab extends StatelessWidget {
       ),
     );
   }
+
+  Future<bool> _confirmDiscardEditorChanges(
+    BuildContext context,
+    String uri,
+  ) async {
+    final generation = ctrl.workspaceGeneration;
+    final request = ctrl.fileOpenRequest;
+    final revision = ctrl.fileEditRevision(uri);
+    final fileName = p.basename(fileUriToPath(uri));
+    final confirmed = await showManagedDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Discard editor changes in $fileName?'),
+        content: const Text('Your unsaved edits will be lost.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true ||
+        !context.mounted ||
+        state.activeTab != InspectorTab.files ||
+        !identical(state.controller, ctrl) ||
+        ctrl.workspaceGeneration != generation ||
+        ctrl.fileOpenRequest != request ||
+        ctrl.fileEditRevision(uri) != revision) {
+      return false;
+    }
+    return ctrl.discardFileEdits(uri);
+  }
+
+  Future<void> _closeFileTab(BuildContext context, String uri) async {
+    final dirty = ctrl.isFileDirty(uri);
+    if (dirty && !await _confirmDiscardEditorChanges(context, uri)) return;
+    if (!context.mounted ||
+        state.activeTab != InspectorTab.files ||
+        !identical(state.controller, ctrl) ||
+        ctrl.isFileDirty(uri)) {
+      return;
+    }
+    state.updatePanel(() => state.openFileTabs.remove(uri));
+    if (ctrl.openedFileUri == uri && state.openFileTabs.isNotEmpty) {
+      await ctrl.openFile(state.openFileTabs.last);
+    }
+  }
+
+  bool get _editing => state.editMode && !ctrl.openedFileReadOnlyEncoding;
 
   Widget _fileTabs(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -758,24 +856,7 @@ class InspectorFilesTab extends StatelessWidget {
                             ),
                             iconSize: 14,
                             color: foreground,
-                            onPressed: () {
-                              if (ctrl.isFileDirty(tabUri)) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Save changes before closing this tab.',
-                                    ),
-                                  ),
-                                );
-                                return;
-                              }
-                              state.updatePanel(
-                                () => state.openFileTabs.remove(tabUri),
-                              );
-                              if (active && state.openFileTabs.isNotEmpty) {
-                                ctrl.openFile(state.openFileTabs.last);
-                              }
-                            },
+                            onPressed: () => _closeFileTab(context, tabUri),
                             icon: const Icon(Icons.close_rounded),
                           ),
                         ],
@@ -806,6 +887,30 @@ class InspectorFilesTab extends StatelessWidget {
         ),
       ),
     );
+    final title = ctrl.openedFileDirty
+        ? Row(
+            children: [
+              Expanded(child: fileName),
+              IconButton(
+                tooltip: 'Revert file',
+                constraints: const BoxConstraints.tightFor(
+                  width: 34,
+                  height: 30,
+                ),
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: ctrl.savingOpenedFile
+                    ? null
+                    : () => _confirmDiscardEditorChanges(
+                        context,
+                        ctrl.openedFileUri!,
+                      ),
+                icon: const Icon(Icons.undo_rounded),
+              ),
+            ],
+          )
+        : fileName;
     final actions = _editorActions(context);
     return Container(
       decoration: BoxDecoration(
@@ -822,13 +927,13 @@ class InspectorFilesTab extends StatelessWidget {
               MediaQuery.textScalerOf(context).scale(14) >= 21) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [fileName, actions],
+              children: [title, actions],
             );
           }
           return Row(
             spacing: 8,
             children: [
-              Expanded(child: fileName),
+              Expanded(child: title),
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: constraints.maxWidth - 84,
@@ -867,7 +972,8 @@ class InspectorFilesTab extends StatelessWidget {
                   : 'Preview',
             ),
           ),
-        ] else if (ctrl.openedFileKind == FilePreviewKind.text) ...[
+        ] else if (ctrl.openedFileKind == FilePreviewKind.text &&
+            !ctrl.openedFileReadOnlyEncoding) ...[
           TextButton(
             onPressed: () => state.updatePanel(() {
               state.editMode = !state.editMode;
@@ -887,10 +993,10 @@ class InspectorFilesTab extends StatelessWidget {
             iconSize: 16,
             onPressed: () {
               final filePath = fileUriToPath(ctrl.openedFileUri!);
-              final content = state.editMode
+              final content = _editing
                   ? state.editorCtrl.text
                   : ctrl.openedFileContent;
-              final sel = state.editMode
+              final sel = _editing
                   ? state.editorCtrl.selection
                   : const TextSelection.collapsed(offset: -1);
               final selectedText =
@@ -946,7 +1052,7 @@ class InspectorFilesTab extends StatelessWidget {
             onPressed: () => state.updatePanel(() {
               if (state.splitFileUri == null) {
                 state.splitFileUri = ctrl.openedFileUri;
-                state.splitFileContent = state.editMode
+                state.splitFileContent = _editing
                     ? state.editorCtrl.text
                     : ctrl.openedFileContent;
               } else {
@@ -976,6 +1082,8 @@ class InspectorFilesTab extends StatelessWidget {
   Widget _findBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final searchPattern = state.editorCtrl.searchPattern;
+    final caseSensitive = state.editorCtrl.searchCaseSensitive;
+    final wholeWord = state.editorCtrl.searchWholeWord;
     return Container(
       color: scheme.surfaceContainerLow,
       padding: const EdgeInsets.fromLTRB(10, 4, 8, 6),
@@ -999,11 +1107,60 @@ class InspectorFilesTab extends StatelessWidget {
                   ),
                 ),
               ),
+              IconButton(
+                tooltip: 'Match case',
+                isSelected: caseSensitive,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 28,
+                  height: 28,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: () {
+                  state.editorCtrl.searchCaseSensitive = !caseSensitive;
+                  state.updatePanel(() {});
+                },
+                icon: Text(
+                  'Aa',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: caseSensitive
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                    fontWeight: caseSensitive ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Match whole word',
+                isSelected: wholeWord,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 28,
+                  height: 28,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: () {
+                  state.editorCtrl.searchWholeWord = !wholeWord;
+                  state.updatePanel(() {});
+                },
+                icon: Text(
+                  r'\b',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: wholeWord
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                    fontWeight: wholeWord ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
               if (searchPattern != null)
-                Text(
-                  '${searchPattern.allMatches(state.editMode ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '${searchPattern.allMatches(_editing ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
                 ),
               IconButton(
                 tooltip: 'Close find and replace',
@@ -1018,7 +1175,7 @@ class InspectorFilesTab extends StatelessWidget {
               ),
             ],
           ),
-          if (state.editMode) _replaceBar(context),
+          if (_editing) _replaceBar(context),
         ],
       ),
     );
@@ -1088,7 +1245,7 @@ class InspectorFilesTab extends StatelessWidget {
           ctrl.settings.codeFontSize,
         ),
       _ =>
-        !state.editMode
+        !_editing
             ? HighlightedCodeViewer(
                 key: ValueKey(ctrl.openedFileUri),
                 content: ctrl.openedFileContent,
@@ -1096,9 +1253,13 @@ class InspectorFilesTab extends StatelessWidget {
                 fontSize: ctrl.settings.codeFontSize - 0.5,
                 highlightStartLine: ctrl.openedFileHighlightStart,
                 highlightEndLine: ctrl.openedFileHighlightEnd,
+                searchPattern: state.fileFindOpen
+                    ? state.editorCtrl.searchPattern
+                    : null,
                 addedLineNumbers: state.diffs.addedLinesForUri(
                   ctrl,
                   ctrl.openedFileUri!,
+                  content: ctrl.openedFileContent,
                 ),
                 onStartLineComment: () {
                   state.fileCommentTarget = ctrl.captureChatDraft();

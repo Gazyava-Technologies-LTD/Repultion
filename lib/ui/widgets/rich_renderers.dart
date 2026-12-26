@@ -1,6 +1,8 @@
-import 'dart:convert';
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart'
+    show GestureBinding, PointerScrollEvent;
 import 'package:flutter/services.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,7 @@ import '../theme.dart' show kCodeFontFamily;
 
 const _richCacheEntries = 64;
 const _richCacheSourceLimit = 8192;
+const _mermaidLineLimit = 4096;
 final _latexAstCache = <String, LatexNode>{};
 final _mermaidGraphCache = <String, MermaidGraph>{};
 final _mermaidLayoutCache =
@@ -176,6 +179,13 @@ class LatexBigOp extends LatexNode {
   final LatexNode? upper;
 }
 
+class LatexAccent extends LatexNode {
+  const LatexAccent(this.accent, this.base, {this.below = false});
+  final String accent;
+  final LatexNode base;
+  final bool below;
+}
+
 class LatexMatrix extends LatexNode {
   const LatexMatrix(this.rows, {this.leftDelim = '(', this.rightDelim = ')'});
   final List<List<LatexNode>> rows;
@@ -183,19 +193,67 @@ class LatexMatrix extends LatexNode {
   final String rightDelim;
 }
 
+const int _latexMaxLength = 64 * 1024;
+const int _latexMaxDepth = 256;
+const int _latexMaxNodes = 2048;
+
+const Map<String, String> _kLatexAccents = {
+  'hat': 'ˆ',
+  'widehat': 'ˆ',
+  'tilde': '˜',
+  'widetilde': '˜',
+  'bar': '¯',
+  'overline': '¯',
+  'vec': '→',
+  'dot': '˙',
+  'ddot': '¨',
+  'acute': '´',
+  'grave': '`',
+  'check': 'ˇ',
+  'breve': '˘',
+  'underline': '_',
+};
+
+class _LatexLimitExceeded implements Exception {
+  const _LatexLimitExceeded();
+}
+
 /// Parses a LaTeX math expression into a renderable [LatexNode] tree.
 LatexNode parseLatexExpression(String input) {
   final source = input.trim();
-  LatexNode parse() => _LatexParser(source).parseSequence();
+  if (source.length > _latexMaxLength) {
+    return LatexText(source);
+  }
+  LatexNode parse() {
+    try {
+      return _LatexParser(source).parseSequence();
+    } on _LatexLimitExceeded {
+      return LatexText(source);
+    }
+  }
+
   return source.length <= _richCacheSourceLimit
       ? _cached(_latexAstCache, source, parse)
       : parse();
 }
 
 class _LatexParser {
-  _LatexParser(this.src);
+  _LatexParser(this.src, {int initialDepth = 0, int initialNodes = 0})
+    : _depth = initialDepth,
+      _nodes = initialNodes;
   final String src;
   int pos = 0;
+  int _depth;
+  int _nodes;
+
+  static bool _isAsciiLetter(int cu) =>
+      (cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A);
+  static bool _isDigitOrDot(int cu) =>
+      (cu >= 0x30 && cu <= 0x39) || cu == 0x2E;
+
+  void _countNode() {
+    if (++_nodes > _latexMaxNodes) throw const _LatexLimitExceeded();
+  }
 
   bool get eof => pos >= src.length;
   String get peek => eof ? '' : src[pos];
@@ -207,47 +265,58 @@ class _LatexParser {
   }
 
   LatexNode parseSequence({String? stopChar, String? stopCmd}) {
-    final nodes = <LatexNode>[];
-    while (!eof) {
-      skipSpaces();
-      if (eof) break;
-      if (stopChar != null && peek == stopChar) {
-        pos++;
-        break;
-      }
-      if (stopCmd != null && src.startsWith(stopCmd, pos)) {
-        break;
-      }
-      final atom = _parseAtom();
-      if (atom == null) break;
-
-      // Attach optional superscript/subscript (^ and _).
-      LatexNode? sup;
-      LatexNode? sub;
+    if (++_depth > _latexMaxDepth) throw const _LatexLimitExceeded();
+    try {
+      final nodes = <LatexNode>[];
       while (!eof) {
         skipSpaces();
         if (eof) break;
-        if (peek == '^' && sup == null) {
+        if (stopChar != null && peek == stopChar) {
           pos++;
-          sup = _parseGroupOrSingle();
-        } else if (peek == '_' && sub == null) {
-          pos++;
-          sub = _parseGroupOrSingle();
-        } else {
           break;
         }
-      }
+        if (peek == '}' && stopChar != '}') {
+          pos++;
+          _countNode();
+          nodes.add(const LatexText('}'));
+          continue;
+        }
+        if (stopCmd != null && src.startsWith(stopCmd, pos)) {
+          break;
+        }
+        final atom = _parseAtom();
+        if (atom == null) break;
 
-      if (atom is LatexBigOp && (sup != null || sub != null)) {
-        nodes.add(LatexBigOp(atom.symbol, lower: sub, upper: sup));
-      } else if (sup != null || sub != null) {
-        nodes.add(LatexScript(atom, sup: sup, sub: sub));
-      } else {
-        nodes.add(atom);
+        // Attach optional superscript/subscript (^ and _).
+        LatexNode? sup;
+        LatexNode? sub;
+        while (!eof) {
+          skipSpaces();
+          if (eof) break;
+          if (peek == '^' && sup == null) {
+            pos++;
+            sup = _parseGroupOrSingle();
+          } else if (peek == '_' && sub == null) {
+            pos++;
+            sub = _parseGroupOrSingle();
+          } else {
+            break;
+          }
+        }
+
+        if (atom is LatexBigOp && (sup != null || sub != null)) {
+          nodes.add(LatexBigOp(atom.symbol, lower: sub, upper: sup));
+        } else if (sup != null || sub != null) {
+          nodes.add(LatexScript(atom, sup: sup, sub: sub));
+        } else {
+          nodes.add(atom);
+        }
       }
+      if (nodes.length == 1) return nodes.first;
+      return LatexSeq(List.unmodifiable(nodes));
+    } finally {
+      _depth--;
     }
-    if (nodes.length == 1) return nodes.first;
-    return LatexSeq(List.unmodifiable(nodes));
   }
 
   LatexNode _parseGroupOrSingle() {
@@ -257,12 +326,17 @@ class _LatexParser {
       pos++;
       return parseSequence(stopChar: '}');
     }
-    return _parseAtom() ?? const LatexText('');
+    if (++_depth > _latexMaxDepth) throw const _LatexLimitExceeded();
+    try {
+      return _parseAtom(singleToken: true) ?? const LatexText('');
+    } finally {
+      _depth--;
+    }
   }
 
   String _readCommandName() {
     final start = pos;
-    while (!eof && RegExp(r'[A-Za-z]').hasMatch(src[pos])) {
+    while (!eof && _isAsciiLetter(src.codeUnitAt(pos))) {
       pos++;
     }
     if (pos == start && !eof) {
@@ -271,9 +345,10 @@ class _LatexParser {
     return src.substring(start, pos);
   }
 
-  LatexNode? _parseAtom() {
+  LatexNode? _parseAtom({bool singleToken = false}) {
     skipSpaces();
     if (eof) return null;
+    _countNode();
     final ch = peek;
 
     if (ch == '{') {
@@ -289,6 +364,16 @@ class _LatexParser {
       pos++;
       if (eof) return const LatexText(r'\');
       final cmd = _readCommandName();
+
+      if (cmd == 'displaystyle' ||
+          cmd == 'textstyle' ||
+          cmd == 'scriptstyle' ||
+          cmd == 'scriptscriptstyle' ||
+          cmd == 'limits' ||
+          cmd == 'nolimits' ||
+          cmd == 'relax') {
+        return const LatexText('');
+      }
 
       if (cmd == 'frac' || cmd == 'dfrac' || cmd == 'tfrac') {
         final num = _parseGroupOrSingle();
@@ -328,12 +413,35 @@ class _LatexParser {
         return const LatexText('');
       }
 
-      if (cmd == 'text' || cmd == 'mathrm' || cmd == 'operatorname') {
+      if (_kLatexAccents.containsKey(cmd)) {
+        final base = _parseGroupOrSingle();
+        return LatexAccent(
+          _kLatexAccents[cmd]!,
+          base,
+          below: cmd == 'underline',
+        );
+      }
+
+      if (cmd == 'text' ||
+          cmd == 'mathrm' ||
+          cmd == 'operatorname' ||
+          cmd == 'mathsf' ||
+          cmd == 'mathtt') {
         final inner = _readBraceText();
         return LatexText(inner);
       }
 
-      if (cmd == 'mathbf' || cmd == 'boldsymbol') {
+      if (cmd == 'mathcal' ||
+          cmd == 'mathscr' ||
+          cmd == 'mathfrak' ||
+          cmd == 'mathit' ||
+          cmd == 'textit' ||
+          cmd == 'emph') {
+        final inner = _readBraceText();
+        return LatexText(inner, italic: true);
+      }
+
+      if (cmd == 'mathbf' || cmd == 'boldsymbol' || cmd == 'textbf') {
         final inner = _readBraceText();
         return LatexText(inner, bold: true);
       }
@@ -363,13 +471,18 @@ class _LatexParser {
     }
 
     // Numbers or identifiers or operators
-    if (RegExp(r'[A-Za-z]').hasMatch(ch)) {
+    final cu = ch.codeUnitAt(0);
+    if (_isAsciiLetter(cu)) {
       pos++;
       return LatexText(ch, italic: true);
     }
-    if (RegExp(r'[0-9.]').hasMatch(ch)) {
+    if (_isDigitOrDot(cu)) {
+      if (singleToken) {
+        pos++;
+        return LatexText(ch);
+      }
       final start = pos;
-      while (!eof && RegExp(r'[0-9.]').hasMatch(src[pos])) {
+      while (!eof && _isDigitOrDot(src.codeUnitAt(pos))) {
         pos++;
       }
       return LatexText(src.substring(start, pos));
@@ -390,6 +503,10 @@ class _LatexParser {
     var depth = 1;
     final start = pos;
     while (!eof && depth > 0) {
+      if (src[pos] == r'\' && pos + 1 < src.length) {
+        pos += 2;
+        continue;
+      }
       if (src[pos] == '{') depth++;
       if (src[pos] == '}') depth--;
       pos++;
@@ -399,35 +516,139 @@ class _LatexParser {
   }
 
   LatexNode _parseEnvironment(String env) {
-    final endTag = '\\end{$env}';
-    final endIdx = src.indexOf(endTag, pos);
-    final body = endIdx >= 0 ? src.substring(pos, endIdx) : src.substring(pos);
-    pos = endIdx >= 0 ? endIdx + endTag.length : src.length;
+    if (++_depth > _latexMaxDepth) throw const _LatexLimitExceeded();
+    try {
+      final beginTag = '\\begin{$env}';
+      final endTag = '\\end{$env}';
+      var depth = 1;
+      var search = pos;
+      var endIdx = -1;
+      while (depth > 0) {
+        final nextBegin = src.indexOf(beginTag, search);
+        final nextEnd = src.indexOf(endTag, search);
+        if (nextEnd < 0) break;
+        if (nextBegin >= 0 && nextBegin < nextEnd) {
+          if (!_isEscapedBackslash(src, nextBegin)) {
+            depth++;
+          }
+          search = nextBegin + beginTag.length;
+        } else {
+          if (!_isEscapedBackslash(src, nextEnd)) {
+            depth--;
+            if (depth == 0) {
+              endIdx = nextEnd;
+            }
+          }
+          search = nextEnd + endTag.length;
+        }
+      }
+      final body =
+          endIdx >= 0 ? src.substring(pos, endIdx) : src.substring(pos);
+      pos = endIdx >= 0 ? endIdx + endTag.length : src.length;
 
-    final rawRows = body
-        .split(r'\\')
-        .map((r) => r.trim())
-        .where((r) => r.isNotEmpty)
-        .toList();
-    final rows = <List<LatexNode>>[
-      for (final r in rawRows)
-        [
-          for (final cell in r.split('&')) parseLatexExpression(cell.trim()),
-        ],
-    ];
+      final rawRows = _splitEnvTopLevel(body, r'\\')
+          .map((r) => r.trim())
+          .where((r) => r.isNotEmpty)
+          .toList();
+      final rows = <List<LatexNode>>[];
+      for (final r in rawRows) {
+        _countNode();
+        final row = <LatexNode>[];
+        for (final cell in _splitEnvTopLevel(r, '&')) {
+          _countNode();
+          final sub = _LatexParser(
+            cell.trim(),
+            initialDepth: _depth,
+            initialNodes: _nodes,
+          );
+          row.add(sub.parseSequence());
+          _nodes = sub._nodes;
+        }
+        rows.add(row);
+      }
 
-    final (left, right) = switch (env) {
-      'bmatrix' => ('[', ']'),
-      'Bmatrix' => ('{', '}'),
-      'vmatrix' => ('|', '|'),
-      'Vmatrix' => ('‖', '‖'),
-      'matrix' || 'aligned' || 'align' || 'cases' => ('', ''),
-      _ => ('(', ')'),
-    };
-    return LatexMatrix(
-      List.unmodifiable(rows.map((row) => List<LatexNode>.unmodifiable(row))),
-      leftDelim: left,
-      rightDelim: right,
+      final (left, right) = switch (env) {
+        'bmatrix' => ('[', ']'),
+        'Bmatrix' => ('{', '}'),
+        'vmatrix' => ('|', '|'),
+        'Vmatrix' => ('‖', '‖'),
+        'matrix' || 'aligned' || 'align' || 'cases' => ('', ''),
+        _ => ('(', ')'),
+      };
+      return LatexMatrix(
+        List.unmodifiable(rows.map((row) => List<LatexNode>.unmodifiable(row))),
+        leftDelim: left,
+        rightDelim: right,
+      );
+    } finally {
+      _depth--;
+    }
+  }
+}
+
+bool _isEscapedBackslash(String src, int index) {
+  var count = 0;
+  for (var i = index - 1; i >= 0 && src.codeUnitAt(i) == 0x5c; i--) {
+    count++;
+  }
+  return count.isOdd;
+}
+
+List<String> _splitEnvTopLevel(String input, String delimiter) {
+  final parts = <String>[];
+  var start = 0;
+  var envDepth = 0;
+  var i = 0;
+  while (i < input.length) {
+    if (envDepth > 0 && input.startsWith(r'\\', i)) {
+      i += 2;
+      continue;
+    }
+    if (input.startsWith(r'\begin{', i) && !_isEscapedBackslash(input, i)) {
+      envDepth++;
+      i += 7;
+      continue;
+    }
+    if (input.startsWith(r'\end{', i) &&
+        envDepth > 0 &&
+        !_isEscapedBackslash(input, i)) {
+      envDepth--;
+      i += 5;
+      continue;
+    }
+    if (envDepth == 0 && input.startsWith(delimiter, i)) {
+      parts.add(input.substring(start, i));
+      i += delimiter.length;
+      start = i;
+      continue;
+    }
+    i++;
+  }
+  parts.add(input.substring(start));
+  return parts;
+}
+
+/// Renders an inline LaTeX math expression natively inside text spans.
+class InlineLatexMathView extends StatelessWidget {
+  const InlineLatexMathView({
+    super.key,
+    required this.source,
+    this.fontSize = 14,
+  });
+
+  final String source;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final ast = parseLatexExpression(source);
+    return Semantics(
+      label: source,
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: _LatexNodeView(ast, fontSize),
+      ),
     );
   }
 }
@@ -449,11 +670,44 @@ class NativeLatexMathView extends StatefulWidget {
 
 class _NativeLatexMathViewState extends State<NativeLatexMathView> {
   bool _showSource = false;
+  bool _copied = false;
+  Timer? _copyReset;
+  late LatexNode _ast;
+
+  @override
+  void initState() {
+    super.initState();
+    _ast = parseLatexExpression(widget.source);
+  }
+
+  @override
+  void didUpdateWidget(covariant NativeLatexMathView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source != widget.source) {
+      _ast = parseLatexExpression(widget.source);
+    }
+  }
+
+  Future<void> _copySource() async {
+    await Clipboard.setData(ClipboardData(text: widget.source));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copyReset?.cancel();
+    _copyReset = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _copyReset?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final ast = parseLatexExpression(widget.source);
+    final ast = _ast;
 
     return Material(
       color: scheme.surfaceContainerLow,
@@ -486,16 +740,18 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
                   ),
                 ),
                 const SizedBox(width: 4),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => Clipboard.setData(ClipboardData(text: widget.source)),
-                  child: Padding(
+                IconButton(
+                  tooltip: _copied ? 'Copied' : 'Copy LaTeX',
+                  onPressed: _copySource,
+                  iconSize: 13,
+                  constraints: const BoxConstraints(),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.all(4),
-                    child: Icon(
-                      Icons.copy_rounded,
-                      size: 13,
-                      color: scheme.onSurfaceVariant,
-                    ),
+                  ),
+                  color: _copied ? scheme.primary : scheme.onSurfaceVariant,
+                  icon: Icon(
+                    _copied ? Icons.check_rounded : Icons.copy_rounded,
                   ),
                 ),
               ],
@@ -515,10 +771,14 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
               ),
             )
           else
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-              child: _LatexNodeView(ast, widget.fontSize),
+            Semantics(
+              label: widget.source,
+              excludeSemantics: true,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                child: _LatexNodeView(ast, widget.fontSize),
+              ),
             ),
         ],
       ),
@@ -602,8 +862,44 @@ MermaidGraph parseMermaidDiagram(String source) {
   );
 }
 
+@visibleForTesting
+MermaidGraph parseMermaidForTest(String source) => parseMermaidDiagram(source);
+
+const _mermaidMaxNodes = 128;
+const _mermaidMaxEdges = 256;
+const _mermaidMaxSourceLength = 64 * 1024;
+const _mermaidMaxLines = 2048;
+
+MermaidGraph _emptyMermaidGraph(MermaidDiagramKind kind, bool horizontal) =>
+    MermaidGraph._parsed(
+      false,
+      kind: kind,
+      horizontal: horizontal,
+      nodes: const [],
+      edges: const [],
+    );
+
 MermaidGraph _parseMermaidDiagram(String source) {
-  final lines = const LineSplitter().convert(source);
+  if (source.length > _mermaidMaxSourceLength) {
+    return _emptyMermaidGraph(MermaidDiagramKind.flowchart, false);
+  }
+  final lines = <String>[];
+  var start = 0;
+  while (start <= source.length && lines.length <= _mermaidMaxLines) {
+    final nl = source.indexOf('\n', start);
+    var end = nl == -1 ? source.length : nl;
+    if (end > start && source.codeUnitAt(end - 1) == 0x0D) {
+      end--;
+    }
+    if (end - start <= _mermaidLineLimit) {
+      lines.add(source.substring(start, end));
+    }
+    if (nl == -1) break;
+    start = nl + 1;
+  }
+  if (lines.length > _mermaidMaxLines) {
+    return _emptyMermaidGraph(MermaidDiagramKind.flowchart, false);
+  }
   var kind = MermaidDiagramKind.flowchart;
   var horizontal = false;
 
@@ -628,21 +924,29 @@ MermaidGraph _parseMermaidDiagram(String source) {
 
   final nodeMap = <String, MermaidNode>{};
   final edges = <MermaidEdge>[];
-  MermaidGraph graph({required bool horizontal}) => MermaidGraph._parsed(
-    source.length <= _richCacheSourceLimit,
-    kind: kind,
-    horizontal: horizontal,
-    nodes: nodeMap.values,
-    edges: edges,
-  );
+  var limitExceeded = false;
+  MermaidGraph graph({required bool horizontal}) => limitExceeded
+      ? _emptyMermaidGraph(kind, horizontal)
+      : MermaidGraph._parsed(
+          source.length <= _richCacheSourceLimit,
+          kind: kind,
+          horizontal: horizontal,
+          nodes: nodeMap.values,
+          edges: edges,
+        );
 
   void ensureNode(String id, [String? label, MermaidNodeShape? shape]) {
+    if (limitExceeded) return;
     final cleanId = id.trim();
     if (cleanId.isEmpty) return;
     final cleanLabel =
         (label ?? '').trim().replaceAll('"', '').replaceAll("'", '');
     final existing = nodeMap[cleanId];
     if (existing == null) {
+      if (nodeMap.length >= _mermaidMaxNodes) {
+        limitExceeded = true;
+        return;
+      }
       nodeMap[cleanId] = MermaidNode(
         id: cleanId,
         label: cleanLabel.isNotEmpty ? cleanLabel : cleanId,
@@ -660,10 +964,20 @@ MermaidGraph _parseMermaidDiagram(String source) {
     }
   }
 
+  void addEdge(MermaidEdge edge) {
+    if (limitExceeded) return;
+    if (edges.length >= _mermaidMaxEdges) {
+      limitExceeded = true;
+      return;
+    }
+    edges.add(edge);
+  }
+
   if (kind == MermaidDiagramKind.sequence) {
     final partRe = RegExp(r'^(?:participant|actor)\s+([A-Za-z0-9_]+)(?:\s+as\s+(.+))?$');
     final msgRe = RegExp(r'^([A-Za-z0-9_]+)\s*(--?>>?|--?>|->)\s*([A-Za-z0-9_]+)\s*:\s*(.*)$');
     for (final raw in lines) {
+      if (limitExceeded) break;
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('%%') || line.startsWith('sequenceDiagram')) {
         continue;
@@ -681,7 +995,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
         final label = (mm.group(4) ?? '').trim();
         ensureNode(from, null, MermaidNodeShape.rect);
         ensureNode(to, null, MermaidNodeShape.rect);
-        edges.add(MermaidEdge(
+        addEdge(MermaidEdge(
           from: from,
           to: to,
           label: label,
@@ -695,6 +1009,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
   if (kind == MermaidDiagramKind.state) {
     final stateRe = RegExp(r'^(\[\*\]|[A-Za-z0-9_]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_]+)(?:\s*:\s*(.*))?$');
     for (final raw in lines) {
+      if (limitExceeded) break;
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('%%') || line.startsWith('stateDiagram')) {
         continue;
@@ -706,7 +1021,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
         final label = (sm.group(3) ?? '').trim();
         ensureNode(from, from == '[*]' ? 'Start' : from);
         ensureNode(to, to == '[*]' ? 'End' : to);
-        edges.add(MermaidEdge(from: from, to: to, label: label));
+        addEdge(MermaidEdge(from: from, to: to, label: label));
       }
     }
     return graph(horizontal: false);
@@ -717,7 +1032,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
       r'([A-Za-z0-9_]+)(?:\s*(\(\(|\(\[|\[|\(|\{)([^\]\)\}]+)(?:\)\)|\]\)|\]|\)|\}))?';
   const edgePattern =
       r'\s*(--+>|==+>|-\.+->)\s*(?:\|([^|]+)\|\s*)?' + nodePattern;
-  final nodeRe = RegExp('$nodePattern(?=$edgePattern)');
+  final nodeRe = RegExp(nodePattern);
   final edgeRe = RegExp(edgePattern);
 
   MermaidNodeShape shapeFromOpen(String? open) => switch (open) {
@@ -728,6 +1043,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
       };
 
   for (final raw in lines) {
+    if (limitExceeded) break;
     final line = raw.trim();
     if (line.isEmpty ||
         line.startsWith('%%') ||
@@ -739,45 +1055,142 @@ MermaidGraph _parseMermaidDiagram(String source) {
         line.startsWith('classDef ')) {
       continue;
     }
-    final firstNode = nodeRe.firstMatch(line);
-    if (firstNode == null) continue;
-    var segment = edgeRe.matchAsPrefix(line, firstNode.end);
-    var from = firstNode.group(1)!;
-    ensureNode(from, firstNode.group(3), shapeFromOpen(firstNode.group(2)));
-    while (segment != null) {
-      final arrow = segment.group(1)!;
-      final to = segment.group(3)!;
-      ensureNode(to, segment.group(5), shapeFromOpen(segment.group(4)));
-      edges.add(
-        MermaidEdge(
-          from: from,
-          to: to,
-          label: (segment.group(2) ?? '').trim(),
-          dashed: arrow.contains('.'),
-          thick: arrow.contains('='),
-        ),
-      );
-      from = to;
-      segment = edgeRe.matchAsPrefix(line, segment.end);
+    for (final statement in _mermaidFlowStatements(line)) {
+      if (limitExceeded) break;
+      final firstNode = nodeRe.matchAsPrefix(statement);
+      if (firstNode == null) continue;
+      var segment = edgeRe.matchAsPrefix(statement, firstNode.end);
+      if (segment == null) continue;
+      var from = firstNode.group(1)!;
+      ensureNode(from, firstNode.group(3), shapeFromOpen(firstNode.group(2)));
+      while (segment != null && !limitExceeded) {
+        final arrow = segment.group(1)!;
+        final to = segment.group(3)!;
+        ensureNode(to, segment.group(5), shapeFromOpen(segment.group(4)));
+        addEdge(
+          MermaidEdge(
+            from: from,
+            to: to,
+            label: (segment.group(2) ?? '').trim(),
+            dashed: arrow.contains('.'),
+            thick: arrow.contains('='),
+          ),
+        );
+        from = to;
+        segment = edgeRe.matchAsPrefix(statement, segment.end);
+      }
     }
   }
 
   return graph(horizontal: horizontal);
 }
 
-class NativeMermaidCanvas extends StatelessWidget {
+Iterable<String> _mermaidFlowStatements(String line) sync* {
+  if (!line.contains(';')) {
+    yield line;
+    return;
+  }
+
+  var start = 0;
+  int? labelEnd;
+  for (var i = 0; i < line.length; i++) {
+    final unit = line.codeUnitAt(i);
+    if (labelEnd != null) {
+      if (unit == labelEnd) labelEnd = null;
+    } else if (unit == 0x3b) { // ;
+      yield line.substring(start, i).trim();
+      start = i + 1;
+    } else {
+      // Node shapes and |edge labels| can contain statement separators.
+      labelEnd = switch (unit) {
+        0x28 => 0x29, // ( )
+        0x5b => 0x5d, // [ ]
+        0x7b => 0x7d, // { }
+        0x7c => 0x7c, // | |
+        _ => null,
+      };
+    }
+  }
+  yield line.substring(start).trim();
+}
+
+class NativeMermaidCanvas extends StatefulWidget {
   const NativeMermaidCanvas({
     super.key,
     required this.graph,
+    this.source,
   });
 
   final MermaidGraph graph;
+  final String? source;
+
+  @override
+  State<NativeMermaidCanvas> createState() => _NativeMermaidCanvasState();
+}
+
+class _NativeMermaidCanvasState extends State<NativeMermaidCanvas> {
+  static const double _minScale = 0.6;
+  static const double _maxScale = 2.2;
+
+  final TransformationController _transformationController =
+      TransformationController();
+
+  @override
+  void dispose() {
+    _transformationController.dispose();
+    super.dispose();
+  }
+
+  bool _isCtrlPressed() {
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+    return keys.contains(LogicalKeyboardKey.controlLeft) ||
+        keys.contains(LogicalKeyboardKey.controlRight);
+  }
+
+  Matrix4 _clampTransform(Matrix4 matrix, double scale, Size canvasSize) {
+    final viewport = context.size;
+    if (viewport == null || viewport.isEmpty) return matrix;
+    const margin = 24.0;
+    final scaledW = canvasSize.width * scale;
+    final scaledH = canvasSize.height * scale;
+    final minTx = math.min(0.0, viewport.width - scaledW) - margin;
+    final maxTx = math.max(0.0, viewport.width - scaledW) + margin;
+    final minTy = math.min(0.0, viewport.height - scaledH) - margin;
+    final maxTy = math.max(0.0, viewport.height - scaledH) + margin;
+    final t = matrix.getTranslation();
+    final tx = t.x.clamp(minTx, maxTx);
+    final ty = t.y.clamp(minTy, maxTy);
+    if (tx != t.x || ty != t.y) {
+      matrix.setTranslationRaw(tx, ty, t.z);
+    }
+    return matrix;
+  }
+
+  void _zoomAt(Offset focalPoint, double scrollDeltaDy, Size canvasSize) {
+    final currentScale = _transformationController.value.getMaxScaleOnAxis();
+    final scaleFactor = math.exp(-scrollDeltaDy / 200.0);
+    final nextScale = (currentScale * scaleFactor).clamp(_minScale, _maxScale);
+    if ((nextScale - currentScale).abs() < 1e-6) return;
+    final ratio = nextScale / currentScale;
+    final current = _transformationController.value.clone();
+    final next = Matrix4.identity()
+      ..translateByDouble(focalPoint.dx, focalPoint.dy, 0, 1)
+      ..scaleByDouble(ratio, ratio, 1, 1)
+      ..translateByDouble(-focalPoint.dx, -focalPoint.dy, 0, 1)
+      ..multiply(current);
+    _transformationController.value = _clampTransform(
+      next,
+      nextScale,
+      canvasSize,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textScaler = MediaQuery.textScalerOf(context);
     final textDirection = Directionality.of(context);
+    final graph = widget.graph;
     _MermaidLayout computeLayout() =>
         _computeLayout(graph, textScaler, textDirection);
     // The canvas measures intrinsic geometry before the viewport constrains it.
@@ -792,19 +1205,44 @@ class NativeMermaidCanvas extends StatelessWidget {
 
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 420),
-      child: InteractiveViewer(
-        constrained: false,
-        boundaryMargin: const EdgeInsets.all(24),
-        minScale: 0.6,
-        maxScale: 2.2,
-        child: CustomPaint(
-          size: layout.canvasSize,
-          painter: _MermaidPainter(
-            graph: graph,
-            layout: layout,
-            scheme: scheme,
-            textScaler: textScaler,
-            textDirection: textDirection,
+      child: Listener(
+        onPointerSignal: (event) {
+          if (event is PointerScrollEvent &&
+              event.scrollDelta.dy != 0 &&
+              _isCtrlPressed()) {
+            GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+              _zoomAt(
+                event.localPosition,
+                event.scrollDelta.dy,
+                layout.canvasSize,
+              );
+            });
+          }
+        },
+        child: InteractiveViewer(
+          transformationController: _transformationController,
+          scaleEnabled: false,
+          constrained: false,
+          boundaryMargin: const EdgeInsets.all(24),
+          minScale: _minScale,
+          maxScale: _maxScale,
+          child: Semantics(
+            container: true,
+            image: true,
+            excludeSemantics: true,
+            label: (widget.source?.trim().isNotEmpty ?? false)
+                ? widget.source!.trim()
+                : graph.nodes.map((n) => n.label).join(', '),
+            child: CustomPaint(
+              size: layout.canvasSize,
+              painter: _MermaidPainter(
+                graph: graph,
+                layout: layout,
+                scheme: scheme,
+                textScaler: textScaler,
+                textDirection: textDirection,
+              ),
+            ),
           ),
         ),
       ),
@@ -1412,6 +1850,34 @@ class _LatexNodeView extends StatelessWidget {
           ],
         ),
       ),
+      LatexAccent(:final accent, :final base, :final below) => below
+          ? Container(
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: scheme.onSurface.withValues(alpha: 0.85),
+                    width: 1.15,
+                  ),
+                ),
+              ),
+              child: _LatexNodeView(base, size),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Transform.translate(
+                  offset: Offset(0, size * 0.22),
+                  child: Text(
+                    accent,
+                    style: baseStyle.copyWith(
+                      fontSize: size * 0.72,
+                      height: 0.75,
+                    ),
+                  ),
+                ),
+                _LatexNodeView(base, size),
+              ],
+            ),
       LatexMatrix(:final rows, :final leftDelim, :final rightDelim) =>
         _LatexMatrixView(
           rows: rows,

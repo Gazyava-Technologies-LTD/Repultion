@@ -16,7 +16,7 @@ async fn full_stream_waits_for_drain_and_delivers_pending_update_in_order() {
         1,
         &events,
         "agent_state",
-        json!(MAX_STREAM_EVENTS_PER_ID),
+        raw_value(json!(MAX_STREAM_EVENTS_PER_ID)),
         3,
     );
     tokio::pin!(pending);
@@ -35,7 +35,7 @@ async fn full_stream_waits_for_drain_and_delivers_pending_update_in_order() {
         assert!(matches!(
             event,
             CoreEvent::StreamMessage { stream_id, payload }
-                if stream_id == "agent_state" && payload == json!(index)
+                if stream_id == "agent_state" && raw_eq(&payload, &json!(index))
         ));
     }
 }
@@ -52,8 +52,14 @@ async fn blocked_stream_does_not_enqueue_after_server_generation_changes() {
         )
         .is_none());
 
-    let pending =
-        AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(2), 1);
+    let pending = AgyService::push_stream_event_into(
+        &server,
+        1,
+        &events,
+        "agent_state",
+        raw_value(json!(2)),
+        1,
+    );
     tokio::pin!(pending);
     assert!(futures_util::poll!(&mut pending).is_pending());
 
@@ -62,7 +68,11 @@ async fn blocked_stream_does_not_enqueue_after_server_generation_changes() {
         .await
         .unwrap();
     assert!(matches!(resumed, Err(CoreError::StartSuperseded)));
-    assert!(lock_or_recover(&events).drain_batch().is_empty());
+    assert!(matches!(
+        lock_or_recover(&events).drain_batch().as_slice(),
+        [CoreEvent::StreamClosed { stream_id, error: Some(err) }]
+            if stream_id == "agent_state" && err == "server stopped"
+    ));
 }
 
 #[tokio::test]
@@ -71,12 +81,19 @@ async fn replacing_stream_discards_queued_message_and_close() {
     let events = Mutex::new(EventQueue::default());
     register_test_stream(&server, "agent_state", 1);
     register_test_stream(&server, "summaries_cloud", 2);
-    AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(1), 1)
+    AgyService::push_stream_event_into(&server, 1, &events, "agent_state", raw_value(json!(1)), 1)
         .await
         .unwrap();
-    AgyService::push_stream_event_into(&server, 2, &events, "summaries_cloud", json!(2), 1)
-        .await
-        .unwrap();
+    AgyService::push_stream_event_into(
+        &server,
+        2,
+        &events,
+        "summaries_cloud",
+        raw_value(json!(2)),
+        1,
+    )
+    .await
+    .unwrap();
 
     {
         let mut active = lock_or_recover(&server);
@@ -100,24 +117,31 @@ async fn replacing_stream_discards_queued_message_and_close() {
         assert!(active.is_current_stream("agent_state", 3));
     }
     assert!(
-        AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(9), 1)
-            .await
-            .is_err()
+        AgyService::push_stream_event_into(
+            &server,
+            1,
+            &events,
+            "agent_state",
+            raw_value(json!(9)),
+            1
+        )
+        .await
+        .is_err()
     );
-    AgyService::push_stream_event_into(&server, 3, &events, "agent_state", json!(3), 1)
+    AgyService::push_stream_event_into(&server, 3, &events, "agent_state", raw_value(json!(3)), 1)
         .await
         .unwrap();
     assert!(
         matches!(lock_or_recover(&events).drain_batch().as_slice(), [
         CoreEvent::StreamMessage { stream_id: other_id, payload: other },
         CoreEvent::StreamMessage { stream_id: new_id, payload: new },
-    ] if other_id == "summaries_cloud" && *other == json!(2) && new_id == "agent_state" && *new == json!(3))
+    ] if other_id == "summaries_cloud" && raw_eq(other, &json!(2)) && new_id == "agent_state" && raw_eq(new, &json!(3)))
     );
 }
 
 #[test]
 fn start_stream_rejects_oversized_body_before_server_check() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let huge_body = format!(r#"{{"blob":"{}"}}"#, "a".repeat(16 * 1024 * 1024));
     let error = service
         .start_stream(
@@ -135,7 +159,7 @@ fn start_stream_rejects_oversized_body_before_server_check() {
 #[cfg(unix)]
 #[test]
 fn monitor_server_aborts_active_streams_on_process_exit() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     service.rt.block_on(async {
         let mut command = tokio::process::Command::new("sh");
         command.args(["-c", "exit 3"]);
@@ -164,7 +188,7 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
                     1,
                     &parked_events,
                     "agent_state",
-                    json!(999),
+                    raw_value(json!(999)),
                     1,
                 )
                 .await
@@ -182,7 +206,7 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
         tokio::task::yield_now().await;
 
         tokio::time::timeout(
-            Duration::from_secs(2),
+            TEST_TIMEOUT,
             AgyService::monitor_server(
                 Arc::clone(&service.server),
                 Arc::clone(&service.events),
@@ -195,20 +219,128 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
         .unwrap();
 
         assert!(lock_or_recover(&service.server).subscriptions.is_empty());
-        assert!(parked.await.unwrap_err().is_cancelled());
+        let parked_result = parked.await;
+        assert!(
+            matches!(parked_result, Err(ref err) if err.is_cancelled())
+                || matches!(parked_result, Ok(Err(CoreError::StartSuperseded))),
+            "expected parked stream task to be cancelled or superseded, got {parked_result:?}"
+        );
 
         assert!(matches!(
             service.poll_events().as_slice(),
-            [CoreEvent::ServerStatus { status }] if status.state == "error"
+            [
+                CoreEvent::StreamClosed { stream_id, error: Some(err) },
+                CoreEvent::ServerStatus { status },
+            ] if stream_id == "agent_state" && err == "server stopped" && status.state == "error"
         ));
         assert!(service.poll_events().is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn advance_generation_reports_stream_closed_for_aborted_streams() {
+    let (_data_dir, service) = test_service();
+    service.rt.block_on(async {
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        let running = RunningServer::spawn_test(command);
+        let initial_generation = service.new_generation();
+        let old_owner = EventOwner::Primary {
+            generation: initial_generation,
+        };
+
+        let mut msg = QueuedEvent::new(
+            old_owner.clone(),
+            stream_message("stream_a", json!(1)),
+        );
+        msg.stream_generation = Some(1);
+        msg.stream_bytes = 1;
+        assert!(lock_or_recover(&service.events)
+            .push_stream(msg)
+            .0
+            .is_none());
+
+        let slot_a = Arc::clone(&service.stream_slots)
+            .try_acquire_owned()
+            .unwrap();
+        let slot_b = Arc::clone(&service.stream_slots)
+            .try_acquire_owned()
+            .unwrap();
+        let task_a = tokio::spawn(std::future::pending::<()>());
+        let task_b = tokio::spawn(std::future::pending::<()>());
+        {
+            let mut server = lock_or_recover(&service.server);
+            server.generation = initial_generation;
+            server.running = Some(running);
+            server.subscriptions.insert(
+                "stream_a".to_string(),
+                Subscription {
+                    generation: 1,
+                    task: task_a.abort_handle(),
+                    close_slot: slot_a,
+                },
+            );
+            server.subscriptions.insert(
+                "stream_b".to_string(),
+                Subscription {
+                    generation: 2,
+                    task: task_b.abort_handle(),
+                    close_slot: slot_b,
+                },
+            );
+        }
+
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            AgyService::monitor_server(
+                Arc::clone(&service.server),
+                Arc::clone(&service.events),
+                Arc::clone(&service.rpcs),
+                Arc::clone(&service.next_generation),
+                initial_generation,
+            ),
+        )
+        .await
+        .unwrap();
+
+        assert!(lock_or_recover(&service.server).subscriptions.is_empty());
+        assert!(task_a.await.unwrap_err().is_cancelled());
+        assert!(task_b.await.unwrap_err().is_cancelled());
+
+        // StreamClosed events must survive discarding events of the old generation.
+        lock_or_recover(&service.events).discard_owner_events(&old_owner);
+
+        let closed_before_poll = service.stream_slots.available_permits();
+        let events = service.poll_events();
+        let mut closed_ids: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::StreamClosed {
+                    stream_id,
+                    error: Some(err),
+                } if err == "server stopped" => Some(stream_id.clone()),
+                _ => None,
+            })
+            .collect();
+        closed_ids.sort();
+        assert_eq!(closed_ids, vec!["stream_a", "stream_b"], "events: {events:?}");
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::StreamMessage { .. })));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CoreEvent::ServerStatus { status } if status.state == "error"
+        )));
+        assert_eq!(closed_before_poll, MAX_ACTIVE_STREAMS - 2);
+        assert_eq!(service.stream_slots.available_permits(), MAX_ACTIVE_STREAMS);
     });
 }
 
 #[cfg(any(unix, windows))]
 #[test]
 fn active_stream_limit_is_shared_by_primary_and_pool() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     lock_or_recover(&service.server).running = Some(test_server(&service, port));

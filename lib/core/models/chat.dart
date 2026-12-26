@@ -312,7 +312,9 @@ class ChatStep {
   bool get isRunning =>
       status.contains('RUNNING') ||
       status.contains('GENERATING') ||
-      status.contains('PENDING');
+      (status.contains('PENDING') &&
+          !waitingForInteraction &&
+          requestedInteraction?.isNotEmpty != true);
 
   /// Internal protocol/bookkeeping steps that Antigravity 2.0 hides from the
   /// user-facing timeline (e.g. `SYSTEM_MESSAGE`, `GENERIC`, `CHECKPOINT`).
@@ -370,16 +372,37 @@ class ChatStep {
   }
 
   static bool isTerminalStepStatus(String status) {
-    final upper = status.toUpperCase();
-    return upper.contains('DONE') ||
-        upper.contains('ERROR') ||
-        upper.contains('CANCEL') ||
-        upper.contains('FAIL') ||
-        upper.contains('SKIP') ||
-        upper.contains('COMPLETED');
+    const prefix = 'CORTEX_STEP_STATUS_';
+    final normalized = status.trim().toUpperCase();
+    final name = normalized.startsWith(prefix)
+        ? normalized.substring(prefix.length)
+        : normalized;
+    return switch (name) {
+      'DONE' ||
+      'ERROR' ||
+      'CANCEL' ||
+      'CANCELED' ||
+      'CANCELLED' ||
+      'FAIL' ||
+      'FAILED' ||
+      'SKIP' ||
+      'SKIPPED' ||
+      'COMPLETED' ||
+      'INTERRUPTED' ||
+      'CLEARED' ||
+      'INVALID' ||
+      'HALTED' => true,
+      _ => false,
+    };
   }
 
-  factory ChatStep.fromJson(int index, Map<String, dynamic> json) {
+  /// Set [interactionResumed] when execution has resumed and the snapshot still
+  /// carries the confirmed request. An explicit waiting status still applies.
+  factory ChatStep.fromJson(
+    int index,
+    Map<String, dynamic> json, {
+    bool interactionResumed = false,
+  }) {
     final rawType = json['type']?.toString() ?? '';
     final upperType = rawType.toUpperCase();
     final status = json['status']?.toString() ?? '';
@@ -387,7 +410,9 @@ class ChatStep {
     final waiting =
         !isTerminalStepStatus(status) &&
         (status.toUpperCase().contains('WAITING') ||
-            (reqInteraction != null && reqInteraction.isNotEmpty));
+            (!interactionResumed &&
+                reqInteraction != null &&
+                reqInteraction.isNotEmpty));
 
     final meta = json.object('metadata');
     final startedAt = parseTimestamp(meta?['startedAt']) ??
@@ -468,6 +493,8 @@ class ChatStep {
           startedAt: startedAt,
           completedAt: completedAt,
           checklistItems: items,
+          waitingForInteraction: waiting,
+          requestedInteraction: reqInteraction,
           raw: json,
         );
       }
@@ -508,6 +535,8 @@ class ChatStep {
           text: focus,
           startedAt: startedAt,
           completedAt: completedAt,
+          waitingForInteraction: waiting,
+          requestedInteraction: reqInteraction,
           raw: json,
         );
       }
@@ -520,20 +549,25 @@ class ChatStep {
         for (final m in list) {
           if (m is Map<String, dynamic>) {
             final mime = m['mimeType']?.toString() ?? 'image/png';
-            final data = m['inlineData']?.toString() ??
-                m['base64Data']?.toString() ??
-                m['data']?.toString() ??
-                '';
-            final uri = m['uri']?.toString() ?? '';
+            final data = (m['inlineData']?.toString() ??
+                    m['base64Data']?.toString() ??
+                    m['data']?.toString() ??
+                    '')
+                .trim();
+            final trimmedUri = (m['uri']?.toString() ?? '').trim();
+            final resolvedPath = trimmedUri.isNotEmpty
+                ? fileUriToPath(trimmedUri)
+                : '';
             final desc = m['description']?.toString() ??
                 m['caption']?.toString() ??
-                (uri.isNotEmpty ? shortFileName(uri) : 'attachment');
-            if (data.isNotEmpty || uri.isNotEmpty) {
+                (trimmedUri.isNotEmpty ? shortFileName(trimmedUri) : 'attachment');
+            if (data.isNotEmpty || trimmedUri.isNotEmpty) {
               out.add(PendingAttachment(
                 name: desc,
                 mimeType: mime,
                 base64Data: data,
-                filePath: uri.isNotEmpty ? fileUriToPath(uri) : null,
+                filePath: resolvedPath.isNotEmpty ? resolvedPath : null,
+                uri: trimmedUri.isNotEmpty ? trimmedUri : null,
               ));
             }
           }
@@ -547,7 +581,8 @@ class ChatStep {
 
     if (json['userInput'] is Map<String, dynamic>) {
       final ui = json['userInput'] as Map<String, dynamic>;
-      final items = ui['items'] as List<dynamic>? ?? const [];
+      final rawItems = ui['items'];
+      final items = rawItems is List ? rawItems : const [];
       final buf = StringBuffer();
       for (final item in items) {
         if (item is Map<String, dynamic> && item['text'] != null) {
@@ -567,14 +602,17 @@ class ChatStep {
         completedAt: completedAt,
         title: 'You',
         mediaBase64: parseMedia(ui['media'], ui['images']),
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
 
     if (json['plannerResponse'] is Map<String, dynamic>) {
       final pr = json['plannerResponse'] as Map<String, dynamic>;
-      final resp = (pr['modifiedResponse'] as String?)?.isNotEmpty == true
-          ? pr['modifiedResponse'] as String
+      final modifiedResponse = pr['modifiedResponse'];
+      final resp = modifiedResponse is String && modifiedResponse.isNotEmpty
+          ? modifiedResponse
           : (pr['response']?.toString() ?? '');
       final thinking = pr['thinking']?.toString() ?? pr['rawThinking']?.toString() ?? '';
       final thinkDur = _parseProtoDuration(pr['thinkingDuration']);
@@ -631,9 +669,10 @@ class ChatStep {
 
     if (json['notifyUser'] is Map<String, dynamic>) {
       final nu = json['notifyUser'] as Map<String, dynamic>;
-      final uris = (nu['reviewAbsoluteUris'] as List<dynamic>? ?? const [])
-          .map((e) => e.toString())
-          .toList();
+      final rawUris = nu['reviewAbsoluteUris'];
+      final uris = rawUris is List
+          ? rawUris.map((uri) => uri.toString()).toList()
+          : const <String>[];
       return ChatStep(
         index: index,
         kind: ChatStepKind.notifyUser,
@@ -679,7 +718,7 @@ class ChatStep {
         codeOrOutput: out,
         startedAt: startedAt,
         completedAt: completedAt,
-        exitCode: (rc['exitCode'] as num?)?.toInt(),
+        exitCode: _asInt(rc['exitCode']),
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
         raw: json,
@@ -689,8 +728,8 @@ class ChatStep {
     if (json['viewFile'] is Map<String, dynamic>) {
       final vf = json['viewFile'] as Map<String, dynamic>;
       final uri = vf['absolutePathUri']?.toString() ?? '';
-      final start = (vf['startLine'] as num?)?.toInt();
-      final end = (vf['endLine'] as num?)?.toInt();
+      final start = _asInt(vf['startLine']);
+      final end = _asInt(vf['endLine']);
       final range = (start != null && end != null && end > 0) ? 'L$start–$end' : '';
       return ChatStep(
         index: index,
@@ -712,13 +751,13 @@ class ChatStep {
 
     if (json['codeAction'] is Map<String, dynamic>) {
       final ca = json['codeAction'] as Map<String, dynamic>;
-      final spec = ca['actionSpec'] as Map<String, dynamic>?;
-      final cmdSpec = spec?['command'] as Map<String, dynamic>?;
-      final createSpec = spec?['createFile'] as Map<String, dynamic>?;
-      final deleteSpec = spec?['deleteFile'] as Map<String, dynamic>?;
-      final sedSpec = spec?['sed'] as Map<String, dynamic>?;
-      final actionRes = ca['actionResult'] as Map<String, dynamic>?;
-      final editRes = actionRes?['edit'] as Map<String, dynamic>?;
+      final spec = _asStringMap(ca['actionSpec']);
+      final cmdSpec = _asStringMap(spec?['command']);
+      final createSpec = _asStringMap(spec?['createFile']);
+      final deleteSpec = _asStringMap(spec?['deleteFile']);
+      final sedSpec = _asStringMap(spec?['sed']);
+      final actionRes = _asStringMap(ca['actionResult']);
+      final editRes = _asStringMap(actionRes?['edit']);
 
       String extractPathScopeUri(Object? scope) {
         if (scope is! Map<String, dynamic>) return '';
@@ -736,7 +775,7 @@ class ChatStep {
       String uri = spec?['targetFileUri']?.toString() ?? '';
       if (uri.isEmpty) uri = extractPathScopeUri(cmdSpec?['file']);
       if (uri.isEmpty) {
-        final cci = cmdSpec?['codeContext'] as Map<String, dynamic>?;
+        final cci = _asStringMap(cmdSpec?['codeContext']);
         uri = cci?['absoluteUri']?.toString() ?? '';
       }
       if (uri.isEmpty) uri = extractPathScopeUri(createSpec?['path']);
@@ -753,9 +792,9 @@ class ChatStep {
       int removed = 0;
       final diffBuf = StringBuffer();
 
-      final diffBlock = editRes?['diff'] as Map<String, dynamic>?;
-      final unifiedDiff = diffBlock?['unifiedDiff'] as Map<String, dynamic>?;
-      final diffLines = unifiedDiff?['lines'] as List<dynamic>? ?? const [];
+      final diffBlock = _asStringMap(editRes?['diff']);
+      final unifiedDiff = _asStringMap(diffBlock?['unifiedDiff']);
+      final diffLines = _asList(unifiedDiff?['lines']);
       if (diffLines.isNotEmpty) {
         for (final rawLine in diffLines) {
           if (rawLine is! Map<String, dynamic>) continue;
@@ -772,7 +811,7 @@ class ChatStep {
           }
         }
       } else {
-        final chunks = cmdSpec?['replacementChunks'] as List<dynamic>? ?? const [];
+        final chunks = _asList(cmdSpec?['replacementChunks']);
         for (final rawChunk in chunks) {
           if (rawChunk is! Map<String, dynamic>) continue;
           final target = rawChunk['targetContent']?.toString() ?? '';
@@ -793,10 +832,10 @@ class ChatStep {
         }
       }
 
-      final stats = ca['diffStats'] as Map<String, dynamic>?;
+      final stats = _asStringMap(ca['diffStats']);
       if (added == 0 && removed == 0 && stats != null) {
-        added = (stats['linesAdded'] as num?)?.toInt() ?? 0;
-        removed = (stats['linesRemoved'] as num?)?.toInt() ?? 0;
+        added = _asInt(stats['linesAdded']) ?? 0;
+        removed = _asInt(stats['linesRemoved']) ?? 0;
       }
       final statStr = (added > 0 || removed > 0) ? '+$added -$removed' : '';
 
@@ -841,6 +880,9 @@ class ChatStep {
     if (json['writeToFile'] is Map<String, dynamic>) {
       final wf = json['writeToFile'] as Map<String, dynamic>;
       final uri = wf['targetFileUri']?.toString() ?? '';
+      final rawCode = wf['codeContent']?.toString() ?? '';
+      final codeContent =
+          rawCode.isNotEmpty ? rawCode : (wf['content']?.toString() ?? '');
       return ChatStep(
         index: index,
         kind: ChatStepKind.codeAction,
@@ -848,6 +890,7 @@ class ChatStep {
         status: status,
         title: wf['fileCreated'] == true ? 'Create File' : 'Write File',
         text: shortFileName(uri),
+        codeOrOutput: codeContent,
         fileUri: uri.isNotEmpty ? uri : null,
         startedAt: startedAt,
         completedAt: completedAt,
@@ -860,8 +903,11 @@ class ChatStep {
     if (json['listDirectory'] is Map<String, dynamic>) {
       final ld = json['listDirectory'] as Map<String, dynamic>;
       final uri = ld['directoryPathUri']?.toString() ?? '';
-      final count = (ld['results'] as List<dynamic>? ?? ld['children'] as List<dynamic>? ?? const [])
-          .length;
+      final count = switch ((ld['results'], ld['children'])) {
+        (final List results, _) => results.length,
+        (_, final List children) => children.length,
+        _ => 0,
+      };
       return ChatStep(
         index: index,
         kind: ChatStepKind.search,
@@ -872,6 +918,8 @@ class ChatStep {
         subtitle: '$count items',
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -932,6 +980,8 @@ class ChatStep {
         text: tb['taskSummary']?.toString() ?? '',
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -991,6 +1041,8 @@ class ChatStep {
         codeOrOutput: extraParts.join('\n'),
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -1016,6 +1068,8 @@ class ChatStep {
         text: query,
         startedAt: startedAt,
         completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
         raw: json,
       );
     }
@@ -1046,6 +1100,17 @@ class ChatStep {
   }
 }
 
+Map<String, dynamic>? _asStringMap(Object? value) =>
+    value is Map<String, dynamic> ? value : null;
+
+int? _asInt(Object? value) => switch (value) {
+  final num n when n.isFinite => n.toInt(),
+  final String s => int.tryParse(s.trim()),
+  _ => null,
+};
+
+List<dynamic> _asList(Object? value) => value is List ? value : const [];
+
 /// Parses ProtoJSON `google.protobuf.Duration` (e.g. `"2.415s"`, `"12s"`,
 /// or `{"seconds": "3", "nanos": 500000000}`).
 Duration? _parseProtoDuration(Object? value) {
@@ -1061,7 +1126,7 @@ Duration? _parseProtoDuration(Object? value) {
   }
   if (value is Map<String, dynamic>) {
     final secs = int.tryParse(value['seconds']?.toString() ?? '0') ?? 0;
-    final nanos = (value['nanos'] as num?)?.toInt() ?? 0;
+    final nanos = _asInt(value['nanos']) ?? 0;
     if (secs >= 0) {
       return Duration(seconds: secs, microseconds: nanos ~/ 1000);
     }
@@ -1073,9 +1138,19 @@ String formatThoughtDuration(Duration d) {
   final totalSeconds = d.inSeconds;
   if (d.inMilliseconds < 1000) return '<1s';
   if (totalSeconds < 60) return '${totalSeconds}s';
-  final mins = totalSeconds ~/ 60;
-  final remSecs = totalSeconds % 60;
-  return remSecs == 0 ? '${mins}m' : '${mins}m ${remSecs}s';
+  if (totalSeconds < 3600) {
+    final mins = totalSeconds ~/ 60;
+    final remSecs = totalSeconds % 60;
+    return remSecs == 0 ? '${mins}m' : '${mins}m ${remSecs}s';
+  }
+  if (totalSeconds < 86400) {
+    final hours = totalSeconds ~/ 3600;
+    final remMins = (totalSeconds % 3600) ~/ 60;
+    return remMins == 0 ? '${hours}h' : '${hours}h ${remMins}m';
+  }
+  final days = totalSeconds ~/ 86400;
+  final remHours = (totalSeconds % 86400) ~/ 3600;
+  return remHours == 0 ? '${days}d' : '${days}d ${remHours}h';
 }
 
 String _prettyStepType(String raw) {

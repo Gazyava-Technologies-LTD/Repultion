@@ -1,4 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -8,8 +11,40 @@ import 'package:path/path.dart' as p;
 
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart' show boundedImageCachePxForDpr;
+import '../../core/services/git_process.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
+
+/// Mirrors a file buffer update, preserving offsets when Save hides its BOM.
+void syncFileEditorText(
+  TextEditingController editor,
+  String text, {
+  required bool sameFile,
+  bool preserveDirty = false,
+}) {
+  final value = editor.value;
+  if (value.text == text) return;
+  if (sameFile &&
+      value.text.startsWith('\uFEFF') &&
+      value.text.substring(1) == text) {
+    int shift(int offset) => offset > 0 ? offset - 1 : offset;
+    final selection = value.selection;
+    final composing = value.composing;
+    editor.value = value.copyWith(
+      text: text,
+      selection: selection.copyWith(
+        baseOffset: shift(selection.baseOffset),
+        extentOffset: shift(selection.extentOffset),
+      ),
+      composing: value.isComposingRangeValid
+          ? TextRange(start: shift(composing.start), end: shift(composing.end))
+          : TextRange.empty,
+    );
+    return;
+  }
+  if (sameFile && preserveDirty) return;
+  editor.text = text;
+}
 
 // =============================================================================
 // 1. Syntax-Highlighted CodeEditingController (Edit Mode + Auto-Indent/Pairs)
@@ -22,16 +57,29 @@ class CodeEditingController extends TextEditingController {
     super.text,
     this.language = '',
     this.searchQuery = '',
+    this.searchCaseSensitive = false,
+    this.searchWholeWord = false,
   });
 
   String language;
   String searchQuery;
+  bool searchCaseSensitive;
+  bool searchWholeWord;
 
-  (String, String)? _searchInput;
+  static const int kMaxHighlightedDocumentLines = 10000;
+  static const int kMaxHighlightedDocumentChars = 512 * 1024;
+
+  (String, String, bool, bool)? _searchInput;
   _EditorSearchPattern? _searchPattern;
-  (String, String, Brightness, TextStyle)? _syntaxInput;
+  String? _cachedText;
+  String? _cachedLanguage;
+  Brightness? _cachedBrightness;
+  TextStyle? _cachedBaseStyle;
+  List<String> _cachedLines = const [];
+  List<List<TextSpan>> _cachedLineSpans = const [];
+  bool _cachedDegraded = false;
   TextSpan? _syntaxSpan;
-  (String, Color)? _highlightInput;
+  (String, bool, bool, Color)? _highlightInput;
   TextSpan? _highlightedSpan;
   (TextSpan, TextRange)? _composingInput;
   TextSpan? _composingSpan;
@@ -39,7 +87,13 @@ class CodeEditingController extends TextEditingController {
   void clearRenderCache() {
     _searchInput = null;
     _searchPattern = null;
-    _syntaxInput = null;
+    _cachedText = null;
+    _cachedLanguage = null;
+    _cachedBrightness = null;
+    _cachedBaseStyle = null;
+    _cachedLines = const [];
+    _cachedLineSpans = const [];
+    _cachedDegraded = false;
     _syntaxSpan = null;
     _highlightInput = null;
     _highlightedSpan = null;
@@ -47,15 +101,26 @@ class CodeEditingController extends TextEditingController {
     _composingSpan = null;
   }
 
+  @override
+  void dispose() {
+    clearRenderCache();
+    super.dispose();
+  }
+
   Pattern? get searchPattern => _currentSearchPattern;
 
   _EditorSearchPattern? get _currentSearchPattern {
-    final input = (text, searchQuery);
+    final input = (text, searchQuery, searchCaseSensitive, searchWholeWord);
     if (_searchInput != input) {
       _searchInput = input;
       _searchPattern = searchQuery.isEmpty
           ? null
-          : _EditorSearchPattern(text, searchQuery);
+          : _EditorSearchPattern(
+              text,
+              searchQuery,
+              caseSensitive: searchCaseSensitive,
+              wholeWord: searchWholeWord,
+            );
     }
     return _searchPattern;
   }
@@ -250,24 +315,11 @@ class CodeEditingController extends TextEditingController {
     final brightness = Theme.of(context).brightness;
     final baseStyle = (style ?? const TextStyle(fontFamily: kCodeFontFamily))
         .copyWith(fontFamily: kCodeFontFamily);
-    final syntaxInput = (text, language, brightness, baseStyle);
-    if (_syntaxInput != syntaxInput) {
-      final lines = text.split('\n');
-      _syntaxInput = syntaxInput;
-      _syntaxSpan = TextSpan(
-        style: baseStyle,
-        children: [
-          for (final (index, line) in lines.indexed) ...[
-            if (index > 0) TextSpan(text: '\n', style: baseStyle),
-            ...highlightCodeLineCached(
-              line,
-              brightness: brightness,
-              baseStyle: baseStyle,
-              language: language,
-            ),
-          ],
-        ],
-      );
+    if (_cachedText != text ||
+        _cachedLanguage != language ||
+        _cachedBrightness != brightness ||
+        _cachedBaseStyle != baseStyle) {
+      _rebuildSyntaxSpan(text, language, brightness, baseStyle);
       _highlightInput = null;
     }
     var span = _syntaxSpan!;
@@ -275,7 +327,12 @@ class CodeEditingController extends TextEditingController {
     if (pattern != null) {
       final matchBg = Theme.of(context).colorScheme.primary
           .withValues(alpha: 0.32);
-      final highlightInput = (searchQuery, matchBg);
+      final highlightInput = (
+        searchQuery,
+        searchCaseSensitive,
+        searchWholeWord,
+        matchBg,
+      );
       if (_highlightInput != highlightInput) {
         _highlightInput = highlightInput;
         _highlightedSpan = TextSpan(
@@ -314,6 +371,164 @@ class CodeEditingController extends TextEditingController {
       );
     }
     return _composingSpan!;
+  }
+
+  void _degradeSyntaxSpan(
+    String newText,
+    String lang,
+    Brightness brightness,
+    TextStyle baseStyle,
+  ) {
+    _cachedText = newText;
+    _cachedLanguage = lang;
+    _cachedBrightness = brightness;
+    _cachedBaseStyle = baseStyle;
+    _cachedLines = const [];
+    _cachedLineSpans = const [];
+    _cachedDegraded = true;
+    _syntaxSpan = TextSpan(
+      style: baseStyle,
+      children: [TextSpan(text: newText, style: baseStyle)],
+    );
+  }
+
+  int _countNewlines(String s, int start, int end) {
+    var count = 0;
+    for (var i = start; i < end; i++) {
+      if (s.codeUnitAt(i) == 0x0A) count++;
+    }
+    return count;
+  }
+
+  void _rebuildSyntaxSpan(
+    String newText,
+    String lang,
+    Brightness brightness,
+    TextStyle baseStyle,
+  ) {
+    if (newText.length > kMaxHighlightedDocumentChars) {
+      _degradeSyntaxSpan(newText, lang, brightness, baseStyle);
+      return;
+    }
+
+    final oldText = _cachedText;
+    final canIncrement =
+        oldText != null &&
+        !_cachedDegraded &&
+        _cachedLanguage == lang &&
+        _cachedBrightness == brightness &&
+        _cachedBaseStyle == baseStyle;
+
+    if (!canIncrement) {
+      final newLines = newText.split('\n');
+      if (newLines.length > kMaxHighlightedDocumentLines) {
+        _degradeSyntaxSpan(newText, lang, brightness, baseStyle);
+        return;
+      }
+      _cachedLines = newLines;
+      _cachedLineSpans = List<List<TextSpan>>.generate(
+        newLines.length,
+        (i) => highlightCodeLine(
+          newLines[i],
+          brightness: brightness,
+          baseStyle: baseStyle,
+          language: lang,
+        ),
+        growable: true,
+      );
+      _cachedDegraded = false;
+    } else {
+      final oldLen = oldText.length;
+      final newLen = newText.length;
+      var prefix = 0;
+      final minLen = math.min(oldLen, newLen);
+      while (prefix < minLen &&
+          oldText.codeUnitAt(prefix) == newText.codeUnitAt(prefix)) {
+        prefix++;
+      }
+      var oldSuffixEnd = oldLen;
+      var newSuffixEnd = newLen;
+      while (oldSuffixEnd > prefix &&
+          newSuffixEnd > prefix &&
+          oldText.codeUnitAt(oldSuffixEnd - 1) ==
+              newText.codeUnitAt(newSuffixEnd - 1)) {
+        oldSuffixEnd--;
+        newSuffixEnd--;
+      }
+
+      final oldStartLine = _countNewlines(oldText, 0, prefix);
+      final oldEndLine =
+          oldStartLine + _countNewlines(oldText, prefix, oldSuffixEnd);
+      final lineStartOffset =
+          prefix == 0 ? 0 : oldText.lastIndexOf('\n', prefix - 1) + 1;
+      final nlAfter = newText.indexOf('\n', newSuffixEnd);
+      final newLineEndOffset = nlAfter == -1 ? newLen : nlAfter;
+      final replacementLines =
+          newText.substring(lineStartOffset, newLineEndOffset).split('\n');
+
+      final oldCount = oldEndLine - oldStartLine + 1;
+      final newCount = replacementLines.length;
+      final resultingLineCount = _cachedLines.length - oldCount + newCount;
+      if (resultingLineCount > kMaxHighlightedDocumentLines) {
+        _degradeSyntaxSpan(newText, lang, brightness, baseStyle);
+        return;
+      }
+
+      // Reuse unchanged boundary lines so pure line inserts/deletes skip re-tokenizing them.
+      var reuseStart = 0;
+      while (reuseStart < oldCount &&
+          reuseStart < newCount &&
+          _cachedLines[oldStartLine + reuseStart] ==
+              replacementLines[reuseStart]) {
+        reuseStart++;
+      }
+      var reuseEnd = 0;
+      while (reuseEnd < oldCount - reuseStart &&
+          reuseEnd < newCount - reuseStart &&
+          _cachedLines[oldEndLine - reuseEnd] ==
+              replacementLines[newCount - 1 - reuseEnd]) {
+        reuseEnd++;
+      }
+
+      final replacementSpans = List<List<TextSpan>>.generate(
+        newCount,
+        (i) {
+          if (i < reuseStart) {
+            return _cachedLineSpans[oldStartLine + i];
+          }
+          if (i >= newCount - reuseEnd) {
+            return _cachedLineSpans[oldEndLine - (newCount - 1 - i)];
+          }
+          return highlightCodeLine(
+            replacementLines[i],
+            brightness: brightness,
+            baseStyle: baseStyle,
+            language: lang,
+          );
+        },
+        growable: false,
+      );
+
+      _cachedLines.replaceRange(oldStartLine, oldEndLine + 1, replacementLines);
+      _cachedLineSpans.replaceRange(
+        oldStartLine,
+        oldEndLine + 1,
+        replacementSpans,
+      );
+    }
+
+    _cachedText = newText;
+    _cachedLanguage = lang;
+    _cachedBrightness = brightness;
+    _cachedBaseStyle = baseStyle;
+
+    final newlineSpan = TextSpan(text: '\n', style: baseStyle);
+    final children = <TextSpan>[];
+    for (var i = 0; i < _cachedLineSpans.length; i++) {
+      if (i > 0) children.add(newlineSpan);
+      children.addAll(_cachedLineSpans[i]);
+    }
+    _syntaxSpan = TextSpan(style: baseStyle, children: children);
   }
 
   List<TextSpan> _underlineComposingRange(
@@ -395,9 +610,45 @@ class CodeEditingController extends TextEditingController {
   }
 }
 
+final RegExp _editorWordCharRe = RegExp(r'[\p{L}\p{N}_]', unicode: true);
+final RegExp _editorWordEndCharRe = RegExp(r'[\p{L}\p{N}\p{M}_]', unicode: true);
+
+RegExp buildEditorSearchRegex(
+  String query, {
+  bool caseSensitive = false,
+  bool wholeWord = false,
+}) {
+  final escaped = RegExp.escape(query);
+  if (!wholeWord || query.isEmpty) {
+    return RegExp(escaped, caseSensitive: caseSensitive, unicode: true);
+  }
+  final runes = query.runes;
+  final startsWithWord = _editorWordCharRe.hasMatch(
+    String.fromCharCode(runes.first),
+  );
+  final endsWithWord = _editorWordEndCharRe.hasMatch(
+    String.fromCharCode(runes.last),
+  );
+  final prefix = startsWithWord ? r'(?<![\p{L}\p{N}\p{M}_])' : '';
+  final suffix = endsWithWord ? r'(?![\p{L}\p{N}\p{M}_])' : '';
+  return RegExp(
+    '$prefix$escaped$suffix',
+    caseSensitive: caseSensitive,
+    unicode: true,
+  );
+}
+
 class _EditorSearchPattern implements Pattern {
-  _EditorSearchPattern(this.text, String query)
-    : _regex = RegExp(RegExp.escape(query), caseSensitive: false);
+  _EditorSearchPattern(
+    this.text,
+    String query, {
+    bool caseSensitive = false,
+    bool wholeWord = false,
+  }) : _regex = buildEditorSearchRegex(
+         query,
+         caseSensitive: caseSensitive,
+         wholeWord: wholeWord,
+       );
 
   final String text;
   final RegExp _regex;
@@ -453,42 +704,283 @@ const Set<String> _kSearchableExts = {
   '.sql', '.proto', '.cmake', '.gradle',
 };
 
-/// Scans [rootPath] for lines matching [query] (case-insensitive substring).
-/// When [definitionsOnly] is true, prioritizes symbol declarations matching [query].
-Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
-  String rootPath,
-  String query, {
-  bool definitionsOnly = false,
-  int maxHits = 120,
-  bool Function()? isCurrent,
-}) async {
-  final q = query.trim();
-  if (rootPath.isEmpty || q.isEmpty) return const [];
-  final rootDir = Directory(rootPath);
-  if (!await rootDir.exists()) return const [];
+const Duration _kGitGrepTimeout = Duration(seconds: 30);
+const Duration _kFallbackGrepTimeout = Duration(seconds: 15);
+const int _kGitGrepStderrLimit = 4096;
+const int _kBinarySniffBytes = 8192;
 
-  final lowerQ = q.toLowerCase();
-  final escapedQ = RegExp.escape(q);
-  final defRe = RegExp(
+RegExp _buildDefinitionRegex(String query) {
+  final escapedQ = RegExp.escape(query);
+  return RegExp(
     '^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?(?:export\\s+)?(?:abstract\\s+)?(?:sealed\\s+)?(?:async\\s+)?'
     '(?:class|enum|mixin|extension|struct|trait|impl|fn|func|def|interface|type|const|typedef|void|Future(?:<[^>]*>)?|Stream(?:<[^>]*>)?|Widget|String|int|double|bool)\\s+'
     '$escapedQ\\b',
     caseSensitive: false,
   );
+}
+
+void _sortGrepHits(
+  List<WorkspaceGrepHit> hits, {
+  required bool definitionsOnly,
+}) {
+  if (!definitionsOnly || hits.length <= 1) return;
+  hits.sort((a, b) {
+    final defCmp = (b.isDefinition ? 1 : 0) - (a.isDefinition ? 1 : 0);
+    if (defCmp != 0) return defCmp;
+    final pathCmp = a.relativePath.compareTo(b.relativePath);
+    if (pathCmp != 0) return pathCmp;
+    return a.lineNumber.compareTo(b.lineNumber);
+  });
+}
+
+/// Parses a single NUL-delimited `git grep -n -z` output record.
+/// Expects a path relative to [rootPath] (as emitted by `git grep`); if an
+/// absolute path is passed anyway, [rootPath] is not prepended.
+@visibleForTesting
+WorkspaceGrepHit? parseGitGrepLine(
+  String rawLine,
+  String rootPath, {
+  RegExp? defRe,
+}) {
+  final firstNul = rawLine.indexOf('\x00');
+  if (firstNul <= 0) return null;
+  final secondNul = rawLine.indexOf('\x00', firstNul + 1);
+  if (secondNul <= firstNul + 1) return null;
+
+  final rawRel = rawLine.substring(0, firstNul);
+  final lineNo = int.tryParse(rawLine.substring(firstNul + 1, secondNul));
+  if (lineNo == null || lineNo <= 0) return null;
+
+  final rel = rawRel.replaceAll('\\', '/');
+  if (rel.isEmpty) return null;
+  final filePath = p.isAbsolute(rel)
+      ? rel
+      : p.joinAll([rootPath, ...rel.split('/')]);
+  final lineText = rawLine.substring(secondNul + 1).trim();
+  final isDef = defRe?.hasMatch(lineText) ?? false;
+  return WorkspaceGrepHit(
+    filePath: filePath,
+    relativePath: rel,
+    lineNumber: lineNo,
+    lineText: lineText,
+    isDefinition: isDef,
+  );
+}
+
+Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
+  String rootPath,
+  String query, {
+  required bool definitionsOnly,
+  required int maxHits,
+  required RegExp defRe,
+  bool Function()? isCurrent,
+}) async {
+  Process process;
+  try {
+    process = await startGitProcess([
+      '--no-pager',
+      '-c',
+      'core.quotepath=false',
+      '-c',
+      'grep.fallbackToNoIndex=false',
+      'grep',
+      '--no-color',
+      '--no-column',
+      '--no-textconv',
+      '--no-heading',
+      '--no-break',
+      '--exclude-standard',
+      '-H',
+      '-n',
+      '-I',
+      '-i',
+      '-F',
+      '-z',
+      '--untracked',
+      '-e',
+      query,
+      '--',
+    ], workingDirectory: rootPath);
+  } on ProcessException catch (e) {
+    reportCaughtError('WORKSPACE_GREP', e, null, 'DEBUG');
+    return (handled: false, hits: const <WorkspaceGrepHit>[]);
+  } on FileSystemException catch (e) {
+    reportCaughtError('WORKSPACE_GREP', e, null, 'DEBUG');
+    return (handled: false, hits: const <WorkspaceGrepHit>[]);
+  }
+
+  const decoder = Utf8Decoder(allowMalformed: true);
+  final stdoutRaw = process.stdout;
+  var stdoutStarted = false;
+  final stdoutLines = StreamIterator(
+    stdoutRaw.transform(decoder).transform(const LineSplitter()),
+  );
+  final stderrBuf = StringBuffer();
+  var stderrBytes = 0;
+  final stderrSub = process.stderr
+      .transform(decoder)
+      .listen(
+        (chunk) {
+          if (stderrBytes < _kGitGrepStderrLimit) {
+            final remaining = _kGitGrepStderrLimit - stderrBytes;
+            final chunkBytes = utf8.encode(chunk);
+            if (chunkBytes.length <= remaining) {
+              stderrBuf.write(chunk);
+              stderrBytes += chunkBytes.length;
+            } else {
+              var added = 0;
+              for (final rune in chunk.runes) {
+                final size = rune <= 0x7F
+                    ? 1
+                    : rune <= 0x7FF
+                    ? 2
+                    : rune <= 0xFFFF
+                    ? 3
+                    : 4;
+                if (added + size > remaining) break;
+                stderrBuf.writeCharCode(rune);
+                added += size;
+              }
+              stderrBytes = _kGitGrepStderrLimit;
+            }
+          }
+        },
+        onError: (Object e) {
+          reportCaughtError('WORKSPACE_GREP', e, null, 'DEBUG');
+        },
+      );
+  final stderrDone = stderrSub.asFuture<void>();
+
+  var timedOut = false;
+  var stoppedEarly = false;
+  var processStopped = false;
+  var completedNormally = false;
   final hits = <WorkspaceGrepHit>[];
+
+  void cancelPipe() {
+    if (stdoutStarted) {
+      stdoutLines.cancel().ignore();
+    } else {
+      stdoutRaw.listen(null).cancel().ignore();
+    }
+  }
+
+  void stopProcess() {
+    if (processStopped) return;
+    processStopped = true;
+    process.kill(ProcessSignal.sigkill);
+    cancelPipe();
+    stderrSub.cancel().ignore();
+    process.exitCode.ignore();
+    stderrDone.ignore();
+  }
+
+  final timer = Timer(_kGitGrepTimeout, () {
+    timedOut = true;
+    stopProcess();
+  });
+
+  try {
+    if (isCurrent?.call() == false) {
+      stoppedEarly = true;
+      stopProcess();
+      return (handled: true, hits: const <WorkspaceGrepHit>[]);
+    }
+    stdoutStarted = true;
+    while (await stdoutLines.moveNext()) {
+      if (isCurrent?.call() == false) {
+        stoppedEarly = true;
+        stopProcess();
+        return (handled: true, hits: const <WorkspaceGrepHit>[]);
+      }
+      final hit = parseGitGrepLine(
+        stdoutLines.current,
+        rootPath,
+        defRe: defRe,
+      );
+      if (hit == null) continue;
+      if (definitionsOnly && !hit.isDefinition) continue;
+      hits.add(hit);
+      if (hits.length >= maxHits) {
+        stoppedEarly = true;
+        stopProcess();
+        break;
+      }
+    }
+    completedNormally = true;
+  } finally {
+    timer.cancel();
+    if (!completedNormally || stoppedEarly || timedOut) {
+      stopProcess();
+    } else {
+      await stdoutLines.cancel();
+    }
+  }
+
+  if (timedOut) {
+    reportCaughtError('WORKSPACE_GREP', 'git grep timed out', null, 'WARN');
+    return (handled: true, hits: hits);
+  }
+  if (stoppedEarly) {
+    return (handled: true, hits: hits);
+  }
+
+  final exitCode = await process.exitCode;
+  await stderrDone;
+  if (exitCode == 0 || exitCode == 1) {
+    return (handled: true, hits: hits);
+  }
+  if (stderrBuf.isNotEmpty) {
+    reportCaughtError(
+      'WORKSPACE_GREP',
+      'git grep exit $exitCode: ${stderrBuf.toString().trim()}',
+      null,
+      'DEBUG',
+    );
+  }
+  return (handled: false, hits: const <WorkspaceGrepHit>[]);
+}
+
+Future<({List<WorkspaceGrepHit> hits, List<String> errors, bool timedOut})>
+_grepWorkspaceInIsolate(
+  String rootPath,
+  String query,
+  bool definitionsOnly,
+  int maxHits,
+) async {
+  final rootDir = Directory(rootPath);
+  final lowerQ = query.toLowerCase();
+  final defRe = _buildDefinitionRegex(query);
+  final hits = <WorkspaceGrepHit>[];
+  final errors = <String>[];
   final normRoot = rootPath.replaceAll('\\', '/');
   final prefix = normRoot.endsWith('/') ? normRoot : '$normRoot/';
+  final stopwatch = Stopwatch()..start();
+  var timedOut = false;
+
+  bool isExpired() {
+    if (timedOut) return true;
+    if (stopwatch.elapsed >= _kFallbackGrepTimeout) {
+      timedOut = true;
+      return true;
+    }
+    return false;
+  }
 
   Future<void> walk(Directory dir, int depth) async {
-    if (depth > 8 || hits.length >= maxHits || isCurrent?.call() == false) return;
-    List<FileSystemEntity> entities;
+    if (depth > 8 || hits.length >= maxHits || isExpired()) return;
+    final entities = <FileSystemEntity>[];
     try {
-      entities = await dir.list(followLinks: false).toList();
-    } catch (_) {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (isExpired()) return;
+        entities.add(entity);
+      }
+    } catch (e) {
+      if (errors.length < 16) errors.add('$e');
       return;
     }
     for (final entity in entities) {
-      if (hits.length >= maxHits || isCurrent?.call() == false) return;
+      if (hits.length >= maxHits || isExpired()) return;
       final name = p.basename(entity.path);
       if (entity is Directory) {
         if (_kIgnoredDirs.contains(name) || name.startsWith('.')) continue;
@@ -499,7 +991,17 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
         try {
           final stat = await entity.stat();
           if (stat.size > 512 * 1024) continue;
-          final content = await entity.readAsString();
+          final bytes = await entity.readAsBytes();
+          final sniffLen = math.min(bytes.length, _kBinarySniffBytes);
+          var isBinary = false;
+          for (var i = 0; i < sniffLen; i++) {
+            if (bytes[i] == 0) {
+              isBinary = true;
+              break;
+            }
+          }
+          if (isBinary) continue;
+          final content = const Utf8Decoder(allowMalformed: true).convert(bytes);
           if (!content.toLowerCase().contains(lowerQ)) continue;
           final lines = content.split('\n');
           final normFile = entity.path.replaceAll('\\', '/');
@@ -521,17 +1023,76 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
             if (hits.length >= maxHits) break;
           }
         } catch (e) {
-          reportCaughtError('WORKSPACE_GREP', e, null, 'DEBUG');
+          if (errors.length < 16) errors.add('$e');
         }
       }
     }
   }
 
   await walk(rootDir, 0);
-  if (definitionsOnly) {
-    hits.sort((a, b) => (b.isDefinition ? 1 : 0) - (a.isDefinition ? 1 : 0));
+  _sortGrepHits(hits, definitionsOnly: definitionsOnly);
+  return (hits: hits, errors: errors, timedOut: timedOut);
+}
+
+/// Scans [rootPath] for lines matching [query] (case-insensitive substring).
+/// Uses `git grep -n -I --untracked` inside Git repositories (respecting
+/// `.gitignore`) and falls back to [Isolate.run] outside Git repositories.
+/// When [definitionsOnly] is true, returns stably sorted symbol declarations.
+Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
+  String rootPath,
+  String query, {
+  bool definitionsOnly = false,
+  int maxHits = 120,
+  bool Function()? isCurrent,
+}) async {
+  final q = query.trim();
+  if (rootPath.isEmpty || q.isEmpty || maxHits <= 0) return const [];
+  // Single-line grep cannot match newlines or NUL; git grep treats \n in -e
+  // as pattern alternation and Process.start rejects \x00 with ArgumentError.
+  if (q.contains('\n') || q.contains('\r') || q.contains('\x00')) {
+    return const [];
   }
-  return hits;
+  if (isCurrent?.call() == false) return const [];
+  final rootDir = Directory(rootPath);
+  if (!await rootDir.exists()) return const [];
+  if (isCurrent?.call() == false) return const [];
+
+  final defRe = _buildDefinitionRegex(q);
+  final gitRes = await _grepWithGit(
+    rootPath,
+    q,
+    definitionsOnly: definitionsOnly,
+    maxHits: maxHits,
+    defRe: defRe,
+    isCurrent: isCurrent,
+  );
+  if (gitRes.handled) {
+    if (isCurrent?.call() == false) return const [];
+    final hits = List<WorkspaceGrepHit>.from(gitRes.hits);
+    _sortGrepHits(hits, definitionsOnly: definitionsOnly);
+    return hits;
+  }
+
+  if (isCurrent?.call() == false) return const [];
+  // Note: Isolate.run cannot poll `isCurrent` mid-walk without switching to
+  // Isolate.spawn + kill(). The worker enforces _kFallbackGrepTimeout, and
+  // stale results are discarded below if `isCurrent` flipped before return.
+  final fallback = await Isolate.run(
+    () => _grepWorkspaceInIsolate(rootPath, q, definitionsOnly, maxHits),
+  );
+  if (fallback.timedOut) {
+    reportCaughtError(
+      'WORKSPACE_GREP',
+      'fallback grep timed out after ${_kFallbackGrepTimeout.inSeconds}s',
+      null,
+      'WARN',
+    );
+  }
+  for (final err in fallback.errors) {
+    reportCaughtError('WORKSPACE_GREP', err, null, 'DEBUG');
+  }
+  if (isCurrent?.call() == false) return const [];
+  return fallback.hits;
 }
 
 // =============================================================================
@@ -569,8 +1130,10 @@ List<DiffHunk> extractDiffHunks(ComputedDiff diff) {
     var add = 0;
     var rem = 0;
     while (i < rows.length && rows[i].kind != DiffRowKind.context) {
-      if (rows[i].kind == DiffRowKind.added) add++;
-      if (rows[i].kind == DiffRowKind.removed) rem++;
+      if (!rows[i].isNoNewlineMarker) {
+        if (rows[i].kind == DiffRowKind.added) add++;
+        if (rows[i].kind == DiffRowKind.removed) rem++;
+      }
       i++;
     }
     out.add(DiffHunk(
@@ -584,25 +1147,11 @@ List<DiffHunk> extractDiffHunks(ComputedDiff diff) {
   return out;
 }
 
-/// Reconstructs file content with ONLY [targetHunkIndex] reverted back to
-/// [original], preserving all other hunks' modifications.
-String revertSingleHunk(
-  String original,
-  String modified,
-  int targetHunkIndex,
-) {
-  final diff = computeUnifiedDiff(original, modified);
-  final hunks = extractDiffHunks(diff);
-  if (targetHunkIndex < 0 || targetHunkIndex >= hunks.length) {
-    return modified;
-  }
-  return revertComputedHunk(diff, hunks[targetHunkIndex]);
-}
-
 String revertComputedHunk(ComputedDiff diff, DiffHunk target) {
   final outLines = <String>[];
   for (var i = 0; i < diff.rawRows.length; i++) {
     final row = diff.rawRows[i];
+    if (row.isNoNewlineMarker) continue;
     final inTarget = i >= target.rawStartIdx && i < target.rawEndIdx;
     if (row.kind == DiffRowKind.context) {
       outLines.add(row.text);
@@ -618,7 +1167,12 @@ String revertComputedHunk(ComputedDiff diff, DiffHunk target) {
       }
     }
   }
-  return outLines.join('\n');
+  if (outLines.isEmpty) return '';
+  final touchesEnd = target.rawEndIdx == diff.rawRows.length;
+  final trailingNewline = touchesEnd
+      ? diff.originalEndsWithNewline
+      : diff.modifiedEndsWithNewline;
+  return trailingNewline ? '${outLines.join('\n')}\n' : outLines.join('\n');
 }
 
 // =============================================================================

@@ -29,10 +29,20 @@ class ConversationHistory {
   final ConversationSummary? Function() _readActiveConversationSummary;
   final NotifyChanges _notify;
 
+  ({int request, Set<String> deleted, Set<String> updated})? _activeRefresh;
+
   Future<void> refreshConversations() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     final request = ++_state.conversationRefreshRequest;
+    final deletedDuringRefresh = <String>{};
+    final updatedDuringRefresh = <String>{};
+    final activeRefresh = (
+      request: request,
+      deleted: deletedDuringRefresh,
+      updated: updatedDuringRefresh,
+    );
+    _activeRefresh = activeRefresh;
     bool current() =>
         !_session.disposed &&
         context == _session.serverContext &&
@@ -43,9 +53,18 @@ class ConversationHistory {
       });
       if (!current()) return;
       final summaries = resp['trajectorySummaries'];
+      final hiddenIds = <String>{
+        ..._state.hiddenConversationIds,
+        for (final entry in _state.streamedSummaries.entries)
+          if (entry.value.isHiddenFromSidebar) entry.key,
+        for (final entry in _state.sideQuestionEntries) entry.cascadeId,
+        ...deletedDuringRefresh,
+      };
       final byId = <String, ConversationSummary>{
         for (final entry in _state.streamedSummaries.entries)
-          if (!entry.value.isHiddenFromSidebar) entry.key: entry.value,
+          if (!entry.value.isHiddenFromSidebar &&
+              !deletedDuringRefresh.contains(entry.key))
+            entry.key: entry.value,
       };
       final summaryUpdates =
           <
@@ -59,14 +78,27 @@ class ConversationHistory {
       if (summaries is Map<String, dynamic>) {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
-            _state.recordTrajectoryId(id, extractTrajectoryId(val));
+            if (deletedDuringRefresh.contains(id)) return;
+            final earlyUpdated = updatedDuringRefresh.contains(id);
+            if (!earlyUpdated || _state.knownTrajectoryIdFor(id) == null) {
+              _state.recordTrajectoryId(id, extractTrajectoryId(val));
+            }
             final parsed = ConversationSummary.fromMapEntry(id, val);
-            if (parsed.isCloud) _state.sessionCloudConversations.remove(id);
             if (parsed.isHiddenFromSidebar) {
+              if (earlyUpdated) return;
+              hiddenIds.add(id);
+              _state.hiddenConversationIds.add(id);
               byId.remove(id);
               return;
             }
-            if (_queue.messageQueues.containsKey(id)) {
+            if (!earlyUpdated &&
+                !_state.sideQuestionEntries.any((e) => e.cascadeId == id) &&
+                _explicitlyUnhidesConversation(val, parsed)) {
+              hiddenIds.remove(id);
+              _state.hiddenConversationIds.remove(id);
+            }
+            if (parsed.isCloud) _state.sessionCloudConversations.remove(id);
+            if (!earlyUpdated && _queue.messageQueues.containsKey(id)) {
               final notIdle = val['notFullyIdle'];
               final state = ConversationState.runState(
                 val.containsKey('status') ? parsed.status : null,
@@ -79,25 +111,14 @@ class ConversationHistory {
               );
             }
             final prev = byId[id];
+            if (earlyUpdated) {
+              if (prev != null) {
+                byId[id] = _mergeStreamedSummary(parsed, prev);
+              }
+              return;
+            }
             byId[id] = prev != null && prev.isCloud && !parsed.isCloud
-                ? ConversationSummary(
-                    cascadeId: parsed.cascadeId,
-                    trajectoryId: parsed.trajectoryId,
-                    title: parsed.title,
-                    snippet: parsed.snippet,
-                    workspaceName: parsed.workspaceName,
-                    stepCount: parsed.stepCount,
-                    status: parsed.status,
-                    lastModifiedTime: parsed.lastModifiedTime,
-                    createdTime: parsed.createdTime,
-                    workspaceUris: parsed.workspaceUris,
-                    notFullyIdle: parsed.notFullyIdle,
-                    waitingStepCount: parsed.waitingStepCount,
-                    backgroundTaskCount: parsed.backgroundTaskCount,
-                    hasRunningSubagents: parsed.hasRunningSubagents,
-                    pinned: parsed.pinned,
-                    starred: parsed.starred,
-                    archived: parsed.archived,
+                ? parsed.copyWith(
                     isCloud: true,
                     projectId: parsed.projectId.isNotEmpty
                         ? parsed.projectId
@@ -118,16 +139,19 @@ class ConversationHistory {
         final results = searchResp['results'] as List<dynamic>? ?? const [];
         for (final r in results.whereType<Map<String, dynamic>>()) {
           final item = ConversationSummary.fromSearchResult(r);
-          if (item.cascadeId.isEmpty) continue;
+          if (item.cascadeId.isEmpty ||
+              item.isHiddenFromSidebar ||
+              hiddenIds.contains(item.cascadeId) ||
+              deletedDuringRefresh.contains(item.cascadeId)) {
+            continue;
+          }
           final existing = byId[item.cascadeId];
           if (existing == null) {
             byId[item.cascadeId] = item;
           } else if ((!existing.isCloud && item.isCloud) ||
               (existing.workspaceName.isEmpty &&
                   item.workspaceName.isNotEmpty)) {
-            byId[item.cascadeId] = ConversationSummary(
-              cascadeId: existing.cascadeId,
-              trajectoryId: existing.trajectoryId,
+            byId[item.cascadeId] = existing.copyWith(
               title: existing.title != 'New Conversation'
                   ? existing.title
                   : item.title,
@@ -137,26 +161,12 @@ class ConversationHistory {
               workspaceName: existing.workspaceName.isNotEmpty
                   ? existing.workspaceName
                   : item.workspaceName,
-              stepCount: existing.stepCount,
-              status: existing.status,
               lastModifiedTime:
                   existing.lastModifiedTime ?? item.lastModifiedTime,
-              createdTime: existing.createdTime,
-              workspaceUris: existing.workspaceUris,
-              notFullyIdle: existing.notFullyIdle,
-              waitingStepCount: existing.waitingStepCount,
-              backgroundTaskCount: existing.backgroundTaskCount,
-              hasRunningSubagents: existing.hasRunningSubagents,
-              pinned: existing.pinned,
-              starred: existing.starred,
-              archived: existing.archived,
               isCloud: existing.isCloud || item.isCloud,
               projectId: existing.projectId.isNotEmpty
                   ? existing.projectId
                   : item.projectId,
-              parentConversationId: existing.parentConversationId,
-              isSubagent: existing.isSubagent,
-              trajectoryType: existing.trajectoryType,
             );
           }
         }
@@ -211,11 +221,17 @@ class ConversationHistory {
           if (!current()) return;
           final rawProjects =
               readResp['projects'] as List<dynamic>? ?? const [];
-          final fetched = rawProjects
-              .whereType<Map<String, dynamic>>()
-              .map(ProjectItem.fromJson)
-              .where((project) => ids.contains(project.id))
-              .toList();
+          final projectsById = <String, ProjectItem>{};
+          final conversationIdsByProject = <String, Set<String>>{};
+          for (final raw in rawProjects.whereType<Map<String, dynamic>>()) {
+            final project = ProjectItem.fromJson(raw);
+            if (!ids.contains(project.id)) continue;
+            // Keep the first project's metadata and every conversation link.
+            projectsById.putIfAbsent(project.id, () => project);
+            (conversationIdsByProject[project.id] ??= <String>{})
+                .addAll(project.conversationIds);
+          }
+          final fetched = projectsById.values;
           final parsedProjects = [
             for (final project in _state.projects)
               if (!ids.contains(project.id) &&
@@ -238,10 +254,15 @@ class ConversationHistory {
             }
           }
           for (final proj in fetched) {
+            final conversationIds = conversationIdsByProject[proj.id]!;
             final isCloudProj = isCloud(proj);
             if (isCloudProj) {
-              for (final cid in proj.conversationIds) {
-                if (cid.isEmpty) continue;
+              for (final cid in conversationIds) {
+                if (cid.isEmpty ||
+                    hiddenIds.contains(cid) ||
+                    deletedDuringRefresh.contains(cid)) {
+                  continue;
+                }
                 final ex = byId[cid];
                 if (ex == null) {
                   byId[cid] = ConversationSummary(
@@ -253,24 +274,7 @@ class ConversationHistory {
                     projectId: proj.id,
                   );
                 } else if (!ex.isCloud || ex.projectId.isEmpty) {
-                  byId[cid] = ConversationSummary(
-                    cascadeId: ex.cascadeId,
-                    trajectoryId: ex.trajectoryId,
-                    title: ex.title,
-                    snippet: ex.snippet,
-                    workspaceName: ex.workspaceName,
-                    stepCount: ex.stepCount,
-                    status: ex.status,
-                    lastModifiedTime: ex.lastModifiedTime,
-                    createdTime: ex.createdTime,
-                    workspaceUris: ex.workspaceUris,
-                    notFullyIdle: ex.notFullyIdle,
-                    waitingStepCount: ex.waitingStepCount,
-                    backgroundTaskCount: ex.backgroundTaskCount,
-                    hasRunningSubagents: ex.hasRunningSubagents,
-                    pinned: ex.pinned,
-                    starred: ex.starred,
-                    archived: ex.archived,
+                  byId[cid] = ex.copyWith(
                     isCloud: true,
                     projectId: ex.projectId.isNotEmpty ? ex.projectId : proj.id,
                   );
@@ -278,7 +282,12 @@ class ConversationHistory {
               }
             }
             if (proj.archived) continue;
-            final matchedIds = <String>[...proj.conversationIds];
+            final matchedIds = [
+              for (final cid in conversationIds)
+                if (!hiddenIds.contains(cid) &&
+                    !deletedDuringRefresh.contains(cid))
+                  cid,
+            ];
             for (final conv in byId.values) {
               final matchesByProject =
                   conv.projectId.isNotEmpty && conv.projectId == proj.id;
@@ -320,10 +329,17 @@ class ConversationHistory {
               ),
             );
           }
+          final projectOrder = {
+            for (final (index, project) in parsedProjects.indexed)
+              project.id: index,
+          };
           parsedProjects.sort((a, b) {
             final ta = a.updatedAt ?? DateTime(1970);
             final tb = b.updatedAt ?? DateTime(1970);
-            return tb.compareTo(ta);
+            final recency = tb.compareTo(ta);
+            return recency != 0
+                ? recency
+                : projectOrder[a.id]!.compareTo(projectOrder[b.id]!);
           });
           _state.projects = parsedProjects;
         }
@@ -368,6 +384,23 @@ class ConversationHistory {
         }
       }
 
+      for (final id in deletedDuringRefresh) {
+        byId.remove(id);
+        summaryUpdates.remove(id);
+      }
+      for (final id in updatedDuringRefresh) {
+        summaryUpdates.remove(id);
+        final next = _state.streamedSummaries[id];
+        if (next == null || next.isHiddenFromSidebar) {
+          byId.remove(id);
+          continue;
+        }
+        byId[id] = _mergeStreamedSummary(byId[id], next);
+      }
+      if (deletedDuringRefresh.isNotEmpty || updatedDuringRefresh.isNotEmpty) {
+        _relinkProjects(byId, removedIds: deletedDuringRefresh);
+      }
+
       final parsed = byId.values.toList()
         ..sort((a, b) {
           final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
@@ -380,7 +413,9 @@ class ConversationHistory {
       _state.conversations = parsed;
       for (final entry in summaryUpdates.entries) {
         final id = entry.key;
-        if (id == _state.activeCascadeId || id == _state.splitCascadeId) {
+        if (deletedDuringRefresh.contains(id) ||
+            id == _state.activeCascadeId ||
+            id == _state.splitCascadeId) {
           continue;
         }
         final queue = _queue.messageQueues[id];
@@ -392,16 +427,34 @@ class ConversationHistory {
             ? streamedStepCount
             : knownStepCount;
         if (info.summary.stepCount < minFreshStepCount) continue;
-        final newStep = queue.pendingTurns.isNotEmpty
+        final state = info.state;
+        final previousRun = _state.stateFor(id);
+        if (state != null) {
+          _queue.bumpAgentStateEpoch(id);
+          _state.conversationRunStates[id] = state;
+        }
+        final hasPending = queue.pendingTurns.isNotEmpty;
+        final newStep = hasPending
             ? _queue.hasObservedSummaryStepCount(id, info.summary.stepCount)
             : info.summary.stepCount > info.prevStepCount;
-        final state = info.state;
         if (state != null || newStep) {
-          if (state != null) _state.conversationRunStates[id] = state;
+          final upperStatus = state?.status.toUpperCase() ?? '';
+          final isRunningOrWaiting =
+              upperStatus.contains('RUNNING') ||
+              upperStatus.contains('WAITING');
           _queue.updateQueueReadiness(
             id,
             ready: state?.idle == true,
-            turnObserved: state?.idle == false || newStep,
+            observedSummaryStepCount:
+                hasPending &&
+                    (newStep ||
+                        (state != null && state.status != previousRun.status))
+                ? info.summary.stepCount
+                : null,
+            runningBeforeEpoch:
+                isRunningOrWaiting && previousRun.idle && !newStep
+                ? _queue.agentStateEpochFor(id)
+                : null,
           );
         }
       }
@@ -418,6 +471,8 @@ class ConversationHistory {
       if (!current()) return;
       _session.lastError = e.toString();
       _notify({});
+    } finally {
+      if (identical(_activeRefresh, activeRefresh)) _activeRefresh = null;
     }
   }
 
@@ -448,23 +503,136 @@ class ConversationHistory {
     List<dynamic> rawSteps, {
     String? cascadeId,
   }) {
-    assert(
-      identical(steps, _state.activeStepsByIndex) ||
-          identical(steps, _state.splitStepsByIndex),
-    );
+    final split = identical(steps, _state.splitStepsByIndex);
+    assert(identical(steps, _state.activeStepsByIndex) || split);
+    final matchesPane =
+        cascadeId != null &&
+        cascadeId == (split ? _state.splitCascadeId : _state.activeCascadeId);
     final previousLength = steps.length;
     for (var index = 0; index < rawSteps.length; index++) {
       final item = rawSteps[index];
-      if (item is Map<String, dynamic>) {
-        steps.putIfAbsent(index, () => ChatStep.fromJson(index, item));
+      if (item is Map<String, dynamic> && !steps.containsKey(index)) {
+        final resolved = cascadeId == null
+            ? ChatStep.fromJson(index, item)
+            : _state.resolveIncomingStep(cascadeId, index, item);
+        var step = resolved;
+        if (step == null) {
+          final sanitized = Map<String, dynamic>.of(item)
+            ..remove('requestedInteraction')
+            ..remove('requested_interaction');
+          if ((sanitized['status']?.toString() ?? '')
+              .toUpperCase()
+              .contains('WAITING')) {
+            sanitized['status'] = '';
+          }
+          step = ChatStep.fromJson(
+            index,
+            sanitized,
+            interactionResumed: true,
+          );
+        }
+        if (matchesPane && step.kind == ChatStepKind.userInput) {
+          step = _queue.confirmUserStep(step, split: split);
+        }
+        steps[index] = step;
       }
     }
     if (steps.length != previousLength) {
-      _state.invalidateSteps(split: identical(steps, _state.splitStepsByIndex));
+      _state.invalidateSteps(split: split);
     }
     if (cascadeId == null) return false;
     _queue.recordKnownSteps(cascadeId, steps);
     return _queue.hasObservedPendingTurn(cascadeId, steps.values);
+  }
+
+  ConversationSummary _mergeStreamedSummary(
+    ConversationSummary? prev,
+    ConversationSummary next,
+  ) {
+    final prevHasRealTid =
+        prev != null &&
+        prev.trajectoryId.isNotEmpty &&
+        prev.trajectoryId != prev.cascadeId;
+    final nextHasRealTid =
+        next.trajectoryId.isNotEmpty && next.trajectoryId != next.cascadeId;
+    if (prev != null &&
+        ((prev.workspaceName.isNotEmpty && next.workspaceName.isEmpty) ||
+            (prev.workspaceUris.isNotEmpty && next.workspaceUris.isEmpty) ||
+            (prevHasRealTid && !nextHasRealTid) ||
+            (prev.isCloud && !next.isCloud) ||
+            (prev.title != 'New Conversation' &&
+                next.title == 'New Conversation') ||
+            (prev.projectId.isNotEmpty && next.projectId.isEmpty))) {
+      return next.copyWith(
+        trajectoryId: nextHasRealTid
+            ? next.trajectoryId
+            : (prevHasRealTid ? prev.trajectoryId : next.trajectoryId),
+        title: next.title != 'New Conversation' ? next.title : prev.title,
+        snippet: next.snippet.isNotEmpty ? next.snippet : prev.snippet,
+        workspaceName: next.workspaceName.isNotEmpty
+            ? next.workspaceName
+            : prev.workspaceName,
+        lastModifiedTime: next.lastModifiedTime ?? prev.lastModifiedTime,
+        createdTime: next.createdTime ?? prev.createdTime,
+        workspaceUris: next.workspaceUris.isNotEmpty
+            ? next.workspaceUris
+            : prev.workspaceUris,
+        isCloud: next.isCloud || prev.isCloud,
+        projectId: next.projectId.isNotEmpty ? next.projectId : prev.projectId,
+      );
+    }
+    return next;
+  }
+
+  void _relinkProjects(
+    Map<String, ConversationSummary> byId, {
+    Set<String> removedIds = const {},
+  }) {
+    if (_state.projects.isEmpty) return;
+    final updatedProjects = <ProjectItem>[];
+    for (final proj in _state.projects) {
+      final matched = [
+        for (final id in proj.conversationIds)
+          if (!removedIds.contains(id)) id,
+      ];
+      for (final conv in byId.values) {
+        if (conv.projectId.isNotEmpty &&
+            conv.projectId == proj.id &&
+            !matched.contains(conv.cascadeId)) {
+          matched.add(conv.cascadeId);
+        }
+      }
+      matched.sort((a, b) {
+        final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
+        final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
+        return tb.compareTo(ta);
+      });
+      updatedProjects.add(
+        ProjectItem(
+          id: proj.id,
+          name: proj.name,
+          conversationIds: matched,
+          workspaceUris: proj.workspaceUris,
+          archived: proj.archived,
+          isCloud: proj.isCloud,
+          updatedAt: matched.isNotEmpty
+              ? (byId[matched.first]?.lastModifiedTime ?? proj.updatedAt)
+              : proj.updatedAt,
+        ),
+      );
+    }
+    final projectOrder = {
+      for (final (index, project) in updatedProjects.indexed) project.id: index,
+    };
+    updatedProjects.sort((a, b) {
+      final ta = a.updatedAt ?? DateTime(1970);
+      final tb = b.updatedAt ?? DateTime(1970);
+      final recency = tb.compareTo(ta);
+      return recency != 0
+          ? recency
+          : projectOrder[a.id]!.compareTo(projectOrder[b.id]!);
+    });
+    _state.projects = updatedProjects;
   }
 
   void _mergeStreamedSummariesIntoState(Set<String> removedIds) {
@@ -473,77 +641,11 @@ class ConversationHistory {
         if (!removedIds.contains(c.cascadeId)) c.cascadeId: c,
     };
     for (final entry in _state.streamedSummaries.entries) {
-      final prev = byId[entry.key];
-      final next = entry.value;
-      if (prev != null &&
-          prev.workspaceName.isNotEmpty &&
-          next.workspaceName.isEmpty) {
-        byId[entry.key] = ConversationSummary(
-          cascadeId: next.cascadeId,
-          trajectoryId: next.trajectoryId,
-          title: next.title != 'New Conversation' ? next.title : prev.title,
-          snippet: next.snippet.isNotEmpty ? next.snippet : prev.snippet,
-          workspaceName: prev.workspaceName,
-          stepCount: next.stepCount,
-          status: next.status,
-          lastModifiedTime: next.lastModifiedTime ?? prev.lastModifiedTime,
-          createdTime: next.createdTime ?? prev.createdTime,
-          workspaceUris: next.workspaceUris.isNotEmpty
-              ? next.workspaceUris
-              : prev.workspaceUris,
-          notFullyIdle: next.notFullyIdle,
-          waitingStepCount: next.waitingStepCount,
-          backgroundTaskCount: next.backgroundTaskCount,
-          hasRunningSubagents: next.hasRunningSubagents,
-          pinned: next.pinned,
-          starred: next.starred,
-          archived: next.archived,
-          isCloud: next.isCloud || prev.isCloud,
-          projectId: next.projectId.isNotEmpty
-              ? next.projectId
-              : prev.projectId,
-        );
-      } else {
-        byId[entry.key] = next;
-      }
+      byId[entry.key] = _mergeStreamedSummary(byId[entry.key], entry.value);
     }
 
     // Re-link newly arrived cloud/local conversations into existing projects by projectId.
-    if (_state.projects.isNotEmpty) {
-      final updatedProjects = <ProjectItem>[];
-      for (final proj in _state.projects) {
-        final matched = [
-          for (final id in proj.conversationIds)
-            if (!removedIds.contains(id)) id,
-        ];
-        for (final conv in byId.values) {
-          if (conv.projectId.isNotEmpty &&
-              conv.projectId == proj.id &&
-              !matched.contains(conv.cascadeId)) {
-            matched.add(conv.cascadeId);
-          }
-        }
-        matched.sort((a, b) {
-          final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
-          final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
-          return tb.compareTo(ta);
-        });
-        updatedProjects.add(
-          ProjectItem(
-            id: proj.id,
-            name: proj.name,
-            conversationIds: matched,
-            workspaceUris: proj.workspaceUris,
-            archived: proj.archived,
-            isCloud: proj.isCloud,
-            updatedAt: matched.isNotEmpty
-                ? (byId[matched.first]?.lastModifiedTime ?? proj.updatedAt)
-                : proj.updatedAt,
-          ),
-        );
-      }
-      _state.projects = updatedProjects;
-    }
+    _relinkProjects(byId, removedIds: removedIds);
 
     _state.conversations = byId.values.toList()
       ..sort((a, b) {
@@ -571,7 +673,6 @@ class ConversationHistory {
       if (updates is Map<String, dynamic>) {
         updates.forEach((id, val) {
           if (val is Map<String, dynamic>) {
-            _state.recordTrajectoryId(id, extractTrajectoryId(val));
             final parsed = ConversationSummary.fromMapEntry(id, val);
             if (isCloudStream || parsed.isCloud) {
               if (_state.sessionCloudConversations.remove(id) != null &&
@@ -580,53 +681,63 @@ class ConversationHistory {
               }
             }
             if (id != _state.activeCascadeId && id != _state.splitCascadeId) {
+              final previousRun = _state.stateFor(id);
               final notIdle = val['notFullyIdle'];
               final state = ConversationState.runState(
                 val.containsKey('status') ? parsed.status : null,
                 notIdle is bool ? !notIdle : null,
               );
-              if (state != null) _state.conversationRunStates[id] = state;
+              if (state != null) {
+                _queue.bumpAgentStateEpoch(id);
+                _state.conversationRunStates[id] = state;
+              }
               final queue = _queue.messageQueues[id];
-              final newStep = queue != null && queue.pendingTurns.isNotEmpty
+              final hasPending = queue != null && queue.pendingTurns.isNotEmpty;
+              final newStep = hasPending
                   ? _queue.hasObservedSummaryStepCount(id, parsed.stepCount)
                   : parsed.stepCount > (_state.summaryFor(id)?.stepCount ?? 0);
               if (state != null || newStep) {
+                final upperStatus = state?.status.toUpperCase() ?? '';
+                final isRunningOrWaiting =
+                    upperStatus.contains('RUNNING') ||
+                    upperStatus.contains('WAITING');
                 _queue.updateQueueReadiness(
                   id,
                   ready: state?.idle == true,
-                  turnObserved: state?.idle == false || newStep,
+                  observedSummaryStepCount:
+                      hasPending &&
+                          (newStep ||
+                              (state != null &&
+                                  state.status != previousRun.status))
+                      ? parsed.stepCount
+                      : null,
+                  runningBeforeEpoch:
+                      isRunningOrWaiting && previousRun.idle && !newStep
+                      ? _queue.agentStateEpochFor(id)
+                      : null,
                 );
               }
             }
             if (parsed.isHiddenFromSidebar) {
+              _state.recordTrajectoryId(id, extractTrajectoryId(val));
+              _state.hiddenConversationIds.add(id);
+              _activeRefresh?.updated.remove(id);
+              _activeRefresh?.deleted.add(id);
               if (_state.streamedSummaries.remove(id) != null ||
                   _state.listedSummary(id) != null) {
                 removedIds.add(id);
               }
               return;
             }
+            _state.recordTrajectoryId(id, extractTrajectoryId(val));
+            if (!_state.sideQuestionEntries.any((e) => e.cascadeId == id) &&
+                _explicitlyUnhidesConversation(val, parsed)) {
+              _state.hiddenConversationIds.remove(id);
+            }
+            _activeRefresh?.deleted.remove(id);
+            _activeRefresh?.updated.add(id);
             final next = isCloudStream && !parsed.isCloud
-                ? ConversationSummary(
-                    cascadeId: parsed.cascadeId,
-                    trajectoryId: parsed.trajectoryId,
-                    title: parsed.title,
-                    snippet: parsed.snippet,
-                    workspaceName: parsed.workspaceName,
-                    stepCount: parsed.stepCount,
-                    status: parsed.status,
-                    lastModifiedTime: parsed.lastModifiedTime,
-                    createdTime: parsed.createdTime,
-                    workspaceUris: parsed.workspaceUris,
-                    notFullyIdle: parsed.notFullyIdle,
-                    waitingStepCount: parsed.waitingStepCount,
-                    backgroundTaskCount: parsed.backgroundTaskCount,
-                    hasRunningSubagents: parsed.hasRunningSubagents,
-                    pinned: parsed.pinned,
-                    starred: parsed.starred,
-                    archived: parsed.archived,
-                    isCloud: true,
-                    projectId: parsed.projectId,
-                  )
+                ? parsed.copyWith(isCloud: true)
                 : parsed;
             if (!sameSummary(_state.streamedSummaries[id], next)) {
               _state.streamedSummaries[id] = next;
@@ -639,6 +750,10 @@ class ConversationHistory {
       for (final d in deletes) {
         final id = d.toString();
         _state.trajectoryIdsByCascadeId.remove(id);
+        _state.unresolvedTrajectoryIds.remove(id);
+        _state.hiddenConversationIds.remove(id);
+        _activeRefresh?.updated.remove(id);
+        _activeRefresh?.deleted.add(id);
         if (_state.streamedSummaries.remove(id) != null ||
             _state.listedSummary(id) != null) {
           removedIds.add(id);
@@ -683,4 +798,16 @@ class ConversationHistory {
       return;
     }
   }
+}
+
+bool _explicitlyUnhidesConversation(
+  Map<String, dynamic> val,
+  ConversationSummary parsed,
+) {
+  final ann = val['annotations'];
+  if (ann is Map && ann['archived'] == false) return true;
+  final t = parsed.trajectoryType.toUpperCase();
+  return t.isNotEmpty &&
+      !t.contains('UNSPECIFIED') &&
+      (t.contains('CASCADE') || t.contains('USER_MAINLINE'));
 }

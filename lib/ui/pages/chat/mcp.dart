@@ -11,7 +11,10 @@ class McpSignInPrompts extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller.extensionsChanges,
+      listenable: Listenable.merge([
+        controller.extensionsChanges,
+        controller.serverChanges,
+      ]),
       builder: (context, _) {
         final servers = controller.mcpServersNeedingAuth;
         if (servers.isEmpty) return const SizedBox.shrink();
@@ -58,8 +61,11 @@ class McpSignInPrompts extends StatelessWidget {
                           ),
                           const SizedBox(width: 8),
                           FilledButton.tonal(
-                            onPressed: () =>
-                                controller.startMcpOAuthSignIn(srv),
+                            onPressed:
+                                !controller.serverStatus.isRunning ||
+                                    controller.isMcpServerSigningIn(srv.name)
+                                ? null
+                                : () => controller.startMcpOAuthSignIn(srv),
                             style: FilledButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                               padding: const EdgeInsets.symmetric(

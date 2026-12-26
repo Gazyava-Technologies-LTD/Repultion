@@ -2,25 +2,52 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart' show AgyController, launchSafeExternalUri;
-import '../../core/models.dart' show boundedImageCachePxForDpr;
+import '../../core/diag_reporter.dart';
+import '../../core/models.dart'
+    show
+        SidecarStatusItem,
+        boundedImageCachePxForDpr,
+        fileUriToPath,
+        pathToFileUri,
+        safeDecodeUri;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'file_icon.dart';
 import 'plugin_chat_widgets.dart';
+import 'remote_image_gate.dart';
 import 'rich_renderers.dart';
 
-final _mdBlockCache = <String, ({List<_MdBlock> blocks, int bytes})>{};
+final _mdBlockCache = <String, _MdCacheEntry>{};
 const _mdBlockCacheMaxEntries = 96;
 const _mdBlockCacheMaxBytes = 2 * 1024 * 1024;
 var _mdBlockCacheBytes = 0;
 
+final _mdStreamingCache = <_MdStreamingEntry>[];
+const _mdStreamingCacheMaxEntries = 8;
+const _mdStreamingCacheMaxBytes = 4 * 1024 * 1024;
+const _mdStreamingInlineMaxBytes = 2 * 1024 * 1024;
+var _mdStreamingCacheBytes = 0;
+
+var _markdownFullParseCount = 0;
+var _markdownBlocksParsedCount = 0;
+var _markdownCompletedBlocksReusedCount = 0;
+
 void clearMarkdownBlockCache() {
+  for (final entry in _mdBlockCache.values) {
+    entry.cacheKey = null;
+  }
   _mdBlockCache.clear();
   _mdBlockCacheBytes = 0;
+  for (final entry in _mdStreamingCache) {
+    entry.lastEntry.streamOwner = null;
+  }
+  _mdStreamingCache.clear();
+  _mdStreamingCacheBytes = 0;
   clearRichRendererCaches();
   clearPluginLogoCache();
 }
@@ -31,38 +58,483 @@ int get markdownBlockCacheEntryCount => _mdBlockCache.length;
 @visibleForTesting
 int get markdownBlockCacheBytes => _mdBlockCacheBytes;
 
-List<_MdBlock> _parseBlocksCached(String data, {required bool isStreaming}) {
-  if (data.length > 32768) {
-    return _parseBlocks(data);
+@visibleForTesting
+int get markdownStreamingCacheEntryCount => _mdStreamingCache.length;
+
+@visibleForTesting
+int get markdownStreamingCacheBytes => _mdStreamingCacheBytes;
+
+@visibleForTesting
+int get markdownStreamingInlineSpanCount =>
+    _mdStreamingCache.fold(0, (sum, e) => sum + e.lastEntry.inlineSpans.length);
+
+@visibleForTesting
+int get markdownFullParseCount => _markdownFullParseCount;
+
+@visibleForTesting
+int get markdownBlocksParsedCount => _markdownBlocksParsedCount;
+
+@visibleForTesting
+int get markdownCompletedBlocksReusedCount =>
+    _markdownCompletedBlocksReusedCount;
+
+@visibleForTesting
+void resetMarkdownParseDebugCounters() {
+  _markdownFullParseCount = 0;
+  _markdownBlocksParsedCount = 0;
+  _markdownCompletedBlocksReusedCount = 0;
+}
+
+class _MdCacheEntry {
+  _MdCacheEntry(
+    this.blocks, {
+    this.bytes = 0,
+    this.isStreaming = false,
+    this.cacheKey,
+    this.committedBlockCount = 0,
+    this.streamOwner,
+    Map<(String, TextStyle?, TextStyle), List<InlineSpan>>? inlineSpans,
+    Map<(String, TextStyle?, TextStyle), int>? inlineSpanBytes,
+  }) : inlineSpans = inlineSpans ?? {},
+       inlineSpanBytes = inlineSpanBytes ?? {};
+
+  final List<_MdBlock> blocks;
+  final Map<(String, TextStyle?, TextStyle), List<InlineSpan>> inlineSpans;
+  final Map<(String, TextStyle?, TextStyle), int> inlineSpanBytes;
+  // For streaming entries, tracks only inlineSpans bytes (baseBytes lives on _MdStreamingEntry).
+  // For regular cache entries, tracks blockBytes + inlineSpans bytes.
+  int bytes;
+  final bool isStreaming;
+  String? cacheKey;
+  int committedBlockCount;
+  _MdStreamingEntry? streamOwner;
+}
+
+class _MdStreamingEntry {
+  _MdStreamingEntry({
+    required this.committedBlocks,
+    required this.committedBlocksBytes,
+    required this.committedOffset,
+    required this.committedPrefix,
+    required this.listContentIndent,
+    required this.listIndentLevel,
+    required this.sawBlankAfterList,
+    required this.lastRawData,
+    required this.baseBytes,
+    required this.lastEntry,
+  });
+
+  final List<_MdBlock> committedBlocks;
+  int committedBlocksBytes;
+  int committedOffset;
+  String committedPrefix;
+  int? listContentIndent;
+  int? listIndentLevel;
+  bool sawBlankAfterList;
+  String lastRawData;
+  int baseBytes;
+  _MdCacheEntry lastEntry;
+
+  int get totalBytes => baseBytes + lastEntry.bytes;
+}
+
+void _evictOldestMarkdownEntry() {
+  final oldest = _mdBlockCache.remove(_mdBlockCache.keys.first)!;
+  oldest.cacheKey = null;
+  _mdBlockCacheBytes -= oldest.bytes;
+}
+
+void _removeStreamingEntryAt(int index) {
+  final removed = _mdStreamingCache.removeAt(index);
+  _mdStreamingCacheBytes -= removed.totalBytes;
+  removed.lastEntry.streamOwner = null;
+}
+
+void _evictOldestStreamingInline(_MdCacheEntry entry) {
+  final oldestKey = entry.inlineSpans.keys.first;
+  entry.inlineSpans.remove(oldestKey);
+  final removedBytes = entry.inlineSpanBytes.remove(oldestKey) ?? 0;
+  entry.bytes -= removedBytes;
+  _mdStreamingCacheBytes -= removedBytes;
+}
+
+void _trimStreamingCacheBytes({required _MdStreamingEntry keep}) {
+  while (_mdStreamingCache.length > _mdStreamingCacheMaxEntries ||
+      (_mdStreamingCache.length > 1 &&
+          _mdStreamingCacheBytes > _mdStreamingCacheMaxBytes)) {
+    final evictIdx = identical(_mdStreamingCache.first, keep) ? 1 : 0;
+    _removeStreamingEntryAt(evictIdx);
+  }
+  while (keep.lastEntry.inlineSpans.isNotEmpty &&
+      _mdStreamingCacheBytes > _mdStreamingCacheMaxBytes) {
+    _evictOldestStreamingInline(keep.lastEntry);
+  }
+  if (_mdStreamingCacheBytes > _mdStreamingCacheMaxBytes) {
+    final keepIdx = _mdStreamingCache.indexWhere((e) => identical(e, keep));
+    if (keepIdx != -1) {
+      _removeStreamingEntryAt(keepIdx);
+    }
+  }
+}
+
+int _estimateBlockBytes(_MdBlock block) {
+  var bytes =
+      96 +
+      2 * (block.text.length + block.language.length + block.prefix.length);
+  for (final row in block.tableRows) {
+    bytes += 32;
+    for (final cell in row) {
+      bytes += 32 + 2 * cell.length;
+    }
+  }
+  return bytes;
+}
+
+int _estimateBlockListBytes(List<_MdBlock> blocks, [int start = 0, int? end]) {
+  final stop = end ?? blocks.length;
+  var bytes = 0;
+  for (var i = start; i < stop; i++) {
+    bytes += _estimateBlockBytes(blocks[i]);
+  }
+  return bytes;
+}
+
+int _estimateBlocksBytes(String data, List<_MdBlock> parsed) =>
+    64 + 2 * data.length + _estimateBlockListBytes(parsed);
+
+int _estimateStreamingBaseBytes({
+  required String data,
+  required String committedPrefix,
+  required int committedBlocksBytes,
+  required int tailBlocksBytes,
+}) =>
+    128 +
+    2 * data.length +
+    2 * committedPrefix.length +
+    committedBlocksBytes +
+    tailBlocksBytes;
+
+_MdCacheEntry _parseStreamingCached(String data) {
+  _MdStreamingEntry? bestExtend;
+  var bestExtendIdx = -1;
+  _MdStreamingEntry? bestBranch;
+  for (var i = _mdStreamingCache.length - 1; i >= 0; i--) {
+    final entry = _mdStreamingCache[i];
+    if (entry.lastRawData == data) {
+      _mdStreamingCache.removeAt(i);
+      _mdStreamingCache.add(entry);
+      _markdownCompletedBlocksReusedCount += entry.committedBlocks.length;
+      return entry.lastEntry;
+    }
+    if (data.length >= entry.lastRawData.length &&
+        data.startsWith(entry.lastRawData)) {
+      if (bestExtend == null ||
+          entry.lastRawData.length > bestExtend.lastRawData.length ||
+          (entry.lastRawData.length == bestExtend.lastRawData.length &&
+              entry.committedOffset > bestExtend.committedOffset)) {
+        bestExtend = entry;
+        bestExtendIdx = i;
+      }
+    } else if (entry.committedOffset > 0 &&
+        data.length >= entry.committedOffset &&
+        (bestBranch == null ||
+            entry.committedOffset > bestBranch.committedOffset) &&
+        data.startsWith(entry.committedPrefix)) {
+      bestBranch = entry;
+    }
+  }
+
+  if (bestExtend != null) {
+    _mdStreamingCache.removeAt(bestExtendIdx);
+    _mdStreamingCacheBytes -= bestExtend.totalBytes;
+    final tail = _parseBlocksRange(
+      data,
+      startOffset: bestExtend.committedOffset,
+      initialListContentIndent: bestExtend.listContentIndent,
+      initialListIndentLevel: bestExtend.listIndentLevel,
+      initialSawBlankAfterList: bestExtend.sawBlankAfterList,
+      trackCommitPoint: true,
+    );
+    _markdownBlocksParsedCount += tail.blocks.length;
+    _markdownCompletedBlocksReusedCount += bestExtend.committedBlocks.length;
+    final combined = <_MdBlock>[...bestExtend.committedBlocks, ...tail.blocks];
+    if (tail.safeOffset > bestExtend.committedOffset) {
+      if (tail.safeBlockCount > 0) {
+        bestExtend.committedBlocksBytes += _estimateBlockListBytes(
+          tail.blocks,
+          0,
+          tail.safeBlockCount,
+        );
+        bestExtend.committedBlocks.addAll(
+          tail.blocks.sublist(0, tail.safeBlockCount),
+        );
+      }
+      bestExtend.committedOffset = tail.safeOffset;
+      bestExtend.committedPrefix = data.substring(0, tail.safeOffset);
+      bestExtend.listContentIndent = tail.safeListContentIndent;
+      bestExtend.listIndentLevel = tail.safeListIndentLevel;
+      bestExtend.sawBlankAfterList = tail.safeSawBlankAfterList;
+    }
+    final tailBlocksBytes = _estimateBlockListBytes(
+      tail.blocks,
+      tail.safeBlockCount,
+    );
+    final prev = bestExtend.lastEntry;
+    final nextEntry = _MdCacheEntry(
+      combined,
+      bytes: prev.bytes,
+      isStreaming: true,
+      committedBlockCount: bestExtend.committedBlocks.length,
+      streamOwner: bestExtend,
+      inlineSpans: prev.inlineSpans,
+      inlineSpanBytes: prev.inlineSpanBytes,
+    );
+    prev.streamOwner = null;
+    bestExtend.lastRawData = data;
+    bestExtend.baseBytes = _estimateStreamingBaseBytes(
+      data: data,
+      committedPrefix: bestExtend.committedPrefix,
+      committedBlocksBytes: bestExtend.committedBlocksBytes,
+      tailBlocksBytes: tailBlocksBytes,
+    );
+    bestExtend.lastEntry = nextEntry;
+    _mdStreamingCache.add(bestExtend);
+    _mdStreamingCacheBytes += bestExtend.totalBytes;
+    _trimStreamingCacheBytes(keep: bestExtend);
+    return nextEntry;
+  }
+
+  if (bestBranch != null) {
+    // Clone committed state so concurrent streams sharing committedPrefix never mutate each other.
+    final tail = _parseBlocksRange(
+      data,
+      startOffset: bestBranch.committedOffset,
+      initialListContentIndent: bestBranch.listContentIndent,
+      initialListIndentLevel: bestBranch.listIndentLevel,
+      initialSawBlankAfterList: bestBranch.sawBlankAfterList,
+      trackCommitPoint: true,
+    );
+    _markdownBlocksParsedCount += tail.blocks.length;
+    _markdownCompletedBlocksReusedCount += bestBranch.committedBlocks.length;
+    final committedBlocks = List<_MdBlock>.of(bestBranch.committedBlocks);
+    var committedBlocksBytes = bestBranch.committedBlocksBytes;
+    var committedOffset = bestBranch.committedOffset;
+    var committedPrefix = bestBranch.committedPrefix;
+    var listContentIndent = bestBranch.listContentIndent;
+    var listIndentLevel = bestBranch.listIndentLevel;
+    var sawBlankAfterList = bestBranch.sawBlankAfterList;
+    final combined = <_MdBlock>[...committedBlocks, ...tail.blocks];
+    if (tail.safeOffset > committedOffset) {
+      if (tail.safeBlockCount > 0) {
+        committedBlocksBytes += _estimateBlockListBytes(
+          tail.blocks,
+          0,
+          tail.safeBlockCount,
+        );
+        committedBlocks.addAll(tail.blocks.sublist(0, tail.safeBlockCount));
+      }
+      committedOffset = tail.safeOffset;
+      committedPrefix = data.substring(0, tail.safeOffset);
+      listContentIndent = tail.safeListContentIndent;
+      listIndentLevel = tail.safeListIndentLevel;
+      sawBlankAfterList = tail.safeSawBlankAfterList;
+    }
+    final tailBlocksBytes = _estimateBlockListBytes(
+      tail.blocks,
+      tail.safeBlockCount,
+    );
+    final nextEntry = _MdCacheEntry(
+      combined,
+      isStreaming: true,
+      committedBlockCount: committedBlocks.length,
+    );
+    final branchEntry = _MdStreamingEntry(
+      committedBlocks: committedBlocks,
+      committedBlocksBytes: committedBlocksBytes,
+      committedOffset: committedOffset,
+      committedPrefix: committedPrefix,
+      listContentIndent: listContentIndent,
+      listIndentLevel: listIndentLevel,
+      sawBlankAfterList: sawBlankAfterList,
+      lastRawData: data,
+      baseBytes: _estimateStreamingBaseBytes(
+        data: data,
+        committedPrefix: committedPrefix,
+        committedBlocksBytes: committedBlocksBytes,
+        tailBlocksBytes: tailBlocksBytes,
+      ),
+      lastEntry: nextEntry,
+    );
+    nextEntry.streamOwner = branchEntry;
+    _mdStreamingCache.add(branchEntry);
+    _mdStreamingCacheBytes += branchEntry.totalBytes;
+    _trimStreamingCacheBytes(keep: branchEntry);
+    return nextEntry;
+  }
+
+  final parsed = _parseBlocksRange(data, trackCommitPoint: true);
+  _markdownFullParseCount++;
+  _markdownBlocksParsedCount += parsed.blocks.length;
+  final committedBlocks = parsed.safeBlockCount > 0
+      ? List<_MdBlock>.of(parsed.blocks.sublist(0, parsed.safeBlockCount))
+      : <_MdBlock>[];
+  final committedBlocksBytes = _estimateBlockListBytes(committedBlocks);
+  final tailBlocksBytes = _estimateBlockListBytes(
+    parsed.blocks,
+    parsed.safeBlockCount,
+  );
+  final committedPrefix = parsed.safeOffset > 0
+      ? data.substring(0, parsed.safeOffset)
+      : '';
+  final entry = _MdCacheEntry(
+    parsed.blocks,
+    isStreaming: true,
+    committedBlockCount: committedBlocks.length,
+  );
+  final streamEntry = _MdStreamingEntry(
+    committedBlocks: committedBlocks,
+    committedBlocksBytes: committedBlocksBytes,
+    committedOffset: parsed.safeOffset,
+    committedPrefix: committedPrefix,
+    listContentIndent: parsed.safeListContentIndent,
+    listIndentLevel: parsed.safeListIndentLevel,
+    sawBlankAfterList: parsed.safeSawBlankAfterList,
+    lastRawData: data,
+    baseBytes: _estimateStreamingBaseBytes(
+      data: data,
+      committedPrefix: committedPrefix,
+      committedBlocksBytes: committedBlocksBytes,
+      tailBlocksBytes: tailBlocksBytes,
+    ),
+    lastEntry: entry,
+  );
+  entry.streamOwner = streamEntry;
+  _mdStreamingCache.add(streamEntry);
+  _mdStreamingCacheBytes += streamEntry.totalBytes;
+  _trimStreamingCacheBytes(keep: streamEntry);
+  return entry;
+}
+
+_MdCacheEntry _parseBlocksCached(String data, {required bool isStreaming}) {
+  if (isStreaming) {
+    return _parseStreamingCached(data);
   }
   final cached = _mdBlockCache.remove(data);
   if (cached != null) {
     _mdBlockCache[data] = cached;
-    return cached.blocks;
+    return cached;
   }
-  final parsed = _parseBlocks(data);
-  if (isStreaming || parsed.isEmpty) return parsed;
-  var bytes = 64 + 2 * data.length;
-  for (final block in parsed) {
-    bytes +=
-        96 + 2 * (block.text.length + block.language.length + block.prefix.length);
-    for (final row in block.tableRows) {
-      bytes += 32;
-      for (final cell in row) {
-        bytes += 32 + 2 * cell.length;
-      }
+  _MdStreamingEntry? finished;
+  for (var i = _mdStreamingCache.length - 1; i >= 0; i--) {
+    if (_mdStreamingCache[i].lastRawData == data) {
+      finished = _mdStreamingCache.removeAt(i);
+      _mdStreamingCacheBytes -= finished.totalBytes;
+      finished.lastEntry.streamOwner = null;
+      break;
     }
   }
-  if (bytes <= _mdBlockCacheMaxBytes) {
-    while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
+  final parsed = finished?.lastEntry.blocks ?? _parseBlocks(data);
+  if (finished == null) {
+    _markdownFullParseCount++;
+    _markdownBlocksParsedCount += parsed.length;
+  }
+  if (parsed.isEmpty) return _MdCacheEntry(parsed);
+  final blockBytes = _estimateBlocksBytes(data, parsed);
+  if (blockBytes > _mdBlockCacheMaxBytes) return _MdCacheEntry(parsed);
+
+  final canPromoteInline = finished != null &&
+      finished.lastEntry.inlineSpans.isNotEmpty &&
+      blockBytes + finished.lastEntry.bytes <= _mdBlockCacheMaxBytes;
+  final totalBytes = canPromoteInline
+      ? blockBytes + finished.lastEntry.bytes
+      : blockBytes;
+
+  while (_mdBlockCache.length >= _mdBlockCacheMaxEntries ||
+      _mdBlockCacheBytes + totalBytes > _mdBlockCacheMaxBytes) {
+    _evictOldestMarkdownEntry();
+  }
+  final entry = _MdCacheEntry(
+    parsed,
+    bytes: totalBytes,
+    cacheKey: data,
+    inlineSpans: canPromoteInline ? finished.lastEntry.inlineSpans : null,
+    inlineSpanBytes: canPromoteInline ? finished.lastEntry.inlineSpanBytes : null,
+  );
+  _mdBlockCache[data] = entry;
+  _mdBlockCacheBytes += totalBytes;
+  return entry;
+}
+
+List<InlineSpan> _parseInlineCached(
+  _MdCacheEntry entry,
+  String text,
+  TextStyle? base,
+  TextStyle code, {
+  bool cacheInline = true,
+}) {
+  if (!cacheInline ||
+      (entry.isStreaming && entry.streamOwner == null) ||
+      (!entry.isStreaming && entry.bytes == 0)) {
+    return _parseInline(text, base, code);
+  }
+  final key = (text, base, code);
+  final cached = entry.inlineSpans.remove(key);
+  if (cached != null) {
+    entry.inlineSpans[key] = cached;
+    final sz = entry.inlineSpanBytes.remove(key);
+    if (sz != null) entry.inlineSpanBytes[key] = sz;
+    return cached;
+  }
+
+  final spans = _parseInline(text, base, code);
+  // Account for the key, styles, span objects and text slices.
+  final bytes = 256 + 2 * text.length + 192 * spans.length;
+  if (entry.isStreaming) {
+    final owner = entry.streamOwner;
+    if (owner == null ||
+        bytes > _mdStreamingInlineMaxBytes ||
+        owner.baseBytes + bytes > _mdStreamingCacheMaxBytes) {
+      return spans;
+    }
+    while (entry.inlineSpans.isNotEmpty &&
+        entry.bytes + bytes > _mdStreamingInlineMaxBytes) {
+      _evictOldestStreamingInline(entry);
+    }
+    while (_mdStreamingCache.length > 1 &&
+        _mdStreamingCacheBytes + bytes > _mdStreamingCacheMaxBytes) {
+      final evictIdx = identical(_mdStreamingCache.first, owner) ? 1 : 0;
+      _removeStreamingEntryAt(evictIdx);
+    }
+    while (entry.inlineSpans.isNotEmpty &&
+        _mdStreamingCacheBytes + bytes > _mdStreamingCacheMaxBytes) {
+      _evictOldestStreamingInline(entry);
+    }
+    if (_mdStreamingCacheBytes + bytes <= _mdStreamingCacheMaxBytes &&
+        entry.streamOwner != null) {
+      entry.inlineSpans[key] = spans;
+      entry.inlineSpanBytes[key] = bytes;
+      entry.bytes += bytes;
+      _mdStreamingCacheBytes += bytes;
+    }
+    return spans;
+  }
+  final cacheKey = entry.cacheKey;
+  if (entry.bytes + bytes <= _mdBlockCacheMaxBytes &&
+      cacheKey != null &&
+      identical(_mdBlockCache[cacheKey], entry)) {
+    while (_mdBlockCache.length > 1 &&
         _mdBlockCacheBytes + bytes > _mdBlockCacheMaxBytes) {
-      final oldest = _mdBlockCache.remove(_mdBlockCache.keys.first)!;
-      _mdBlockCacheBytes -= oldest.bytes;
+      _evictOldestMarkdownEntry();
     }
-    _mdBlockCache[data] = (blocks: parsed, bytes: bytes);
-    _mdBlockCacheBytes += bytes;
+    if (identical(_mdBlockCache[cacheKey], entry) &&
+        _mdBlockCacheBytes + bytes <= _mdBlockCacheMaxBytes) {
+      entry.inlineSpans[key] = spans;
+      entry.inlineSpanBytes[key] = bytes;
+      entry.bytes += bytes;
+      _mdBlockCacheBytes += bytes;
+    }
   }
-  return parsed;
+  return spans;
 }
 
 /// Borderless Material 3 Expressive Markdown renderer matching Antigravity 2.0:
@@ -71,7 +543,7 @@ List<_MdBlock> _parseBlocksCached(String data, {required bool isStreaming}) {
 /// - Recursive inline parser (nested `` `code` `` and links inside `**bold**` / `*italic*`)
 /// - Selectable inline code with a tonal background
 /// - Nested bullet & numbered lists with real indentation, tables, dividers, and code cards
-class AgyMarkdownView extends StatelessWidget {
+class AgyMarkdownView extends StatefulWidget {
   const AgyMarkdownView({
     super.key,
     required this.data,
@@ -83,6 +555,10 @@ class AgyMarkdownView extends StatelessWidget {
     this.onOpenCustomization,
     this.onOpenSidecar,
     this.onOpenConversation,
+    this.baseDirectory,
+    this.workspaceRoot,
+    this.untrustedReadme = false,
+    this.allowedImageBaseDir,
   });
 
   final String data;
@@ -94,31 +570,53 @@ class AgyMarkdownView extends StatelessWidget {
   final ValueChanged<String>? onOpenCustomization;
   final void Function(String sidecarId, String viewPath)? onOpenSidecar;
   final ValueChanged<String>? onOpenConversation;
+  final String? baseDirectory;
+  final String? workspaceRoot;
+  final bool untrustedReadme;
+  final String? allowedImageBaseDir;
+
+  @override
+  State<AgyMarkdownView> createState() => _AgyMarkdownViewState();
+}
+
+class _AgyMarkdownViewState extends State<AgyMarkdownView> {
+  String _selectedPlainText = '';
+
+  @override
+  void didUpdateWidget(covariant AgyMarkdownView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.data != oldWidget.data && _selectedPlainText.isNotEmpty) {
+      _selectedPlainText = '';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _parseBlocksCached(data, isStreaming: isStreaming);
+    final entry = _parseBlocksCached(
+      widget.data,
+      isStreaming: widget.isStreaming,
+    );
+    final blocks = entry.blocks;
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
     }
-    String selectedPlainText = '';
     return SelectionArea(
       onSelectionChanged: (content) {
-        selectedPlainText = content?.plainText.trim() ?? '';
+        _selectedPlainText = content?.plainText.trim() ?? '';
       },
       contextMenuBuilder: (ctx, selectableRegionState) {
         final items = List<ContextMenuButtonItem>.from(
           selectableRegionState.contextMenuButtonItems,
         );
-        if (onAddToChat != null && selectedPlainText.isNotEmpty) {
-          final quote = selectedPlainText;
+        if (widget.onAddToChat != null && _selectedPlainText.isNotEmpty) {
+          final quote = _selectedPlainText;
           items.insert(
             0,
             ContextMenuButtonItem(
               label: 'Add to Chat',
               onPressed: () {
                 ContextMenuController.removeAny();
-                onAddToChat!(quote);
+                widget.onAddToChat!(quote);
               },
             ),
           );
@@ -128,17 +626,25 @@ class AgyMarkdownView extends StatelessWidget {
           buttonItems: items,
         );
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < blocks.length; i++) ...[
-            if (i > 0)
-              SizedBox(
-                height: _spacingBefore(blocks[i - 1], blocks[i]),
+      child: _MarkdownLinkScope(
+        view: widget,
+        state: this,
+        sidecarItems: widget.controller?.sidecarItems ?? const [],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < blocks.length; i++) ...[
+              if (i > 0)
+                SizedBox(height: _spacingBefore(blocks[i - 1], blocks[i])),
+              _buildBlock(
+                context,
+                blocks[i],
+                entry,
+                cacheInline: !entry.isStreaming || i < entry.committedBlockCount,
               ),
-            _buildBlock(context, blocks[i]),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -151,13 +657,26 @@ class AgyMarkdownView extends StatelessWidget {
     return 10;
   }
 
-  Widget _buildBlock(BuildContext context, _MdBlock block) {
+  Widget _buildBlock(
+    BuildContext context,
+    _MdBlock block,
+    _MdCacheEntry entry, {
+    bool cacheInline = true,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
     switch (block.kind) {
       case _MdKind.code:
-        return _MarkdownCodeBlock(block: block, codeFontSize: codeFontSize);
+        final card = _MarkdownCodeBlock(
+          block: block,
+          codeFontSize: widget.codeFontSize,
+        );
+        if (block.indentLevel <= 0) return card;
+        return Padding(
+          padding: EdgeInsets.only(left: block.indentLevel * 20.0),
+          child: card,
+        );
 
       case _MdKind.heading:
         final style = switch (block.level) {
@@ -169,12 +688,27 @@ class AgyMarkdownView extends StatelessWidget {
               fontWeight: FontWeight.w700,
               letterSpacing: -0.15,
             ),
-          _ => textTheme.titleSmall?.copyWith(
+          3 || 4 => textTheme.titleSmall?.copyWith(
               fontSize: 15,
               fontWeight: FontWeight.w700,
             ),
+          5 => textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          _ => textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: scheme.onSurfaceVariant,
+            ),
         };
-        return Text.rich(_inlineSpans(context, block.text, style));
+        return Text.rich(
+          _inlineSpans(
+            context,
+            entry,
+            block.text,
+            style,
+            cacheInline: cacheInline,
+          ),
+        );
 
       case _MdKind.divider:
         return Padding(
@@ -198,20 +732,25 @@ class AgyMarkdownView extends StatelessWidget {
               ),
             ),
           ),
-          child: Text.rich(
-            _inlineSpans(
-              context,
-              block.text,
-              textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.5,
-              ),
-            ),
-          ),
+          child: block.text.isEmpty
+              ? const SizedBox(height: 12)
+              : Text.rich(
+                  _inlineSpans(
+                    context,
+                    entry,
+                    block.text,
+                    textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      height: 1.5,
+                    ),
+                    cacheInline: cacheInline,
+                  ),
+                ),
         );
 
       case _MdKind.listItem:
         final indentPx = block.indentLevel * 20.0;
+        final isTask = block.taskChecked != null;
         final isBullet = block.prefix == '•';
         final marker = isBullet
             ? (block.indentLevel == 0
@@ -223,32 +762,54 @@ class AgyMarkdownView extends StatelessWidget {
           fontWeight: isBullet ? FontWeight.w700 : FontWeight.w500,
           height: 1.55,
         );
-        final markerWidth = TextPainter.computeWidth(
-          text: TextSpan(text: marker, style: markerStyle),
-          textDirection: Directionality.of(context),
-          textScaler: MediaQuery.textScalerOf(context),
-        ).ceilToDouble();
+        final markerWidth = isTask
+            ? 22.0
+            : TextPainter.computeWidth(
+                text: TextSpan(text: marker, style: markerStyle),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+              ).ceilToDouble();
         return Padding(
           padding: EdgeInsets.only(left: indentPx),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: (markerWidth + 4).clamp(
-                  isBullet ? 18.0 : 24.0,
-                  double.infinity,
-                ),
-                child: Text(marker, style: markerStyle),
+                width: isTask
+                    ? 22.0
+                    : (markerWidth + 4).clamp(
+                        isBullet ? 18.0 : 24.0,
+                        double.infinity,
+                      ),
+                child: isTask
+                    ? Semantics(
+                        checked: block.taskChecked!,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Icon(
+                            block.taskChecked!
+                                ? Icons.check_box_rounded
+                                : Icons.check_box_outline_blank_rounded,
+                            size: 16,
+                            color: block.taskChecked!
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      )
+                    : Text(marker, style: markerStyle),
               ),
               Expanded(
                 child: Text.rich(
                   _inlineSpans(
                     context,
+                    entry,
                     block.text,
                     textTheme.bodyMedium?.copyWith(
                       height: 1.55,
                       color: scheme.onSurface,
                     ),
+                    cacheInline: cacheInline,
                   ),
                 ),
               ),
@@ -266,34 +827,53 @@ class AgyMarkdownView extends StatelessWidget {
         return _MarkdownImageCard(
           source: block.text,
           alt: block.language,
-          onOpenFile: onOpenFile,
+          onOpenFile: widget.untrustedReadme ? null : widget.onOpenFile,
+          baseDirectory: widget.baseDirectory,
+          workspaceRoot: widget.workspaceRoot,
+          untrustedReadme: widget.untrustedReadme,
+          allowedImageBaseDir: widget.allowedImageBaseDir,
         );
 
       case _MdKind.pluginCard:
+        if (widget.untrustedReadme) {
+          return const SizedBox.shrink();
+        }
         return InlinePluginMarketplaceCard(
           catalogId: block.text,
-          controller: controller,
-          onOpenPlugin: onOpenCustomization,
+          controller: widget.controller,
+          onOpenPlugin: widget.onOpenCustomization,
         );
 
       case _MdKind.table:
-        return _buildTable(context, block.tableRows);
+        return _buildTable(
+          context,
+          block.tableRows,
+          entry,
+          cacheInline: cacheInline,
+        );
 
       case _MdKind.paragraph:
         return Text.rich(
           _inlineSpans(
             context,
+            entry,
             block.text,
             textTheme.bodyMedium?.copyWith(
               height: 1.55,
               color: scheme.onSurface,
             ),
+            cacheInline: cacheInline,
           ),
         );
     }
   }
 
-  Widget _buildTable(BuildContext context, List<List<String>> rows) {
+  Widget _buildTable(
+    BuildContext context,
+    List<List<String>> rows,
+    _MdCacheEntry entry, {
+    bool cacheInline = true,
+  }) {
     if (rows.isEmpty) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -326,6 +906,7 @@ class AgyMarkdownView extends StatelessWidget {
                   child: Text.rich(
                     _inlineSpans(
                       context,
+                      entry,
                       cIdx < rows[rIdx].length ? rows[rIdx][cIdx] : '',
                       textTheme.bodySmall?.copyWith(
                         fontWeight: rIdx == 0
@@ -333,6 +914,7 @@ class AgyMarkdownView extends StatelessWidget {
                             : FontWeight.w400,
                         height: 1.45,
                       ),
+                      cacheInline: cacheInline,
                     ),
                   ),
                 ),
@@ -354,112 +936,59 @@ class AgyMarkdownView extends StatelessWidget {
     );
   }
 
-  TextSpan _inlineSpans(BuildContext context, String text, TextStyle? base) {
+  TextSpan _inlineSpans(
+    BuildContext context,
+    _MdCacheEntry entry,
+    String text,
+    TextStyle? base, {
+    bool cacheInline = true,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final code = TextStyle(
+      fontFamily: kCodeFontFamily,
+      fontSize: (widget.codeFontSize - 0.5).clamp(11.0, 16.0),
+      height: 1.3,
+      color: scheme.primary,
+      backgroundColor: scheme.surfaceContainerHigh,
+    );
     return TextSpan(
       style: base,
-      children: _parseInline(context, text, base),
-    );
-  }
-
-  List<InlineSpan> _parseInline(
-    BuildContext context,
-    String text,
-    TextStyle? base,
-  ) {
-    final spans = <InlineSpan>[];
-    // Matches in priority order:
-    // 1. Inline code: `...`
-    // 2. Markdown link: [label](target)
-    // 3. Bold: **...**
-    // 4. Strikethrough: ~~...~~
-    // 5. Italic: *...*
-    final pattern = RegExp(
-      r'`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*((?:(?!\*\*).)+)\*\*|~~((?:(?!~~).)+)~~|\*([^*\n]+)\*',
-    );
-
-    var last = 0;
-    for (final m in pattern.allMatches(text)) {
-      if (m.start > last) {
-        spans.add(TextSpan(text: text.substring(last, m.start), style: base));
-      }
-
-      final codeGroup = m.group(1);
-      final linkLabel = m.group(2);
-      final linkTarget = m.group(3);
-      final boldGroup = m.group(4);
-      final strikeGroup = m.group(5);
-      final italicGroup = m.group(6);
-
-      if (codeGroup != null) {
-        spans.add(_inlineCodeSpan(context, codeGroup, base));
-      } else if (linkLabel != null && linkTarget != null) {
-        spans.add(_linkSpan(context, linkLabel, linkTarget, base));
-      } else if (boldGroup != null) {
-        final boldStyle = (base ?? const TextStyle()).copyWith(
-          fontWeight: FontWeight.w700,
-        );
-        spans.addAll(_parseInline(context, boldGroup, boldStyle));
-      } else if (strikeGroup != null) {
-        final strikeStyle = (base ?? const TextStyle()).copyWith(
-          decoration: TextDecoration.lineThrough,
-        );
-        spans.addAll(_parseInline(context, strikeGroup, strikeStyle));
-      } else if (italicGroup != null) {
-        final italicStyle = (base ?? const TextStyle()).copyWith(
-          fontStyle: FontStyle.italic,
-        );
-        spans.addAll(_parseInline(context, italicGroup, italicStyle));
-      }
-
-      last = m.end;
-    }
-
-    if (last < text.length) {
-      spans.add(TextSpan(text: text.substring(last), style: base));
-    }
-    return spans;
-  }
-
-  TextSpan _inlineCodeSpan(
-    BuildContext context,
-    String code,
-    TextStyle? base,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    return TextSpan(
-      text: code,
-      style: (base ?? const TextStyle()).copyWith(
-        fontFamily: kCodeFontFamily,
-        fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
-        height: 1.3,
-        fontWeight: base?.fontWeight ?? FontWeight.w500,
-        color: scheme.primary,
-        backgroundColor: scheme.surfaceContainerHigh,
+      children: _parseInlineCached(
+        entry,
+        text,
+        base,
+        code,
+        cacheInline: cacheInline,
       ),
     );
   }
 
-  InlineSpan _linkSpan(
+  Widget _buildLink(
     BuildContext context,
     String label,
     String target,
     TextStyle? base,
   ) {
+    final lowerTarget = target.trimLeft().toLowerCase();
+    if (widget.untrustedReadme &&
+        (lowerTarget.startsWith('customization://') ||
+            lowerTarget.startsWith('sidecar://') ||
+            lowerTarget.startsWith('conversation://') ||
+            lowerTarget.startsWith('file://'))) {
+      return Text(label, textScaler: TextScaler.noScaling, style: base);
+    }
     if (target.startsWith('customization://')) {
       final dir = parseCustomizationDir(target);
       if (dir != null) {
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-            child: InlineCustomizationPill(
-              label: label,
-              dirName: dir,
-              controller: controller,
-              onTap: onOpenCustomization == null
-                  ? null
-                  : () => onOpenCustomization!(dir),
-            ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: InlineCustomizationPill(
+            label: label,
+            dirName: dir,
+            controller: widget.controller,
+            onTap: widget.onOpenCustomization == null
+                ? null
+                : () => widget.onOpenCustomization!(dir),
           ),
         );
       }
@@ -468,22 +997,19 @@ class AgyMarkdownView extends StatelessWidget {
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
-            controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
+            widget.controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
       );
       if (parsed != null) {
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-            child: InlineSidecarPill(
-              label: label,
-              sidecarId: parsed.sidecarId,
-              viewPath: parsed.viewPath,
-              controller: controller,
-              onTap: onOpenSidecar == null
-                  ? null
-                  : () => onOpenSidecar!(parsed.sidecarId, parsed.viewPath),
-            ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: InlineSidecarPill(
+            label: label,
+            sidecarId: parsed.sidecarId,
+            viewPath: parsed.viewPath,
+            controller: widget.controller,
+            onTap: widget.onOpenSidecar == null
+                ? null
+                : () => widget.onOpenSidecar!(parsed.sidecarId, parsed.viewPath),
           ),
         );
       }
@@ -491,17 +1017,14 @@ class AgyMarkdownView extends StatelessWidget {
     if (target.startsWith('conversation://')) {
       final convId = parseConversationId(target);
       if (convId != null) {
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-            child: InlineConversationPill(
-              label: label,
-              conversationId: convId,
-              onTap: onOpenConversation == null
-                  ? null
-                  : () => onOpenConversation!(convId),
-            ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: InlineConversationPill(
+            label: label,
+            conversationId: convId,
+            onTap: widget.onOpenConversation == null
+                ? null
+                : () => widget.onOpenConversation!(convId),
           ),
         );
       }
@@ -510,43 +1033,42 @@ class AgyMarkdownView extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final isFile = target.startsWith('file://');
 
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
-      child: Tooltip(
-        message: isFile ? Uri.decodeFull(target.replaceFirst('file:///', '')) : target,
-        waitDuration: const Duration(milliseconds: 450),
-        child: Semantics(
-          link: true,
-          child: InkWell(
-            mouseCursor: SystemMouseCursors.click,
-            onTap: () => _handleLinkTap(target),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (isFile) ...[
-                    AgyFileIcon(target, size: 13.5),
-                    const SizedBox(width: 3.5),
-                  ],
-                  Flexible(
-                    child: Text(
-                      label,
-                      textScaler: TextScaler.noScaling,
-                      style: (base ?? const TextStyle()).copyWith(
-                        color: scheme.primary,
-                        fontWeight: isFile
-                            ? FontWeight.w500
-                            : (base?.fontWeight ?? FontWeight.w500),
-                        decoration: isFile
-                            ? TextDecoration.none
-                            : TextDecoration.underline,
-                        decorationColor: scheme.primary.withValues(alpha: 0.5),
-                      ),
+    return Tooltip(
+      message: isFile
+          ? safeDecodeUri(target.replaceFirst('file:///', ''))
+          : target,
+      waitDuration: const Duration(milliseconds: 450),
+      child: Semantics(
+        link: true,
+        child: InkWell(
+          mouseCursor: SystemMouseCursors.click,
+          onTap: () => _handleLinkTap(target),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isFile) ...[
+                  AgyFileIcon(target, size: 13.5),
+                  const SizedBox(width: 3.5),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    textScaler: TextScaler.noScaling,
+                    style: (base ?? const TextStyle()).copyWith(
+                      color: scheme.primary,
+                      fontWeight: isFile
+                          ? FontWeight.w500
+                          : (base?.fontWeight ?? FontWeight.w500),
+                      decoration: isFile
+                          ? TextDecoration.none
+                          : TextDecoration.underline,
+                      decorationColor: scheme.primary.withValues(alpha: 0.5),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -555,10 +1077,18 @@ class AgyMarkdownView extends StatelessWidget {
   }
 
   Future<void> _handleLinkTap(String target) {
+    final lowerTarget = target.trimLeft().toLowerCase();
+    if (widget.untrustedReadme &&
+        (lowerTarget.startsWith('customization://') ||
+            lowerTarget.startsWith('sidecar://') ||
+            lowerTarget.startsWith('conversation://') ||
+            lowerTarget.startsWith('file://'))) {
+      return Future.value();
+    }
     if (target.startsWith('customization://')) {
       final dir = parseCustomizationDir(target);
-      if (dir != null && onOpenCustomization != null) {
-        onOpenCustomization!(dir);
+      if (dir != null && widget.onOpenCustomization != null) {
+        widget.onOpenCustomization!(dir);
         return Future.value();
       }
     }
@@ -566,23 +1096,407 @@ class AgyMarkdownView extends StatelessWidget {
       final parsed = parseSidecarUri(
         target,
         knownSidecarIds:
-            controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
+            widget.controller?.sidecarItems.map((s) => s.sidecarId) ?? const [],
       );
-      if (parsed != null && onOpenSidecar != null) {
-        onOpenSidecar!(parsed.sidecarId, parsed.viewPath);
+      if (parsed != null && widget.onOpenSidecar != null) {
+        widget.onOpenSidecar!(parsed.sidecarId, parsed.viewPath);
         return Future.value();
       }
     }
     if (target.startsWith('conversation://')) {
       final convId = parseConversationId(target);
-      if (convId != null && onOpenConversation != null) {
-        onOpenConversation!(convId);
+      if (convId != null && widget.onOpenConversation != null) {
+        widget.onOpenConversation!(convId);
         return Future.value();
       }
     }
-    return launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
+    return launchSafeMarkdownLink(
+      target,
+      onOpenFile: widget.untrustedReadme ? null : widget.onOpenFile,
+      baseDirectory: widget.baseDirectory,
+      workspaceRoot: widget.workspaceRoot,
+    );
+  }
+}
+
+class _MarkdownLinkScope extends InheritedWidget {
+  const _MarkdownLinkScope({
+    required this.view,
+    required this.state,
+    required this.sidecarItems,
+    required super.child,
+  });
+
+  final AgyMarkdownView view;
+  final _AgyMarkdownViewState state;
+  final List<SidecarStatusItem> sidecarItems;
+
+  @override
+  bool updateShouldNotify(_MarkdownLinkScope oldWidget) =>
+      sidecarItems != oldWidget.sidecarItems ||
+      view.controller != oldWidget.view.controller ||
+      view.onOpenFile != oldWidget.view.onOpenFile ||
+      view.onOpenCustomization != oldWidget.view.onOpenCustomization ||
+      view.onOpenSidecar != oldWidget.view.onOpenSidecar ||
+      view.onOpenConversation != oldWidget.view.onOpenConversation ||
+      view.baseDirectory != oldWidget.view.baseDirectory ||
+      view.workspaceRoot != oldWidget.view.workspaceRoot ||
+      view.untrustedReadme != oldWidget.view.untrustedReadme ||
+      view.allowedImageBaseDir != oldWidget.view.allowedImageBaseDir;
+}
+
+// Cached spans carry only the link data. Each mounted link uses its own view.
+class _MarkdownLink extends StatelessWidget {
+  const _MarkdownLink(this.label, this.target, this.style, {super.key});
+
+  final String label;
+  final String target;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<_MarkdownLinkScope>()!;
+    return scope.state._buildLink(context, label, target, style);
+  }
+}
+
+const _inlineLinkPartLimit = 2048;
+final _inlineWhitespace = RegExp(r'\s');
+final _inlineFormatting = RegExp(
+  r'`([^`\n]+)`|\*\*((?:(?!\*\*).)+)\*\*|~~((?:(?!~~).)+)~~|\*([^*\n]+)\*',
+);
+
+@visibleForTesting
+List<InlineSpan> parseInlineForTest(String text) =>
+    _parseInline(text, null, const TextStyle());
+
+typedef _InlineLinkBounds = ({int labelEnd, int targetEnd});
+
+Map<int, _InlineLinkBounds> _scanInlineLinks(String text) {
+  final links = <int, _InlineLinkBounds>{};
+  if (!text.contains('[')) return links;
+
+  // Scanning backwards gives each opening bracket the next closing bracket
+  // on its line. Each closing parenthesis is pushed and popped at most once.
+  final parentheses = <int>[];
+  var matchedParenthesis = -1;
+  var labelEnd = -1;
+  var targetEnd = -1;
+  for (var i = text.length - 1; i >= 0; i--) {
+    switch (text.codeUnitAt(i)) {
+      case 0x29: // )
+        parentheses.add(i);
+      case 0x28: // (
+        matchedParenthesis = parentheses.isEmpty
+            ? -1
+            : parentheses.removeLast();
+      case 0x5d: // ]
+        labelEnd = i;
+        targetEnd = i + 1 < text.length && text.codeUnitAt(i + 1) == 0x28
+            ? matchedParenthesis
+            : -1;
+      case 0x5b: // [
+        final labelLength = labelEnd - i - 1;
+        final targetLength = targetEnd - labelEnd - 2;
+        if (labelLength > 0 &&
+            labelLength <= _inlineLinkPartLimit &&
+            targetLength > 0 &&
+            targetLength <= _inlineLinkPartLimit) {
+          links[i] = (labelEnd: labelEnd, targetEnd: targetEnd);
+        }
+      case 0x0a || 0x0d || 0x2028 || 0x2029:
+        labelEnd = -1;
+        parentheses.clear();
+      default:
+        if (parentheses.isNotEmpty &&
+            _inlineWhitespace.matchAsPrefix(text, i) != null) {
+          parentheses.clear();
+        }
+    }
+  }
+  return links;
+}
+
+typedef _InlineMathBounds = ({int contentStart, int contentEnd, int end});
+
+Map<int, _InlineMathBounds> _scanInlineMath(
+  String text,
+  Map<int, _InlineLinkBounds> links,
+) {
+  if (!text.contains(r'$') && !text.contains(r'\(')) return const {};
+  final math = <int, _InlineMathBounds>{};
+  var nextParenClose = -2;
+  var nextNewline = -2;
+  var failedDollarLineEnd = -1;
+  var offset = 0;
+
+  while (offset < text.length) {
+    final link = links[offset];
+    if (link != null) {
+      offset = link.targetEnd + 1;
+      continue;
+    }
+    final cu = text.codeUnitAt(offset);
+    if (cu == 0x60) {
+      final code = _inlineFormatting.matchAsPrefix(text, offset);
+      offset = code?.end ?? offset + 1;
+      continue;
+    }
+    if (cu == 0x5c && offset + 1 < text.length) {
+      if (nextParenClose != -1 && text.codeUnitAt(offset + 1) == 0x28) {
+        final searchFrom = offset + 2;
+        if (nextParenClose < searchFrom) {
+          nextParenClose = text.indexOf(r'\)', searchFrom);
+        }
+        if (nextParenClose == -1) {
+          offset += 2;
+          continue;
+        }
+        if (nextNewline != -1 && nextNewline < searchFrom) {
+          nextNewline = text.indexOf('\n', searchFrom);
+        }
+        if (nextNewline == -1 || nextNewline > nextParenClose) {
+          final inner = text.substring(searchFrom, nextParenClose).trim();
+          if (inner.isNotEmpty) {
+            math[offset] = (
+              contentStart: searchFrom,
+              contentEnd: nextParenClose,
+              end: nextParenClose + 2,
+            );
+            offset = nextParenClose + 2;
+            continue;
+          }
+        }
+      }
+      offset += 2;
+      continue;
+    }
+    if (cu == 0x24 && offset >= failedDollarLineEnd) {
+      final prevIsDollar = offset > 0 && text.codeUnitAt(offset - 1) == 0x24;
+      final next = offset + 1 < text.length ? text.codeUnitAt(offset + 1) : -1;
+      final nextInvalid =
+          next == -1 ||
+          next == 0x24 ||
+          next == 0x20 ||
+          next == 0x09 ||
+          next == 0x0a ||
+          next == 0x0d;
+      if (!prevIsDollar && !nextInvalid) {
+        var scan = offset + 1;
+        var close = -1;
+        while (scan < text.length) {
+          final s = text.codeUnitAt(scan);
+          if (s == 0x0a || s == 0x0d) break;
+          if (s == 0x5c && scan + 1 < text.length) {
+            scan += 2;
+            continue;
+          }
+          if (s == 0x24) {
+            final before = text.codeUnitAt(scan - 1);
+            final after = scan + 1 < text.length ? text.codeUnitAt(scan + 1) : -1;
+            final beforeSpace = before == 0x20 || before == 0x09;
+            final afterDigit = after >= 0x30 && after <= 0x39;
+            final afterDollar = after == 0x24;
+            if (scan > offset + 1 &&
+                !beforeSpace &&
+                !afterDigit &&
+                !afterDollar) {
+              close = scan;
+              break;
+            }
+          }
+          scan++;
+        }
+        if (close != -1) {
+          final inner = text.substring(offset + 1, close).trim();
+          if (inner.isNotEmpty) {
+            math[offset] = (
+              contentStart: offset + 1,
+              contentEnd: close,
+              end: close + 1,
+            );
+            offset = close + 1;
+            continue;
+          }
+        } else {
+          failedDollarLineEnd = scan;
+        }
+      }
+    }
+    offset++;
+  }
+  return math;
+}
+
+String _maskLinksAndMathForFormatting(
+  String text,
+  Map<int, _InlineLinkBounds> links,
+  Map<int, _InlineMathBounds> mathSpans,
+) {
+  if (links.isEmpty && mathSpans.isEmpty) return text;
+
+  // Keep the original offsets while hiding delimiters inside whole link/math tokens.
+  // Inline code consumes its contents before a later link or math start can match.
+  final masked = StringBuffer();
+  var last = 0;
+  var offset = 0;
+  while (offset < text.length) {
+    final link = links[offset];
+    if (link != null) {
+      final end = link.targetEnd + 1;
+      masked
+        ..write(text.substring(last, offset))
+        ..write('x' * (end - offset));
+      last = offset = end;
+      continue;
+    }
+    final math = mathSpans[offset];
+    if (math != null) {
+      masked
+        ..write(text.substring(last, offset))
+        ..write('x' * (math.end - offset));
+      last = offset = math.end;
+      continue;
+    }
+    final code = text.codeUnitAt(offset) == 0x60
+        ? _inlineFormatting.matchAsPrefix(text, offset)
+        : null;
+    offset = code?.end ?? offset + 1;
+  }
+  if (last == 0) return text;
+  masked.write(text.substring(last));
+  return masked.toString();
+}
+
+List<InlineSpan> _parseInline(
+  String text,
+  TextStyle? base,
+  TextStyle codeStyle, {
+  Map<(String, String), int>? linkOccurrences,
+}) {
+  final occurrences = linkOccurrences ?? <(String, String), int>{};
+  final spans = <InlineSpan>[];
+  final links = _scanInlineLinks(text);
+  final mathSpans = _scanInlineMath(text, links);
+  final formattingText = _maskLinksAndMathForFormatting(text, links, mathSpans);
+  var last = 0;
+  var offset = 0;
+
+  while (offset < text.length) {
+    final link = links[offset];
+    final math = link == null ? mathSpans[offset] : null;
+    final formatting = (link == null && math == null)
+        ? switch (text.codeUnitAt(offset)) {
+            0x60 => _inlineFormatting.matchAsPrefix(text, offset),
+            0x2a || 0x7e => _inlineFormatting.matchAsPrefix(
+              formattingText,
+              offset,
+            ),
+            _ => null,
+          }
+        : null;
+    var isEscapedPipe = false;
+    if (link == null &&
+        math == null &&
+        text.codeUnitAt(offset) == 0x5c &&
+        offset + 1 < text.length &&
+        text.codeUnitAt(offset + 1) == 0x7c) {
+      var backslashes = 0;
+      for (var i = offset; i >= 0 && text.codeUnitAt(i) == 0x5c; i--) {
+        backslashes++;
+      }
+      isEscapedPipe = backslashes.isOdd;
+    }
+    if (link == null && math == null && formatting == null && !isEscapedPipe) {
+      offset++;
+      continue;
+    }
+    if (offset > last) {
+      spans.add(TextSpan(text: text.substring(last, offset), style: base));
+    }
+
+    if (isEscapedPipe) {
+      spans.add(TextSpan(text: '|', style: base));
+      offset += 2;
+    } else if (math != null) {
+      final expr = text.substring(math.contentStart, math.contentEnd).trim();
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: InlineLatexMathView(
+            source: expr,
+            fontSize: base?.fontSize ?? 14,
+          ),
+        ),
+      );
+      offset = math.end;
+    } else if (link != null) {
+      final label = text.substring(offset + 1, link.labelEnd);
+      final target = text.substring(link.labelEnd + 2, link.targetEnd);
+      final occKey = (target, label);
+      final occurrence = occurrences[occKey] ?? 0;
+      occurrences[occKey] = occurrence + 1;
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: _MarkdownLink(
+            label,
+            target,
+            base,
+            key: ValueKey<(String, String, int)>((target, label, occurrence)),
+          ),
+        ),
+      );
+      offset = link.targetEnd + 1;
+    } else {
+      final match = formatting!;
+      final code = match.group(1);
+      if (code != null) {
+        final style = codeStyle.copyWith(
+          fontWeight: base?.fontWeight ?? FontWeight.w500,
+        );
+        spans.add(TextSpan(text: code, style: base?.merge(style) ?? style));
+      } else {
+        final style = base ?? const TextStyle();
+        if (match.group(2) != null) {
+          spans.addAll(
+            _parseInline(
+              text.substring(offset + 2, match.end - 2),
+              style.copyWith(fontWeight: FontWeight.w700),
+              codeStyle,
+              linkOccurrences: occurrences,
+            ),
+          );
+        } else if (match.group(3) != null) {
+          spans.addAll(
+            _parseInline(
+              text.substring(offset + 2, match.end - 2),
+              style.copyWith(decoration: TextDecoration.lineThrough),
+              codeStyle,
+              linkOccurrences: occurrences,
+            ),
+          );
+        } else {
+          spans.addAll(
+            _parseInline(
+              text.substring(offset + 1, match.end - 1),
+              style.copyWith(fontStyle: FontStyle.italic),
+              codeStyle,
+              linkOccurrences: occurrences,
+            ),
+          );
+        }
+      }
+      offset = match.end;
+    }
+    last = offset;
   }
 
+  if (last < text.length) {
+    spans.add(TextSpan(text: text.substring(last), style: base));
+  }
+  return spans;
 }
 
 enum _MdKind { paragraph, heading, code, math, image, pluginCard, listItem, quote, divider, table }
@@ -596,6 +1510,7 @@ class _MdBlock {
     this.prefix = '•',
     this.indentLevel = 0,
     this.tableRows = const [],
+    this.taskChecked,
   });
 
   final _MdKind kind;
@@ -605,15 +1520,198 @@ class _MdBlock {
   final String prefix;
   final int indentLevel;
   final List<List<String>> tableRows;
+  final bool? taskChecked;
 }
 
-List<_MdBlock> _parseBlocks(String input) {
-  final lines = input.replaceAll('\r\n', '\n').split('\n');
+int _countLeadingSpaces(String line) {
+  var count = 0;
+  while (count < line.length && line.codeUnitAt(count) == 0x20) {
+    count++;
+  }
+  return count;
+}
+
+String _stripLeadingSpaces(String line, int maxSpaces) {
+  var count = 0;
+  while (count < maxSpaces &&
+      count < line.length &&
+      line.codeUnitAt(count) == 0x20) {
+    count++;
+  }
+  return count == 0 ? line : line.substring(count);
+}
+
+({String char, int length, String language, int indent})? _matchOpeningFence(
+  String line, {
+  int maxLeadingSpaces = 3,
+}) {
+  final indent = _countLeadingSpaces(line);
+  if (indent > maxLeadingSpaces || indent >= line.length) return null;
+  final ch = line[indent];
+  if (ch != '`' && ch != '~') return null;
+  var len = 0;
+  while (indent + len < line.length && line[indent + len] == ch) {
+    len++;
+  }
+  if (len < 3) return null;
+  final info = line.substring(indent + len).trim();
+  if (ch == '`' && info.contains('`')) return null;
+  return (char: ch, length: len, language: info, indent: indent);
+}
+
+bool _isClosingFence(String line, String fenceChar, int minLength) {
+  final indent = _countLeadingSpaces(line);
+  if (indent > 3 || indent >= line.length || line[indent] != fenceChar) {
+    return false;
+  }
+  var len = 0;
+  while (indent + len < line.length && line[indent + len] == fenceChar) {
+    len++;
+  }
+  return len >= minLength && line.substring(indent + len).trim().isEmpty;
+}
+
+bool _endsWithUnescapedPipe(String s) {
+  if (!s.endsWith('|')) return false;
+  var backslashes = 0;
+  for (var i = s.length - 2; i >= 0 && s.codeUnitAt(i) == 0x5c; i--) {
+    backslashes++;
+  }
+  return backslashes.isEven;
+}
+
+String _stripQuotePrefix(String trimmed) {
+  if (trimmed == '>') return '';
+  final after = trimmed.substring(1);
+  return after.startsWith(' ') ? after.substring(1) : after;
+}
+
+final _mdDividerRe = RegExp(r'^(-{3,}|\*{3,}|_{3,})$');
+final _mdTableSepRe = RegExp(r'^\|[\s:|-]+\|$');
+final _mdPluginCardsOnlyRe = RegExp(
+  r'''^(?:<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)\s*)+$''',
+);
+final _mdPluginCardRe = RegExp(
+  r'''<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)''',
+);
+({String alt, String url})? _parseStandaloneImage(String trimmed) {
+  if (!trimmed.startsWith('![') || !trimmed.endsWith(')')) return null;
+  final closeBracket = trimmed.indexOf(']', 2);
+  if (closeBracket < 2 ||
+      closeBracket + 1 >= trimmed.length ||
+      trimmed.codeUnitAt(closeBracket + 1) != 0x28) {
+    return null;
+  }
+  final alt = trimmed.substring(2, closeBracket);
+  final urlStart = closeBracket + 2;
+  var depth = 1;
+  var i = urlStart;
+  while (i < trimmed.length) {
+    final cu = trimmed.codeUnitAt(i);
+    if (cu == 0x5c && i + 1 < trimmed.length) {
+      i += 2;
+      continue;
+    }
+    if (cu == 0x28) {
+      depth++;
+    } else if (cu == 0x29) {
+      depth--;
+      if (depth == 0) {
+        if (i != trimmed.length - 1) return null;
+        final url = trimmed.substring(urlStart, i).trim();
+        if (url.isEmpty) return null;
+        return (alt: alt.trim(), url: url);
+      }
+    }
+    i++;
+  }
+  return null;
+}
+final _mdHeadingRe = RegExp(r'^(#{1,6})\s+(.+)$');
+final _mdBulletRe = RegExp(r'^([-*+])(\s+)(.+)$');
+final _mdTaskRe = RegExp(r'^\[([ xX])\](?:\s+(.*)|$)');
+final _mdOrderedRe = RegExp(r'^(\d+[.)])(\s+)(.+)$');
+
+typedef _ParseTailResult = ({
+  List<_MdBlock> blocks,
+  int safeOffset,
+  int safeBlockCount,
+  int? safeListContentIndent,
+  int? safeListIndentLevel,
+  bool safeSawBlankAfterList,
+});
+
+_ParseTailResult _parseBlocksRange(
+  String raw, {
+  int startOffset = 0,
+  int? initialListContentIndent,
+  int? initialListIndentLevel,
+  bool initialSawBlankAfterList = false,
+  bool trackCommitPoint = false,
+}) {
+  if (startOffset >= raw.length) {
+    return (
+      blocks: const [],
+      safeOffset: startOffset,
+      safeBlockCount: 0,
+      safeListContentIndent: initialListContentIndent,
+      safeListIndentLevel: initialListIndentLevel,
+      safeSawBlankAfterList: initialSawBlankAfterList,
+    );
+  }
+
+  final lines = <String>[];
+  final lineStarts = <int>[];
+  final lineEnds = <int>[];
+  var pos = startOffset;
+  while (pos < raw.length) {
+    final nl = raw.indexOf('\n', pos);
+    if (nl == -1) {
+      final end = raw.codeUnitAt(raw.length - 1) == 0x0d
+          ? raw.length - 1
+          : raw.length;
+      lineStarts.add(pos);
+      lines.add(raw.substring(pos, end));
+      lineEnds.add(-1);
+      break;
+    }
+    final end = (nl > pos && raw.codeUnitAt(nl - 1) == 0x0d) ? nl - 1 : nl;
+    lineStarts.add(pos);
+    lines.add(raw.substring(pos, end));
+    lineEnds.add(nl + 1);
+    pos = nl + 1;
+  }
+
   final blocks = <_MdBlock>[];
   var inCode = false;
   var codeLang = '';
+  var codeFenceChar = '';
+  var codeFenceLen = 0;
+  var codeStripIndent = 0;
+  var codeIndentLevel = 0;
+  int? activeListContentIndent = initialListContentIndent;
+  int? activeListIndentLevel = initialListIndentLevel;
+  var sawBlankAfterList = initialSawBlankAfterList;
   final codeBuf = StringBuffer();
   final paraBuf = StringBuffer();
+
+  var safeOffset = startOffset;
+  var safeBlockCount = 0;
+  var safeListContentIndent = initialListContentIndent;
+  var safeListIndentLevel = initialListIndentLevel;
+  var safeSawBlankAfterList = initialSawBlankAfterList;
+  var unclosedMathOpen = false;
+  var unclosedMathStartLine = -1;
+  var unclosedMathBlankLines = 0;
+  const maxUnclosedMathLines = 16;
+  var noClosingDoubleDollar = false;
+  var noClosingDisplayBracket = false;
+
+  void clearListContext() {
+    activeListContentIndent = null;
+    activeListIndentLevel = null;
+    sawBlankAfterList = false;
+  }
 
   void flushParagraph() {
     final p = paraBuf.toString().trim();
@@ -623,260 +1721,464 @@ List<_MdBlock> _parseBlocks(String input) {
     paraBuf.clear();
   }
 
+  void markSafeAfterLine(int lineIdx) {
+    if (!trackCommitPoint) return;
+    if (unclosedMathOpen) {
+      if (lineIdx - unclosedMathStartLine < maxUnclosedMathLines) return;
+      unclosedMathOpen = false;
+      unclosedMathStartLine = -1;
+      unclosedMathBlankLines = 0;
+    }
+    final endOffset = lineEnds[lineIdx];
+    if (endOffset == -1) return;
+    safeOffset = endOffset;
+    safeBlockCount = blocks.length;
+    safeListContentIndent = activeListContentIndent;
+    safeListIndentLevel = activeListIndentLevel;
+    safeSawBlankAfterList = sawBlankAfterList;
+  }
+
+  void markSafeBeforeLine(int lineIdx) {
+    if (!trackCommitPoint) return;
+    if (unclosedMathOpen) {
+      if (lineIdx - unclosedMathStartLine < maxUnclosedMathLines) return;
+      unclosedMathOpen = false;
+      unclosedMathStartLine = -1;
+      unclosedMathBlankLines = 0;
+    }
+    final start = lineStarts[lineIdx];
+    if (start <= safeOffset) return;
+    safeOffset = start;
+    safeBlockCount = blocks.length;
+    safeListContentIndent = activeListContentIndent;
+    safeListIndentLevel = activeListIndentLevel;
+    safeSawBlankAfterList = sawBlankAfterList;
+  }
+
   var idx = 0;
   while (idx < lines.length) {
+    final cur = idx;
     final line = lines[idx];
     idx++;
 
-    if (line.trimLeft().startsWith('```')) {
-      if (!inCode) {
-        flushParagraph();
-        inCode = true;
-        codeLang = line.trimLeft().substring(3).trim();
-        codeBuf.clear();
-      } else {
-        inCode = false;
-        blocks.add(_MdBlock(
-          kind: _MdKind.code,
-          text: codeBuf.toString().trimRight(),
-          language: codeLang,
-        ));
-        codeBuf.clear();
-      }
-      continue;
-    }
-
     if (inCode) {
-      codeBuf.writeln(line);
+      final contentLine = _stripLeadingSpaces(line, codeStripIndent);
+      if (_isClosingFence(contentLine, codeFenceChar, codeFenceLen)) {
+        inCode = false;
+        blocks.add(
+          _MdBlock(
+            kind: _MdKind.code,
+            text: codeBuf.toString().trimRight(),
+            language: codeLang,
+            indentLevel: codeIndentLevel,
+          ),
+        );
+        codeBuf.clear();
+        // Safe even inside a list: blocks.last is code, not listItem, so a
+        // continuation line cannot mutate it; list scalars are preserved.
+        markSafeAfterLine(cur);
+      } else {
+        codeBuf.writeln(contentLine);
+      }
       continue;
     }
 
     final trimmed = line.trim();
     if (trimmed.isEmpty) {
       flushParagraph();
+      if (activeListContentIndent != null) {
+        sawBlankAfterList = true;
+      }
+      if (unclosedMathOpen) {
+        unclosedMathBlankLines++;
+        if (unclosedMathBlankLines >= 2 ||
+            cur - unclosedMathStartLine >= maxUnclosedMathLines) {
+          unclosedMathOpen = false;
+          unclosedMathStartLine = -1;
+          unclosedMathBlankLines = 0;
+        }
+      }
+      markSafeAfterLine(cur);
       continue;
     }
 
-    if (trimmed.startsWith(r'$$')) {
+    final leadingSpaces = _countLeadingSpaces(line);
+    final inListFence =
+        activeListContentIndent != null &&
+        (leadingSpaces >= activeListContentIndent! ||
+            (!sawBlankAfterList && leadingSpaces >= 2));
+    final listStripBase = inListFence
+        ? (leadingSpaces >= activeListContentIndent!
+              ? activeListContentIndent!
+              : leadingSpaces)
+        : 0;
+    final openingFence = _matchOpeningFence(
+      inListFence ? _stripLeadingSpaces(line, listStripBase) : line,
+    );
+    if (openingFence != null) {
       flushParagraph();
-      if (trimmed.length > 4 && trimmed.endsWith(r'$$')) {
-        blocks.add(_MdBlock(
-          kind: _MdKind.math,
-          text: trimmed.substring(2, trimmed.length - 2).trim(),
-        ));
+      inCode = true;
+      codeFenceChar = openingFence.char;
+      codeFenceLen = openingFence.length;
+      codeLang = openingFence.language;
+      codeStripIndent = listStripBase + openingFence.indent;
+      codeIndentLevel = inListFence
+          ? (activeListIndentLevel! + 1).clamp(0, 4)
+          : 0;
+      codeBuf.clear();
+      continue;
+    }
+
+    if (trimmed.startsWith(r'$$') || trimmed.startsWith(r'\[')) {
+      final isDoubleDollar = trimmed.startsWith(r'$$');
+      final closeDelim = isDoubleDollar ? r'$$' : r'\]';
+      final firstRest = trimmed.substring(2).trim();
+      if (trimmed.length >= 4 && trimmed.endsWith(closeDelim)) {
+        final inner = trimmed.substring(2, trimmed.length - 2).trim();
+        if (inner.isNotEmpty) {
+          flushParagraph();
+          clearListContext();
+          blocks.add(_MdBlock(kind: _MdKind.math, text: inner));
+          markSafeAfterLine(cur);
+          continue;
+        }
+      }
+      final alreadyNoClose = isDoubleDollar
+          ? noClosingDoubleDollar
+          : noClosingDisplayBracket;
+      var closeIdx = -1;
+      if (!alreadyNoClose) {
+        for (var scan = idx; scan < lines.length; scan++) {
+          if (lines[scan].trim().endsWith(closeDelim)) {
+            closeIdx = scan;
+            break;
+          }
+        }
+      }
+      if (closeIdx >= 0) {
+        flushParagraph();
+        clearListContext();
+        final mathBuf = StringBuffer();
+        if (firstRest.isNotEmpty) mathBuf.writeln(firstRest);
+        while (idx < closeIdx) {
+          mathBuf.writeln(lines[idx++]);
+        }
+        final mTrim = lines[idx++].trim();
+        final beforeEnd = mTrim.substring(0, mTrim.length - 2).trim();
+        if (beforeEnd.isNotEmpty) mathBuf.writeln(beforeEnd);
+        blocks.add(
+          _MdBlock(kind: _MdKind.math, text: mathBuf.toString().trim()),
+        );
+        markSafeAfterLine(closeIdx);
         continue;
       }
-      final mathBuf = StringBuffer();
-      final firstRest = trimmed.substring(2).trim();
-      if (firstRest.isNotEmpty) mathBuf.writeln(firstRest);
-      while (idx < lines.length) {
-        final ml = lines[idx++];
-        final mTrim = ml.trim();
-        if (mTrim.endsWith(r'$$')) {
-          final beforeEnd = mTrim.substring(0, mTrim.length - 2).trim();
-          if (beforeEnd.isNotEmpty) mathBuf.writeln(beforeEnd);
-          break;
-        }
-        mathBuf.writeln(ml);
+      if (isDoubleDollar) {
+        noClosingDoubleDollar = true;
+      } else {
+        noClosingDisplayBracket = true;
       }
-      blocks.add(_MdBlock(kind: _MdKind.math, text: mathBuf.toString().trim()));
-      continue;
+      if (!unclosedMathOpen) {
+        unclosedMathOpen = true;
+        unclosedMathStartLine = cur;
+      }
     }
 
-    if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed)) {
+    if (_mdDividerRe.hasMatch(trimmed)) {
       flushParagraph();
+      clearListContext();
       blocks.add(const _MdBlock(kind: _MdKind.divider));
+      markSafeAfterLine(cur);
       continue;
     }
 
     // Markdown pipe table
     if (trimmed.length > 1 &&
         trimmed.startsWith('|') &&
-        trimmed.endsWith('|') &&
+        _endsWithUnescapedPipe(trimmed) &&
         idx < lines.length &&
-        RegExp(r'^\|[\s:|-]+\|$').hasMatch(lines[idx].trim())) {
+        _mdTableSepRe.hasMatch(lines[idx].trim())) {
       flushParagraph();
+      clearListContext();
       final tableRows = <List<String>>[_splitTableRow(trimmed)];
+      var lastTableLine = idx;
       idx++; // skip separator row
+      var tableClosed = false;
       while (idx < lines.length) {
         final nextTrim = lines[idx].trim();
         if (nextTrim.length <= 1 ||
             !nextTrim.startsWith('|') ||
-            !nextTrim.endsWith('|')) {
+            !_endsWithUnescapedPipe(nextTrim)) {
+          if (lineEnds[idx] != -1) tableClosed = true;
           break;
         }
         tableRows.add(_splitTableRow(nextTrim));
+        lastTableLine = idx;
         idx++;
       }
       blocks.add(_MdBlock(kind: _MdKind.table, tableRows: tableRows));
+      if (tableClosed) markSafeAfterLine(lastTableLine);
       continue;
     }
 
-    final standalonePluginCards = RegExp(
-      r'''^(?:<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)\s*)+$''',
-    ).hasMatch(trimmed);
-    if (standalonePluginCards) {
-      final pluginCardMatch = RegExp(
-        r'''<plugin-card\s+catalog-id=["']([^"']+)["']\s*(?:/>|>\s*</plugin-card>)''',
-      ).allMatches(trimmed);
+    if (_mdPluginCardsOnlyRe.hasMatch(trimmed)) {
+      final pluginCardMatch = _mdPluginCardRe.allMatches(trimmed);
       flushParagraph();
+      clearListContext();
       for (final m in pluginCardMatch) {
         final cid = m.group(1)?.trim() ?? '';
         if (cid.isNotEmpty) {
           blocks.add(_MdBlock(kind: _MdKind.pluginCard, text: cid));
         }
       }
+      markSafeAfterLine(cur);
       continue;
     }
 
-    final imgMatch = RegExp(r'^!\[([^\]]*)\]\(([^)]+)\)$').firstMatch(trimmed);
+    final imgMatch = _parseStandaloneImage(trimmed);
     if (imgMatch != null) {
       flushParagraph();
-      blocks.add(_MdBlock(
-        kind: _MdKind.image,
-        language: imgMatch.group(1)?.trim() ?? '',
-        text: imgMatch.group(2)?.trim() ?? '',
-      ));
+      clearListContext();
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.image,
+          language: imgMatch.alt,
+          text: imgMatch.url,
+        ),
+      );
+      markSafeAfterLine(cur);
       continue;
     }
 
-    final headingMatch = RegExp(r'^(#{1,4})\s+(.+)$').firstMatch(trimmed);
+    final headingMatch = _mdHeadingRe.firstMatch(trimmed);
     if (headingMatch != null) {
       flushParagraph();
-      blocks.add(_MdBlock(
-        kind: _MdKind.heading,
-        level: headingMatch.group(1)!.length,
-        text: headingMatch.group(2)!,
-      ));
+      clearListContext();
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.heading,
+          level: headingMatch.group(1)!.length,
+          text: headingMatch.group(2)!,
+        ),
+      );
+      markSafeAfterLine(cur);
       continue;
     }
 
-    if (trimmed.startsWith('> ')) {
+    if (trimmed.startsWith('>')) {
       flushParagraph();
-      blocks.add(_MdBlock(kind: _MdKind.quote, text: trimmed.substring(2)));
+      clearListContext();
+      final quoteLines = <String>[_stripQuotePrefix(trimmed)];
+      var lastQuoteLine = cur;
+      var quoteClosed = false;
+      while (idx < lines.length) {
+        final qTrim = lines[idx].trim();
+        if (qTrim.startsWith('>')) {
+          quoteLines.add(_stripQuotePrefix(qTrim));
+          lastQuoteLine = idx;
+          idx++;
+        } else {
+          if (lineEnds[idx] != -1) quoteClosed = true;
+          break;
+        }
+      }
+      blocks.add(_MdBlock(kind: _MdKind.quote, text: quoteLines.join('\n')));
+      if (quoteClosed) markSafeAfterLine(lastQuoteLine);
       continue;
     }
 
-    final leadingSpaces = line.length - line.trimLeft().length;
     final indentLevel = (leadingSpaces ~/ 2).clamp(0, 4);
 
-    final bulletMatch = RegExp(r'^[-*]\s+(.+)$').firstMatch(trimmed);
+    final bulletMatch = _mdBulletRe.firstMatch(trimmed);
     if (bulletMatch != null) {
       flushParagraph();
-      blocks.add(_MdBlock(
-        kind: _MdKind.listItem,
-        prefix: '•',
-        indentLevel: indentLevel,
-        text: bulletMatch.group(1)!,
-      ));
+      if (lineEnds[cur] != -1) markSafeBeforeLine(cur);
+      final rawItem = bulletMatch.group(3)!;
+      final taskMatch = _mdTaskRe.firstMatch(rawItem);
+      final isTask = taskMatch != null;
+      final checked = isTask && taskMatch.group(1)!.toLowerCase() == 'x';
+      activeListContentIndent =
+          leadingSpaces +
+          bulletMatch.group(1)!.length +
+          bulletMatch.group(2)!.length;
+      activeListIndentLevel = indentLevel;
+      sawBlankAfterList = false;
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.listItem,
+          prefix: isTask ? (checked ? '☑' : '☐') : '•',
+          indentLevel: indentLevel,
+          text: isTask ? (taskMatch.group(2) ?? '') : rawItem,
+          taskChecked: isTask ? checked : null,
+        ),
+      );
       continue;
     }
 
-    final numMatch = RegExp(r'^(\d+\.)\s+(.+)$').firstMatch(trimmed);
+    final numMatch = _mdOrderedRe.firstMatch(trimmed);
     if (numMatch != null) {
       flushParagraph();
-      blocks.add(_MdBlock(
-        kind: _MdKind.listItem,
-        prefix: numMatch.group(1)!,
-        indentLevel: indentLevel,
-        text: numMatch.group(2)!,
-      ));
+      if (lineEnds[cur] != -1) markSafeBeforeLine(cur);
+      activeListContentIndent =
+          leadingSpaces +
+          numMatch.group(1)!.length +
+          numMatch.group(2)!.length;
+      activeListIndentLevel = indentLevel;
+      sawBlankAfterList = false;
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.listItem,
+          prefix: numMatch.group(1)!,
+          indentLevel: indentLevel,
+          text: numMatch.group(3)!,
+        ),
+      );
       continue;
     }
 
+    if (paraBuf.isEmpty &&
+        !sawBlankAfterList &&
+        activeListContentIndent != null &&
+        leadingSpaces >= 2 &&
+        blocks.isNotEmpty &&
+        blocks.last.kind == _MdKind.listItem) {
+      final prev = blocks.last;
+      blocks[blocks.length - 1] = _MdBlock(
+        kind: _MdKind.listItem,
+        prefix: prev.prefix,
+        indentLevel: prev.indentLevel,
+        text: '${prev.text}\n$trimmed',
+        taskChecked: prev.taskChecked,
+      );
+      continue;
+    }
+
+    clearListContext();
     if (paraBuf.isNotEmpty) paraBuf.write('\n');
     paraBuf.write(trimmed);
   }
 
   if (inCode && codeBuf.isNotEmpty) {
-    blocks.add(_MdBlock(
-      kind: _MdKind.code,
-      text: codeBuf.toString().trimRight(),
-      language: codeLang,
-    ));
+    blocks.add(
+      _MdBlock(
+        kind: _MdKind.code,
+        text: codeBuf.toString().trimRight(),
+        language: codeLang,
+        indentLevel: codeIndentLevel,
+      ),
+    );
   }
   flushParagraph();
-  return blocks;
+  return (
+    blocks: blocks,
+    safeOffset: safeOffset,
+    safeBlockCount: safeBlockCount,
+    safeListContentIndent: safeListContentIndent,
+    safeListIndentLevel: safeListIndentLevel,
+    safeSawBlankAfterList: safeSawBlankAfterList,
+  );
 }
+
+List<_MdBlock> _parseBlocks(String input) =>
+    _parseBlocksRange(input, trackCommitPoint: false).blocks;
+
+@visibleForTesting
+List<
+  ({
+    String kind,
+    String text,
+    String language,
+    int level,
+    String prefix,
+    int indentLevel,
+    List<List<String>> tableRows,
+    bool? taskChecked,
+  })
+>
+parseBlocksForTest(String input, {bool streaming = false}) => [
+  for (final b in _parseBlocksCached(input, isStreaming: streaming).blocks)
+    (
+      kind: b.kind.name,
+      text: b.text,
+      language: b.language,
+      level: b.level,
+      prefix: b.prefix,
+      indentLevel: b.indentLevel,
+      tableRows: b.tableRows,
+      taskChecked: b.taskChecked,
+    ),
+];
 
 List<String> _splitTableRow(String line) {
-  if (line.length <= 1) return const [];
-  final inner = line.substring(1, line.length - 1);
-  return inner.split('|').map((c) => c.trim()).toList();
-}
+  final start = line.startsWith('|') ? 1 : 0;
+  final end = _endsWithUnescapedPipe(line) ? line.length - 1 : line.length;
+  if (start >= end) return const [];
+  final inner = line.substring(start, end);
 
-/// Converts common LaTeX math commands into clean Unicode mathematical typography
-/// for 100% native rendering without embedding a WebView.
-String formatLatexToReadable(String raw) {
-  var s = raw.trim();
-  const replacements = <String, String>{
-    r'\alpha': 'α',
-    r'\beta': 'β',
-    r'\gamma': 'γ',
-    r'\delta': 'δ',
-    r'\epsilon': 'ε',
-    r'\theta': 'θ',
-    r'\lambda': 'λ',
-    r'\mu': 'μ',
-    r'\pi': 'π',
-    r'\sigma': 'σ',
-    r'\tau': 'τ',
-    r'\phi': 'φ',
-    r'\omega': 'ω',
-    r'\Delta': 'Δ',
-    r'\Sigma': 'Σ',
-    r'\Omega': 'Ω',
-    r'\infty': '∞',
-    r'\sum': '∑',
-    r'\prod': '∏',
-    r'\int': '∫',
-    r'\partial': '∂',
-    r'\nabla': '∇',
-    r'\pm': '±',
-    r'\mp': '∓',
-    r'\times': '×',
-    r'\cdot': '·',
-    r'\div': '÷',
-    r'\leq': '≤',
-    r'\le': '≤',
-    r'\geq': '≥',
-    r'\ge': '≥',
-    r'\neq': '≠',
-    r'\ne': '≠',
-    r'\approx': '≈',
-    r'\equiv': '≡',
-    r'\in': '∈',
-    r'\notin': '∉',
-    r'\subset': '⊂',
-    r'\subseteq': '⊆',
-    r'\cup': '∪',
-    r'\cap': '∩',
-    r'\forall': '∀',
-    r'\exists': '∃',
-    r'\rightarrow': '→',
-    r'\to': '→',
-    r'\leftarrow': '←',
-    r'\Rightarrow': '⇒',
-    r'\Leftarrow': '⇐',
-    r'\Leftrightarrow': '⇔',
-    r'\sqrt': '√',
-    r'\left': '',
-    r'\right': '',
-  };
-  // Handle \frac{a}{b} -> (a)/(b)
-  s = s.replaceAllMapped(
-    RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
-    (m) => '(${m.group(1)}) / (${m.group(2)})',
-  );
-  // Handle \text{...} / \mathrm{...}
-  s = s.replaceAllMapped(
-    RegExp(r'\\(?:text|mathrm|mathbf)\{([^{}]+)\}'),
-    (m) => m.group(1)!,
-  );
-  replacements.forEach((k, v) {
-    s = s.replaceAll(k, v);
-  });
-  return s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final remainingTicks = <int, int>{};
+  if (inner.contains('`')) {
+    var j = 0;
+    while (j < inner.length) {
+      if (inner.codeUnitAt(j) == 0x60) {
+        var run = 1;
+        while (j + run < inner.length && inner.codeUnitAt(j + run) == 0x60) {
+          run++;
+        }
+        remainingTicks[run] = (remainingTicks[run] ?? 0) + 1;
+        j += run;
+      } else {
+        j++;
+      }
+    }
+  }
+
+  final cells = <String>[];
+  final cell = StringBuffer();
+  var codeTickLen = 0;
+  var i = 0;
+  while (i < inner.length) {
+    final cu = inner.codeUnitAt(i);
+    if (cu == 0x5c && i + 1 < inner.length) {
+      final next = inner.codeUnitAt(i + 1);
+      if (next == 0x7c) {
+        cell.write('|');
+        i += 2;
+        continue;
+      }
+      if (next == 0x5c) {
+        cell.write(r'\\');
+        i += 2;
+        continue;
+      }
+    }
+    if (cu == 0x60) {
+      var run = 1;
+      while (i + run < inner.length && inner.codeUnitAt(i + run) == 0x60) {
+        run++;
+      }
+      final rem = (remainingTicks[run] ?? 1) - 1;
+      remainingTicks[run] = rem;
+      if (codeTickLen == 0) {
+        if (rem > 0) codeTickLen = run;
+      } else if (run == codeTickLen) {
+        codeTickLen = 0;
+      }
+      for (var k = 0; k < run; k++) {
+        cell.write('`');
+      }
+      i += run;
+      continue;
+    }
+    if (cu == 0x7c && codeTickLen == 0) {
+      cells.add(cell.toString().trim());
+      cell.clear();
+      i++;
+      continue;
+    }
+    cell.writeCharCode(cu);
+    i++;
+  }
+  cells.add(cell.toString().trim());
+  return cells;
 }
 
 class _MermaidDiagramCard extends StatefulWidget {
@@ -894,12 +2196,27 @@ class _MermaidDiagramCard extends StatefulWidget {
 
 class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
   bool _showSource = false;
+  late MermaidGraph _graph;
+
+  @override
+  void initState() {
+    super.initState();
+    _graph = parseMermaidDiagram(widget.source);
+  }
+
+  @override
+  void didUpdateWidget(covariant _MermaidDiagramCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source != widget.source) {
+      _graph = parseMermaidDiagram(widget.source);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final graph = parseMermaidDiagram(widget.source);
+    final graph = _graph;
     final canRenderVisual = graph.isRenderable;
 
     return Material(
@@ -955,33 +2272,232 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
               ),
             )
           else
-            NativeMermaidCanvas(graph: graph),
+            NativeMermaidCanvas(graph: graph, source: widget.source),
         ],
       ),
     );
   }
 }
 
-/// Resolves a Markdown image target (`file:///...` or local path) to a local
-/// filesystem path, or returns `null` for remote URLs.
-String? resolveMarkdownImagePath(String raw) {
-  final trimmed = raw.trim().replaceAll('"', '');
-  if (trimmed.isEmpty) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+final RegExp _markdownUriSchemeRe = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:');
+final RegExp _markdownLineFragmentRe = RegExp(
+  r'^L?\d+(?:-L?\d+)?$',
+  caseSensitive: false,
+);
+
+/// Resolves a relative Markdown file target from [baseDirectory], strictly
+/// bounded within [workspaceRoot] (when [baseDirectory] lies inside it) or
+/// [baseDirectory] itself. Never reads the process CWD.
+({String path, String bound})? resolveRelativeMarkdownPath(
+  String raw, {
+  required String baseDirectory,
+  String? workspaceRoot,
+}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty ||
+      !p.isAbsolute(baseDirectory) ||
+      p.isRootRelative(baseDirectory) ||
+      trimmed.startsWith('#') ||
+      trimmed.startsWith('/') ||
+      trimmed.startsWith(r'\') ||
+      _markdownUriSchemeRe.hasMatch(trimmed)) {
     return null;
   }
-  if (trimmed.startsWith('file://')) {
-    try {
-      return Uri.parse(trimmed).toFilePath(windows: Platform.isWindows);
-    } catch (_) {
-      var p = Uri.decodeFull(trimmed.replaceFirst(RegExp(r'^file:///'), ''));
-      if (Platform.isWindows && p.startsWith('/') && p.length > 2 && p[2] == ':') {
-        p = p.substring(1);
-      }
-      return p;
+  final hashIdx = trimmed.indexOf('#');
+  final withoutHash = hashIdx >= 0 ? trimmed.substring(0, hashIdx) : trimmed;
+  final queryIdx = withoutHash.indexOf('?');
+  final pathPart = queryIdx >= 0
+      ? withoutHash.substring(0, queryIdx)
+      : withoutHash;
+  final decoded = safeDecodeUri(pathPart);
+  if (decoded.isEmpty ||
+      decoded.contains('\x00') ||
+      decoded.startsWith('/') ||
+      decoded.startsWith(r'\') ||
+      _markdownUriSchemeRe.hasMatch(decoded) ||
+      fileUriToPath(decoded).isEmpty) {
+    return null;
+  }
+  final baseNorm = p.normalize(baseDirectory);
+  var bound = baseNorm;
+  if (workspaceRoot != null &&
+      workspaceRoot.isNotEmpty &&
+      p.isAbsolute(workspaceRoot) &&
+      !p.isRootRelative(workspaceRoot)) {
+    final wsNorm = p.normalize(workspaceRoot);
+    if (p.equals(wsNorm, baseNorm) || p.isWithin(wsNorm, baseNorm)) {
+      bound = wsNorm;
     }
   }
-  return trimmed;
+  final normalizedRel = decoded.replaceAll('\\', '/');
+  final candidate = p.normalize(p.join(baseNorm, normalizedRel));
+  if (!p.isWithin(bound, candidate)) return null;
+  return (path: candidate, bound: bound);
+}
+
+/// Resolves a Markdown image target (`file:///...`, absolute path, or relative
+/// path when [baseDirectory] is supplied) to a local absolute filesystem path,
+/// or returns `null` for unsupported or out-of-bounds targets.
+String? resolveMarkdownImagePath(
+  String raw, {
+  String? baseDirectory,
+  String? workspaceRoot,
+}) {
+  final cleaned = raw.replaceAll('"', '').trim();
+  final path = fileUriToPath(cleaned);
+  if (p.isAbsolute(path) && !p.isRootRelative(path)) return path;
+  if (baseDirectory == null || baseDirectory.isEmpty) return null;
+  return resolveRelativeMarkdownPath(
+    cleaned,
+    baseDirectory: baseDirectory,
+    workspaceRoot: workspaceRoot,
+  )?.path;
+}
+
+const int kMaxMarkdownLocalImageBytes = 15 * 1024 * 1024;
+
+Future<File?> checkLocalImageFile(String target) =>
+    _statLocalImageFile(fileUriToPath(target));
+
+Future<bool> _isResolvedPathWithinBound(
+  String targetPath,
+  String bound, {
+  String tag = 'MARKDOWN_LINK_RESOLVE',
+}) async {
+  try {
+    final resolvedRoot = await Directory(bound).resolveSymbolicLinks();
+    final resolvedFile = await File(targetPath).resolveSymbolicLinks();
+    return p.isWithin(resolvedRoot, resolvedFile);
+  } on FileSystemException catch (error, stack) {
+    reportCaughtError(tag, error, stack, 'DEBUG');
+    return false;
+  }
+}
+
+Future<File?> _statLocalImageFile(
+  String localPath, {
+  String? allowedRoot,
+}) async {
+  if (!p.isAbsolute(localPath) || p.isRootRelative(localPath)) return null;
+  try {
+    final file = File(localPath);
+    final stat = await file.stat();
+    // On POSIX, the mode also distinguishes regular files from devices.
+    const fileTypeMask = 0xf000;
+    const regularFileType = 0x8000;
+    if (stat.type != FileSystemEntityType.file ||
+        (!Platform.isWindows && (stat.mode & fileTypeMask) != regularFileType) ||
+        stat.size > kMaxMarkdownLocalImageBytes) {
+      return null;
+    }
+    if (allowedRoot != null &&
+        allowedRoot.isNotEmpty &&
+        !await _isResolvedPathWithinBound(
+          localPath,
+          allowedRoot,
+          tag: 'LOCAL_IMAGE_STAT',
+        )) {
+      return null;
+    }
+    return file;
+  } on FileSystemException catch (error, stack) {
+    reportCaughtError('LOCAL_IMAGE_STAT', error, stack, 'DEBUG');
+    return null;
+  }
+}
+
+class CheckedLocalImage extends StatefulWidget {
+  const CheckedLocalImage({
+    super.key,
+    required this.path,
+    required this.placeholder,
+    required this.buildImage,
+    this.allowedRoot,
+  });
+
+  /// A native path already checked by [fileUriToPath].
+  final String path;
+  final String? allowedRoot;
+  final Widget placeholder;
+  final Widget Function(File) buildImage;
+
+  @override
+  State<CheckedLocalImage> createState() => _CheckedLocalImageState();
+}
+
+class _CheckedLocalImageState extends State<CheckedLocalImage> {
+  late Future<File?> _file;
+
+  @override
+  void initState() {
+    super.initState();
+    _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
+  }
+
+  @override
+  void didUpdateWidget(covariant CheckedLocalImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path ||
+        oldWidget.allowedRoot != widget.allowedRoot) {
+      _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<File?>(
+    future: _file,
+    builder: (context, snapshot) {
+      final file = snapshot.connectionState == ConnectionState.done
+          ? snapshot.data
+          : null;
+      return file == null ? widget.placeholder : widget.buildImage(file);
+    },
+  );
+}
+
+class _CheckedLocalMarkdownImageCard extends StatefulWidget {
+  const _CheckedLocalMarkdownImageCard({
+    required this.path,
+    required this.allowedRoot,
+    required this.builder,
+  });
+
+  final String path;
+  final String? allowedRoot;
+  final Widget Function(BuildContext context, File? verifiedFile) builder;
+
+  @override
+  State<_CheckedLocalMarkdownImageCard> createState() =>
+      _CheckedLocalMarkdownImageCardState();
+}
+
+class _CheckedLocalMarkdownImageCardState
+    extends State<_CheckedLocalMarkdownImageCard> {
+  late Future<File?> _file;
+
+  @override
+  void initState() {
+    super.initState();
+    _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CheckedLocalMarkdownImageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path ||
+        oldWidget.allowedRoot != widget.allowedRoot) {
+      _file = _statLocalImageFile(widget.path, allowedRoot: widget.allowedRoot);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<File?>(
+    future: _file,
+    builder: (context, snapshot) => widget.builder(
+      context,
+      snapshot.connectionState == ConnectionState.done ? snapshot.data : null,
+    ),
+  );
 }
 
 class _MarkdownImageCard extends StatelessWidget {
@@ -989,32 +2505,94 @@ class _MarkdownImageCard extends StatelessWidget {
     required this.source,
     required this.alt,
     this.onOpenFile,
+    this.baseDirectory,
+    this.workspaceRoot,
+    this.untrustedReadme = false,
+    this.allowedImageBaseDir,
   });
 
   final String source;
   final String alt;
   final ValueChanged<String>? onOpenFile;
+  final String? baseDirectory;
+  final String? workspaceRoot;
+  final bool untrustedReadme;
+  final String? allowedImageBaseDir;
 
   @override
   Widget build(BuildContext context) {
+    final uri = Uri.tryParse(source);
+    final remoteUri =
+        uri != null && (uri.isScheme('http') || uri.isScheme('https'))
+        ? uri
+        : null;
+    String? localPath;
+    String? allowedRoot;
+    var openTarget = source;
+    if (remoteUri == null) {
+      final cleaned = source.replaceAll('"', '').trim();
+      final directPath = fileUriToPath(cleaned);
+      if (allowedImageBaseDir != null && allowedImageBaseDir!.isNotEmpty) {
+        if (p.isAbsolute(directPath) && !p.isRootRelative(directPath)) {
+          final normBase = p.normalize(allowedImageBaseDir!);
+          final normPath = p.normalize(directPath);
+          if (p.isAbsolute(normBase) &&
+              !p.isRootRelative(normBase) &&
+              p.isWithin(normBase, normPath)) {
+            localPath = normPath;
+            allowedRoot = normBase;
+            openTarget = pathToFileUri(normPath);
+          }
+        } else {
+          final resolved = resolveRelativeMarkdownPath(
+            cleaned,
+            baseDirectory: allowedImageBaseDir!,
+          );
+          if (resolved != null) {
+            localPath = resolved.path;
+            allowedRoot = resolved.bound;
+            openTarget = pathToFileUri(resolved.path);
+          }
+        }
+      } else if (untrustedReadme) {
+        // Fail closed: disallow local images without allowedImageBaseDir.
+      } else if (p.isAbsolute(directPath) && !p.isRootRelative(directPath)) {
+        localPath = directPath;
+      } else if (baseDirectory != null && baseDirectory!.isNotEmpty) {
+        final resolved = resolveRelativeMarkdownPath(
+          cleaned,
+          baseDirectory: baseDirectory!,
+          workspaceRoot: workspaceRoot,
+        );
+        if (resolved != null) {
+          localPath = resolved.path;
+          allowedRoot = resolved.bound;
+          openTarget = pathToFileUri(resolved.path);
+        }
+      }
+    }
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final isRemote = source.startsWith('http://') || source.startsWith('https://');
-    final localPath = isRemote ? null : resolveMarkdownImagePath(source);
-    final file = localPath != null ? File(localPath) : null;
+    final label = alt.isNotEmpty ? alt : (remoteUri?.host ?? source);
 
-    Widget buildImage(BuildContext context, {bool zoomable = false}) {
+    Widget buildImage(
+      BuildContext context, {
+      File? file,
+      bool zoomable = false,
+    }) {
       final cacheWidth = boundedImageCachePxForDpr(
         zoomable ? 1920 : 960,
         MediaQuery.devicePixelRatioOf(context),
         maxPx: zoomable ? 2560 : 1920,
       );
-      if (isRemote) {
-        return Image.network(
-          source,
+      if (remoteUri != null) {
+        return Image(
+          image: ResizeImage(CappedNetworkImage(remoteUri), width: cacheWidth),
           fit: BoxFit.contain,
-          cacheWidth: cacheWidth,
-          errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
+          errorBuilder: (_, _, _) => _brokenPlaceholder(
+            context,
+            'Unable to load image from ${remoteUri.host}',
+          ),
         );
       }
       if (file != null) {
@@ -1022,117 +2600,160 @@ class _MarkdownImageCard extends StatelessWidget {
           file,
           fit: BoxFit.contain,
           cacheWidth: cacheWidth,
-          errorBuilder: (_, _, _) => _brokenPlaceholder(context, localPath!),
+          errorBuilder: (_, _, _) => _brokenPlaceholder(context, file.path),
         );
       }
       return _brokenPlaceholder(context, localPath ?? source);
     }
 
-    return Material(
-      color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ChatImagePreview(
-            label: alt.isNotEmpty ? alt : source,
-            onTap: (isRemote || file != null)
-                ? () async {
-                    if (file != null && !await file.exists()) return;
-                    if (!context.mounted) return;
-                    await showDialog<void>(
-                      context: context,
-                      animationStyle: MediaQuery.disableAnimationsOf(context)
-                          ? AnimationStyle.noAnimation
-                          : null,
-                      builder: (dialogContext) => Dialog(
-                        backgroundColor: scheme.surface,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: InteractiveViewer(
-                                minScale: 0.5,
-                                maxScale: 4.0,
-                                child: buildImage(dialogContext, zoomable: true),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      alt.isNotEmpty ? alt : source,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: textTheme.bodySmall,
-                                    ),
+    Widget guardPreview(WidgetBuilder builder) => remoteUri == null
+        ? builder(context)
+        : RemoteImageGate(uri: remoteUri, builder: builder);
+
+    Future<void> openVerifiedFile() async {
+      final opener = onOpenFile;
+      if (opener == null || localPath == null) return;
+      if (allowedRoot != null &&
+          !await _isResolvedPathWithinBound(
+            localPath,
+            allowedRoot,
+            tag: 'LOCAL_IMAGE_STAT',
+          )) {
+        return;
+      }
+      opener(openTarget);
+    }
+
+    Widget buildCard(BuildContext context, File? verifiedFile) {
+      final canOpen =
+          onOpenFile != null && localPath != null && verifiedFile != null;
+      return Material(
+        color: scheme.surfaceContainerLow,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            guardPreview((context) => ChatImagePreview(
+              label: label,
+              onTap: (remoteUri != null || (localPath != null && verifiedFile != null))
+                  ? () async {
+                      final file = localPath == null
+                          ? null
+                          : await _statLocalImageFile(
+                              localPath,
+                              allowedRoot: allowedRoot,
+                            );
+                      if (remoteUri == null && file == null) return;
+                      if (!context.mounted) return;
+                      await showDialog<void>(
+                        context: context,
+                        animationStyle: MediaQuery.disableAnimationsOf(context)
+                            ? AnimationStyle.noAnimation
+                            : null,
+                        builder: (dialogContext) => Dialog(
+                          backgroundColor: scheme.surface,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: InteractiveViewer(
+                                  minScale: 0.5,
+                                  maxScale: 4.0,
+                                  child: buildImage(
+                                    dialogContext,
+                                    file: file,
+                                    zoomable: true,
                                   ),
-                                  if (onOpenFile != null && localPath != null)
-                                    TextButton(
-                                      onPressed: () {
-                                        Navigator.of(context).pop();
-                                        onOpenFile!(source);
-                                      },
-                                      child: const Text('Open in Inspector'),
-                                    ),
-                                ],
+                                ),
                               ),
-                            ),
-                          ],
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.bodySmall,
+                                      ),
+                                    ),
+                                    if (onOpenFile != null && localPath != null)
+                                      TextButton(
+                                        onPressed: () {
+                                          Navigator.of(dialogContext).pop();
+                                          unawaited(openVerifiedFile());
+                                        },
+                                        child: const Text('Open in Inspector'),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  }
-                : null,
-            image: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 340),
-              child: buildImage(context),
-            ),
-          ),
-          if (alt.isNotEmpty || (onOpenFile != null && localPath != null))
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      alt.isNotEmpty ? alt : (localPath ?? source),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                      );
+                    }
+                  : null,
+              image: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 340),
+                child: localPath == null
+                    ? buildImage(context)
+                    : (verifiedFile == null
+                        ? _brokenPlaceholder(context, localPath)
+                        : buildImage(context, file: verifiedFile)),
+              ),
+            )),
+            if (alt.isNotEmpty || canOpen)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        alt.isNotEmpty ? alt : (localPath ?? source),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
-                  ),
-                  if (onOpenFile != null && localPath != null)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () => onOpenFile!(source),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        child: Text(
-                          'Inspect',
-                          style: textTheme.labelSmall?.copyWith(
-                            color: scheme.primary,
-                            fontWeight: FontWeight.w600,
+                    if (canOpen)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => unawaited(openVerifiedFile()),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            'Inspect',
+                            style: textTheme.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-        ],
-      ),
+          ],
+        ),
+      );
+    }
+
+    if (localPath == null) return buildCard(context, null);
+    return _CheckedLocalMarkdownImageCard(
+      path: localPath,
+      allowedRoot: allowedRoot,
+      builder: buildCard,
     );
   }
 
@@ -1257,16 +2878,43 @@ Future<bool> launchSafeMarkdownLink(
   String target, {
   ValueChanged<String>? onOpenFile,
   Future<bool> Function(Uri uri)? launcher,
+  String? baseDirectory,
+  String? workspaceRoot,
 }) async {
   final trimmed = target.trim();
   if (trimmed.isEmpty) return false;
   if (trimmed.toLowerCase().startsWith('file://')) {
     if (trimmed.startsWith('file://') && onOpenFile != null) {
       final cleanUri = trimmed.split('#').first;
+      if (fileUriToPath(cleanUri).isEmpty) return false;
       onOpenFile(cleanUri);
       return true;
     }
     return false;
+  }
+  final isRelativeLocal =
+      !trimmed.startsWith('#') &&
+      !trimmed.startsWith('/') &&
+      !trimmed.startsWith(r'\') &&
+      !_markdownUriSchemeRe.hasMatch(trimmed);
+  if (isRelativeLocal) {
+    if (baseDirectory == null || baseDirectory.isEmpty || onOpenFile == null) {
+      return false;
+    }
+    final resolved = resolveRelativeMarkdownPath(
+      trimmed,
+      baseDirectory: baseDirectory,
+      workspaceRoot: workspaceRoot,
+    );
+    if (resolved == null) return false;
+    if (!await _isResolvedPathWithinBound(resolved.path, resolved.bound)) {
+      return false;
+    }
+    final hashIdx = trimmed.indexOf('#');
+    final frag = hashIdx >= 0 ? trimmed.substring(hashIdx + 1) : '';
+    final lineFrag = _markdownLineFragmentRe.hasMatch(frag) ? '#$frag' : '';
+    onOpenFile('${pathToFileUri(resolved.path)}$lineFrag');
+    return true;
   }
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return false;

@@ -1,4 +1,3 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -7,12 +6,14 @@ import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:agy_client/ui/widgets/file_icon.dart';
 import 'package:agy_client/ui/widgets/split_chat_pane.dart';
 import 'package:agy_client/ui/widgets/work_steps_group.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _UxTestController extends AgyController {
+class _UxTestController extends HermeticTestController {
   _UxTestController() : super(backend: FakeNativeBackend());
 
   @override
@@ -277,7 +278,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       ctrl.getDraftText('main-chat'),
-      '@[Side question (conversation sq-42): Cluster Architecture] ',
+      '@[Cluster Architecture](conversation://sq-42) ',
     );
   });
 
@@ -302,7 +303,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final field = find.byType(TextField);
-      // 1. Mid-input slash autocomplete preserves prefix text.
+      // 1. Mid-input slash autocomplete via explicit Actions preserves prefix text.
+      await tester.enterText(field, 'please run');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Add context'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Actions'));
+      await tester.pumpAndSettle();
       await tester.enterText(field, 'please run /pl');
       await tester.pumpAndSettle();
       expect(find.text('plan'), findsOneWidget);
@@ -347,76 +354,81 @@ void main() {
   testWidgets(
     'WorkStepsGroupCard ticks smoothly every second even after earlier steps completed, and virtualizes huge expanded diffs',
     (tester) async {
-      final start = DateTime.now().subtract(const Duration(seconds: 4));
+      var now = DateTime.utc(2026, 12, 25, 12, 0, 4);
+      final fakeClock = Clock(() => now);
+      final start = now.subtract(const Duration(seconds: 4));
       final earlierDone = start.add(const Duration(seconds: 2));
       final bigDiff = List.generate(1500, (i) => '+ line $i').join('\n');
 
-      String? openedUri;
-      await tester.pumpWidget(
-        _wrap(
-          WorkStepsGroupCard(
-            steps: [
-              ChatStep(
-                index: 0,
-                kind: ChatStepKind.codeAction,
-                rawType: 'CODE_ACTION',
-                status: 'DONE',
-                title: 'Edited',
-                text: 'big_file.py',
-                subtitle: '+1500 -0',
-                fileUri: 'file:///workspace/big_file.py',
-                codeOrOutput: bigDiff,
-                startedAt: start,
-                completedAt: earlierDone,
-              ),
-              ChatStep(
-                index: 1,
-                kind: ChatStepKind.runCommand,
-                rawType: 'RUN_COMMAND',
-                status: 'RUNNING',
-                title: 'Running tests',
-                text: 'flutter test',
-                startedAt: earlierDone,
-              ),
-            ],
-            showThinking: true,
-            codeFontSize: 13,
-            isActiveTurn: true,
-            focusTitle: 'Verifying changes',
-            onOpenFile: (uri) => openedUri = uri,
+      await withClock(fakeClock, () async {
+        String? openedUri;
+        await tester.pumpWidget(
+          _wrap(
+            WorkStepsGroupCard(
+              steps: [
+                ChatStep(
+                  index: 0,
+                  kind: ChatStepKind.codeAction,
+                  rawType: 'CODE_ACTION',
+                  status: 'DONE',
+                  title: 'Edited',
+                  text: 'big_file.py',
+                  subtitle: '+1500 -0',
+                  fileUri: 'file:///workspace/big_file.py',
+                  codeOrOutput: bigDiff,
+                  startedAt: start,
+                  completedAt: earlierDone,
+                ),
+                ChatStep(
+                  index: 1,
+                  kind: ChatStepKind.runCommand,
+                  rawType: 'RUN_COMMAND',
+                  status: 'RUNNING',
+                  title: 'Running tests',
+                  text: 'flutter test',
+                  startedAt: earlierDone,
+                ),
+              ],
+              showThinking: true,
+              codeFontSize: 13,
+              isActiveTurn: true,
+              focusTitle: 'Verifying changes',
+              onOpenFile: (uri) => openedUri = uri,
+            ),
           ),
-        ),
-      );
-      await tester.pump();
+        );
+        await tester.pump();
 
-      // Must NOT freeze at 2s (earlierDone - start); must reflect >= 4s live.
-      expect(find.textContaining('Verifying changes  2s'), findsNothing);
-      expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w is Text &&
-              w.data != null &&
-              RegExp(r'^Verifying changes  [4-9]s$').hasMatch(w.data!),
-        ),
-        findsOneWidget,
-      );
+        // Must NOT freeze at 2s (earlierDone - start); must show exact 4s.
+        expect(find.text('Verifying changes  2s'), findsNothing);
+        expect(find.text('Verifying changes  4s'), findsOneWidget);
 
-      // Expand the 1500-line codeAction step — must virtualize via ListView
-      // (NOT create 1500 SelectableText widgets!).
-      await tester.tap(find.text('big_file.py'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-      expect(find.byType(SelectableText), findsNothing);
-      expect(find.byType(ListView), findsOneWidget);
-      expect(find.text('+ line 0'), findsOneWidget);
+        // Advance fake clock and periodic timer to verify ticking each second.
+        now = now.add(const Duration(seconds: 1));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('Verifying changes  5s'), findsOneWidget);
 
-      // Direct "Open file" action works even on expandable rows.
-      await tester.tap(find.byTooltip('Open file'));
-      await tester.pump();
-      expect(openedUri, 'file:///workspace/big_file.py');
+        now = now.add(const Duration(seconds: 1));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('Verifying changes  6s'), findsOneWidget);
 
-      // Stop active timers before test teardown.
-      await tester.pumpWidget(const SizedBox.shrink());
+        // Expand the 1500-line codeAction step — must virtualize via ListView
+        // (NOT create 1500 SelectableText widgets!).
+        await tester.tap(find.text('big_file.py'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(SelectableText), findsNothing);
+        expect(find.byType(ListView), findsOneWidget);
+        expect(find.text('+ line 0'), findsOneWidget);
+
+        // Direct "Open file" action works even on expandable rows.
+        await tester.tap(find.byTooltip('Open file'));
+        await tester.pump();
+        expect(openedUri, 'file:///workspace/big_file.py');
+
+        // Stop active timers before test teardown.
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
     },
   );
 

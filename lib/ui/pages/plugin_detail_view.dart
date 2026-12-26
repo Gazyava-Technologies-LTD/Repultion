@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
@@ -53,25 +54,99 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   bool _loadingGrants = false;
   bool _hooksExpanded = false;
   bool _busyAction = false;
-  String? _lastLoadedPluginName;
+  String? _lastLoadedPluginKey;
   final Map<String, TextEditingController> _varControllers = {};
+  final Set<String> _dirtyVars = {};
+  final Map<String, String> _lastSyncedVarValues = {};
+  final Map<String, ({String value, String baseServerValue})> _savedOverrides =
+      {};
   final Set<String> _revealedSecrets = {};
   int _loadSeq = 0;
+  int _lastServerContext = 0;
+  bool _needsReloadAfterContextChange = false;
+
+  void _attachControllerListeners(AgyController ctrl) {
+    ctrl.serverChanges.addListener(_onControllerContextChanged);
+    ctrl.extensionsChanges.addListener(_onControllerContextChanged);
+  }
+
+  void _detachControllerListeners(AgyController ctrl) {
+    ctrl.serverChanges.removeListener(_onControllerContextChanged);
+    ctrl.extensionsChanges.removeListener(_onControllerContextChanged);
+  }
+
+  void _onControllerContextChanged() {
+    final ctrl = widget.controller;
+    if (ctrl.serverContext != _lastServerContext) {
+      _lastServerContext = ctrl.serverContext;
+      _loadSeq++;
+      _fetchedPlugin = null;
+      _lastLoadedPluginKey = null;
+      _savedOverrides.clear();
+      _needsReloadAfterContextChange = true;
+      _loadingDetails = false;
+      _loadingAuth = false;
+      _loadingGrants = false;
+      if (ctrl.serverStatus.isRunning) {
+        unawaited(_loadExtras(force: true));
+      } else if (mounted) {
+        setState(() {});
+      }
+      return;
+    }
+    if (!ctrl.serverStatus.isRunning &&
+        (_loadingDetails || _loadingAuth || _loadingGrants)) {
+      _loadSeq++;
+      _loadingDetails = false;
+      _loadingAuth = false;
+      _loadingGrants = false;
+      if (mounted) {
+        setState(() {});
+      }
+      return;
+    }
+    if (_needsReloadAfterContextChange &&
+        ctrl.serverStatus.isRunning &&
+        !_loadingDetails &&
+        !_loadingAuth &&
+        !_loadingGrants) {
+      if (_lastLoadedPluginKey != null) {
+        _needsReloadAfterContextChange = false;
+      } else if (ctrl.findPluginByKey(widget.pluginKey) != null) {
+        _needsReloadAfterContextChange = false;
+        unawaited(_loadExtras(force: true));
+      }
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _lastServerContext = widget.controller.serverContext;
+    _attachControllerListeners(widget.controller);
     _loadExtras();
   }
 
   @override
   void didUpdateWidget(covariant PluginDetailView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _detachControllerListeners(oldWidget.controller);
+      _lastServerContext = widget.controller.serverContext;
+      _needsReloadAfterContextChange = false;
+      _attachControllerListeners(widget.controller);
+    }
     if (oldWidget.pluginKey != widget.pluginKey ||
         oldWidget.controller != widget.controller) {
       _fetchedPlugin = null;
-      _lastLoadedPluginName = null;
+      _lastLoadedPluginKey = null;
+      _loadingDetails = false;
+      _loadingAuth = false;
+      _loadingGrants = false;
       _disposeVarControllers();
+      _dirtyVars.clear();
+      _lastSyncedVarValues.clear();
+      _savedOverrides.clear();
       _revealedSecrets.clear();
       _loadExtras();
     }
@@ -79,6 +154,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
 
   @override
   void dispose() {
+    _detachControllerListeners(widget.controller);
     _disposeVarControllers();
     super.dispose();
   }
@@ -90,10 +166,65 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     _varControllers.clear();
   }
 
+  static Map<String, dynamic> _mergeMcpUserConfig(
+    Map<dynamic, dynamic> detailedMcp,
+    Map<dynamic, dynamic> liveMcp,
+  ) {
+    final merged = <String, dynamic>{
+      for (final entry in detailedMcp.entries)
+        entry.key.toString(): entry.value is Map
+            ? Map<String, dynamic>.from(entry.value as Map)
+            : entry.value,
+    };
+    for (final entry in liveMcp.entries) {
+      final serverKey = entry.key.toString();
+      final liveServer = entry.value;
+      final detailedServer = merged[serverKey];
+      if (detailedServer is Map && liveServer is Map) {
+        final detailedVars = detailedServer['variables'];
+        final liveVars = liveServer['variables'];
+        merged[serverKey] = <String, dynamic>{
+          ...detailedServer.cast<String, dynamic>(),
+          ...liveServer.cast<String, dynamic>(),
+          if (detailedVars is Map && liveVars is Map)
+            'variables': <String, dynamic>{
+              ...detailedVars.cast<String, dynamic>(),
+              ...liveVars.cast<String, dynamic>(),
+            },
+        };
+      } else {
+        merged[serverKey] = liveServer is Map
+            ? Map<String, dynamic>.from(liveServer)
+            : liveServer;
+      }
+    }
+    return merged;
+  }
+
+  static bool _hasMissingMcpVarsConfig(PluginItem plugin) {
+    final serversWithVars = plugin.mcpServers.where(
+      (s) => s.variables.isNotEmpty,
+    );
+    if (serversWithVars.isEmpty) return false;
+    final mcp = plugin.userConfig['mcp'];
+    if (mcp is! Map) return true;
+    for (final srv in serversWithVars) {
+      final serverCfg = mcp[srv.effectiveName];
+      if (serverCfg is! Map || serverCfg['variables'] is! Map) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   PluginItem _mergePluginDetails(PluginItem live, PluginItem detailed) {
+    final detailedMcp = detailed.userConfig['mcp'];
+    final liveMcp = live.userConfig['mcp'];
     final mergedConfig = <String, dynamic>{
       ...detailed.userConfig,
       ...live.userConfig,
+      if (detailedMcp is Map && liveMcp is Map)
+        'mcp': _mergeMcpUserConfig(detailedMcp, liveMcp),
     };
     final mergedAccounts = live.accounts.isNotEmpty
         ? live.accounts
@@ -172,12 +303,55 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final live = widget.controller.findPluginByKey(widget.pluginKey);
     final fetched = _fetchedPlugin;
     if (live != null && fetched != null) {
-      if (fetched.effectiveDirName == live.effectiveDirName) {
+      if (fetched.sameIdentity(live)) {
         return _mergePluginDetails(live, fetched);
       }
       return live;
     }
     return live ?? fetched;
+  }
+
+  String _rawSavedVarValue(
+    PluginItem plugin,
+    String serverName,
+    String varName,
+  ) {
+    final mcpMap = plugin.userConfig['mcp'];
+    if (mcpMap is Map) {
+      final serverCfg = mcpMap[serverName];
+      if (serverCfg is Map) {
+        final vars = serverCfg['variables'];
+        if (vars is Map && vars[varName] != null) {
+          return vars[varName].toString();
+        }
+      }
+    }
+    return '';
+  }
+
+  String _savedVarValue(PluginItem plugin, String serverName, String varName) {
+    final serverValue = _rawSavedVarValue(plugin, serverName, varName);
+    final key = varKey(serverName, varName);
+    final override = _savedOverrides[key];
+    if (override != null) {
+      if (serverValue == override.baseServerValue) {
+        return override.value;
+      }
+      _savedOverrides.remove(key);
+    }
+    return serverValue;
+  }
+
+  void _markVarDirty(String serverName, String varName) {
+    _dirtyVars.add(varKey(serverName, varName));
+  }
+
+  void _syncVarControllers(PluginItem plugin) {
+    for (final srv in plugin.mcpServers) {
+      for (final v in srv.variables) {
+        _controllerForVar(plugin, srv.effectiveName, v.name);
+      }
+    }
   }
 
   TextEditingController _controllerForVar(
@@ -186,42 +360,50 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     String varName,
   ) {
     final key = varKey(serverName, varName);
-    return _varControllers.putIfAbsent(key, () {
-      String initial = '';
-      final mcpMap = plugin.userConfig['mcp'];
-      if (mcpMap is Map) {
-        final serverCfg = mcpMap[serverName];
-        if (serverCfg is Map) {
-          final vars = serverCfg['variables'];
-          if (vars is Map && vars[varName] != null) {
-            initial = vars[varName].toString();
-          }
+    final saved = _savedVarValue(plugin, serverName, varName);
+    final existing = _varControllers[key];
+    if (existing != null) {
+      if (!_dirtyVars.contains(key) && _lastSyncedVarValues[key] != saved) {
+        _lastSyncedVarValues[key] = saved;
+        if (existing.text != saved) {
+          existing.value = TextEditingValue(
+            text: saved,
+            selection: TextSelection.collapsed(offset: saved.length),
+          );
         }
       }
-      return TextEditingController(text: initial);
-    });
+      return existing;
+    }
+    final ctrl = TextEditingController(text: saved);
+    _lastSyncedVarValues[key] = saved;
+    _varControllers[key] = ctrl;
+    return ctrl;
   }
 
   Future<void> _loadExtras({bool force = false}) async {
     final ctrl = widget.controller;
     final seq = ++_loadSeq;
     var plugin = ctrl.findPluginByKey(widget.pluginKey);
+    final missingMcpVarsConfig =
+        plugin != null && _hasMissingMcpVarsConfig(plugin);
     final needsDetailFetch =
         plugin == null ||
         plugin.readme.isEmpty ||
-        (plugin.userConfig.isEmpty &&
-            plugin.mcpServers.any((s) => s.variables.isNotEmpty)) ||
+        missingMcpVarsConfig ||
         force;
     if (ctrl.serverStatus.isRunning && needsDetailFetch) {
       if (mounted) setState(() => _loadingDetails = true);
       try {
         final fetched = await ctrl.fetchPluginDetails(
-          plugin?.effectiveDirName ?? widget.pluginKey,
+          plugin?.pluginKey.encode() ?? widget.pluginKey,
         );
         if (!mounted || seq != _loadSeq) return;
         if (fetched != null) {
           _fetchedPlugin = fetched;
-          plugin = fetched;
+          if (force) _savedOverrides.clear();
+          final resolved = _resolvePlugin() ?? fetched;
+          _syncVarControllers(resolved);
+          plugin = resolved;
         }
       } catch (e, st) {
         reportCaughtError('PLUGIN_DETAIL_FETCH', e, st, 'DEBUG');
@@ -234,8 +416,10 @@ class _PluginDetailViewState extends State<PluginDetailView> {
 
     final resolved = plugin ?? _fetchedPlugin;
     if (resolved == null || !ctrl.serverStatus.isRunning) return;
-    if (!force && _lastLoadedPluginName == resolved.name) return;
-    _lastLoadedPluginName = resolved.name;
+    final resolvedKey = resolved.pluginKey.encode();
+    if (!force && _lastLoadedPluginKey == resolvedKey) return;
+    _lastLoadedPluginKey = resolvedKey;
+    _needsReloadAfterContextChange = false;
 
     if (mounted) {
       setState(() {
@@ -245,12 +429,12 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     }
     try {
       await Future.wait([
-        ctrl.refreshPluginAuthProviders(resolved.name).whenComplete(() {
+        ctrl.refreshPluginAuthProviders(resolvedKey).whenComplete(() {
           if (mounted && seq == _loadSeq) {
             setState(() => _loadingAuth = false);
           }
         }),
-        ctrl.refreshPluginPermissionGrants(resolved.name).whenComplete(() {
+        ctrl.refreshPluginPermissionGrants(resolvedKey).whenComplete(() {
           if (mounted && seq == _loadSeq) {
             setState(() => _loadingGrants = false);
           }
@@ -267,30 +451,39 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     }
   }
 
+  bool _confirmingUninstall = false;
+
   Future<void> _confirmUninstall(PluginItem plugin) async {
-    final confirmed = await showManagedDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Uninstall ${plugin.effectiveDisplayName}?'),
-        content: Text(
-          'This removes "${plugin.effectiveDirName}" and disconnects its bundled skills, MCP servers, rules, and hooks.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
+    if (_confirmingUninstall || _busyAction) return;
+    _confirmingUninstall = true;
+    bool? confirmed;
+    try {
+      confirmed = await showManagedDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Uninstall ${plugin.effectiveDisplayName}?'),
+          content: Text(
+            'This removes "${plugin.effectiveDirName}" and disconnects its bundled skills, MCP servers, rules, and hooks.',
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-              foregroundColor: Theme.of(ctx).colorScheme.onError,
+          actions: [
+            TextButton(
+              onPressed: () => popRouteOnce(ctx, false),
+              child: const Text('Cancel'),
             ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Uninstall'),
-          ),
-        ],
-      ),
-    );
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError,
+              ),
+              onPressed: () => popRouteOnce(ctx, true),
+              child: const Text('Uninstall'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _confirmingUninstall = false;
+    }
     if (confirmed != true || !mounted) return;
     setState(() => _busyAction = true);
     try {
@@ -306,6 +499,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
   Future<void> _promptSecretSignIn(
     PluginItem plugin,
     PluginAuthProviderInfo provider, {
+    String? accountId,
     bool addAccount = false,
   }) async {
     final secretCtrl = TextEditingController();
@@ -357,11 +551,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               child: const Text('Setup guide'),
             ),
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(secretCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, secretCtrl.text.trim()),
             child: const Text('Connect'),
           ),
         ],
@@ -370,9 +564,10 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     secretCtrl.dispose();
     if (submitted == null || submitted.isEmpty || !mounted) return;
     await widget.controller.signInPluginAuthWithSecret(
-      plugin: plugin.name,
+      plugin: plugin.pluginKey.encode(),
       provider: provider.provider,
       secret: submitted,
+      accountId: accountId,
       addAccount: addAccount,
     );
   }
@@ -398,11 +593,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(labelCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, labelCtrl.text.trim()),
             child: const Text('Save'),
           ),
         ],
@@ -411,7 +606,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     labelCtrl.dispose();
     if (nextLabel == null || !mounted) return;
     await widget.controller.setPluginAuthAccountLabel(
-      plugin: plugin.name,
+      plugin: plugin.pluginKey.encode(),
       provider: provider.provider,
       accountId: account.accountId,
       label: nextLabel,
@@ -420,6 +615,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
 
   Future<void> _showSidecarLogs(SidecarStatusItem sidecar) async {
     final logs = await widget.controller.fetchSidecarLogs(sidecar.sidecarId);
+    final error = widget.controller.sidecarLogsErrorFor(sidecar.sidecarId);
     if (!mounted) return;
     await showManagedDialog<void>(
       context: context,
@@ -428,7 +624,15 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         content: SizedBox(
           width: 620,
           height: 380,
-          child: logs.trim().isEmpty
+          child: error != null
+              ? Center(
+                  child: Text(
+                    error,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                )
+              : logs.trim().isEmpty
               ? const Center(child: Text('No logs recorded yet.'))
               : SingleChildScrollView(
                   child: SelectableText(
@@ -443,7 +647,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         ),
         actions: [
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Close'),
           ),
         ],
@@ -455,30 +659,44 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     PluginItem plugin,
     PluginMcpServerInfo srv,
   ) async {
-    final values = <String, String>{};
+    if (_loadingDetails || _busyAction) return;
+    final changed = <String, String>{};
+    final savedEntries = <(String key, String varName, String baseValue)>[];
     for (final v in srv.variables) {
-      values[v.name] = _controllerForVar(
+      final key = varKey(srv.effectiveName, v.name);
+      final current = _controllerForVar(
         plugin,
         srv.effectiveName,
         v.name,
       ).text.trim();
+      final saved = _savedVarValue(plugin, srv.effectiveName, v.name);
+      if (_dirtyVars.contains(key) && current != saved) {
+        changed[v.name] = current;
+        savedEntries.add((
+          key,
+          v.name,
+          _rawSavedVarValue(plugin, srv.effectiveName, v.name),
+        ));
+      }
     }
-    final live = widget.controller.mcpServers
-        .where(
-          (m) =>
-              m.name == srv.effectiveName ||
-              m.name == srv.originalServerName ||
-              m.name == '${plugin.name}_${srv.originalServerName}',
-        )
-        .firstOrNull;
+    if (changed.isEmpty) return;
+    final live = widget.controller.findLiveMcpServerForPlugin(plugin, srv);
     setState(() => _busyAction = true);
     try {
-      await widget.controller.savePluginMcpVariables(
+      final ok = await widget.controller.savePluginMcpVariables(
         plugin,
         srv.effectiveName,
-        values,
+        changed,
         liveServerName: live?.name,
       );
+      if (ok && mounted) {
+        for (final (key, varName, baseValue) in savedEntries) {
+          final nextValue = changed[varName]!;
+          _savedOverrides[key] = (value: nextValue, baseServerValue: baseValue);
+          _lastSyncedVarValues[key] = nextValue;
+          _dirtyVars.remove(key);
+        }
+      }
     } finally {
       if (mounted) setState(() => _busyAction = false);
     }
@@ -606,8 +824,9 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     PluginItem plugin,
   ) {
     final update = ctrl.pluginUpdateFor(plugin);
-    final authProviders = ctrl.pluginAuthProvidersFor(plugin.name);
-    final permissionGrants = ctrl.pluginPermissionGrantsFor(plugin.name);
+    final pluginKey = plugin.pluginKey.encode();
+    final authProviders = ctrl.pluginAuthProvidersFor(pluginKey);
+    final permissionGrants = ctrl.pluginPermissionGrantsFor(pluginKey);
     final mcpWithVars = plugin.mcpServers
         .where((s) => s.variables.isNotEmpty)
         .toList();
@@ -673,9 +892,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                   plugin,
                   mcpWithVars,
                   busyAction: _busyAction,
+                  loadingDetails: _loadingDetails,
                   revealedSecrets: _revealedSecrets,
                   update: setState,
                   controllerForVar: _controllerForVar,
+                  onVarChanged: _markVarDirty,
                   saveVariables: _saveMcpServerVariables,
                 ),
               ],
@@ -782,12 +1003,23 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                   corner: 10,
                   color: Theme.of(context).colorScheme.surfaceContainerLow,
                   padding: const EdgeInsets.all(14),
-                  child: AgyMarkdownView(
-                    data: plugin.readme,
-                    controller: ctrl,
-                    onOpenFile: widget.onOpenFile,
-                    onOpenCustomization: widget.onOpenCustomization,
-                    onOpenSidecar: widget.onOpenSidecar,
+                  child: Builder(
+                    builder: (_) {
+                      final pluginPath = plugin.path.trim();
+                      final allowedImageBaseDir =
+                          pluginPath.isNotEmpty &&
+                              p.isAbsolute(pluginPath) &&
+                              (p.style != p.Style.windows ||
+                                  !p.isRootRelative(pluginPath))
+                          ? pluginPath
+                          : null;
+                      return AgyMarkdownView(
+                        data: plugin.readme,
+                        controller: ctrl,
+                        untrustedReadme: true,
+                        allowedImageBaseDir: allowedImageBaseDir,
+                      );
+                    },
                   ),
                 ),
               ],

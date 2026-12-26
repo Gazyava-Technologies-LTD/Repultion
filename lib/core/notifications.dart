@@ -67,7 +67,8 @@ abstract class ControllerNotifications extends ChangeNotifier {
             ChangeSlice.conversation ||
             ChangeSlice.mainConversation ||
             ChangeSlice.splitConversation ||
-            ChangeSlice.voice => false,
+            ChangeSlice.voice ||
+            ChangeSlice.draft => false,
             _ => true,
           },
         )) {

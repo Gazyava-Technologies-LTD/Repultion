@@ -314,6 +314,78 @@ pub fn parse_arecord_devices(stdout: &str) -> Vec<VoiceInputDevice> {
     out
 }
 
+#[cfg(any(target_os = "linux", test))]
+const MAX_WAV_HEADER_BYTES: usize = 64 * 1024;
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WavHeaderParse {
+    NotWav,
+    Incomplete,
+    DataStart(usize),
+    Invalid,
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_wav_header(buf: &[u8]) -> WavHeaderParse {
+    if buf.len() < 4 {
+        return if b"RIFF".starts_with(buf) {
+            WavHeaderParse::Incomplete
+        } else {
+            WavHeaderParse::NotWav
+        };
+    }
+    if &buf[0..4] != b"RIFF" {
+        return WavHeaderParse::NotWav;
+    }
+    if buf.len() < 12 {
+        return if buf.len() > 8 && !b"WAVE".starts_with(&buf[8..]) {
+            WavHeaderParse::NotWav
+        } else {
+            WavHeaderParse::Incomplete
+        };
+    }
+    if &buf[8..12] != b"WAVE" {
+        return WavHeaderParse::NotWav;
+    }
+
+    let mut offset: usize = 12;
+    loop {
+        if buf.len() < offset.saturating_add(8) {
+            return WavHeaderParse::Incomplete;
+        }
+        let id = &buf[offset..offset + 4];
+        let size = u32::from_le_bytes([
+            buf[offset + 4],
+            buf[offset + 5],
+            buf[offset + 6],
+            buf[offset + 7],
+        ]) as u64;
+        if id == b"data" {
+            return offset
+                .checked_add(8)
+                .map_or(WavHeaderParse::Invalid, WavHeaderParse::DataStart);
+        }
+        let Some(padded_size) = size.checked_add(size & 1) else {
+            return WavHeaderParse::Invalid;
+        };
+        let Some(next) = (offset as u64)
+            .checked_add(8)
+            .and_then(|v| v.checked_add(padded_size))
+        else {
+            return WavHeaderParse::Invalid;
+        };
+        if next > MAX_WAV_HEADER_BYTES as u64 {
+            return WavHeaderParse::Invalid;
+        }
+        let next_usize = next as usize;
+        if buf.len() < next_usize {
+            return WavHeaderParse::Incomplete;
+        }
+        offset = next_usize;
+    }
+}
+
 pub fn list_input_devices() -> Vec<VoiceInputDevice> {
     #[cfg(target_os = "windows")]
     {
@@ -366,6 +438,157 @@ fn elapsed_ms_for_samples(samples_len: usize) -> u64 {
     (samples_len as u64).saturating_mul(1000) / u64::from(VOICE_SAMPLE_RATE)
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Default)]
+struct BufferState {
+    done: bool,
+    consumed: bool,
+    bytes: usize,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn drain_done_buffers(headers: &mut [BufferState], next_idx: usize, stopping: bool) -> Vec<usize> {
+    if headers.is_empty() {
+        return Vec::new();
+    }
+    let next_idx = next_idx % headers.len();
+    let mut done = Vec::new();
+    for idx in (next_idx..headers.len()).chain(0..next_idx) {
+        let header = &mut headers[idx];
+        if header.consumed {
+            continue;
+        }
+        if !header.done {
+            // During capture, leave buffers behind a pending one in queue order.
+            if !stopping {
+                break;
+            }
+            continue;
+        }
+        header.consumed = true;
+        done.push(idx);
+    }
+    done
+}
+
+#[cfg(any(target_os = "windows", test))]
+const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
+#[cfg(any(target_os = "windows", test))]
+const MMSYSERR_NOERROR: u32 = 0;
+#[cfg(any(target_os = "windows", test))]
+const MMSYSERR_BADDEVICEID: u32 = 2;
+#[cfg(any(target_os = "windows", test))]
+const MMSYSERR_ALLOCATED: u32 = 4;
+#[cfg(any(target_os = "windows", test))]
+const MMSYSERR_NODRIVER: u32 = 6;
+#[cfg(any(target_os = "windows", test))]
+const MMSYSERR_NOMEM: u32 = 7;
+#[cfg(any(target_os = "windows", test))]
+const WAVERR_BADFORMAT: u32 = 32;
+#[cfg(any(target_os = "windows", test))]
+const WINMM_STALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[cfg(any(target_os = "windows", test))]
+fn mm_error_message(code: u32) -> String {
+    match code {
+        MMSYSERR_BADDEVICEID => "Selected microphone device was not found.".to_string(),
+        MMSYSERR_ALLOCATED => {
+            "Microphone is currently in use by another application.".to_string()
+        }
+        MMSYSERR_NODRIVER => "No audio input driver is available.".to_string(),
+        MMSYSERR_NOMEM => "Not enough memory to open the microphone.".to_string(),
+        WAVERR_BADFORMAT => "Microphone does not support 16 kHz mono PCM recording.".to_string(),
+        other => format!("Failed to access microphone (WinMM error {other})."),
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn format_winmm_device_id(idx: u32, name: &str) -> String {
+    format!("winmm:{idx}:{name}")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_winmm_devices(
+    raw_devices: &[(u32, String)],
+    preferred_default: Option<u32>,
+) -> Vec<VoiceInputDevice> {
+    let default_idx = preferred_default.filter(|def| raw_devices.iter().any(|(idx, _)| idx == def));
+    raw_devices
+        .iter()
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(idx, name)| VoiceInputDevice {
+            id: format_winmm_device_id(*idx, name),
+            name: name.clone(),
+            is_default: default_idx == Some(*idx),
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_winmm_device(device_id: Option<&str>, devices: &[(u32, String)]) -> Result<u32, String> {
+    let Some(raw) = device_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(WAVE_MAPPER);
+    };
+    if raw.eq_ignore_ascii_case("default") {
+        return Ok(WAVE_MAPPER);
+    }
+    if let Some(rest) = raw.strip_prefix("winmm:") {
+        if let Some((idx_str, name)) = rest.split_once(':') {
+            let Ok(idx) = idx_str.parse::<u32>() else {
+                return Err(mm_error_message(MMSYSERR_BADDEVICEID));
+            };
+            if devices.iter().any(|(d_idx, d_name)| *d_idx == idx && d_name == name) {
+                return Ok(idx);
+            }
+            if !name.is_empty() {
+                if let Some((d_idx, _)) = devices.iter().find(|(_, d_name)| d_name == name) {
+                    return Ok(*d_idx);
+                }
+            }
+            return Err(mm_error_message(MMSYSERR_BADDEVICEID));
+        }
+        if let Ok(idx) = rest.parse::<u32>() {
+            if devices.iter().any(|(d_idx, _)| *d_idx == idx) {
+                return Ok(idx);
+            }
+        }
+        return Err(mm_error_message(MMSYSERR_BADDEVICEID));
+    }
+    if let Some((d_idx, _)) = devices.iter().find(|(_, d_name)| d_name == raw) {
+        return Ok(*d_idx);
+    }
+    Err(mm_error_message(MMSYSERR_BADDEVICEID))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn check_winmm_add_buffer(code: u32) -> Result<(), String> {
+    if code == MMSYSERR_NOERROR {
+        Ok(())
+    } else {
+        Err(mm_error_message(code))
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn check_winmm_done_timeout(
+    drained_any: bool,
+    last_done_at: &mut std::time::Instant,
+    now: std::time::Instant,
+    stopping: bool,
+    timeout: Duration,
+) -> CoreResult<()> {
+    if drained_any {
+        *last_done_at = now;
+        return Ok(());
+    }
+    if !stopping && now.saturating_duration_since(*last_done_at) >= timeout {
+        return Err(CoreError::Io(std::io::Error::other(
+            "Microphone disconnected during recording.",
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 mod winmm {
     use super::*;
@@ -375,16 +598,10 @@ mod winmm {
     use std::sync::mpsc;
     use std::time::Instant;
 
-    const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const WAVE_FORMAT_PCM: u16 = 1;
     const CALLBACK_EVENT: u32 = 0x0005_0000;
     const WHDR_DONE: u32 = 0x0000_0001;
-    const MMSYSERR_NOERROR: u32 = 0;
-    const MMSYSERR_BADDEVICEID: u32 = 2;
-    const MMSYSERR_ALLOCATED: u32 = 4;
-    const MMSYSERR_NODRIVER: u32 = 6;
-    const MMSYSERR_NOMEM: u32 = 7;
-    const WAVERR_BADFORMAT: u32 = 32;
+    const DRVM_MAPPER_PREFERRED_GET: u32 = 0x2015;
     const BUFFER_COUNT: usize = 6;
 
     #[repr(C, packed(1))]
@@ -443,6 +660,7 @@ mod winmm {
     extern "system" {
         fn waveInGetNumDevs() -> u32;
         fn waveInGetDevCapsW(device_id: usize, caps: *mut WaveInCapsW, size: u32) -> u32;
+        fn waveInMessage(hwi: *mut c_void, u_msg: u32, dw1: usize, dw2: usize) -> u32;
         fn waveInOpen(
             phwi: *mut *mut c_void,
             device_id: u32,
@@ -483,21 +701,6 @@ mod winmm {
         }
     }
 
-    fn mm_error_message(code: u32) -> String {
-        match code {
-            MMSYSERR_BADDEVICEID => "Selected microphone device was not found.".to_string(),
-            MMSYSERR_ALLOCATED => {
-                "Microphone is currently in use by another application.".to_string()
-            }
-            MMSYSERR_NODRIVER => "No audio input driver is available.".to_string(),
-            MMSYSERR_NOMEM => "Not enough memory to open the microphone.".to_string(),
-            WAVERR_BADFORMAT => {
-                "Microphone does not support 16 kHz mono PCM recording.".to_string()
-            }
-            other => format!("Failed to access microphone (WinMM error {other})."),
-        }
-    }
-
     fn decode_caps_name(caps: &WaveInCapsW) -> String {
         let name_units = caps.sz_pname;
         let len = name_units
@@ -509,7 +712,7 @@ mod winmm {
             .to_string()
     }
 
-    pub fn list_input_devices() -> Vec<VoiceInputDevice> {
+    fn enumerate_input_devices() -> Vec<(u32, String)> {
         let count = unsafe { waveInGetNumDevs() };
         let mut out = Vec::new();
         for idx in 0..count {
@@ -524,48 +727,41 @@ mod winmm {
             if res == MMSYSERR_NOERROR {
                 let name = decode_caps_name(&caps);
                 if !name.is_empty() {
-                    out.push(VoiceInputDevice {
-                        id: format!("winmm:{idx}"),
-                        name,
-                        is_default: idx == 0,
-                    });
+                    out.push((idx, name));
                 }
             }
         }
         out
     }
 
-    fn resolve_device_id(device_id: Option<&str>) -> u32 {
-        let Some(raw) = device_id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return WAVE_MAPPER;
+    fn query_preferred_default_device() -> Option<u32> {
+        let mut default_id: u32 = WAVE_MAPPER;
+        let mut flags: u32 = 0;
+        let res = unsafe {
+            waveInMessage(
+                std::ptr::without_provenance_mut(WAVE_MAPPER as usize),
+                DRVM_MAPPER_PREFERRED_GET,
+                (&mut default_id as *mut u32) as usize,
+                (&mut flags as *mut u32) as usize,
+            )
         };
-        if raw.eq_ignore_ascii_case("default") {
-            return WAVE_MAPPER;
+        if res == MMSYSERR_NOERROR && default_id != WAVE_MAPPER {
+            Some(default_id)
+        } else {
+            None
         }
-        if let Some(rest) = raw.strip_prefix("winmm:") {
-            if let Ok(idx) = rest.parse::<u32>() {
-                let count = unsafe { waveInGetNumDevs() };
-                if idx < count {
-                    return idx;
-                }
-            }
-            return WAVE_MAPPER;
+    }
+
+    pub fn list_input_devices() -> Vec<VoiceInputDevice> {
+        build_winmm_devices(&enumerate_input_devices(), query_preferred_default_device())
+    }
+
+    fn resolve_device_id(device_id: Option<&str>) -> Result<u32, String> {
+        let raw = device_id.map(str::trim).filter(|s| !s.is_empty());
+        if raw.is_none() || raw.is_some_and(|s| s.eq_ignore_ascii_case("default")) {
+            return Ok(WAVE_MAPPER);
         }
-        let count = unsafe { waveInGetNumDevs() };
-        for idx in 0..count {
-            let mut caps = WaveInCapsW::default();
-            let res = unsafe {
-                waveInGetDevCapsW(
-                    idx as usize,
-                    &mut caps,
-                    std::mem::size_of::<WaveInCapsW>() as u32,
-                )
-            };
-            if res == MMSYSERR_NOERROR && decode_caps_name(&caps) == raw {
-                return idx;
-            }
-        }
-        WAVE_MAPPER
+        resolve_winmm_device(raw, &enumerate_input_devices())
     }
 
     pub fn spawn_capture(
@@ -634,7 +830,13 @@ mod winmm {
             w_bits_per_sample: 16,
             cb_size: 0,
         };
-        let win_device = resolve_device_id(device_id.as_deref());
+        let win_device = match resolve_device_id(device_id.as_deref()) {
+            Ok(id) => id,
+            Err(msg) => {
+                let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+                return Err(CoreError::InvalidInput(msg));
+            }
+        };
         let mut hwi: *mut c_void = ptr::null_mut();
         let open_res = unsafe {
             waveInOpen(
@@ -691,9 +893,8 @@ mod winmm {
             }
             prepared[i] = true;
             let add = unsafe { waveInAddBuffer(hwi, hdr.as_mut(), hdr_size) };
-            if add != MMSYSERR_NOERROR {
+            if let Err(msg) = check_winmm_add_buffer(add) {
                 cleanup(hwi, &mut headers, &prepared);
-                let msg = mm_error_message(add);
                 let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
                 return Err(CoreError::InvalidInput(msg));
             }
@@ -712,72 +913,83 @@ mod winmm {
         let mut samples = Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 15);
         let mut hit_max_duration = false;
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
+        let mut last_done_at = Instant::now();
         let mut next_idx = 0usize;
+        let mut buffer_states = [BufferState::default(); BUFFER_COUNT];
 
-        while !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-            unsafe {
-                WaitForSingleObject(event, 50);
-            }
-            for step in 0..BUFFER_COUNT {
-                let idx = (next_idx + step) % BUFFER_COUNT;
-                let flags = headers[idx].dw_flags;
-                if flags & WHDR_DONE == 0 {
-                    continue;
+        loop {
+            let stopping =
+                stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) || hit_max_duration;
+            if stopping {
+                unsafe {
+                    waveInStop(hwi);
+                    waveInReset(hwi);
                 }
-                let recorded = headers[idx].dw_bytes_recorded as usize;
-                let valid_bytes = recorded.min(buffers[idx].len()) & !1;
-                if valid_bytes > 0 {
-                    let prev_len = samples.len();
-                    let mut carry = None;
-                    decode_pcm16_le_bytes(
-                        &buffers[idx][..valid_bytes],
-                        &mut carry,
-                        &mut samples,
-                        VOICE_MAX_SAMPLES,
-                    );
-                    if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
-                        let level = compute_rms_level(&samples[prev_len..]);
-                        on_progress(level, elapsed_ms_for_samples(samples.len()));
-                        last_progress = Instant::now();
-                    }
-                    if samples.len() >= VOICE_MAX_SAMPLES {
-                        hit_max_duration = true;
-                        break;
-                    }
+                if cancel.load(Ordering::Acquire) || hit_max_duration {
+                    break;
                 }
-                if !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-                    headers[idx].dw_bytes_recorded = 0;
-                    headers[idx].dw_flags &= !WHDR_DONE;
-                    let _ = unsafe { waveInAddBuffer(hwi, headers[idx].as_mut(), hdr_size) };
+            } else {
+                unsafe {
+                    WaitForSingleObject(event, 50);
                 }
-                next_idx = (idx + 1) % BUFFER_COUNT;
             }
-            if hit_max_duration {
-                break;
-            }
-        }
 
-        unsafe {
-            waveInStop(hwi);
-            waveInReset(hwi);
-        }
-
-        if !cancel.load(Ordering::Acquire) && !hit_max_duration {
-            for step in 0..BUFFER_COUNT {
-                let idx = (next_idx + step) % BUFFER_COUNT;
-                let flags = headers[idx].dw_flags;
-                if flags & WHDR_DONE == 0 {
-                    continue;
+            for (state, header) in buffer_states.iter_mut().zip(&headers) {
+                state.done = header.dw_flags & WHDR_DONE != 0;
+                if state.done {
+                    state.bytes = header.dw_bytes_recorded as usize;
                 }
-                let recorded = headers[idx].dw_bytes_recorded as usize;
-                let valid_bytes = recorded.min(buffers[idx].len()) & !1;
-                let mut carry = None;
+            }
+            let drained = drain_done_buffers(&mut buffer_states, next_idx, stopping);
+            let drained_any = !drained.is_empty();
+            for idx in drained {
+                let prev_len = samples.len();
+                let valid_bytes = buffer_states[idx].bytes.min(buffers[idx].len()) & !1;
                 decode_pcm16_le_bytes(
                     &buffers[idx][..valid_bytes],
-                    &mut carry,
+                    &mut None,
                     &mut samples,
                     VOICE_MAX_SAMPLES,
                 );
+                headers[idx].dw_bytes_recorded = 0;
+                headers[idx].dw_flags &= !WHDR_DONE;
+                next_idx = (idx + 1) % BUFFER_COUNT;
+
+                if stopping {
+                    continue;
+                }
+                if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
+                    let level = compute_rms_level(&samples[prev_len..]);
+                    on_progress(level, elapsed_ms_for_samples(samples.len()));
+                    last_progress = Instant::now();
+                }
+                if samples.len() >= VOICE_MAX_SAMPLES {
+                    hit_max_duration = true;
+                    break;
+                }
+                if !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+                    let add = unsafe { waveInAddBuffer(hwi, headers[idx].as_mut(), hdr_size) };
+                    if let Err(msg) = check_winmm_add_buffer(add) {
+                        cleanup(hwi, &mut headers, &prepared);
+                        return Err(CoreError::InvalidInput(msg));
+                    }
+                    buffer_states[idx].consumed = false;
+                }
+            }
+            if stopping {
+                break;
+            }
+            let stopping_now =
+                stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) || hit_max_duration;
+            if let Err(err) = check_winmm_done_timeout(
+                drained_any,
+                &mut last_done_at,
+                Instant::now(),
+                stopping_now,
+                WINMM_STALL_TIMEOUT,
+            ) {
+                cleanup(hwi, &mut headers, &prepared);
+                return Err(err);
             }
         }
 
@@ -972,7 +1184,9 @@ mod linux {
             })
             .map_err(CoreError::Io)?;
 
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+        // Covers probing plus up to 3 CLI candidates waiting CLI_FIRST_DATA_TIMEOUT + kill_child_group grace.
+        const LINUX_READY_TIMEOUT: Duration = Duration::from_secs(8);
+        match ready_rx.recv_timeout(LINUX_READY_TIMEOUT) {
             Ok(Ok(())) => Ok(CaptureHandle {
                 stop,
                 cancel,
@@ -1032,7 +1246,7 @@ mod linux {
         Err(CoreError::InvalidInput(msg))
     }
 
-    enum PulseOrAlsa {
+    pub(super) enum PulseOrAlsa {
         Done(CoreResult<CaptureOutcome>),
         Unavailable(String),
     }
@@ -1354,6 +1568,8 @@ mod linux {
         }))
     }
 
+    const CLI_FIRST_DATA_TIMEOUT: Duration = Duration::from_millis(1200);
+
     fn try_capture_cli(
         device: Option<&str>,
         stop: &AtomicBool,
@@ -1361,7 +1577,7 @@ mod linux {
         on_progress: &impl Fn(f32, u64),
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
-        let mut candidates: Vec<(&str, Vec<String>)> = Vec::new();
+        let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
         let mut pw_args = vec![
             "--format".to_string(),
             "s16".to_string(),
@@ -1375,7 +1591,7 @@ mod linux {
             pw_args.push(d.to_string());
         }
         pw_args.push("-".to_string());
-        candidates.push(("pw-record", pw_args));
+        candidates.push(("pw-record".to_string(), pw_args));
 
         let mut parec_args = vec![
             "--format=s16le".to_string(),
@@ -1386,7 +1602,7 @@ mod linux {
         if let Some(d) = device {
             parec_args.push(format!("--device={d}"));
         }
-        candidates.push(("parec", parec_args));
+        candidates.push(("parec".to_string(), parec_args));
 
         let mut arecord_args = vec![
             "-q".to_string(),
@@ -1403,10 +1619,33 @@ mod linux {
             arecord_args.push("-D".to_string());
             arecord_args.push(d.to_string());
         }
-        candidates.push(("arecord", arecord_args));
+        candidates.push(("arecord".to_string(), arecord_args));
 
+        try_capture_cli_candidates(
+            candidates,
+            CLI_FIRST_DATA_TIMEOUT,
+            stop,
+            cancel,
+            on_progress,
+            ready_tx,
+        )
+    }
+
+    pub(super) fn try_capture_cli_candidates(
+        candidates: Vec<(String, Vec<String>)>,
+        first_data_timeout: Duration,
+        stop: &AtomicBool,
+        cancel: &AtomicBool,
+        on_progress: &impl Fn(f32, u64),
+        ready_tx: &mpsc::SyncSender<CoreResult<()>>,
+    ) -> PulseOrAlsa {
         for (program, args) in candidates {
-            let Ok(mut child) = Command::new(program)
+            if stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
+                let msg = "Voice input start was cancelled.".to_string();
+                let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+                return PulseOrAlsa::Done(Err(CoreError::InvalidInput(msg)));
+            }
+            let Ok(mut child) = Command::new(&program)
                 .args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -1416,15 +1655,10 @@ mod linux {
             else {
                 continue;
             };
-            std::thread::sleep(Duration::from_millis(40));
-            if let Ok(Some(_)) = child.try_wait() {
-                continue;
-            }
             let Some(mut stdout) = child.stdout.take() else {
                 kill_child_group(&mut child);
                 continue;
             };
-            let _ = ready_tx.send(Ok(()));
 
             let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(32);
             std::thread::spawn(move || {
@@ -1444,29 +1678,67 @@ mod linux {
             let mut samples = Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 15);
             let mut carry = None;
             let mut header_checked = false;
-            let mut header_buf = Vec::with_capacity(44);
+            let mut header_buf = Vec::with_capacity(128);
+            let mut got_first_data = false;
+            let first_data_deadline = Instant::now() + first_data_timeout;
             let mut hit_max_duration = false;
             let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
+            let mut candidate_failed = false;
 
             while !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-                match rx.recv_timeout(Duration::from_millis(50)) {
+                let recv_wait = if got_first_data {
+                    Duration::from_millis(50)
+                } else {
+                    let now = Instant::now();
+                    if now >= first_data_deadline {
+                        candidate_failed = true;
+                        break;
+                    }
+                    (first_data_deadline - now).min(Duration::from_millis(50))
+                };
+                match rx.recv_timeout(recv_wait) {
                     Ok(chunk) => {
+                        if chunk.is_empty() {
+                            continue;
+                        }
                         let slice = if !header_checked {
                             header_buf.extend_from_slice(&chunk);
-                            if header_buf.len() < 44 {
-                                continue;
-                            }
-                            header_checked = true;
-                            if header_buf.starts_with(b"RIFF") && &header_buf[8..12] == b"WAVE" {
-                                &header_buf[44..]
-                            } else {
-                                &header_buf[..]
+                            match parse_wav_header(&header_buf) {
+                                WavHeaderParse::NotWav => {
+                                    header_checked = true;
+                                    &header_buf[..]
+                                }
+                                WavHeaderParse::Incomplete => {
+                                    if header_buf.len() > MAX_WAV_HEADER_BYTES {
+                                        candidate_failed = true;
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                WavHeaderParse::DataStart(offset) => {
+                                    header_checked = true;
+                                    &header_buf[offset..]
+                                }
+                                WavHeaderParse::Invalid => {
+                                    candidate_failed = true;
+                                    break;
+                                }
                             }
                         } else {
                             &chunk[..]
                         };
+                        if slice.is_empty() {
+                            continue;
+                        }
                         let prev_len = samples.len();
                         decode_pcm16_le_bytes(slice, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
+                        if !got_first_data {
+                            if samples.is_empty() {
+                                continue;
+                            }
+                            got_first_data = true;
+                            let _ = ready_tx.send(Ok(()));
+                        }
                         if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len
                         {
                             on_progress(
@@ -1481,19 +1753,24 @@ mod linux {
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if !got_first_data {
+                            candidate_failed = true;
+                        }
+                        break;
+                    }
                 }
             }
 
+            drop(rx);
             kill_child_group(&mut child);
-            if !cancel.load(Ordering::Acquire)
-                && !header_checked
-                && !header_buf.is_empty()
-                && !(header_buf.len() >= 12
-                    && header_buf.starts_with(b"RIFF")
-                    && &header_buf[8..12] == b"WAVE")
-            {
-                decode_pcm16_le_bytes(&header_buf, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
+            if candidate_failed {
+                continue;
+            }
+            if !got_first_data {
+                let msg = "Voice input start was cancelled.".to_string();
+                let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
+                return PulseOrAlsa::Done(Err(CoreError::InvalidInput(msg)));
             }
             if cancel.load(Ordering::Acquire) {
                 samples.clear();
@@ -1785,6 +2062,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn final_drain_after_stop_never_repeats_a_consumed_buffer() {
+        let mut headers = vec![
+            BufferState {
+                done: true,
+                consumed: false,
+                bytes: 3200,
+            };
+            4
+        ];
+        let first = drain_done_buffers(&mut headers, 0, true);
+        assert!(!first.is_empty());
+        let final_pass = drain_done_buffers(&mut headers, 0, true);
+        assert!(
+            first.iter().all(|i| !final_pass.contains(i)),
+            "first pass: {first:?}, final pass: {final_pass:?}"
+        );
+        assert_eq!(first, vec![0, 1, 2, 3]);
+        assert!(headers.iter().all(|header| header.consumed));
+    }
+
+    #[test]
+    fn drain_done_buffers_keeps_cyclic_order_and_partial_tail() {
+        let mut headers = [
+            BufferState {
+                done: true,
+                consumed: false,
+                bytes: 8,
+            };
+            4
+        ];
+        headers[1].done = false;
+        let normal_pass = drain_done_buffers(&mut headers, 2, false);
+        assert_eq!(normal_pass, vec![2, 3, 0]);
+
+        // Reset returns the final, partially filled buffer.
+        headers[1].done = true;
+        headers[1].bytes = 2;
+        let final_pass = drain_done_buffers(&mut headers, 1, true);
+        assert_eq!(final_pass, vec![1]);
+        assert_eq!(headers[final_pass[0]].bytes, 2);
+    }
+
+    #[test]
     fn compute_rms_level_bounds_and_distinguishes_silence_from_speech() {
         assert_eq!(compute_rms_level(&[]), 0.0);
         assert_eq!(compute_rms_level(&[0; 200]), 0.0);
@@ -1879,5 +2199,296 @@ plughw:CARD=Mic,DEV=0
             vec!["default", "plughw:CARD=Mic,DEV=0"]
         );
         assert!(alsa_devs[0].is_default);
+    }
+
+    #[test]
+    fn device_id_survives_reorder_by_storing_name_with_index() {
+        let initial = vec![
+            (0, "Built-in Mic".to_string()),
+            (1, "USB: Podcast Mic".to_string()),
+            (2, "Headset Mic".to_string()),
+        ];
+        let listed = build_winmm_devices(&initial, Some(1));
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].id, "winmm:0:Built-in Mic");
+        assert!(!listed[0].is_default);
+        assert_eq!(listed[1].id, "winmm:1:USB: Podcast Mic");
+        assert!(listed[1].is_default);
+        assert_eq!(listed[2].id, "winmm:2:Headset Mic");
+        assert!(!listed[2].is_default);
+
+        // When preferred default cannot be determined, no device is falsely marked default.
+        let unknown_default = build_winmm_devices(&initial, None);
+        assert!(unknown_default.iter().all(|d| !d.is_default));
+        let oob_default = build_winmm_devices(&initial, Some(99));
+        assert!(oob_default.iter().all(|d| !d.is_default));
+
+        let saved_usb_id = listed[1].id.clone();
+
+        // Devices reorder: USB mic moves from index 1 to index 0, index 1 becomes Headset Mic.
+        let reordered = vec![
+            (0, "USB: Podcast Mic".to_string()),
+            (1, "Headset Mic".to_string()),
+            (2, "Built-in Mic".to_string()),
+        ];
+        assert_eq!(
+            resolve_winmm_device(Some(&saved_usb_id), &reordered).unwrap(),
+            0
+        );
+
+        // Exact (index, name) match is preferred when duplicate names exist.
+        let dupes = vec![
+            (0, "USB Mic".to_string()),
+            (1, "USB Mic".to_string()),
+        ];
+        assert_eq!(
+            resolve_winmm_device(Some("winmm:1:USB Mic"), &dupes).unwrap(),
+            1
+        );
+
+        // Explicit default / empty map to WAVE_MAPPER.
+        assert_eq!(resolve_winmm_device(None, &reordered).unwrap(), WAVE_MAPPER);
+        assert_eq!(
+            resolve_winmm_device(Some("  "), &reordered).unwrap(),
+            WAVE_MAPPER
+        );
+        assert_eq!(
+            resolve_winmm_device(Some("Default"), &reordered).unwrap(),
+            WAVE_MAPPER
+        );
+
+        // Legacy index-only IDs still work when in range, and fail instead of silently mapping to WAVE_MAPPER when invalid.
+        assert_eq!(
+            resolve_winmm_device(Some("winmm:2"), &reordered).unwrap(),
+            2
+        );
+        assert!(resolve_winmm_device(Some("winmm:99"), &reordered).is_err());
+        assert!(resolve_winmm_device(Some("winmm:abc:Headset Mic"), &reordered).is_err());
+        assert!(resolve_winmm_device(Some("winmm:1:Unplugged Mic"), &reordered).is_err());
+        assert!(resolve_winmm_device(Some("Missing Mic"), &reordered).is_err());
+    }
+
+    #[test]
+    fn missing_done_buffers_end_capture_with_error() {
+        let start = std::time::Instant::now();
+        let mut last_done_at = start;
+
+        // No progress before timeout keeps running.
+        assert!(check_winmm_done_timeout(
+            false,
+            &mut last_done_at,
+            start + WINMM_STALL_TIMEOUT - Duration::from_millis(1),
+            false,
+            WINMM_STALL_TIMEOUT,
+        )
+        .is_ok());
+
+        // Progress resets the deadline.
+        let progress_at = start + WINMM_STALL_TIMEOUT - Duration::from_millis(100);
+        assert!(check_winmm_done_timeout(
+            true,
+            &mut last_done_at,
+            progress_at,
+            false,
+            WINMM_STALL_TIMEOUT,
+        )
+        .is_ok());
+        assert_eq!(last_done_at, progress_at);
+        assert!(check_winmm_done_timeout(
+            false,
+            &mut last_done_at,
+            progress_at + WINMM_STALL_TIMEOUT - Duration::from_millis(1),
+            false,
+            WINMM_STALL_TIMEOUT,
+        )
+        .is_ok());
+
+        // Missing DONE buffers past timeout ends capture with an error.
+        let err = check_winmm_done_timeout(
+            false,
+            &mut last_done_at,
+            progress_at + WINMM_STALL_TIMEOUT,
+            false,
+            WINMM_STALL_TIMEOUT,
+        )
+        .expect_err("stalled WinMM capture must fail");
+        assert!(
+            err.to_string().contains("Microphone disconnected"),
+            "unexpected stall error: {err}"
+        );
+
+        // During stop/cancel drain, missing DONE does not raise a disconnect error.
+        assert!(check_winmm_done_timeout(
+            false,
+            &mut last_done_at,
+            progress_at + WINMM_STALL_TIMEOUT * 2,
+            true,
+            WINMM_STALL_TIMEOUT,
+        )
+        .is_ok());
+
+        // waveInAddBuffer non-zero return ends capture with error.
+        assert!(check_winmm_add_buffer(0).is_ok());
+        let add_err = check_winmm_add_buffer(6).expect_err("waveInAddBuffer error must fail");
+        assert!(add_err.contains("driver"));
+    }
+
+    fn build_extensible_wav_with_chunks(samples: &[i16]) -> Vec<u8> {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&u32::MAX.to_le_bytes()); // streaming unknown size
+        wav.extend_from_slice(b"WAVE");
+
+        // WAVE_FORMAT_EXTENSIBLE fmt chunk (40 bytes)
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&40u32.to_le_bytes());
+        wav.extend_from_slice(&0xFFFEu16.to_le_bytes()); // wFormatTag = WAVE_FORMAT_EXTENSIBLE
+        wav.extend_from_slice(&1u16.to_le_bytes()); // channels
+        wav.extend_from_slice(&16_000u32.to_le_bytes()); // sample rate
+        wav.extend_from_slice(&32_000u32.to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        wav.extend_from_slice(&22u16.to_le_bytes()); // cbSize
+        wav.extend_from_slice(&16u16.to_le_bytes()); // wValidBitsPerSample
+        wav.extend_from_slice(&4u32.to_le_bytes()); // dwChannelMask (front center)
+        // KSDATAFORMAT_SUBTYPE_PCM GUID
+        wav.extend_from_slice(&[
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38,
+            0x9b, 0x71,
+        ]);
+
+        // LIST chunk with odd payload size (13 bytes + 1 padding byte)
+        wav.extend_from_slice(b"LIST");
+        wav.extend_from_slice(&13u32.to_le_bytes());
+        wav.extend_from_slice(b"INFOISFT\x01\x00\x00\x00x");
+        wav.push(0); // odd-size RIFF padding byte
+
+        // JUNK chunk with odd payload size (5 bytes + 1 padding byte)
+        wav.extend_from_slice(b"JUNK");
+        wav.extend_from_slice(&5u32.to_le_bytes());
+        wav.extend_from_slice(b"12345");
+        wav.push(0); // odd-size RIFF padding byte
+
+        // data chunk (streaming unknown size)
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&u32::MAX.to_le_bytes());
+        for &s in samples {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn wav_header_with_extensible_format_and_list_chunk_is_parsed_to_data() {
+        let samples = vec![1234i16, -5678, 9012, -3456];
+        let standard = encode_wav_pcm16_mono(&samples, 16_000).unwrap();
+        assert_eq!(parse_wav_header(&standard), WavHeaderParse::DataStart(44));
+
+        let ext = build_extensible_wav_with_chunks(&samples);
+        let expected_offset = 12 + (8 + 40) + (8 + 13 + 1) + (8 + 5 + 1) + 8;
+        assert_eq!(
+            parse_wav_header(&ext),
+            WavHeaderParse::DataStart(expected_offset)
+        );
+        let mut decoded = Vec::new();
+        let mut carry = None;
+        decode_pcm16_le_bytes(&ext[expected_offset..], &mut carry, &mut decoded, 16);
+        assert_eq!(decoded, samples);
+
+        // Truncated headers at every boundary before `data` payload stay Incomplete.
+        for cut in [1, 3, 4, 11, 12, 20, 60, expected_offset - 1] {
+            assert_eq!(
+                parse_wav_header(&ext[..cut]),
+                WavHeaderParse::Incomplete,
+                "cut={cut}"
+            );
+        }
+
+        // Oversized non-data chunk size is rejected as Invalid instead of buffering unboundedly.
+        let mut bad = b"RIFF\x24\x00\x00\x00WAVEJUNK".to_vec();
+        bad.extend_from_slice(&u32::MAX.to_le_bytes());
+        bad.extend_from_slice(b"abcd");
+        assert_eq!(parse_wav_header(&bad), WavHeaderParse::Invalid);
+
+        // Raw PCM (even starting with 'R', 'I' followed by non-'F') is NotWav.
+        assert_eq!(parse_wav_header(&[0x34, 0x12]), WavHeaderParse::NotWav);
+        assert_eq!(parse_wav_header(b"RI"), WavHeaderParse::Incomplete);
+        assert_eq!(parse_wav_header(b"RIXX"), WavHeaderParse::NotWav);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cli_backend_is_chosen_only_after_first_data() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let write_script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+
+        let samples = vec![111i16, -222, 333, -444];
+        let wav_path = dir.path().join("ext.wav");
+        std::fs::write(&wav_path, build_extensible_wav_with_chunks(&samples)).unwrap();
+        let header_only_path = dir.path().join("hdr.wav");
+        let hdr_len = 12 + (8 + 40) + (8 + 13 + 1) + (8 + 5 + 1) + 8;
+        std::fs::write(
+            &header_only_path,
+            &build_extensible_wav_with_chunks(&samples)[..hdr_len],
+        )
+        .unwrap();
+
+        let odd_byte_path = dir.path().join("odd.wav");
+        std::fs::write(
+            &odd_byte_path,
+            &build_extensible_wav_with_chunks(&samples)[..hdr_len + 1],
+        )
+        .unwrap();
+
+        let slow_fail = write_script("slow_fail.sh", "#!/bin/sh\nsleep 0.12\nexit 1\n");
+        let silent_hang = write_script("silent_hang.sh", "#!/bin/sh\nexec sleep 30\n");
+        let hdr_only = write_script(
+            "hdr_only.sh",
+            &format!("#!/bin/sh\ncat \"{}\"\nexit 1\n", header_only_path.display()),
+        );
+        let odd_byte = write_script(
+            "odd_byte.sh",
+            &format!("#!/bin/sh\ncat \"{}\"\nexit 1\n", odd_byte_path.display()),
+        );
+        let working = write_script(
+            "working.sh",
+            &format!("#!/bin/sh\ncat \"{}\"\n", wav_path.display()),
+        );
+
+        let stop = AtomicBool::new(false);
+        let cancel = AtomicBool::new(false);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<CoreResult<()>>(1);
+        let candidates = vec![
+            (slow_fail, Vec::new()),
+            (hdr_only, Vec::new()),
+            (odd_byte, Vec::new()),
+            (silent_hang, Vec::new()),
+            (working, Vec::new()),
+        ];
+
+        let outcome = linux::try_capture_cli_candidates(
+            candidates,
+            Duration::from_millis(200),
+            &stop,
+            &cancel,
+            &|_, _| {},
+            &ready_tx,
+        );
+        assert!(ready_rx.recv_timeout(Duration::from_secs(10)).unwrap().is_ok());
+        match outcome {
+            linux::PulseOrAlsa::Done(Ok(res)) => assert_eq!(res.samples, samples),
+            linux::PulseOrAlsa::Done(Err(err)) => panic!("unexpected capture error: {err}"),
+            linux::PulseOrAlsa::Unavailable(reason) => {
+                panic!("expected working candidate: {reason}")
+            }
+        }
     }
 }

@@ -11,13 +11,46 @@
 
 namespace {
 
+constexpr size_t kMaxCopyDataWorkspaceBytes = 32768;
+constexpr int kMaxActivateAttempts = 30;
+constexpr int kMaxSendFailedAttempts = 3;
+constexpr ULONGLONG kMaxActivateBudgetMs = 5000;
+
 std::string ExtractWorkspaceArg(const std::vector<std::string>& args) {
-  for (size_t i = 0; i + 1 < args.size(); ++i) {
-    if (args[i] == "--workspace" && !args[i + 1].empty()) {
-      return args[i + 1];
+  constexpr const char kWorkspacePrefix[] = "--workspace=";
+  constexpr size_t kWorkspacePrefixLen = sizeof(kWorkspacePrefix) - 1;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--workspace") {
+      if (i + 1 < args.size()) {
+        if (!args[i + 1].empty()) {
+          return args[i + 1];
+        }
+        ++i;
+      }
+      continue;
+    }
+    if (args[i].rfind(kWorkspacePrefix, 0) == 0 &&
+        args[i].size() > kWorkspacePrefixLen) {
+      return args[i].substr(kWorkspacePrefixLen);
     }
   }
   return {};
+}
+
+bool HasNewWindowFlag(const std::vector<std::string>& args) {
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--workspace") {
+      ++i;
+      continue;
+    }
+    if (args[i].rfind("--workspace=", 0) == 0) {
+      continue;
+    }
+    if (args[i] == "--new-window") {
+      return true;
+    }
+  }
+  return false;
 }
 
 HWND FindPrimaryInstanceWindow(DWORD* out_pid) {
@@ -65,7 +98,11 @@ HWND FindPrimaryInstanceWindow(DWORD* out_pid) {
   return nullptr;
 }
 
-bool ActivateExistingInstance(const std::vector<std::string>& args) {
+bool ActivateExistingInstance(const std::vector<std::string>& args,
+                              bool* out_send_failed = nullptr) {
+  if (out_send_failed != nullptr) {
+    *out_send_failed = false;
+  }
   DWORD target_pid = 0;
   HWND target_hwnd = FindPrimaryInstanceWindow(&target_pid);
   if (target_hwnd == nullptr) {
@@ -77,24 +114,39 @@ bool ActivateExistingInstance(const std::vector<std::string>& args) {
   }
 
   const std::string workspace = ExtractWorkspaceArg(args);
-  if (!workspace.empty() && workspace.size() <= 32768) {
+  if (!workspace.empty()) {
+    if (workspace.size() > kMaxCopyDataWorkspaceBytes) {
+      // Do not silently downgrade an oversized --workspace handoff to plain
+      // window activation; let the new instance handle it.
+      if (out_send_failed != nullptr) {
+        *out_send_failed = true;
+      }
+      return false;
+    }
     COPYDATASTRUCT cds{};
     cds.dwData = kRepultionOpenWorkspaceCopyDataTag;
     cds.cbData = static_cast<DWORD>(workspace.size());
     cds.lpData = const_cast<char*>(workspace.data());
-    DWORD_PTR ignored = 0;
-    ::SendMessageTimeoutW(target_hwnd, WM_COPYDATA, 0,
-                          reinterpret_cast<LPARAM>(&cds),
-                          SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, &ignored);
-    return true;
+    DWORD_PTR result = 0;
+    const LRESULT sent = ::SendMessageTimeoutW(
+        target_hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
+        SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, &result);
+    if (sent == 0 || result == 0) {
+      if (out_send_failed != nullptr) {
+        *out_send_failed = true;
+      }
+    }
+    return sent != 0 && result != 0;
   }
 
   const UINT activate_msg =
       ::RegisterWindowMessageW(kRepultionActivateInstanceMessageName);
-  if (activate_msg != 0) {
-    ::PostMessageW(target_hwnd, activate_msg, 0, 0);
+  const bool posted = activate_msg != 0 &&
+                      ::PostMessageW(target_hwnd, activate_msg, 0, 0) != 0;
+  if (!posted && out_send_failed != nullptr) {
+    *out_send_failed = true;
   }
-  return true;
+  return posted;
 }
 
 class SingleInstanceGuard {
@@ -114,20 +166,55 @@ class SingleInstanceGuard {
     if (mutex_ == nullptr) {
       if (last_err == ERROR_ACCESS_DENIED) {
         // Another instance is likely running at a higher integrity level.
-        ActivateExistingInstance(args);
-        return false;
+        // DT-25: Retry briefly while an elevated primary starts up, and only
+        // continue launching without mutex_/shared_state_ to avoid losing
+        // --workspace when an elevated primary is hung or blocked by UIPI.
+        if (ExtractWorkspaceArg(args).empty()) {
+          ActivateExistingInstance(args);
+          return false;
+        }
+        const ULONGLONG start_tick = ::GetTickCount64();
+        int send_failed_attempts = 0;
+        bool last_send_failed = false;
+        for (int attempt = 0; attempt < kMaxActivateAttempts; ++attempt) {
+          bool send_failed = false;
+          if (ActivateExistingInstance(args, &send_failed)) {
+            return false;
+          }
+          if (send_failed) {
+            last_send_failed = true;
+            ++send_failed_attempts;
+          }
+          if ((send_failed && send_failed_attempts >= kMaxSendFailedAttempts) ||
+              ::GetTickCount64() - start_tick >= kMaxActivateBudgetMs) {
+            break;
+          }
+          if (attempt + 1 < kMaxActivateAttempts) {
+            ::Sleep(50);
+          }
+        }
+        return last_send_failed;
       }
       return true;
     }
 
     if (last_err == ERROR_ALREADY_EXISTS) {
       // Wait briefly in case the primary instance is either still creating its
-      // window or is in the middle of shutting down.
-      for (int attempt = 0; attempt < 30; ++attempt) {
-        if (ActivateExistingInstance(args)) {
+      // window or is in the middle of shutting down, while bounding retries
+      // when SendMessageTimeoutW fails against a hung window.
+      const ULONGLONG start_tick = ::GetTickCount64();
+      int send_failed_attempts = 0;
+      bool last_send_failed = false;
+      for (int attempt = 0; attempt < kMaxActivateAttempts; ++attempt) {
+        bool send_failed = false;
+        if (ActivateExistingInstance(args, &send_failed)) {
           ::CloseHandle(mutex_);
           mutex_ = nullptr;
           return false;
+        }
+        last_send_failed = send_failed;
+        if (send_failed) {
+          ++send_failed_attempts;
         }
         const DWORD wait_res = ::WaitForSingleObject(mutex_, 50);
         if (wait_res == WAIT_OBJECT_0 || wait_res == WAIT_ABANDONED) {
@@ -135,10 +222,48 @@ class SingleInstanceGuard {
           InitializeSharedState();
           return true;
         }
+        if ((send_failed && send_failed_attempts >= kMaxSendFailedAttempts) ||
+            ::GetTickCount64() - start_tick >= kMaxActivateBudgetMs) {
+          break;
+        }
       }
-      ActivateExistingInstance(args);
+      // Recheck mutex ownership before giving up in case the primary instance
+      // exited right after our final handoff attempt.
+      const DWORD final_wait_res = ::WaitForSingleObject(mutex_, 50);
+      if (final_wait_res == WAIT_OBJECT_0 ||
+          final_wait_res == WAIT_ABANDONED) {
+        owns_mutex_ = true;
+        InitializeSharedState();
+        return true;
+      }
+      if (!last_send_failed) {
+        bool final_send_failed = false;
+        if (ActivateExistingInstance(args, &final_send_failed)) {
+          ::CloseHandle(mutex_);
+          mutex_ = nullptr;
+          return false;
+        }
+        last_send_failed = final_send_failed;
+        if (last_send_failed) {
+          const DWORD post_fail_wait = ::WaitForSingleObject(mutex_, 50);
+          if (post_fail_wait == WAIT_OBJECT_0 ||
+              post_fail_wait == WAIT_ABANDONED) {
+            owns_mutex_ = true;
+            InitializeSharedState();
+            return true;
+          }
+        }
+      }
       ::CloseHandle(mutex_);
       mutex_ = nullptr;
+      if (last_send_failed && !ExtractWorkspaceArg(args).empty()) {
+        // DT-25: Primary still holds the mutex but failed to accept handoff
+        // within the retry/time budget (likely hung). Launch without mutex_ or
+        // shared_state_ so --workspace is not silently dropped.
+        return true;
+      }
+      // Primary window was not found within the startup/shutdown wait window;
+      // keep existing behavior rather than treating absence as send failure.
       return false;
     }
 
@@ -222,8 +347,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
+  const bool new_window = HasNewWindowFlag(command_line_arguments);
   SingleInstanceGuard single_instance;
-  if (!single_instance.AcquireOrActivateExisting(command_line_arguments)) {
+  if (!new_window &&
+      !single_instance.AcquireOrActivateExisting(command_line_arguments)) {
     return EXIT_SUCCESS;
   }
 

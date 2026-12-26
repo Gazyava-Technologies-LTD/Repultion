@@ -13,6 +13,7 @@ import 'integrity.dart';
 import 'releases.dart';
 import 'state.dart';
 import 'transfer.dart';
+import 'verification.dart' show verifyMinisign;
 import 'version.dart' show compareSemver;
 
 /// Minimum gap between automatic (non-forced) release checks.
@@ -22,6 +23,16 @@ const Duration kAppUpdateAutoThrottle = Duration(minutes: 30);
 const Duration kAppUpdateAutoInterval = Duration(hours: 6);
 
 const Duration _kLeftoverRetention = Duration(minutes: 10);
+
+/// Returns true when [releaseVersion] requires a `SHA256SUMS.minisig`
+/// signature for [cutoverVersion], failing closed on empty or non-semver tags.
+@visibleForTesting
+bool requiresUpdateSignature(String releaseVersion, String cutoverVersion) {
+  final trimmed = releaseVersion.trim();
+  return trimmed.isEmpty ||
+      !isStableReleaseTag(trimmed) ||
+      compareSemver(trimmed, cutoverVersion) >= 0;
+}
 
 /// Self-contained controller for Repultion in-app OTA update checks, verified
 /// downloads, persistence, and platform-native installer handoff.
@@ -44,10 +55,12 @@ class AppUpdateController extends ChangeNotifier {
     Future<void> Function()? exitProcess,
     DateTime Function()? now,
     Future<String> Function(String path)? fileSha256,
-    bool Function()? isOstreeSystem,
     this._autoCheckThrottle = kAppUpdateAutoThrottle,
     this._autoCheckInterval = kAppUpdateAutoInterval,
+    this._helperStartTimeout = kAppUpdateHelperStartTimeout,
     this._releasesApiUrl = kRepultionReleasesApiUrl,
+    this._updatePublicKey = kRepultionUpdatePublicKey,
+    this._signatureCutoverVersion = kRepultionUpdateSignatureCutoverVersion,
   }) : _baseCurrentVersion = normalizeReleaseVersion(currentVersion),
        _currentGitRev = normalizeGitRev(currentGitRev),
        _currentCommitTimestamp =
@@ -55,14 +68,13 @@ class AppUpdateController extends ChangeNotifier {
                    parseBuildCommitTimestamp(kRepultionCommitTimestampRaw))
                ?.toUtc(),
        _operatingSystem = operatingSystem ?? Platform.operatingSystem,
-       _httpClientFactory = httpClientFactory ?? HttpClient.new,
+       _httpClientFactory = httpClientFactory ?? createUpdateHttpClient,
        _processRunner = processRunner ?? Process.run,
        _processStarter = processStarter ?? _defaultProcessStart,
        _openUrl = openUrl ?? _defaultOpenUrl,
        _exitProcess = exitProcess ?? _defaultExitProcess,
        _now = now ?? DateTime.now,
        _fileSha256 = fileSha256 ?? sha256FileInIsolate,
-       _isOstreeSystem = isOstreeSystem ?? _defaultIsOstreeSystem,
        _state = AppUpdateState(
          currentVersion: normalizeReleaseVersion(currentVersion),
        );
@@ -84,10 +96,12 @@ class AppUpdateController extends ChangeNotifier {
   final Future<void> Function() _exitProcess;
   final DateTime Function() _now;
   final Future<String> Function(String path) _fileSha256;
-  final bool Function() _isOstreeSystem;
   final Duration _autoCheckThrottle;
   final Duration _autoCheckInterval;
+  final Duration _helperStartTimeout;
   final String _releasesApiUrl;
+  final String _updatePublicKey;
+  final String _signatureCutoverVersion;
 
   AppUpdateState _state;
   AppUpdateState get state => _state;
@@ -119,9 +133,10 @@ class AppUpdateController extends ChangeNotifier {
     processStarter: _processStarter,
     beforeRestart: _beforeRestart,
     exitProcess: _exitProcess,
-    isOstreeSystem: _isOstreeSystem,
+    dataDir: _dataDir,
     tempDir: _tempDir,
     openReleasePage: openReleasePage,
+    helperStartTimeout: _helperStartTimeout,
   );
 
   bool _downloadCancelled = false;
@@ -140,9 +155,6 @@ class AppUpdateController extends ChangeNotifier {
     exit(0);
   }
 
-  static bool _defaultIsOstreeSystem() =>
-      File('/run/ostree-booted').existsSync();
-
   String get _effectiveExecutablePath =>
       _executablePath ?? Platform.resolvedExecutable;
 
@@ -155,14 +167,72 @@ class AppUpdateController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<File> _stateFile() async {
-    final dir = _dataDirResolver != null
-        ? await _dataDirResolver()
-        : resolveDefaultAppUpdateDataDir(
-            operatingSystem: _operatingSystem,
-            environment: _effectiveEnvironment,
-          );
-    return File(p.join(dir.path, 'app_update_state.json'));
+  Future<Directory> _dataDir() async => _dataDirResolver != null
+      ? await _dataDirResolver()
+      : resolveDefaultAppUpdateDataDir(
+          operatingSystem: _operatingSystem,
+          environment: _effectiveEnvironment,
+        );
+
+  Future<File> _stateFile() async =>
+      File(p.join((await _dataDir()).path, 'app_update_state.json'));
+
+  Future<File> _lastResultFile() async =>
+      File(p.join((await _dataDir()).path, kAppUpdateLastResultFileName));
+
+  /// Reads and removes `<appDataDir>/last_update_result.json`, surfacing any
+  /// failed update attempt in [state].
+  Future<AppUpdateLastResult?> readLastUpdateResult() async {
+    File file;
+    try {
+      file = await _lastResultFile();
+      if (!await file.exists()) return null;
+    } catch (e, st) {
+      reportCaughtError('APP_UPDATER_RESULT_LOCATE', e, st, 'DEBUG');
+      return null;
+    }
+
+    AppUpdateLastResult? parsed;
+    try {
+      final raw = await file.readAsString();
+      parsed = AppUpdateLastResult.fromJson(jsonDecode(raw));
+      if (parsed == null) {
+        reportCaughtError(
+          'APP_UPDATER_RESULT_FORMAT',
+          const FormatException('Invalid last_update_result.json payload.'),
+          null,
+          'WARN',
+        );
+      }
+    } catch (e, st) {
+      reportCaughtError('APP_UPDATER_RESULT_READ', e, st, 'WARN');
+    } finally {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (e, st) {
+        reportCaughtError('APP_UPDATER_RESULT_DELETE', e, st, 'DEBUG');
+      }
+    }
+
+    if (parsed != null && !parsed.ok) {
+      final detail = parsed.message.isNotEmpty
+          ? parsed.message
+          : 'Update failed (exit code ${parsed.code}).';
+      final versionSuffix = parsed.version.isNotEmpty
+          ? ' (v${parsed.version})'
+          : '';
+      final errorText = 'Previous update failed$versionSuffix: $detail';
+      reportCaughtError('APP_UPDATER_RESULT', errorText, null, 'ERROR');
+      _emit(
+        _state.copyWith(
+          phase: AppUpdatePhase.error,
+          stageMessage: '',
+          errorMessage: errorText,
+          bannerDismissed: false,
+        ),
+      );
+    }
+    return parsed;
   }
 
   Future<Directory> _tempDir() async {
@@ -170,7 +240,7 @@ class AppUpdateController extends ChangeNotifier {
     return Directory.systemTemp;
   }
 
-  /// Loads `skippedVersion`, `lastAutoPromptAt`, and commit-scoped resolved version from disk.
+  /// Loads `skippedVersion` and commit-scoped resolved version from disk.
   Future<void> loadPersistedState() {
     if (_disposed) return Future<void>.value();
     final existing = _persistedLoadFuture;
@@ -188,9 +258,6 @@ class AppUpdateController extends ChangeNotifier {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return;
       final skipped = decoded['skippedVersion']?.toString().trim();
-      final prompted = DateTime.tryParse(
-        decoded['lastAutoPromptAt']?.toString() ?? '',
-      );
       final savedGitRev = normalizeGitRev(
         decoded['resolvedGitRev']?.toString() ?? '',
       );
@@ -216,7 +283,6 @@ class AppUpdateController extends ChangeNotifier {
               ? normalizeReleaseVersion(skipped)
               : null,
           clearSkippedVersion: skipped == null || skipped.isEmpty,
-          lastAutoPromptAt: prompted,
         ),
       );
     } catch (e, st) {
@@ -237,10 +303,6 @@ class AppUpdateController extends ChangeNotifier {
       final payload = jsonEncode({
         if (_state.skippedVersion != null && _state.skippedVersion!.isNotEmpty)
           'skippedVersion': _state.skippedVersion,
-        if (_state.lastAutoPromptAt != null)
-          'lastAutoPromptAt': _state.lastAutoPromptAt!
-              .toUtc()
-              .toIso8601String(),
         if (_persistedResolvedGitRev != null &&
             _persistedResolvedGitRev!.isNotEmpty &&
             _persistedResolvedVersion != null &&
@@ -252,12 +314,15 @@ class AppUpdateController extends ChangeNotifier {
       final tmp = File(
         '${file.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
       );
-      await tmp.writeAsString(payload, flush: true);
       try {
-        await tmp.rename(file.path);
-      } catch (e, st) {
-        reportCaughtError('APP_UPDATER_RENAME', e, st, 'DEBUG');
-        await file.writeAsString(payload, flush: true);
+        await tmp.writeAsString(payload, flush: true);
+        try {
+          await tmp.rename(file.path);
+        } catch (e, st) {
+          reportCaughtError('APP_UPDATER_RENAME', e, st, 'DEBUG');
+          await file.writeAsString(payload, flush: true);
+        }
+      } finally {
         try {
           if (await tmp.exists()) await tmp.delete();
         } catch (cleanupErr, cleanupSt) {
@@ -276,22 +341,7 @@ class AppUpdateController extends ChangeNotifier {
     }
   }
 
-  /// Returns true when an automatic update dialog prompt is due.
-  bool shouldAutoPrompt({Duration interval = const Duration(days: 3)}) {
-    if (!_state.hasUpdate || _state.isSkipped || _state.isBusy) return false;
-    final last = _state.lastAutoPromptAt;
-    if (last == null) return true;
-    final elapsed = _now().difference(last);
-    return elapsed.isNegative || elapsed >= interval;
-  }
-
-  /// Records that the automatic update prompt was displayed now.
-  Future<void> markAutoPrompted() async {
-    _emit(_state.copyWith(lastAutoPromptAt: _now()));
-    await _persistState();
-  }
-
-  /// Suppresses banners and auto-prompts for [version] (manual checks still show it).
+  /// Suppresses banners for [version] (manual checks still show it).
   Future<void> skipVersion(String version) async {
     final normalized = normalizeReleaseVersion(version);
     if (normalized.isEmpty) return;
@@ -305,8 +355,10 @@ class AppUpdateController extends ChangeNotifier {
             installKind: currentResult.installKind,
             updateAvailable: currentResult.updateAvailable,
             openInBrowser: currentResult.openInBrowser,
+            isNixInstall: currentResult.isNixInstall,
             checkedAt: currentResult.checkedAt,
             isSkipped:
+                currentResult.latestVersion.isNotEmpty &&
                 compareSemver(normalized, currentResult.latestVersion) == 0,
           );
     _emit(
@@ -338,8 +390,19 @@ class AppUpdateController extends ChangeNotifier {
     _autoChecksEnabled = true;
     _armAutoCheckTimer();
     if (checkImmediately) {
-      unawaited(checkForUpdates(force: false));
+      unawaited(_startupCheck());
+    } else {
+      unawaited(readLastUpdateResult());
     }
+  }
+
+  Future<void> _startupCheck() async {
+    await sweepLeftovers();
+    if (_disposed) return;
+    final lastResult = await readLastUpdateResult();
+    if (_disposed) return;
+    if (lastResult != null && !lastResult.ok) return;
+    await checkForUpdates(force: false);
   }
 
   /// Pauses periodic background update checks (e.g. while minimized to tray).
@@ -379,10 +442,7 @@ class AppUpdateController extends ChangeNotifier {
       return detectWindowsInstallKind(executablePath: _effectiveExecutablePath);
     }
     if (_operatingSystem == 'linux') {
-      return detectLinuxInstallKind(
-        appImageEnv: _effectiveEnvironment['APPIMAGE'],
-        executablePath: _effectiveExecutablePath,
-      );
+      return detectLinuxInstallKind(executablePath: _effectiveExecutablePath);
     }
     return AppInstallKind.unsupported;
   }
@@ -442,6 +502,9 @@ class AppUpdateController extends ChangeNotifier {
 
     try {
       final installKind = await detectInstallKind();
+      final isNixInstall =
+          installKind == AppInstallKind.linuxReadOnly &&
+          _effectiveExecutablePath.startsWith('/nix/store/');
       if (isStale()) return _state.result;
       final body = await _transfer.getText(_releasesApiUrl);
       if (isStale()) return _state.result;
@@ -454,6 +517,7 @@ class AppUpdateController extends ChangeNotifier {
           installKind: installKind,
           updateAvailable: false,
           openInBrowser: false,
+          isNixInstall: isNixInstall,
           checkedAt: now,
         );
         if (isStale()) return _state.result;
@@ -496,6 +560,7 @@ class AppUpdateController extends ChangeNotifier {
         installKind: installKind,
         updateAvailable: isNewer,
         openInBrowser: openInBrowser,
+        isNixInstall: isNixInstall,
         isSkipped: skipped,
         checkedAt: now,
       );
@@ -560,6 +625,7 @@ class AppUpdateController extends ChangeNotifier {
           phase: AppUpdatePhase.error,
           stageMessage: '',
           errorMessage: _formatError(e),
+          bannerDismissed: !force,
         ),
       );
       return null;
@@ -574,6 +640,7 @@ class AppUpdateController extends ChangeNotifier {
         _state.copyWith(
           phase: AppUpdatePhase.error,
           errorMessage: 'Refusing to open an invalid release URL.',
+          bannerDismissed: false,
         ),
       );
       return false;
@@ -586,6 +653,7 @@ class AppUpdateController extends ChangeNotifier {
         _state.copyWith(
           phase: AppUpdatePhase.error,
           errorMessage: 'Could not open release page: ${_formatError(e)}',
+          bannerDismissed: false,
         ),
       );
       return false;
@@ -634,6 +702,7 @@ class AppUpdateController extends ChangeNotifier {
         _state.copyWith(
           phase: AppUpdatePhase.error,
           errorMessage: 'Refusing to download from an invalid asset URL.',
+          bannerDismissed: false,
         ),
       );
       return false;
@@ -645,9 +714,40 @@ class AppUpdateController extends ChangeNotifier {
           phase: AppUpdatePhase.error,
           errorMessage:
               'Release ${release.tagName} does not include SHA256SUMS; refusing unverified update.',
+          bannerDismissed: false,
         ),
       );
       return false;
+    }
+    final configuredPublicKey = _updatePublicKey.trim();
+    if (configuredPublicKey.isNotEmpty) {
+      final sumsSigAsset = release.sumsSignatureAsset;
+      if (sumsSigAsset == null) {
+        if (requiresUpdateSignature(
+          release.version,
+          _signatureCutoverVersion,
+        )) {
+          _emit(
+            _state.copyWith(
+              phase: AppUpdatePhase.error,
+              errorMessage:
+                  'Release ${release.tagName} does not include SHA256SUMS.minisig; refusing unsigned update.',
+              bannerDismissed: false,
+            ),
+          );
+          return false;
+        }
+      } else if (!isSafeHttpsUpdateUrl(sumsSigAsset.downloadUrl)) {
+        _emit(
+          _state.copyWith(
+            phase: AppUpdatePhase.error,
+            errorMessage:
+                'Refusing to download SHA256SUMS.minisig from an invalid signature URL.',
+            bannerDismissed: false,
+          ),
+        );
+        return false;
+      }
     }
 
     // Invalidate any in-flight release checks so they cannot clobber download state.
@@ -688,17 +788,66 @@ class AppUpdateController extends ChangeNotifier {
       _emit(
         _state.copyWith(
           phase: AppUpdatePhase.verifying,
-          stageMessage: 'Verifying SHA-256 checksum…',
+          stageMessage: configuredPublicKey.isNotEmpty
+              ? 'Verifying update signature and SHA-256 checksum…'
+              : 'Verifying SHA-256 checksum…',
           clearError: true,
         ),
       );
 
-      final sumsManifest = await _transfer.getText(
+      final sumsBytes = await _transfer.getBytes(
         release.sumsAsset!.downloadUrl,
         generation: gen,
       );
       if (_isCancelled(gen)) throw const AppUpdateCancelledException();
 
+      if (configuredPublicKey.isNotEmpty) {
+        final sumsSigAsset = release.sumsSignatureAsset;
+        if (sumsSigAsset != null) {
+          final String sigText;
+          try {
+            sigText = await _transfer.getText(
+              sumsSigAsset.downloadUrl,
+              generation: gen,
+            );
+          } on AppUpdateCancelledException {
+            rethrow;
+          } catch (e) {
+            if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+            throw AppUpdateIntegrityException(
+              'Failed to download or decode SHA256SUMS.minisig for ${release.tagName}: ${_formatError(e)}',
+            );
+          }
+          if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+          final signatureValid = await verifyMinisign(
+            sumsBytes,
+            sigText,
+            configuredPublicKey,
+          );
+          if (!signatureValid) {
+            throw AppUpdateIntegrityException(
+              'Invalid SHA256SUMS.minisig signature for ${release.tagName}.',
+            );
+          }
+        } else {
+          // Pre-cutover release: policy check above already blocked >= cutover.
+          reportCaughtError(
+            'APP_UPDATER_SIGNATURE_MISSING',
+            'Release ${release.tagName} has no SHA256SUMS.minisig (below cutover $_signatureCutoverVersion); verifying SHA-256 only.',
+            null,
+            'WARN',
+          );
+        }
+      } else {
+        reportCaughtError(
+          'APP_UPDATER_NO_PUBLIC_KEY',
+          'Update public key is not configured; verifying ${release.tagName} with SHA-256 only.',
+          null,
+          'WARN',
+        );
+      }
+
+      final sumsManifest = utf8.decode(sumsBytes);
       final expectedHash = parseSha256SumsLine(sumsManifest, asset.name);
       if (expectedHash == null) {
         throw AppUpdateIntegrityException(
@@ -727,6 +876,7 @@ class AppUpdateController extends ChangeNotifier {
         downloadedFile,
         downloadDir: downloadDir,
         asset: asset,
+        targetVersion: release.version,
       );
       if (!restarted) {
         await deleteUpdateDirectory(downloadDir);
@@ -780,6 +930,7 @@ class AppUpdateController extends ChangeNotifier {
             phase: AppUpdatePhase.error,
             stageMessage: '',
             errorMessage: _formatError(e),
+            bannerDismissed: false,
           ),
         );
       }
@@ -787,17 +938,31 @@ class AppUpdateController extends ChangeNotifier {
     }
   }
 
-  /// Removes stale temporary OTA files/folders older than [_kLeftoverRetention].
+  /// Removes stale temporary OTA files/folders older than [_kLeftoverRetention]
+  /// without following symlinks.
   Future<void> sweepLeftovers({Directory? directory, DateTime? now}) async {
     try {
       final root = directory ?? await _tempDir();
-      if (!await root.exists()) return;
+      final rootType = await FileSystemEntity.type(
+        root.path,
+        followLinks: false,
+      );
+      if (rootType != FileSystemEntityType.directory) return;
       final cutoff = (now ?? _now()).subtract(_kLeftoverRetention);
       await for (final entity in root.list(followLinks: false)) {
         if (!p.basename(entity.path).startsWith(kRepultionOtaTempPrefix)) {
           continue;
         }
+        if (entity is Link) continue;
         try {
+          final entityType = await FileSystemEntity.type(
+            entity.path,
+            followLinks: false,
+          );
+          if (entityType != FileSystemEntityType.file &&
+              entityType != FileSystemEntityType.directory) {
+            continue;
+          }
           final stat = await entity.stat();
           if (stat.modified.isAfter(cutoff)) continue;
           await entity.delete(recursive: true);

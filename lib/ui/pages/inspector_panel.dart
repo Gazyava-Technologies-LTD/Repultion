@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -11,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/controllers/workspace.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration;
@@ -113,6 +113,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   // Keep editor and review state when AnimatedSwitcher unmounts a tab.
 
   String? _lastSyncedFileUri;
+  String? _editorSyncedUri;
+  int _fileViewRevision = 0;
 
   bool _filenameSearching = false;
 
@@ -175,6 +177,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     }
     _syncScopes();
     if (widget.controller != oldWidget.controller) {
+      _lastSyncedFileUri = null;
+      _editorSyncedUri = null;
       _syncOpenedFileIntoEditor(notify: false);
     }
     if (widget.activeTab != oldWidget.activeTab &&
@@ -184,6 +188,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (widget.activeTab != oldWidget.activeTab ||
         widget.controller != oldWidget.controller) {
       terminalViewRevision++;
+      _fileViewRevision++;
       diffs.resetVisibleJobs();
       if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     }
@@ -244,29 +249,33 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 
   @override
-  void ensureEditorSynced(AgyController ctrl) {
+  void ensureEditorSynced(AgyController ctrl, {bool preserveDirty = false}) {
     final uri = ctrl.openedFileUri;
     final lang = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
     if (editorCtrl.language != lang) editorCtrl.language = lang;
-    if (editorCtrl.text != ctrl.openedFileContent) {
-      editorCtrl.text = ctrl.openedFileContent;
-    }
+    syncFileEditorText(
+      editorCtrl,
+      ctrl.openedFileContent,
+      sameFile: _editorSyncedUri == uri,
+      preserveDirty: preserveDirty,
+    );
+    _editorSyncedUri = uri;
   }
 
   void _syncOpenedFileIntoEditor({bool notify = true}) {
     final ctrl = widget.controller;
     final uri = ctrl.openedFileUri;
     if (_lastSyncedFileUri == uri &&
-        (ctrl.openedFileDirty ||
-            !editMode ||
-            editorCtrl.text == ctrl.openedFileContent)) {
+        (!editMode || editorCtrl.text == ctrl.openedFileContent)) {
       return;
     }
     if (uri == null) openFileTabs.remove(_lastSyncedFileUri);
-    _lastSyncedFileUri = uri;
     if (editMode || uri == null) {
-      ensureEditorSynced(ctrl);
+      ensureEditorSynced(ctrl, preserveDirty: ctrl.openedFileDirty);
+    } else {
+      _editorSyncedUri = null;
     }
+    _lastSyncedFileUri = uri;
     if (uri != null && uri.isNotEmpty && !openFileTabs.contains(uri)) {
       openFileTabs.add(uri);
       if (openFileTabs.length > 12) {
@@ -458,7 +467,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       );
       if (cmd == null) return;
       try {
-        await Process.start(cmd.executable, cmd.arguments);
+        await startDetachedProcess(cmd.executable, cmd.arguments);
       } catch (e) {
         reportCaughtError('REVEAL_FILE', e);
       }
@@ -475,6 +484,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   void _closeInspector() {
     terminalViewRevision++;
+    _fileViewRevision++;
     widget.onClose();
   }
 
@@ -971,17 +981,84 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   @override
   void replaceInFile({required bool all}) {
-    ensureEditorSynced(widget.controller);
-    final find = editorCtrl.searchPattern;
-    if (find == null) return;
+    if (widget.controller.openedFileReadOnlyEncoding) return;
+    ensureEditorSynced(
+      widget.controller,
+      preserveDirty: editMode && widget.controller.openedFileDirty,
+    );
+    final pattern = editorCtrl.searchPattern;
+    if (pattern == null) return;
     final rep = replaceCtrl.text;
-    final cur = editorCtrl.text;
-    final next = all ? cur.replaceAll(find, rep) : cur.replaceFirst(find, rep);
-    if (next != cur) {
-      editorCtrl.text = next;
+    final value = editorCtrl.value;
+    final cur = value.text;
+    final sel = value.selection;
+    if (all) {
+      final next = cur.replaceAll(pattern, rep);
+      if (next == cur) return;
+      final clampedSel = sel.isValid
+          ? TextSelection(
+              baseOffset: sel.baseOffset.clamp(0, next.length),
+              extentOffset: sel.extentOffset.clamp(0, next.length),
+            )
+          : TextSelection.collapsed(offset: next.length);
+      editorCtrl.value = value.copyWith(
+        text: next,
+        selection: clampedSel,
+        composing: TextRange.empty,
+      );
       widget.controller.updateOpenedFileContent(next);
       setState(() {});
+      return;
     }
+    final matches = pattern.allMatches(cur).toList();
+    if (matches.isEmpty) return;
+    final anchor = sel.isValid && sel.start >= 0 ? sel.start : 0;
+    Match target = matches.first;
+    final exactSelected = sel.isValid && !sel.isCollapsed
+        ? matches
+              .where((m) => m.start == sel.start && m.end == sel.end)
+              .firstOrNull
+        : null;
+    if (exactSelected != null) {
+      target = exactSelected;
+    } else {
+      for (final m in matches) {
+        if (m.start >= anchor) {
+          target = m;
+          break;
+        }
+      }
+    }
+    final next = cur.replaceRange(target.start, target.end, rep);
+    final afterReplace = target.start + rep.length;
+    final nextMatches = buildEditorSearchRegex(
+      editorCtrl.searchQuery,
+      caseSensitive: editorCtrl.searchCaseSensitive,
+      wholeWord: editorCtrl.searchWholeWord,
+    ).allMatches(next).toList();
+    TextSelection nextSel;
+    if (nextMatches.isEmpty) {
+      nextSel = TextSelection.collapsed(offset: afterReplace);
+    } else {
+      Match follow = nextMatches.first;
+      for (final m in nextMatches) {
+        if (m.start >= afterReplace) {
+          follow = m;
+          break;
+        }
+      }
+      nextSel = TextSelection(
+        baseOffset: follow.start,
+        extentOffset: follow.end,
+      );
+    }
+    editorCtrl.value = value.copyWith(
+      text: next,
+      selection: nextSel,
+      composing: TextRange.empty,
+    );
+    widget.controller.updateOpenedFileContent(next);
+    setState(() {});
   }
 
   @override
@@ -999,11 +1076,14 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final conflict = ctrl.openedFileConflict;
     final uri = ctrl.openedFileUri;
     if (conflict == null || uri == null) return;
+    final generation = ctrl.workspaceGeneration;
+    final fileViewRevision = _fileViewRevision;
+    final request = ctrl.fileOpenRequest;
+    final revision = ctrl.fileEditRevision(uri);
     final disk = conflict.disk;
     final binary = disk != null && AgyController.isLikelyBinaryBytes(disk);
-    final original = disk == null || binary
-        ? ''
-        : utf8.decode(disk, allowMalformed: true);
+    final decoded = WorkspaceController.decodeFileContent(binary ? null : disk);
+    final original = decoded.text;
     final modified = ctrl.openedFileContent;
     final diff = binary ? null : computeInspectorDiff(original, modified);
     final keepEdits = await showManagedDialog<bool>(
@@ -1019,6 +1099,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
               Text(
                 binary
                     ? 'The disk version is binary. Your edits are still open.'
+                    : decoded.readOnlyEncoding
+                    ? 'The disk version is not UTF-8. Your edits are still open.'
                     : disk == null
                     ? 'The file was removed. Your edits are still open.'
                     : 'Removed lines are from disk. Added lines are from your editor.',
@@ -1053,21 +1135,36 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context),
             child: const Text('Cancel'),
           ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Use disk version'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: binary || decoded.readOnlyEncoding
+                ? null
+                : () => Navigator.pop(context, true),
             child: const Text('Allow replacing disk version'),
           ),
         ],
       ),
     );
-    if (mounted &&
-        identical(widget.controller, ctrl) &&
-        ctrl.openedFileContent == modified &&
-        keepEdits == true) {
+    if (!mounted ||
+        _fileViewRevision != fileViewRevision ||
+        !identical(widget.controller, ctrl) ||
+        ctrl.workspaceGeneration != generation ||
+        ctrl.fileOpenRequest != request ||
+        ctrl.openedFileUri != uri ||
+        ctrl.fileEditRevision(uri) != revision ||
+        ctrl.openedFileConflict != conflict) {
+      return;
+    }
+    if (keepEdits == true) {
       ctrl.keepOpenedFileEditsAfterComparison(uri, conflict);
+    } else if (keepEdits == false) {
+      await ctrl.discardOpenedFileEdits();
     }
   }
 
@@ -1076,17 +1173,19 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (_filenameSearching) {
       return const Center(child: CircularProgressIndicator());
     }
-    final results = ctrl.searchResults;
-    if (results.isEmpty) {
+    final workspacePath = fileUriToPath(workspaceUri);
+    final results = ctrl.searchResults
+        .map(fileUriToPath)
+        .where((path) => path.isNotEmpty)
+        .toList();
+    if (workspacePath.isEmpty || results.isEmpty) {
       return const Center(child: Text('No matching files'));
     }
-    final workspacePath = fileUriToPath(workspaceUri);
     return ListView.builder(
       padding: const EdgeInsets.all(6),
       itemCount: results.length,
       itemBuilder: (context, index) {
-        final result = results[index];
-        final resultPath = fileUriToPath(result);
+        final resultPath = results[index];
         final path = p.isAbsolute(resultPath)
             ? resultPath
             : p.join(workspacePath, resultPath);

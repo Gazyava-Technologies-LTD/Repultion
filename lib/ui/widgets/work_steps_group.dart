@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/services.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
+import 'ansi_terminal_view.dart' show parseAnsiToTextSpans;
 import 'chat_step_card.dart' show ChatRunningIndicator, ElapsedDurationLabel;
 import 'code_syntax.dart' show diffAddedForeground, diffRemovedForeground;
 import 'file_icon.dart';
@@ -23,6 +26,7 @@ class WorkStepsGroupCard extends StatefulWidget {
     required this.showThinking,
     required this.codeFontSize,
     required this.isActiveTurn,
+    this.conversationRunning = false,
     this.focusTitle,
     this.onOpenFile,
   });
@@ -31,6 +35,7 @@ class WorkStepsGroupCard extends StatefulWidget {
   final bool showThinking;
   final double codeFontSize;
   final bool isActiveTurn;
+  final bool conversationRunning;
   final String? focusTitle;
   final ValueChanged<String>? onOpenFile;
 
@@ -43,7 +48,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   final Set<int> _expandedStepIndices = <int>{};
   DateTime? _localActiveStart;
   Duration? _localCapturedDuration;
-  bool get _hasRunningStep => widget.steps.any((s) => s.isRunning);
+  bool get _canBeLive => widget.isActiveTurn || widget.conversationRunning;
+  bool get _hasRunningStep =>
+      _canBeLive && widget.steps.any((s) => s.isRunning);
   bool get _isLive => widget.isActiveTurn || _hasRunningStep;
 
   bool get _hasExpandableSteps => widget.steps.any((s) {
@@ -74,7 +81,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   void didUpdateWidget(covariant WorkStepsGroupCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     final wasLive =
-        oldWidget.isActiveTurn || oldWidget.steps.any((s) => s.isRunning);
+        oldWidget.isActiveTurn ||
+        (oldWidget.conversationRunning &&
+            oldWidget.steps.any((s) => s.isRunning));
     _syncLiveTiming(wasLive: wasLive);
     // When an active phase finishes, let it collapse back to `Worked for Xm >`
     // unless the user explicitly toggled it after completion.
@@ -85,10 +94,10 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
 
   void _syncLiveTiming({required bool wasLive}) {
     if (_isLive) {
-      _localActiveStart ??= _earliestStepStart() ?? DateTime.now();
+      _localActiveStart ??= _earliestStepStart() ?? clock.now();
       _localCapturedDuration = null;
     } else if (wasLive && _localActiveStart != null) {
-      final diff = DateTime.now().difference(_localActiveStart!);
+      final diff = clock.now().difference(_localActiveStart!);
       if (!diff.isNegative) _localCapturedDuration = diff;
     }
   }
@@ -103,8 +112,6 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     }
     return firstStart;
   }
-
-  DateTime? _groupStartTime() => _earliestStepStart() ?? _localActiveStart;
 
   Duration? _computeGroupDuration() {
     final firstStart = _earliestStepStart();
@@ -121,7 +128,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     if (_isLive) {
       final start = firstStart ?? _localActiveStart;
       if (start != null) {
-        final elapsedMs = DateTime.now().difference(start).inMilliseconds;
+        final elapsedMs = clock.now().difference(start).inMilliseconds;
         if (elapsedMs >= 0) {
           // Round to nearest whole second so 1s periodic ticks never repeat
           // or skip a second due to ±50ms event-loop jitter.
@@ -172,7 +179,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       return 'Worked for ${formatThoughtDuration(totalDur)}';
     }
     final summary = _compactActionSummary(steps);
-    return summary.isNotEmpty ? summary : 'Worked for 1s';
+    return summary.isNotEmpty ? summary : 'Worked';
   }
 
   String _compactActionSummary(List<ChatStep> steps) {
@@ -240,36 +247,38 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: hasLiveFocusOnly
-              ? null
-              : () => setState(() => _userExpandedOverride = !_expanded),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (isRunning && focus.isEmpty) ...[
-                  ChatRunningIndicator(
-                    size: 12,
-                    strokeWidth: 1.8,
-                    color: scheme.primary,
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Flexible(
-                  child: ElapsedDurationLabel(
-                    active: _isLive,
-                    anchor: _groupStartTime(),
-                    label: _groupHeaderLabel,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: headerColor,
-                      fontWeight: FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+        Semantics(
+          button: !hasLiveFocusOnly,
+          expanded: hasLiveFocusOnly ? null : _expanded,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: hasLiveFocusOnly
+                ? null
+                : () => setState(() => _userExpandedOverride = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isRunning && focus.isEmpty) ...[
+                    ChatRunningIndicator(
+                      size: 12,
+                      strokeWidth: 1.8,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Flexible(
+                    child: ElapsedDurationLabel(
+                      active: _isLive,
+                      label: _groupHeaderLabel,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: headerColor,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
-                ),
                 if (!hasLiveFocusOnly) ...[
                   const SizedBox(width: 4),
                   AnimatedRotation(
@@ -300,7 +309,8 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                     ),
                   ),
                 ],
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -360,36 +370,45 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       _ => step.codeOrOutput.trim().isNotEmpty,
     };
 
+    final isInteractive =
+        hasExpandableBody ||
+        (step.fileUri != null && widget.onOpenFile != null);
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: hasExpandableBody
-                ? () {
-                    setState(() {
-                      if (isOpen) {
-                        _expandedStepIndices.remove(step.index);
-                      } else {
-                        _expandedStepIndices.add(step.index);
-                      }
-                    });
-                  }
-                : (step.fileUri != null && widget.onOpenFile != null
-                    ? () => widget.onOpenFile!(step.fileUri!)
-                    : null),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3.5),
-              child: _CompactStepHeader(
-                step: step,
-                isOpen: isOpen,
-                isProgressUpdate: isProgressUpdate,
-                hasExpandableBody: hasExpandableBody,
-                onOpenFile: step.fileUri != null && widget.onOpenFile != null
-                    ? () => widget.onOpenFile!(step.fileUri!)
-                    : null,
+          Semantics(
+            button: isInteractive,
+            expanded: hasExpandableBody ? isOpen : null,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: hasExpandableBody
+                  ? () {
+                      setState(() {
+                        if (isOpen) {
+                          _expandedStepIndices.remove(step.index);
+                        } else {
+                          _expandedStepIndices.add(step.index);
+                        }
+                      });
+                    }
+                  : (step.fileUri != null && widget.onOpenFile != null
+                      ? () => widget.onOpenFile!(step.fileUri!)
+                      : null),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3.5),
+                child: _CompactStepHeader(
+                  step: step,
+                  isLive: _canBeLive && step.isRunning,
+                  isOpen: isOpen,
+                  isProgressUpdate: isProgressUpdate,
+                  hasExpandableBody: hasExpandableBody,
+                  onOpenFile: step.fileUri != null && widget.onOpenFile != null
+                      ? () => widget.onOpenFile!(step.fileUri!)
+                      : null,
+                ),
               ),
             ),
           ),
@@ -440,7 +459,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     }
 
     if (step.kind == ChatStepKind.codeAction) {
-      return _VirtualizedStepCodeBox(
+      return VirtualizedStepCodeBox(
         text: step.codeOrOutput,
         fontSize: widget.codeFontSize - 1,
         diffMode: true,
@@ -484,23 +503,12 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () => Clipboard.setData(ClipboardData(text: step.text)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        Icons.copy_rounded,
-                        size: 13,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
+                  _CopyCommandIconButton(text: step.text),
                 ],
               ),
             ),
           if (outputText.isNotEmpty)
-            _VirtualizedStepCodeBox(
+            VirtualizedStepCodeBox(
               text: outputText,
               fontSize: widget.codeFontSize - 1,
               diffMode: false,
@@ -513,15 +521,67 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   }
 }
 
-/// Virtualized line renderer for expanded `Worked` codeAction/viewFile/command
-/// bodies. Avoids allocating N separate [SelectableText] widgets on expand.
-class _VirtualizedStepCodeBox extends StatefulWidget {
-  const _VirtualizedStepCodeBox({
+class _CopyCommandIconButton extends StatefulWidget {
+  const _CopyCommandIconButton({required this.text});
+
+  final String text;
+
+  @override
+  State<_CopyCommandIconButton> createState() => _CopyCommandIconButtonState();
+}
+
+class _CopyCommandIconButtonState extends State<_CopyCommandIconButton> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _resetTimer?.cancel();
+    _resetTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IconButton(
+      tooltip: _copied ? 'Copied' : 'Copy command',
+      onPressed: _copy,
+      iconSize: 13,
+      constraints: const BoxConstraints(),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.all(4),
+      ),
+      color: _copied ? scheme.primary : scheme.onSurfaceVariant,
+      icon: Icon(_copied ? Icons.check_rounded : Icons.copy_rounded),
+    );
+  }
+}
+
+/// Virtualized line renderer for expanded tool/command/diff bodies.
+/// Avoids allocating N separate [SelectableText] widgets, supports horizontal
+/// scrolling, strips/renders ANSI escapes and `\r` progress overwrites, and
+/// caps the initial preview with `Show full` / `Copy all` actions.
+class VirtualizedStepCodeBox extends StatefulWidget {
+  const VirtualizedStepCodeBox({
+    super.key,
     required this.text,
     required this.fontSize,
     required this.diffMode,
     required this.maxHeight,
     this.framed = true,
+    this.maxPreviewLines = 200,
+    this.maxPreviewChars = 20000,
   });
 
   final String text;
@@ -529,41 +589,236 @@ class _VirtualizedStepCodeBox extends StatefulWidget {
   final bool diffMode;
   final double maxHeight;
   final bool framed;
+  final int maxPreviewLines;
+  final int maxPreviewChars;
+
+  @visibleForTesting
+  static int debugAnsiParseCount = 0;
 
   @override
-  State<_VirtualizedStepCodeBox> createState() =>
+  State<VirtualizedStepCodeBox> createState() =>
       _VirtualizedStepCodeBoxState();
 }
 
-class _VirtualizedStepCodeBoxState extends State<_VirtualizedStepCodeBox> {
-  late List<String> _lines;
+typedef _CachedCodeLine = ({
+  List<TextSpan>? spans,
+  int plainLength,
+  String plainText,
+});
+
+class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
+  static const int _maxMeasuredLineChars = 2048;
+
+  late List<String> _allLines;
+  late List<String> _visibleLines;
+  late bool _isTruncated;
+  bool _showFull = false;
+  bool _copied = false;
+  Timer? _copyReset;
+
+  final Map<int, _CachedCodeLine> _lineCache = {};
+  (bool, TextStyle, Color, TextDirection, TextScaler)? _styleCacheKey;
+  double? _cachedLineWidth;
 
   @override
   void initState() {
     super.initState();
-    _lines = widget.text.split('\n');
+    _prepareLines();
   }
 
   @override
-  void didUpdateWidget(covariant _VirtualizedStepCodeBox oldWidget) {
+  void didUpdateWidget(covariant VirtualizedStepCodeBox oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text) {
-      _lines = widget.text.split('\n');
+    if (oldWidget.text != widget.text ||
+        oldWidget.diffMode != widget.diffMode ||
+        oldWidget.maxPreviewLines != widget.maxPreviewLines ||
+        oldWidget.maxPreviewChars != widget.maxPreviewChars) {
+      if (oldWidget.text != widget.text) _showFull = false;
+      _prepareLines();
     }
+  }
+
+  @override
+  void dispose() {
+    _copyReset?.cancel();
+    super.dispose();
+  }
+
+  void _invalidateParsedCache() {
+    _lineCache.clear();
+    _cachedLineWidth = null;
+  }
+
+  void _prepareLines() {
+    final normalized = widget.text.replaceAll('\r\n', '\n');
+    _allLines = normalized.split('\n');
+    final overLines = _allLines.length > widget.maxPreviewLines;
+    final overChars = normalized.length > widget.maxPreviewChars;
+    _isTruncated = overLines || overChars;
+    if (_showFull || !_isTruncated) {
+      _visibleLines = _allLines;
+    } else {
+      final limited = <String>[];
+      var chars = 0;
+      for (final line in _allLines) {
+        if (limited.length >= widget.maxPreviewLines) break;
+        final remaining = widget.maxPreviewChars - chars;
+        if (remaining <= 0) break;
+        if (line.length > remaining) {
+          limited.add(line.substring(0, remaining));
+          chars += remaining;
+          break;
+        }
+        limited.add(line);
+        chars += line.length + 1;
+      }
+      _visibleLines = limited;
+    }
+    _invalidateParsedCache();
+  }
+
+  Future<void> _copyAll() async {
+    await Clipboard.setData(ClipboardData(text: widget.text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copyReset?.cancel();
+    _copyReset = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  _CachedCodeLine _lineData(
+    int index, {
+    required TextStyle baseStyle,
+    required TextStyle addedStyle,
+    required TextStyle removedStyle,
+    required bool isDark,
+    required Color bg,
+  }) {
+    final cached = _lineCache[index];
+    if (cached != null) return cached;
+    final rawLine = _visibleLines[index];
+    final hasAnsiOrCr = rawLine.contains('\x1b') || rawLine.contains('\r');
+    final _CachedCodeLine entry;
+    if (!hasAnsiOrCr) {
+      entry = (spans: null, plainLength: rawLine.length, plainText: rawLine);
+    } else {
+      final isAdd = widget.diffMode && rawLine.startsWith('+ ');
+      final isRem = widget.diffMode && rawLine.startsWith('- ');
+      final lineStyle = isAdd
+          ? addedStyle
+          : (isRem ? removedStyle : baseStyle);
+      assert(() {
+        VirtualizedStepCodeBox.debugAnsiParseCount++;
+        return true;
+      }());
+      final spans = parseAnsiToTextSpans(
+        rawLine,
+        liveTerminal: false,
+        baseStyle: lineStyle,
+        isDark: isDark,
+        terminalBackground: bg,
+        maxColumn: null,
+      );
+      final buf = StringBuffer();
+      for (final span in spans) {
+        if (span.text != null) buf.write(span.text);
+      }
+      final plain = buf.toString();
+      entry = (spans: spans, plainLength: plain.length, plainText: plain);
+    }
+    _lineCache[index] = entry;
+    return entry;
+  }
+
+  double _ensureLineWidth({
+    required TextStyle baseStyle,
+    required TextStyle addedStyle,
+    required TextStyle removedStyle,
+    required bool isDark,
+    required Color bg,
+    required TextDirection direction,
+    required TextScaler scaler,
+  }) {
+    final existing = _cachedLineWidth;
+    if (existing != null) return existing;
+
+    var longestIdx = -1;
+    var longestLen = 0;
+    for (var i = 0; i < _visibleLines.length; i++) {
+      final rawLen = _visibleLines[i].length;
+      if (rawLen <= longestLen) continue;
+      final data = _lineData(
+        i,
+        baseStyle: baseStyle,
+        addedStyle: addedStyle,
+        removedStyle: removedStyle,
+        isDark: isDark,
+        bg: bg,
+      );
+      if (data.plainLength > longestLen) {
+        longestLen = data.plainLength;
+        longestIdx = i;
+      }
+    }
+
+    final double width;
+    if (longestIdx == -1 || longestLen == 0) {
+      width = 0.0;
+    } else {
+      final plain = _lineCache[longestIdx]!.plainText;
+      if (plain.length <= _maxMeasuredLineChars) {
+        width = TextPainter.computeWidth(
+              text: TextSpan(text: plain, style: baseStyle),
+              textDirection: direction,
+              textScaler: scaler,
+            ).ceilToDouble() +
+            28;
+      } else {
+        var sampleLen = _maxMeasuredLineChars;
+        final lastUnit = plain.codeUnitAt(sampleLen - 1);
+        if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+          sampleLen--;
+        }
+        final sample = plain.substring(0, sampleLen);
+        final sampleWidth = TextPainter.computeWidth(
+          text: TextSpan(text: sample, style: baseStyle),
+          textDirection: direction,
+          textScaler: scaler,
+        );
+        var tailHasNonAscii = false;
+        for (var i = sampleLen; i < plain.length; i++) {
+          if (plain.codeUnitAt(i) >= 0x80) {
+            tailHasNonAscii = true;
+            break;
+          }
+        }
+        final tailWidth =
+            (sampleWidth / sampleLen) *
+            (plain.length - sampleLen) *
+            (tailHasNonAscii ? 2.0 : 1.0);
+        width = (sampleWidth + tailWidth).ceilToDouble() + 28;
+      }
+    }
+    _cachedLineWidth = width;
+    return width;
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
+    final bg = scheme.surfaceContainerLowest;
     final added = diffAddedForeground(scheme.brightness);
     final removed = diffRemovedForeground(scheme.brightness);
     final addedBg = added.withValues(alpha: 0.14);
     final removedBg = removed.withValues(alpha: 0.14);
     final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
     final lineHeight = (scaler.scale(widget.fontSize) * 1.38).ceilToDouble() + 2;
     final contentHeight = math.min(
       widget.maxHeight,
-      _lines.length * lineHeight + 12,
+      math.max(1, _visibleLines.length) * lineHeight + 12,
     );
     final baseStyle = TextStyle(
       fontFamily: kCodeFontFamily,
@@ -574,47 +829,140 @@ class _VirtualizedStepCodeBoxState extends State<_VirtualizedStepCodeBox> {
     final addedStyle = baseStyle.copyWith(color: added);
     final removedStyle = baseStyle.copyWith(color: removed);
 
-    final list = SizedBox(
-      height: contentHeight,
-      child: SelectionArea(
-        child: ListView.builder(
-          primary: false,
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          itemCount: _lines.length,
-          itemExtent: lineHeight,
-          itemBuilder: (context, index) {
-            final line = _lines[index];
-            final isAdd = widget.diffMode && line.startsWith('+ ');
-            final isRem = widget.diffMode && line.startsWith('- ');
-            return Container(
-              color: isAdd
-                  ? addedBg
-                  : (isRem ? removedBg : Colors.transparent),
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              alignment: Alignment.centerLeft,
-              child: Text(
-                line,
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.ellipsis,
-                style: isAdd
-                    ? addedStyle
-                    : (isRem ? removedStyle : baseStyle),
+    final styleKey = (isDark, baseStyle, bg, direction, scaler);
+    if (_styleCacheKey != styleKey) {
+      _styleCacheKey = styleKey;
+      _invalidateParsedCache();
+    }
+
+    final measuredLineWidth = _ensureLineWidth(
+      baseStyle: baseStyle,
+      addedStyle: addedStyle,
+      removedStyle: removedStyle,
+      isDark: isDark,
+      bg: bg,
+      direction: direction,
+      scaler: scaler,
+    );
+
+    final list = LayoutBuilder(
+      builder: (context, constraints) {
+        final viewportWidth = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : measuredLineWidth;
+        final scrollWidth = math.max(viewportWidth, measuredLineWidth);
+        return SizedBox(
+          height: contentHeight,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: scrollWidth,
+              height: contentHeight,
+              child: SelectionArea(
+                child: ListView.builder(
+                  primary: false,
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  itemCount: _visibleLines.length,
+                  itemExtent: lineHeight,
+                  itemBuilder: (context, index) {
+                    final rawLine = _visibleLines[index];
+                    final isAdd = widget.diffMode && rawLine.startsWith('+ ');
+                    final isRem = widget.diffMode && rawLine.startsWith('- ');
+                    final lineStyle = isAdd
+                        ? addedStyle
+                        : (isRem ? removedStyle : baseStyle);
+                    final data = _lineData(
+                      index,
+                      baseStyle: baseStyle,
+                      addedStyle: addedStyle,
+                      removedStyle: removedStyle,
+                      isDark: isDark,
+                      bg: bg,
+                    );
+                    final Widget textChild;
+                    if (data.spans != null) {
+                      textChild = Text.rich(
+                        TextSpan(children: data.spans, style: lineStyle),
+                        maxLines: 1,
+                        softWrap: false,
+                      );
+                    } else {
+                      textChild = Text(
+                        data.plainText,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: lineStyle,
+                      );
+                    }
+                    return Container(
+                      color: isAdd
+                          ? addedBg
+                          : (isRem ? removedBg : Colors.transparent),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      alignment: Alignment.centerLeft,
+                      child: textChild,
+                    );
+                  },
+                ),
               ),
-            );
-          },
-        ),
+            ),
+          ),
+        );
+      },
+    );
+
+    final footer = Padding(
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 2,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (_isTruncated && !_showFull)
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _showFull = true;
+                  _prepareLines();
+                });
+              },
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('Show full'),
+            ),
+          TextButton(
+            onPressed: _copyAll,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(_copied ? 'Copied' : 'Copy all'),
+          ),
+        ],
       ),
     );
 
-    if (!widget.framed) return list;
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [list, footer],
+    );
+
+    if (!widget.framed) return body;
     return Container(
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerLowest,
+        color: bg,
         borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       ),
       clipBehavior: Clip.antiAlias,
-      child: list,
+      child: body,
     );
   }
 }
@@ -622,6 +970,7 @@ class _VirtualizedStepCodeBoxState extends State<_VirtualizedStepCodeBox> {
 class _CompactStepHeader extends StatelessWidget {
   const _CompactStepHeader({
     required this.step,
+    required this.isLive,
     required this.isOpen,
     required this.isProgressUpdate,
     required this.hasExpandableBody,
@@ -629,6 +978,7 @@ class _CompactStepHeader extends StatelessWidget {
   });
 
   final ChatStep step;
+  final bool isLive;
   final bool isOpen;
   final bool isProgressUpdate;
   final bool hasExpandableBody;
@@ -664,7 +1014,7 @@ class _CompactStepHeader extends StatelessWidget {
         step.kind == ChatStepKind.codeAction;
     return Row(
       children: [
-        if (step.isRunning) ...[
+        if (isLive) ...[
           ChatRunningIndicator(
             size: 12,
             strokeWidth: 1.7,

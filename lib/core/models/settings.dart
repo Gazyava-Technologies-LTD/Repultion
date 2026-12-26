@@ -30,6 +30,7 @@ class ClientSettings {
     this.alphaChannelOverride = false,
     this.conversationWidth = 'standard',
     this.showContextWindow = true,
+    this.loadRemoteImages = false,
     this.voiceEngine = 'local',
     this.voiceModelId = 'giga-am-v4-ru-en',
     this.voiceLanguage = 'auto',
@@ -68,6 +69,7 @@ class ClientSettings {
   final bool alphaChannelOverride;
   final String conversationWidth; // compact | standard | wide | full
   final bool showContextWindow;
+  final bool loadRemoteImages;
   final String voiceEngine; // local | openai_compatible
   final String voiceModelId;
   final String voiceLanguage; // auto | ru | en | ...
@@ -117,6 +119,7 @@ class ClientSettings {
     bool? alphaChannelOverride,
     String? conversationWidth,
     bool? showContextWindow,
+    bool? loadRemoteImages,
     String? voiceEngine,
     String? voiceModelId,
     String? voiceLanguage,
@@ -167,6 +170,7 @@ class ClientSettings {
       alphaChannelOverride: alphaChannelOverride ?? this.alphaChannelOverride,
       conversationWidth: conversationWidth ?? this.conversationWidth,
       showContextWindow: showContextWindow ?? this.showContextWindow,
+      loadRemoteImages: loadRemoteImages ?? this.loadRemoteImages,
       voiceEngine: voiceEngine ?? this.voiceEngine,
       voiceModelId: voiceModelId ?? this.voiceModelId,
       voiceLanguage: voiceLanguage ?? this.voiceLanguage,
@@ -219,6 +223,7 @@ class ClientSettings {
         alphaChannelOverride: json['alphaChannelOverride'] as bool? ?? false,
         conversationWidth: json['conversationWidth'] as String? ?? 'standard',
         showContextWindow: json['showContextWindow'] as bool? ?? true,
+        loadRemoteImages: json['loadRemoteImages'] == true,
         voiceEngine: json['voiceEngine'] == 'openai_compatible'
             ? 'openai_compatible'
             : 'local',
@@ -262,6 +267,7 @@ class ClientSettings {
         'alphaChannelOverride': alphaChannelOverride,
         'conversationWidth': conversationWidth,
         'showContextWindow': showContextWindow,
+        'loadRemoteImages': loadRemoteImages,
         'voiceEngine': voiceEngine,
         'voiceModelId': voiceModelId,
         'voiceLanguage': voiceLanguage,

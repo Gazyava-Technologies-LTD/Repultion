@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 
@@ -63,6 +64,15 @@ class AccountSettings extends StatelessWidget {
             ),
           ],
         ),
+        if (ctrl.abandonedProfiles.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          SettingsGroup(
+            children: [
+              for (final acct in ctrl.abandonedProfiles)
+                _abandonedProfileTile(context, ctrl, acct),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -152,8 +162,10 @@ class AccountSettings extends StatelessWidget {
                 icon: const Icon(Icons.refresh_rounded, size: 18),
               ),
               FilledButton.tonal(
-                onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
-                child: const Text('Sign out'),
+                onPressed: ctrl.serverStatus.isRunning && !ctrl.isLoggingOut
+                    ? ctrl.logout
+                    : null,
+                child: Text(ctrl.isLoggingOut ? 'Signing out…' : 'Sign out'),
               ),
             ] else
               FilledButton(
@@ -217,14 +229,19 @@ class AccountSettings extends StatelessWidget {
             gap: 8,
             label: TextField(
               controller: authCodeCtrl,
-              onSubmitted: ctrl.submitAuthCode,
+              enabled: !ctrl.isSubmittingAuthCode,
+              onSubmitted: ctrl.isSubmittingAuthCode
+                  ? null
+                  : ctrl.submitAuthCode,
               textAlignVertical: TextAlignVertical.center,
               style: Theme.of(context).textTheme.bodyMedium,
               decoration: agyFieldDecoration(context, hintText: 'Paste OAuth code…'),
             ),
             action: FilledButton.tonal(
-              onPressed: () => ctrl.submitAuthCode(authCodeCtrl.text),
-              child: const Text('Submit'),
+              onPressed: ctrl.isSubmittingAuthCode
+                  ? null
+                  : () => ctrl.submitAuthCode(authCodeCtrl.text),
+              child: Text(ctrl.isSubmittingAuthCode ? 'Submitting…' : 'Submit'),
             ),
           ),
         ],
@@ -254,9 +271,7 @@ class AccountSettings extends StatelessWidget {
                 ? scheme.primaryContainer
                 : scheme.surfaceContainerHighest,
             child: Text(
-              acct.displayTitle.isNotEmpty
-                  ? acct.displayTitle.substring(0, 1).toUpperCase()
-                  : 'A',
+              acct.displayTitle.characters.firstOrNull?.toUpperCase() ?? 'A',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: active
@@ -342,7 +357,21 @@ class AccountSettings extends StatelessWidget {
               IconButton(
                 tooltip: 'Remove profile',
                 visualDensity: VisualDensity.compact,
-                onPressed: () => ctrl.removeAccount(acct.id),
+                onPressed: () => showDestructiveActionDialog(
+                  context: context,
+                  title: 'Remove profile?',
+                  target: acct.displayTitle,
+                  actionLabel: 'Remove',
+                  onConfirm: () async {
+                    if (!context.mounted ||
+                        ctrl.activeAccount.id == acct.id ||
+                        !ctrl.accounts.any((a) => a.id == acct.id)) {
+                      return false;
+                    }
+                    await ctrl.removeAccount(acct.id);
+                    return !ctrl.settings.accounts.any((a) => a.id == acct.id);
+                  },
+                ),
                 icon: Icon(
                   Icons.delete_outline_rounded,
                   size: 17,
@@ -350,6 +379,80 @@ class AccountSettings extends StatelessWidget {
                 ),
               ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _abandonedProfileTile(
+    BuildContext context,
+    AgyController ctrl,
+    AccountProfile acct,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final detail = acct.email.trim().isNotEmpty
+        ? 'Duplicate of ${acct.email.trim()}'
+        : 'Unfinished sign-in • ${acct.id}';
+    return SettingsTile(
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 15,
+            backgroundColor: scheme.surfaceContainerHighest,
+            child: Icon(
+              Icons.person_off_outlined,
+              size: 16,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  acct.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                ),
+                Text(
+                  detail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Remove profile',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => showDestructiveActionDialog(
+              context: context,
+              title: 'Remove profile?',
+              target: '${acct.displayTitle} ($detail)',
+              actionLabel: 'Remove',
+              onConfirm: () async {
+                if (!context.mounted ||
+                    ctrl.activeAccount.id == acct.id ||
+                    !ctrl.abandonedProfiles.any((a) => a.id == acct.id)) {
+                  return false;
+                }
+                await ctrl.removeAccount(acct.id);
+                return !ctrl.settings.accounts.any((a) => a.id == acct.id);
+              },
+            ),
+            icon: Icon(
+              Icons.delete_outline_rounded,
+              size: 17,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
         ],
       ),
     );

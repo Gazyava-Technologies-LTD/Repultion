@@ -1,10 +1,12 @@
 String formatTokenCount(int n) {
-  if (n >= 1000000) {
+  if (n >= 999500) {
     return '${(n / 1000000).toStringAsFixed(1)}M';
   }
+  if (n >= 99950) {
+    return '${(n / 1000).round()}k';
+  }
   if (n >= 1000) {
-    final k = n / 1000;
-    return k >= 100 ? '${k.round()}k' : '${k.toStringAsFixed(1)}k';
+    return '${(n / 1000).toStringAsFixed(1)}k';
   }
   return '$n';
 }

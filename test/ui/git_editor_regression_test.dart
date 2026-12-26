@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -12,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _Backend extends FakeNativeBackend {
   _Backend(Directory workspace)
@@ -68,7 +68,7 @@ class _Backend extends FakeNativeBackend {
   }
 }
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_Backend backend) : super(backend: backend);
 
   final directories = <String, Completer<Map<String, dynamic>>>{};
@@ -147,13 +147,20 @@ class _Controller extends AgyController {
 }
 
 void _git(Directory dir, List<String> args) {
-  final result = Process.runSync('git', [
-    '-c',
-    'user.name=Test',
-    '-c',
-    'user.email=test@example.invalid',
-    ...args,
-  ], workingDirectory: dir.path);
+  final result = Process.runSync(
+    'git',
+    [
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      ...args,
+    ],
+    workingDirectory: dir.path,
+    environment: hermeticGitEnvironment,
+  );
   expect(result.exitCode, 0, reason: result.stderr.toString());
 }
 
@@ -221,7 +228,7 @@ void main() {
 
   test('late directory reads and previous watchers cannot replace the active workspace', () async {
     backend.publishVcs(backend.watches.last.id, a);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await pumpUntil(() => controller.vcsState.repoPath == a.path);
     final oldSnapshot = controller.vcsState;
     expect(oldSnapshot.repoPath, a.path);
     final oldWatch = backend.watches.last.id;
@@ -243,7 +250,8 @@ void main() {
     });
     await first;
     backend.publishVcs(oldWatch, a);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await pumpUntil(() => backend.events.isEmpty);
+    await Future<void>.delayed(Duration.zero);
     expect(controller.dirEntries.single.name, 'B.txt');
     expect(controller.currentDirUri, _uri(b));
     expect(backend.watches.last.workspace, _uri(b));
@@ -265,7 +273,11 @@ void main() {
     _git(a, ['add', '--', 'same.txt']);
     _file(a).writeAsStringSync('WORKING\n');
     backend.publishVcs(backend.watches.last.id, a);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await pumpUntil(
+      () =>
+          controller.vcsState.stagedChanges.isNotEmpty &&
+          controller.vcsState.workingChanges.isNotEmpty,
+    );
     final snapshot = controller.vcsState;
     final staged = await controller.gitChangeDiff(
       snapshot,
@@ -403,7 +415,7 @@ void main() {
       expect(first.readAsStringSync(), 'same');
       expect(second.readAsStringSync(), 'same');
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   test('server-only files are checked against the current server bytes before Save', () async {
@@ -438,7 +450,11 @@ void main() {
     _file(a).writeAsStringSync('WORKING');
     backend.publishVcs(backend.watches.last.id, a, includeRepoPath: false);
     await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+      () => pumpUntil(
+        () =>
+            controller.vcsState.stagedChanges.isNotEmpty &&
+            controller.vcsState.workingChanges.isNotEmpty,
+      ),
     );
     await pumpPanel(tester, InspectorTab.git);
 
@@ -534,12 +550,7 @@ void main() {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      for (var i = 0; i < 40 && controller.writes.isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
+      await pumpWidgetUntil(tester, () => controller.writes.isNotEmpty);
       expect(file.readAsStringSync(), 'edited');
       expect(controller.writes, ['edited']);
 
@@ -581,16 +592,14 @@ void main() {
         await controller.refreshActiveDiffs();
       });
       await pumpPanel(tester, InspectorTab.diffs, width: 340);
-      for (var i = 0; i < 40; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-        final current = tester.widget<VisualImageDiffCard>(
-          find.byType(VisualImageDiffCard),
-        );
-        if (current.afterBytes != null) break;
-      }
+      await pumpWidgetUntil(
+        tester,
+        () =>
+            tester
+                .widget<VisualImageDiffCard>(find.byType(VisualImageDiffCard))
+                .afterBytes !=
+            null,
+      );
       final card = tester.widget<VisualImageDiffCard>(
         find.byType(VisualImageDiffCard),
       );
@@ -666,7 +675,11 @@ void main() {
       File('${outside.path}/secret.txt').writeAsStringSync('secret-contents');
       Link('${a.path}/linked-dir').createSync(outside.path);
       backend.publishVcs(backend.watches.last.id, a);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await pumpUntil(
+        () =>
+            controller.vcsState.stagedChanges.isNotEmpty &&
+            controller.vcsState.workingChanges.isNotEmpty,
+      );
 
       final diff = await controller.gitChangeDiff(
         controller.vcsState,
@@ -674,7 +687,7 @@ void main() {
       );
       expect(diff, isNull);
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   testWidgets(

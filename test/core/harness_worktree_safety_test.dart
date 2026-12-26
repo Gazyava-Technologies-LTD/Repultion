@@ -1,10 +1,10 @@
 import 'package:agy_client/core/account_harness.dart';
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart' show kLanguageServerService;
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _repo = '/cluster-repo';
 const _gitOk = (exitCode: 0, stdout: '', stderr: '');
@@ -174,7 +174,7 @@ void main() {
   });
 }
 
-class _WorktreeController extends AgyController {
+class _WorktreeController extends HermeticTestController {
   _WorktreeController() : super(backend: FakeNativeBackend());
 
   @override

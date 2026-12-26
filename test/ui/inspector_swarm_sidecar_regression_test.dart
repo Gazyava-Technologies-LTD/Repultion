@@ -2,11 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show SemanticsAction;
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
-import 'package:agy_client/ui/pages/terminal_page.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
 import 'package:agy_client/ui/widgets/swarm_panel.dart';
@@ -16,12 +15,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _imageUri = 'file:///workspace/preview.png';
 const _branch = '__create__';
 
-class _Controller extends AgyController {
-  _Controller() : super(backend: FakeNativeBackend(nativeLoaded: false));
+class _Controller extends HermeticTestController {
+  _Controller() : this._(FakeNativeBackend(nativeLoaded: false));
+  _Controller._(this.fakeBackend) : super(backend: fakeBackend);
+
+  final FakeNativeBackend fakeBackend;
 
   final List<String> checkedOut = [];
   final List<(String, String)> sent = [];
@@ -89,6 +92,20 @@ class _Controller extends AgyController {
           }
         : {};
   }
+}
+
+class _CompletedGitProcess extends Fake implements Process {
+  _CompletedGitProcess(String output)
+    : stdout = Stream.value(utf8.encode(output));
+
+  @override
+  final Stream<List<int>> stdout;
+
+  @override
+  final Stream<List<int>> stderr = const Stream.empty();
+
+  @override
+  final Future<int> exitCode = Future.value(0);
 }
 
 Future<void> _pumpPage(
@@ -194,7 +211,7 @@ void main() {
 
     controller.activeCascadeId = 'conversation-b';
     await _pumpInspector(tester, controller, InspectorTab.diffs);
-    expect(find.text('Uncommitted'), findsOneWidget);
+    expect(find.text('Agent edits (1)'), findsOneWidget);
     expect(image, findsOneWidget);
 
     await tester.tap(find.byTooltip('Collapse image diff'));
@@ -286,25 +303,63 @@ void main() {
   testWidgets('Git opens a branch literally named __create__', (tester) async {
     final controller = _Controller();
     addTearDown(controller.dispose);
-    await _pumpInspector(tester, controller, InspectorTab.git);
-    await tester.pumpAndSettle();
+    const worktreePath = '/synthetic/worktree';
+    final commands = <({String executable, List<String> args, String? root})>[];
+    await withGitProcessStarter(
+      () async {
+        await _pumpInspector(tester, controller, InspectorTab.git);
+        await tester.pumpAndSettle();
+        expect(find.text(worktreePath), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Switch or manage branches'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(_branch));
-    await tester.pumpAndSettle();
-    expect(controller.checkedOut, [_branch]);
-    expect(find.text('Create Branch'), findsNothing);
+        await tester.tap(find.byTooltip('Switch or manage branches'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(_branch));
+        await tester.pumpAndSettle();
+        expect(controller.checkedOut, [_branch]);
+        expect(find.text('Create Branch'), findsNothing);
+      },
+      (executable, args, {workingDirectory, environment}) async {
+        commands.add((
+          executable: executable,
+          args: args,
+          root: workingDirectory,
+        ));
+        return _CompletedGitProcess(
+          'worktree $worktreePath\x00'
+          'HEAD 0123456789012345678901234567890123456789\x00'
+          'branch refs/heads/worktree-test\x00\x00',
+        );
+      },
+    );
+    expect(commands, hasLength(1));
+    final command = commands.single;
+    expect(command.executable, 'git');
+    expect(command.root, fileUriToPath(controller.vcsState.repoPath));
+    expect(command.args, [
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      'worktree',
+      'list',
+      '--porcelain',
+      '-z',
+    ]);
   });
 
-  testWidgets('TerminalPage preserves and clears drafts by session', (
+  testWidgets('Inspector terminal preserves and clears drafts by session', (
     tester,
   ) async {
     final controller = _Controller()..startServer();
     addTearDown(controller.dispose);
+    await pumpUntilRunning(
+      tester,
+      controller,
+      isReady: () => controller.fakeBackend.serverState == 'running',
+    );
     await controller.refreshTerminals();
     controller.selectTerminal('one');
-    await _pumpPage(tester, TerminalPage(controller: controller));
+    await _pumpInspector(tester, controller, InspectorTab.terminal);
     final command = find.byType(TextField);
     String draft() => tester.widget<TextField>(command).controller!.text;
 
@@ -319,9 +374,9 @@ void main() {
     await tester.enterText(command, 'echo second');
     await select('First shell');
     expect(draft(), 'echo first');
-    await tester.tap(find.text('Run'));
+    await tester.tap(find.byTooltip('Run command'));
     await tester.pump();
-    expect(controller.sent, [('one', 'echo first\r\n')]);
+    expect(controller.sent, [('one', 'echo first\r')]);
     expect(draft(), isEmpty);
     await select('Second shell');
     expect(draft(), 'echo second');
@@ -386,20 +441,23 @@ void main() {
           );
         }
       });
-      final image = File(p.join(directory.path, 'preview.png'))
+      final swarm = Directory(p.join(directory.path, 'swarm'))..createSync();
+      final image = File(p.join(swarm.path, 'preview.png'))
         ..writeAsBytesSync(
           base64Decode(
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==',
           ),
         );
-      final swarm = Directory(p.join(directory.path, 'swarm'))..createSync();
       File(p.join(swarm.path, 'board.jsonl')).writeAsStringSync(
         jsonEncode({
           'from': 'reviewer',
           'body': 'Screenshot: ${image.path} | Review preview',
         }),
       );
-      final controller = _Controller()..activeCascadeId = directory.path;
+      debugSwarmBrainRoot = p.dirname(directory.path);
+      addTearDown(() => debugSwarmBrainRoot = null);
+      final controller = _Controller()
+        ..activeCascadeId = p.basename(directory.path);
       addTearDown(controller.dispose);
       final semantics = tester.ensureSemantics();
       try {
@@ -429,6 +487,13 @@ void main() {
             of: thumbnail,
             matching: find.byType(Image),
           );
+          final imageDeadline = DateTime.now().add(const Duration(seconds: 10));
+          while (imageWidget.evaluate().isEmpty &&
+              DateTime.now().isBefore(imageDeadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            await tester.pump();
+          }
+          expect(imageWidget, findsOneWidget);
           final focus = Focus.of(tester.element(imageWidget));
           for (var step = 0; step < 12 && !focus.hasPrimaryFocus; step++) {
             await tester.sendKeyEvent(LogicalKeyboardKey.tab);

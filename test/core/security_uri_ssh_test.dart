@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/design/surfaces.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/widgets/markdown_view.dart';
@@ -11,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _MarketplaceClient implements HttpClient {
   _MarketplaceClient(this.payload);
@@ -20,6 +22,9 @@ class _MarketplaceClient implements HttpClient {
 
   @override
   set connectionTimeout(Duration? value) {}
+
+  @override
+  set findProxy(String Function(Uri url)? f) {}
 
   @override
   Future<HttpClientRequest> getUrl(Uri url) async =>
@@ -209,7 +214,7 @@ void main() {
     launched.clear();
     final tempDir = Directory.systemTemp.createTempSync('agy-sec-uri-');
     addTearDown(() => tempDir.deleteSync(recursive: true));
-    final ctrl = AgyController(
+    final ctrl = createHermeticController(
       backend: FakeNativeBackend(nativeLoaded: false, serverState: 'running'),
       geminiConfigFile: File('${tempDir.path}/gemini.json'),
     );
@@ -317,7 +322,7 @@ void main() {
     ]);
 
     launched.clear();
-    final ctrl = AgyController(backend: FakeNativeBackend());
+    final ctrl = createHermeticController(backend: FakeNativeBackend());
     addTearDown(ctrl.dispose);
     final payload = utf8.encode(
       jsonEncode({
@@ -362,11 +367,27 @@ void main() {
 
     final docsButtons = find.text('Docs');
     expect(docsButtons, findsNWidgets(2));
-    await tester.tap(docsButtons.first);
+    final unsafeCard = find
+        .ancestor(
+          of: find.text('Unsafe Plugin'),
+          matching: find.byType(ExpressiveCard),
+        )
+        .first;
+    final safeCard = find
+        .ancestor(
+          of: find.text('Safe Plugin'),
+          matching: find.byType(ExpressiveCard),
+        )
+        .first;
+    await tester.tap(
+      find.descendant(of: unsafeCard, matching: find.text('Docs')),
+    );
     await tester.pumpAndSettle();
     expect(launched, isEmpty);
 
-    await tester.tap(docsButtons.last);
+    await tester.tap(
+      find.descendant(of: safeCard, matching: find.text('Docs')),
+    );
     await tester.pumpAndSettle();
     expect(launched.map((u) => u.toString()).toList(), [
       'https://docs.example.com/safe',

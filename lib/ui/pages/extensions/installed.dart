@@ -21,6 +21,18 @@ Widget buildPluginsList(
 }) {
   final scheme = Theme.of(context).colorScheme;
   final textTheme = Theme.of(context).textTheme;
+  if (ctrl.pluginsLoading && ctrl.plugins.isEmpty) {
+    return Center(
+      child: MediaQuery.disableAnimationsOf(context)
+          ? Icon(
+              Icons.hourglass_top_rounded,
+              size: 24,
+              color: scheme.primary,
+              semanticLabel: 'Loading plugins',
+            )
+          : const CircularProgressIndicator(),
+    );
+  }
   if (ctrl.plugins.isEmpty) {
     return Center(
       child: Padding(
@@ -45,6 +57,8 @@ Widget buildPluginsList(
       ),
     );
   }
+
+  final isRunning = ctrl.serverStatus.isRunning;
 
   return ValueListenableBuilder<TextEditingValue>(
     valueListenable: search,
@@ -74,18 +88,14 @@ Widget buildPluginsList(
                 spacing: 6,
                 children: [
                   FilledButton.tonal(
-                    onPressed: () {
-                      for (final upd in ctrl.pluginUpdates) {
-                        final cid = upd.customization?.id ?? upd.pluginId;
-                        unawaited(
-                          ctrl.installMarketplaceCustomization(
-                            cid,
-                            isUpgrade: true,
+                    onPressed: !isRunning || ctrl.isUpdatingAllPlugins
+                        ? null
+                        : () => unawaited(
+                            ctrl.updateAllPlugins(serverRunning: isRunning),
                           ),
-                        );
-                      }
-                    },
-                    child: const Text('Update All'),
+                    child: Text(
+                      ctrl.isUpdatingAllPlugins ? 'Updating…' : 'Update All',
+                    ),
                   ),
                   TextButton(
                     onPressed: () => unawaited(
@@ -147,10 +157,22 @@ Widget buildPluginsList(
                   _InstalledPluginTile(
                     plugin: pl,
                     update: ctrl.pluginUpdateFor(pl),
-                    onOpen: () => selectPlugin(pl.effectiveDirName),
-                    onToggle: pl.forceDisabled
+                    onOpen: () => selectPlugin(pl.pluginKey.encode()),
+                    onToggle:
+                        !isRunning ||
+                            pl.forceDisabled ||
+                            ctrl.isPluginToggling(pl)
                         ? null
                         : (v) => unawaited(ctrl.togglePluginEnabled(pl, v)),
+                    switchTooltip: !isRunning
+                        ? 'Connect to language_server'
+                        : (pl.forceDisabled
+                              ? (pl.disabledReason.isNotEmpty
+                                    ? pl.disabledReason
+                                    : 'Disabled by policy')
+                              : (pl.enabled
+                                    ? 'Disable plugin'
+                                    : 'Enable plugin')),
                   ),
               ],
             ),
@@ -166,12 +188,14 @@ class _InstalledPluginTile extends StatelessWidget {
     required this.update,
     required this.onOpen,
     required this.onToggle,
+    required this.switchTooltip,
   });
 
   final PluginItem plugin;
   final MarketplacePluginUpdateInfo? update;
   final VoidCallback onOpen;
   final ValueChanged<bool>? onToggle;
+  final String switchTooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -256,9 +280,12 @@ class _InstalledPluginTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Switch(
-              value: plugin.enabled && !plugin.forceDisabled,
-              onChanged: onToggle,
+            Tooltip(
+              message: switchTooltip,
+              child: Switch(
+                value: plugin.enabled && !plugin.forceDisabled,
+                onChanged: onToggle,
+              ),
             ),
           ],
         ),

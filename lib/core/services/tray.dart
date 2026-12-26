@@ -30,6 +30,7 @@ class TrayLifecycle {
   void attach(
     void Function(bool) setInTray, {
     void Function(String)? onOpenWorkspace,
+    Future<void> Function()? onQuitRequested,
   }) {
     if (defaultTargetPlatform == TargetPlatform.windows) {
       try {
@@ -42,6 +43,10 @@ class TrayLifecycle {
                 : '';
             if (uri.isNotEmpty) {
               onOpenWorkspace?.call(uri);
+            }
+          } else if (call.method == 'onQuitRequested') {
+            if (onQuitRequested != null) {
+              await onQuitRequested();
             }
           }
         });
@@ -91,6 +96,11 @@ class TrayLifecycle {
   Future<void> hideToTray() => _invoke('hideToTray');
   Future<void> quitApp() => _invoke('quitApp');
 
+  Future<void> showNotification({
+    required String title,
+    required String body,
+  }) => _invoke('showNotification', {'title': title, 'body': body});
+
   Future<void> setThemeMode(String mode) async {
     if (_session.disposed) return;
     final normalized = switch (mode.trim().toLowerCase()) {
@@ -108,7 +118,7 @@ class TrayLifecycle {
     try {
       await _trayChannel.invokeMethod<void>(method, arguments);
     } on MissingPluginException {
-      // Headless tests and non-runner hosts do not register the native tray channel.
+      // ignore-silent-catch: Headless tests and non-runner hosts do not register the native tray channel.
     } catch (e) {
       _reportCaught('TRAY', e, null, 'DEBUG');
     }

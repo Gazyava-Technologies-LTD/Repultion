@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _settings = ClientSettings(
   autoStartServer: false,
@@ -111,7 +112,7 @@ Future<void> _settle(WidgetTester tester, Future<void> future) async {
   await future;
 }
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_Backend backend) : super(backend: backend);
 
   @override
@@ -171,6 +172,7 @@ void main() {
           addTearDown(() => root.deleteSync(recursive: true));
           final target = File(p.join(root.path, 'file.txt'))
             ..writeAsStringSync('agent');
+          final resolvedTargetPath = target.resolveSymbolicLinksSync();
           final pin = File(p.join(root.path, '.pin'));
           final external = File(p.join(root.path, '.save'))
             ..writeAsStringSync('external');
@@ -199,7 +201,9 @@ void main() {
                 utf8.encode('agent'),
                 (pin: pin, staged: staged),
               ),
-              createFile: (path) => p.equals(path, target.path)
+              createFile: (path) =>
+                  (p.equals(path, target.path) ||
+                      p.equals(path, resolvedTargetPath))
                   ? racing
                   : outside.run(() => File(path)),
             ),
@@ -268,8 +272,10 @@ void main() {
           backend.failStart = false;
           controller.startServer();
         }
-        final probe = controller.rpc('Probe');
         await tester.pump();
+        await pumpWidgetUntil(tester, () => controller.serverStatus.isRunning);
+        final probe = controller.rpc('Probe');
+        await _settle(tester, probe);
         expect((await probe)['profile'], 'b');
         expect(backend.startServerCalls, 1);
       },
@@ -400,6 +406,7 @@ void main() {
           'git',
           args,
           workingDirectory: root.path,
+          environment: hermeticGitEnvironment,
         );
         expect(result.exitCode, 0, reason: result.stderr.toString());
       }

@@ -1,6 +1,5 @@
 import 'dart:ui' show PointerDeviceKind;
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
@@ -17,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _mainTitle =
     'How the desktop application arranges long conversation names';
@@ -26,7 +26,7 @@ const _splitHint = 'Reply in split view…';
 
 Finder _field(String hint) => find.widgetWithText(TextField, hint);
 
-class _DesktopController extends AgyController {
+class _DesktopController extends HermeticTestController {
   _DesktopController({
     this.existingChat = true,
     this.sendKeyMode = 'enter',

@@ -69,6 +69,16 @@ int get syntaxLineCacheEntryCount => _syntaxLineCache.length;
 @visibleForTesting
 int get syntaxLineCacheBytes => _syntaxLineCacheBytes;
 
+var _debugHighlightLineTokenizeCount = 0;
+
+@visibleForTesting
+int get debugHighlightLineTokenizeCount => _debugHighlightLineTokenizeCount;
+
+@visibleForTesting
+void resetDebugHighlightLineTokenizeCount() {
+  _debugHighlightLineTokenizeCount = 0;
+}
+
 /// Cached version of [highlightCodeLine] keyed by line, language, brightness,
 /// and font size so scrolling/hovering/resizing performs zero regex work.
 List<TextSpan> highlightCodeLineCached(
@@ -117,6 +127,8 @@ List<TextSpan> highlightCodeLineCached(
   return spans;
 }
 
+const int kMaxHighlightLineLength = 2048;
+
 /// Highlights a single line of source code into colored [TextSpan]s.
 List<TextSpan> highlightCodeLine(
   String line, {
@@ -129,6 +141,10 @@ List<TextSpan> highlightCodeLine(
     color: pal.plain,
   );
   if (line.isEmpty) return [TextSpan(text: '', style: style)];
+  if (line.length > kMaxHighlightLineLength) {
+    return [TextSpan(text: line, style: style)];
+  }
+  _debugHighlightLineTokenizeCount++;
 
   final trimmed = line.trimLeft();
   // Full-line comments for Python/Shell/YAML/CMake or C block comment continuations.

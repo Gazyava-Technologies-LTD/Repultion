@@ -259,25 +259,41 @@ class InspectorOverviewTab extends StatelessWidget {
     var totalAdded = 0;
     var totalRemoved = 0;
     var allStatsReady = true;
+    var hasOversizedDiff = false;
+    var hasTextDiff = false;
     for (final d in ctrl.activeDiffs) {
+      if (AgyController.classifyFilePreviewKind(fileUriToPath(d.uri)) ==
+          FilePreviewKind.image) {
+        continue;
+      }
+      hasTextDiff = true;
       final counts = state.diffs.diffStatsOrScheduleAsync(d);
       if (counts != null) {
         totalAdded += counts.added;
         totalRemoved += counts.removed;
       } else {
         allStatsReady = false;
+        if (state.diffs.isStatsOversized(d.uri)) {
+          hasOversizedDiff = true;
+        }
       }
     }
+    final usedStableFallback =
+        !allStatsReady &&
+        !hasOversizedDiff &&
+        state.diffs.lastStableOverviewTotals?.cascadeId == activeId;
     if (allStatsReady) {
       state.diffs.lastStableOverviewTotals = (
         cascadeId: activeId,
         added: totalAdded,
         removed: totalRemoved,
       );
-    } else if (state.diffs.lastStableOverviewTotals?.cascadeId == activeId) {
+    } else if (usedStableFallback) {
       totalAdded = state.diffs.lastStableOverviewTotals!.added;
       totalRemoved = state.diffs.lastStableOverviewTotals!.removed;
     }
+    final totalsPartial =
+        hasOversizedDiff || (!allStatsReady && hasTextDiff && !usedStableFallback);
 
     // Collect Subagents for this conversation.
     final subagents = ctrl.conversations
@@ -377,7 +393,7 @@ class InspectorOverviewTab extends StatelessWidget {
             ),
             divider,
           ],
-          _navigation(context, totalAdded, totalRemoved),
+          _navigation(context, totalAdded, totalRemoved, totalsPartial),
           if (showPrs) ...[
             divider,
             ..._pullRequests(context, pullRequests),
@@ -577,7 +593,12 @@ class InspectorOverviewTab extends StatelessWidget {
     );
   }
 
-  Widget _navigation(BuildContext context, int totalAdded, int totalRemoved) {
+  Widget _navigation(
+    BuildContext context,
+    int totalAdded,
+    int totalRemoved,
+    bool totalsPartial,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -586,8 +607,12 @@ class InspectorOverviewTab extends StatelessWidget {
           context,
           icon: Icons.difference_outlined,
           label: 'Review',
-          inlineDetail: (totalAdded > 0 || totalRemoved > 0)
-              ? InspectorDiffTotals(added: totalAdded, removed: totalRemoved)
+          inlineDetail: (totalAdded > 0 || totalRemoved > 0 || totalsPartial)
+              ? InspectorDiffTotals(
+                  added: totalAdded,
+                  removed: totalRemoved,
+                  partial: totalsPartial,
+                )
               : (ctrl.activeDiffs.isNotEmpty
                     ? _countPill(context, ctrl.activeDiffs.length)
                     : null),
@@ -1343,15 +1368,22 @@ class InspectorOverviewTab extends StatelessWidget {
 }
 
 class InspectorDiffTotals extends StatelessWidget {
-  const InspectorDiffTotals({super.key, required this.added, required this.removed});
+  const InspectorDiffTotals({
+    super.key,
+    required this.added,
+    required this.removed,
+    this.partial = false,
+  });
 
   final int added;
   final int removed;
+  final bool partial;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final prefix = partial ? '≥' : '';
     final style = theme.textTheme.labelSmall?.copyWith(
       fontWeight: FontWeight.w600,
       fontFeatures: const [FontFeature.tabularFigures()],
@@ -1362,11 +1394,11 @@ class InspectorDiffTotals extends StatelessWidget {
       runSpacing: 4,
       children: [
         Text(
-          '+$added',
+          '$prefix+$added',
           style: style?.copyWith(color: diffAddedForeground(scheme.brightness)),
         ),
         Text(
-          '-$removed',
+          '$prefix-$removed',
           style: style?.copyWith(
             color: diffRemovedForeground(scheme.brightness),
           ),

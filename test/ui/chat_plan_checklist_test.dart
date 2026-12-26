@@ -1,4 +1,3 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/timeline_index.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
@@ -10,8 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _PlanTestController extends AgyController {
+class _PlanTestController extends HermeticTestController {
   _PlanTestController({ClientSettings? initialSettings})
     : super(backend: FakeNativeBackend(initialSettings: initialSettings));
 

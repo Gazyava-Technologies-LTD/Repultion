@@ -100,6 +100,8 @@ class ComposerSendButton extends StatelessWidget {
     required this.useCtrlEnter,
     required this.onCancel,
     required this.onSubmit,
+    this.queuedCount = 0,
+    this.blockedByFailedMessage = false,
   });
 
   final bool generating;
@@ -108,11 +110,32 @@ class ComposerSendButton extends StatelessWidget {
   final bool useCtrlEnter;
   final VoidCallback onCancel;
   final VoidCallback? onSubmit;
+  final int queuedCount;
+  final bool blockedByFailedMessage;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final shortcut = useCtrlEnter ? 'Ctrl+Enter' : 'Enter';
+    final willQueue =
+        !sendImmediately &&
+        (generating || queuedCount > 0 || blockedByFailedMessage);
+    final blockedQueue = !sendImmediately && blockedByFailedMessage;
+    final tooltipMessage = generating && sendImmediately
+        ? 'Send immediately ($shortcut)'
+        : blockedQueue
+        ? 'Queue message — blocked by failed message ($shortcut)'
+        : willQueue
+        ? 'Queue message ($shortcut)'
+        : 'Send ($shortcut)';
+    final buttonKey = willQueue || generating
+        ? const ValueKey('btn_queue')
+        : const ValueKey('btn_send');
+    final buttonIcon = blockedQueue
+        ? Icons.schedule_send_rounded
+        : (generating || willQueue)
+        ? Icons.arrow_upward_rounded
+        : Icons.arrow_forward_rounded;
     return AnimatedSwitcher(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -143,12 +166,8 @@ class ComposerSendButton extends StatelessWidget {
               ),
             )
           : Tooltip(
-              key: ValueKey(generating ? 'btn_queue' : 'btn_send'),
-              message: generating
-                  ? (sendImmediately
-                        ? 'Send immediately ($shortcut)'
-                        : 'Queue message ($shortcut)')
-                  : 'Send ($shortcut)',
+              key: buttonKey,
+              message: tooltipMessage,
               child: FilledButton(
                 onPressed: hasContent ? onSubmit : null,
                 style: FilledButton.styleFrom(
@@ -159,12 +178,7 @@ class ComposerSendButton extends StatelessWidget {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   visualDensity: VisualDensity.standard,
                 ),
-                child: Icon(
-                  generating
-                      ? Icons.arrow_upward_rounded
-                      : Icons.arrow_forward_rounded,
-                  size: 18,
-                ),
+                child: Icon(buttonIcon, size: 18),
               ),
             ),
     );

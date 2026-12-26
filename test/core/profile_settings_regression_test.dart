@@ -2,16 +2,20 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(FakeNativeBackend backend, File geminiConfigFile)
-    : super(backend: backend, geminiConfigFile: geminiConfigFile);
+    : super(
+        backend: backend,
+        geminiConfigFile: geminiConfigFile,
+        watchSettings: true,
+      );
 
   @override
   Future<void> checkBackendUpdates({bool silent = false}) async {}
@@ -86,7 +90,7 @@ void main() {
       final directory = Directory.systemTemp.createTempSync('agy-gemini-test-');
       addTearDown(() => directory.deleteSync(recursive: true));
       final file = File(p.join(directory.path, 'config.json'));
-      final controller = AgyController(
+      final controller = createHermeticController(
         backend: FakeNativeBackend(nativeLoaded: false),
         geminiConfigFile: file,
       );
@@ -116,7 +120,7 @@ void main() {
       ..writeAsStringSync('{"keep":24,"userSettings":{"unknown":true}}');
     final controllers = List.generate(
       2,
-      (_) => AgyController(
+      (_) => createHermeticController(
         backend: FakeNativeBackend(nativeLoaded: false),
         geminiConfigFile: file,
       ),

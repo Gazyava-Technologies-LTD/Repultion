@@ -1,16 +1,29 @@
-use super::events::{EventQueue, QueuedEvent, WakeupCallback};
+use super::events::{EventNotice, EventQueue, QueuedEvent};
 use super::{AgyService, CoreEvent, ServerState, Subscription};
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::server::{bounded_log_line, MAX_LOG_BYTES};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 impl ServerState {
-    pub(super) fn abort_streams(&mut self) {
-        for (_, subscription) in self.subscriptions.drain() {
-            subscription.task.abort();
-        }
+    pub(super) fn take_aborted_streams(&mut self) -> Vec<(String, Subscription)> {
+        self.subscriptions
+            .drain()
+            .map(|(stream_id, subscription)| {
+                subscription.task.abort();
+                (stream_id, subscription)
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn abort_streams(&mut self) -> Vec<String> {
+        self.take_aborted_streams()
+            .into_iter()
+            .map(|(stream_id, _)| stream_id)
+            .collect()
     }
 
     pub(super) fn is_current_stream(&self, stream_id: &str, generation: u64) -> bool {
@@ -32,7 +45,7 @@ impl ServerState {
         generation: u64,
         error: Option<String>,
         events: &Mutex<EventQueue>,
-    ) -> Option<WakeupCallback> {
+    ) -> EventNotice {
         if self.is_current_stream(&stream_id, generation) {
             if let Some(subscription) = self.subscriptions.remove(&stream_id) {
                 let error = error.map(|error| {
@@ -49,7 +62,7 @@ impl ServerState {
                 return lock_or_recover(events).insert(item).1;
             }
         }
-        None
+        EventNotice::none()
     }
 }
 
@@ -59,7 +72,7 @@ impl AgyService {
         generation: u64,
         events: &Mutex<EventQueue>,
         stream_id: &str,
-        payload: Value,
+        payload: Box<RawValue>,
         stream_bytes: usize,
     ) -> CoreResult<()> {
         let capacity = Arc::clone(&lock_or_recover(events).stream_capacity);
@@ -205,6 +218,7 @@ impl AgyService {
         }
     }
 
+    #[cfg(test)]
     pub fn stop_all_streams(&self) {
         let _lifecycle = lock_or_recover(&self.lifecycle);
         let mut current = lock_or_recover(&self.server);

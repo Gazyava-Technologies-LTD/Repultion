@@ -1,10 +1,10 @@
-import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/terminal_output.dart';
 import '../theme.dart' show kCodeFontFamily;
 
 bool isCodeInputFocusExit(KeyEvent event) {
@@ -16,13 +16,82 @@ bool isCodeInputFocusExit(KeyEvent event) {
       !keyboard.isMetaPressed;
 }
 
-/// Native interactive ANSI PTY terminal surface (zero WebView):
-/// - Full SGR ANSI color & style parser (16-color, bright, 256-color, 24-bit RGB,
-///   bold, dim, italic, underline, inverse, reset).
-/// - VT100 carriage-return (`\r`) line overwrite & clear-screen (`\x1b[2J`) handling.
-/// - Direct keyboard forwarding: printable text, Enter, Backspace, Tab completion,
-///   Arrow keys (`\x1b[A/B/C/D`), Home/End/Esc, `Ctrl+C` (`\x03`), `Ctrl+D` (`\x04`),
-///   `Ctrl+L` (`\x0c`), `Ctrl+Z` (`\x1a`), and `Ctrl+V` clipboard paste.
+/// Encodes one key press for the PTY. Clipboard and focus stay in the widget.
+String? terminalBytesForKey(
+  KeyEvent event, {
+  required bool ctrl,
+  required bool alt,
+  required bool shift,
+}) {
+  if (event is! KeyDownEvent && event is! KeyRepeatEvent) return null;
+  final key = event.logicalKey;
+  final character = event.character;
+  final printable =
+      character != null &&
+          character.isNotEmpty &&
+          character.codeUnitAt(0) >= 0x20
+      ? character
+      : null;
+
+  // AltGr can appear as Control + Alt. Keep the composed character intact.
+  if (ctrl && alt) return printable;
+
+  if (ctrl) {
+    if (shift) return null;
+    final code = key.keyId;
+    if (code >= LogicalKeyboardKey.keyA.keyId &&
+        code <= LogicalKeyboardKey.keyZ.keyId) {
+      return String.fromCharCode(code & 0x1f);
+    }
+    return switch (key) {
+      LogicalKeyboardKey.bracketLeft => '\x1b',
+      LogicalKeyboardKey.space => '\x00',
+      LogicalKeyboardKey.arrowUp => '\x1b[1;5A',
+      LogicalKeyboardKey.arrowDown => '\x1b[1;5B',
+      LogicalKeyboardKey.arrowRight => '\x1b[1;5C',
+      LogicalKeyboardKey.arrowLeft => '\x1b[1;5D',
+      _ => null,
+    };
+  }
+
+  final code = key.keyId;
+  final altCharacter = alt && code >= 0x20 && code <= 0x10ffff
+      ? String.fromCharCode(code)
+      : null;
+  final bytes = switch (key) {
+    LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter => '\r',
+    LogicalKeyboardKey.backspace => '\x7f',
+    LogicalKeyboardKey.tab => shift ? '\x1b[Z' : '\t',
+    LogicalKeyboardKey.escape => '\x1b',
+    LogicalKeyboardKey.arrowUp => '\x1b[A',
+    LogicalKeyboardKey.arrowDown => '\x1b[B',
+    LogicalKeyboardKey.arrowRight => '\x1b[C',
+    LogicalKeyboardKey.arrowLeft => '\x1b[D',
+    LogicalKeyboardKey.home => '\x1b[H',
+    LogicalKeyboardKey.end => '\x1b[F',
+    LogicalKeyboardKey.insert => '\x1b[2~',
+    LogicalKeyboardKey.delete => '\x1b[3~',
+    LogicalKeyboardKey.pageUp => '\x1b[5~',
+    LogicalKeyboardKey.pageDown => '\x1b[6~',
+    LogicalKeyboardKey.f1 => '\x1bOP',
+    LogicalKeyboardKey.f2 => '\x1bOQ',
+    LogicalKeyboardKey.f3 => '\x1bOR',
+    LogicalKeyboardKey.f4 => '\x1bOS',
+    LogicalKeyboardKey.f5 => '\x1b[15~',
+    LogicalKeyboardKey.f6 => '\x1b[17~',
+    LogicalKeyboardKey.f7 => '\x1b[18~',
+    LogicalKeyboardKey.f8 => '\x1b[19~',
+    LogicalKeyboardKey.f9 => '\x1b[20~',
+    LogicalKeyboardKey.f10 => '\x1b[21~',
+    LogicalKeyboardKey.f11 => '\x1b[23~',
+    LogicalKeyboardKey.f12 => '\x1b[24~',
+    _ => printable ?? (shift ? altCharacter?.toUpperCase() : altCharacter),
+  };
+  return alt && bytes != null ? '\x1b$bytes' : bytes;
+}
+
+/// Interactive ANSI PTY surface with 16-color, 256-color and truecolor SGR,
+/// VT100 carriage-return overwrite, clear-screen handling and keyboard input.
 class AnsiTerminalView extends StatefulWidget {
   const AnsiTerminalView({
     super.key,
@@ -51,6 +120,9 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   ScrollController get _scrollCtrl =>
       widget.scrollController ?? _ownedScrollController;
   (TextStyle, bool, Color)? _parserStyle;
+  (TextStyle, TextScaler, TextDirection)? _metricsKey;
+  double _lineHeight = 0;
+  double _charWidth = 0;
   _AnsiLineBuffer? _buffer;
   String _parsedOutput = '';
   int _parsedCodeUnits = 0;
@@ -59,6 +131,26 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   bool _focused = false;
   int _focusRevision = 0;
   String? _selectedText;
+
+  void _ensureLineMetrics(
+    TextStyle baseStyle,
+    TextScaler scaler,
+    TextDirection direction,
+  ) {
+    final key = (baseStyle, scaler, direction);
+    if (_metricsKey == key) return;
+    const sample = 'MMMMMMMMMM';
+    final painter = TextPainter(
+      text: TextSpan(text: sample, style: baseStyle),
+      textDirection: direction,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    _lineHeight = painter.height;
+    _charWidth = painter.width / sample.length;
+    painter.dispose();
+    _metricsKey = key;
+  }
 
   @override
   void initState() {
@@ -154,100 +246,33 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     }
     final keyboard = HardwareKeyboard.instance;
     final ctrl = keyboard.isControlPressed;
-    final alt =
-        keyboard.isAltPressed ||
-        keyboard.isLogicalKeyPressed(LogicalKeyboardKey.altGraph);
+    final alt = keyboard.isAltPressed;
+    final altGraph = keyboard.isLogicalKeyPressed(LogicalKeyboardKey.altGraph);
     final shift = keyboard.isShiftPressed;
     final key = event.logicalKey;
 
-    // Windows AltGr reports Control + Alt simultaneously; bypass the Ctrl
-    // control-byte branch so AltGr characters (@, {, [, }, etc.) fall through.
-    if (ctrl && !alt) {
-      if (shift) {
-        if (key == LogicalKeyboardKey.keyC &&
-            (_selectedText?.isNotEmpty ?? false)) {
-          if (event is KeyDownEvent) _copySelection();
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      }
-      if (key == LogicalKeyboardKey.keyC) {
-        sendInput('\x03');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyD) {
-        sendInput('\x04');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyL) {
-        sendInput('\x0c');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyZ) {
-        sendInput('\x1a');
-        return KeyEventResult.handled;
-      }
+    if (ctrl && !alt && !altGraph && !keyboard.isMetaPressed) {
       if (key == LogicalKeyboardKey.keyV) {
         _paste();
         return KeyEventResult.handled;
       }
-      return KeyEventResult.ignored;
-    }
-
-    if (!ctrl) {
-      if (key == LogicalKeyboardKey.enter ||
-          key == LogicalKeyboardKey.numpadEnter) {
-        sendInput('\r');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.backspace) {
-        sendInput('\x7f');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.tab) {
-        sendInput('\t');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.escape) {
-        sendInput('\x1b');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowUp) {
-        sendInput('\x1b[A');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowDown) {
-        sendInput('\x1b[B');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowRight) {
-        sendInput('\x1b[C');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowLeft) {
-        sendInput('\x1b[D');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.home) {
-        sendInput('\x1b[H');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.end) {
-        sendInput('\x1b[F');
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.delete) {
-        sendInput('\x1b[3~');
+      if (shift &&
+          key == LogicalKeyboardKey.keyC &&
+          (_selectedText?.isNotEmpty ?? false)) {
+        if (event is KeyDownEvent) _copySelection();
         return KeyEventResult.handled;
       }
     }
 
-    final ch = event.character;
-    if (ch != null && ch.isNotEmpty && ch.codeUnitAt(0) >= 0x20) {
-      sendInput(ch);
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
+    final bytes = terminalBytesForKey(
+      event,
+      ctrl: ctrl || altGraph,
+      alt: alt || altGraph,
+      shift: shift,
+    );
+    if (bytes == null) return KeyEventResult.ignored;
+    sendInput(bytes);
+    return KeyEventResult.handled;
   }
 
   Future<void> _copySelection() async {
@@ -294,12 +319,25 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     );
 
     final parserStyle = (baseStyle, isDark, background);
-    if (_parserStyle != parserStyle ||
-        (widget.output != _parsedOutput &&
-            !widget.output.startsWith(_parsedOutput))) {
+    final existing = _buffer;
+    if (existing == null || _parserStyle != parserStyle) {
       _parserStyle = parserStyle;
       _buffer = _AnsiLineBuffer(baseStyle, isDark, background);
       _parsedOutput = '';
+    } else if (widget.output != _parsedOutput &&
+        !widget.output.startsWith(_parsedOutput)) {
+      final overlap = _findTrimmedSuffixOverlap(_parsedOutput, widget.output);
+      if (overlap != null) {
+        final appended = widget.output.substring(overlap);
+        if (appended.isNotEmpty) {
+          existing.append(appended);
+          _parsedCodeUnits += appended.length;
+        }
+        _parsedOutput = widget.output;
+      } else {
+        _buffer = _AnsiLineBuffer(baseStyle, isDark, background);
+        _parsedOutput = '';
+      }
     }
     final buffer = _buffer!;
     if (widget.output != _parsedOutput) {
@@ -311,9 +349,13 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     final tail = buffer.tail;
     final lineCount = buffer.lines.length + 1;
     final interactive = widget.onSendInput != null;
+    final pad = interactive ? 12.0 : 8.0;
     final hintStyle = baseStyle.copyWith(
       color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
     );
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    _ensureLineMetrics(baseStyle, scaler, direction);
     final output = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification is UserScrollNotification &&
@@ -324,33 +366,49 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       },
       child: SelectionArea(
         onSelectionChanged: (content) => _selectedText = content?.plainText,
-        child: ListView.builder(
-          controller: _scrollCtrl,
-          padding: EdgeInsets.all(interactive ? 12 : 8),
-          itemCount: lineCount,
-          itemBuilder: (context, index) {
-            final spans = index < buffer.lines.length
-                ? buffer.lines.elementAt(index).spans
-                : tail;
-            if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
-              return Text(
-                'Type directly. Ctrl+Shift+Tab moves focus out.',
-                style: hintStyle,
-              );
-            }
-            if (!interactive && lineCount == 1) {
-              return SelectableText.rich(
-                TextSpan(children: spans),
-                style: baseStyle,
-              );
-            }
-            final row = Text.rich(
-              TextSpan(children: spans, text: spans.isEmpty ? '\u200b' : null),
-              style: baseStyle,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxWidth = constraints.maxWidth - pad * 2;
+            final showingEmptyHint =
+                buffer.lines.isEmpty && tail.isEmpty && interactive;
+            final canUseFixedExtent =
+                !showingEmptyHint &&
+                !buffer.hasNonAscii &&
+                _lineHeight > 0 &&
+                _charWidth > 0 &&
+                maxWidth.isFinite &&
+                maxWidth > 0 &&
+                buffer.maxVisibleCells * _charWidth * 1.15 <= maxWidth;
+            return ListView.builder(
+              controller: _scrollCtrl,
+              padding: EdgeInsets.all(pad),
+              itemCount: lineCount,
+              itemExtent: canUseFixedExtent ? _lineHeight : null,
+              itemBuilder: (context, index) {
+                final spans = index < buffer.lines.length
+                    ? buffer.lines[index].spans
+                    : tail;
+                if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
+                  return Text(
+                    'Type directly. Ctrl+Shift+Tab moves focus out.',
+                    style: hintStyle,
+                  );
+                }
+                if (!interactive && lineCount == 1) {
+                  return SelectableText.rich(
+                    TextSpan(children: spans),
+                    style: baseStyle,
+                  );
+                }
+                final row = Text.rich(
+                  TextSpan(children: spans, text: spans.isEmpty ? '\u200b' : null),
+                  style: baseStyle,
+                );
+                return index < buffer.lines.length
+                    ? _TerminalSelectableLine(empty: spans.isEmpty, child: row)
+                    : row;
+              },
             );
-            return index < buffer.lines.length
-                ? _TerminalSelectableLine(empty: spans.isEmpty, child: row)
-                : row;
           },
         ),
       ),
@@ -530,56 +588,135 @@ Color _readableAnsiForeground(Color foreground, Color background) {
   return Color.lerp(foreground, endpoint, high)!;
 }
 
-final _ansiSequence = RegExp(
-  r'\x1B\[([0-?]*[ -/]*)([@-~])|\x1B\][\s\S]*?(?:\x07|\x1B\\)',
-);
-final _incompleteAnsiSequence = RegExp(r'\x1B(?:\[[0-?]*[ -/]*|\][\s\S]*)?$');
-
 /// Parses ANSI text for callers that need a single sequence of styled spans.
+/// Pass [maxColumn] as `null` when displaying static tool output that must not
+/// silently truncate lines wider than the default live-terminal limit (4096).
+class _IndexedLineBuffer<T> {
+  final _items = <T>[];
+  int _head = 0;
+
+  int get length => _items.length - _head;
+  bool get isEmpty => _head >= _items.length;
+  bool get isNotEmpty => _head < _items.length;
+
+  T operator [](int index) {
+    final i = _head + index;
+    if (index < 0 || i >= _items.length) {
+      throw RangeError.index(index, this, 'index', null, length);
+    }
+    return _items[i];
+  }
+
+  void addLast(T value) => _items.add(value);
+
+  T removeFirst() {
+    if (isEmpty) throw StateError('No element');
+    final value = _items[_head++];
+    if (_head >= _items.length) {
+      _items.clear();
+      _head = 0;
+    } else if (_head >= 1024 && _head * 2 >= _items.length) {
+      _items.removeRange(0, _head);
+      _head = 0;
+    }
+    return value;
+  }
+
+  void clear() {
+    _items.clear();
+    _head = 0;
+  }
+}
+
+bool _regionsEqual(String a, int aStart, String b, int bStart, int length) {
+  for (var i = length - 1; i >= 0; i--) {
+    if (a.codeUnitAt(aStart + i) != b.codeUnitAt(bStart + i)) return false;
+  }
+  return true;
+}
+
+int? _findTrimmedSuffixOverlap(String previous, String next) {
+  const minOverlap = 256;
+  const anchorLen = 128;
+  final prevLen = previous.length;
+  final nextLen = next.length;
+  if (prevLen < minOverlap || nextLen < minOverlap) return null;
+  final anchor = next.substring(0, anchorLen);
+  var searchFrom = math.max(1, prevLen - nextLen);
+  for (var attempts = 0; attempts < 16; attempts++) {
+    final drop = previous.indexOf(anchor, searchFrom);
+    if (drop < 0) return null;
+    final overlap = prevLen - drop;
+    if (overlap < minOverlap) return null;
+    if (overlap <= nextLen && _regionsEqual(previous, drop, next, 0, overlap)) {
+      return overlap;
+    }
+    searchFrom = drop + 1;
+  }
+  return null;
+}
+
 List<TextSpan> parseAnsiToTextSpans(
   String raw, {
   bool liveTerminal = false,
   required TextStyle baseStyle,
   required bool isDark,
   Color? terminalBackground,
+  int? maxColumn = _AnsiLineBuffer._maxColumn,
 }) {
   final background =
       terminalBackground ?? (isDark ? const Color(0xFF0E1116) : Colors.white);
-  final buffer = _AnsiLineBuffer(baseStyle, isDark, background)..append(raw);
+  final buffer = _AnsiLineBuffer(
+    baseStyle,
+    isDark,
+    background,
+    maxColumn: maxColumn,
+  )..append(raw);
   if (!liveTerminal && buffer.progressUpdate && buffer.column > 0) {
     buffer.eraseLine(0);
   }
   return [
-    for (final line in buffer.lines) ...[
-      ...line.spans,
-      TextSpan(text: '\n', style: line.breakStyle),
+    for (var i = 0; i < buffer.lines.length; i++) ...[
+      ...buffer.lines[i].spans,
+      TextSpan(text: '\n', style: buffer.lines[i].breakStyle),
     ],
     ...buffer.tail,
   ];
 }
 
 class _AnsiLineBuffer {
-  _AnsiLineBuffer(this.baseStyle, bool isDark, this.background)
-    : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
-      bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
+  _AnsiLineBuffer(
+    this.baseStyle,
+    bool isDark,
+    this.background, {
+    this.maxColumn = _maxColumn,
+  }) : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
+       bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
 
   static const _maxColumn = 4096;
   static const _maxPaddingCells = 256;
+  static const _maxLinePaddingCells = 4096;
   static const _maxHistoryLines = 16384;
   // Reserve space for the active line so writes need no history bookkeeping.
   static const _maxHistoryCells = 256 * 1024 - _maxColumn;
 
   final TextStyle baseStyle;
   final Color background;
+  final int? maxColumn;
   final List<Color> standard;
   final List<Color> bright;
   final lines =
-      ListQueue<({List<TextSpan> spans, TextStyle breakStyle, int cells})>();
+      _IndexedLineBuffer<({List<TextSpan> spans, TextStyle breakStyle, int cells})>();
   final _line = <({int rune, TextStyle style})>[];
   int _historyCells = 0;
+  int _maxHistoryLineCells = 0;
+  bool hasNonAscii = false;
+  int get maxVisibleCells => math.max(_maxHistoryLineCells, _line.length);
+  int _linePaddingCells = 0;
   List<TextSpan>? _tail;
   TextStyle? _style;
   String _pendingEscape = '';
+  int? _pendingOscBytes;
   int column = 0;
   bool progressUpdate = false;
   Color? fg;
@@ -587,7 +724,8 @@ class _AnsiLineBuffer {
   bool bold = false;
   bool dim = false;
   bool italic = false;
-  bool underline = false;
+  TextDecorationStyle? underline;
+  Color? underlineColor;
   bool inverse = false;
 
   TextStyle get _currentStyle => _style ??= currentStyle();
@@ -614,7 +752,11 @@ class _AnsiLineBuffer {
       backgroundColor: effBg,
       fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
       fontStyle: italic ? FontStyle.italic : FontStyle.normal,
-      decoration: underline ? TextDecoration.underline : TextDecoration.none,
+      decoration: underline == null
+          ? TextDecoration.none
+          : TextDecoration.underline,
+      decorationStyle: underline,
+      decorationColor: underlineColor,
     );
   }
 
@@ -643,6 +785,7 @@ class _AnsiLineBuffer {
   void _writeText(String text) {
     final style = _currentStyle;
     final blank = (rune: 0x20, style: style);
+    final colLimit = maxColumn;
     for (final rune in text.runes) {
       switch (rune) {
         case 0x0d: // Carriage return
@@ -650,24 +793,42 @@ class _AnsiLineBuffer {
           column = 0;
         case 0x0a: // Line feed
           final cells = _line.length + 1; // Include the line break.
-          while (lines.length >= _maxHistoryLines ||
-              _historyCells + cells > _maxHistoryCells) {
+          while (lines.isNotEmpty &&
+              (lines.length >= _maxHistoryLines ||
+                  _historyCells + cells > _maxHistoryCells)) {
             _historyCells -= lines.removeFirst().cells;
+          }
+          if (_historyCells < 0) _historyCells = 0;
+          if (_line.length > _maxHistoryLineCells) {
+            _maxHistoryLineCells = _line.length;
           }
           lines.addLast((spans: tail, breakStyle: style, cells: cells));
           _historyCells += cells;
           _line.clear();
+          _linePaddingCells = 0;
           _tail = null;
           progressUpdate = false;
           column = 0;
         case 0x08: // Backspace
           if (column > 0) column--;
         default:
-          if ((rune < 0x20 && rune != 0x09) || column >= _maxColumn) continue;
-          // Limit the work that one cursor jump can cause on the next write.
-          column = math.min(column, _line.length + _maxPaddingCells);
+          if ((rune < 0x20 && rune != 0x09) ||
+              (colLimit != null && column >= colLimit)) {
+            continue;
+          }
+          if (rune == 0x09 || rune >= 0x80) hasNonAscii = true;
+          // Limit the work that one cursor jump (or repeated jumps when
+          // maxColumn is null) can cause on the active line.
+          final maxPad = colLimit == null
+              ? math.min(
+                  _maxPaddingCells,
+                  math.max(0, _maxLinePaddingCells - _linePaddingCells),
+                )
+              : _maxPaddingCells;
+          column = math.min(column, _line.length + maxPad);
           while (_line.length < column) {
             _line.add(blank);
+            _linePaddingCells++;
           }
           final cell = (rune: rune, style: style);
           if (column == _line.length) {
@@ -704,6 +865,8 @@ class _AnsiLineBuffer {
   void _clearHistory() {
     lines.clear();
     _historyCells = 0;
+    _maxHistoryLineCells = 0;
+    hasNonAscii = false;
   }
 
   void append(String appended) {
@@ -711,43 +874,69 @@ class _AnsiLineBuffer {
     _pendingEscape = '';
     var offset = 0;
     while (offset < raw.length) {
-      final escape = raw.indexOf('\x1b', offset);
+      final escape = _pendingOscBytes == null
+          ? raw.indexOf('\x1b', offset)
+          : offset;
       if (escape < 0) {
         _writeText(raw.substring(offset));
         return;
       }
       if (escape > offset) _writeText(raw.substring(offset, escape));
-      final sequence = _ansiSequence.matchAsPrefix(raw, escape);
-      if (sequence == null) {
-        if (_incompleteAnsiSequence.matchAsPrefix(raw, escape) != null) {
-          _pendingEscape = raw.substring(escape);
-          return;
-        }
-        offset = escape + 1;
-      } else {
-        _control(sequence.group(2), sequence.group(1) ?? '');
-        offset = sequence.end;
+      final sequence = scanTerminalEscape(
+        raw,
+        escape,
+        oscBytes: _pendingOscBytes,
+      );
+      _pendingOscBytes = sequence.oscBytes;
+      if (sequence.incomplete) {
+        _pendingEscape = raw.substring(
+          _pendingOscBytes == null ? escape : sequence.end,
+        );
+        return;
       }
+      if (sequence.command case final String command) {
+        _control(command, sequence.params);
+      }
+      offset = sequence.end;
     }
   }
 
-  void _control(String? command, String paramsRaw) {
+  void _control(String command, String paramsRaw) {
+    if (paramsRaw.isNotEmpty && '<=>?'.contains(paramsRaw[0])) return;
     final param = int.tryParse(paramsRaw) ?? 0;
     final distance = math.max(1, param);
+    final colLimit = maxColumn;
     switch (command) {
       case 'C':
       case 'a':
-        if (column < _maxColumn) {
+        if (colLimit == null) {
+          final maxJump = math.min(
+            _maxPaddingCells,
+            math.max(0, _maxLinePaddingCells - _linePaddingCells),
+          );
+          final maxColumnPos = _line.length + maxJump;
+          if (column < maxColumnPos) {
+            column += math.min(distance, maxColumnPos - column);
+          }
+        } else if (column < colLimit) {
           column = math.min(
-            _maxColumn - 1,
-            column + math.min(distance, _maxColumn),
+            colLimit - 1,
+            column + math.min(distance, colLimit),
           );
         }
       case 'D':
         column = math.max(0, column - distance);
       case 'G':
       case '`':
-        column = math.min(_maxColumn - 1, distance - 1);
+        if (colLimit == null) {
+          final maxJump = math.min(
+            _maxPaddingCells,
+            math.max(0, _maxLinePaddingCells - _linePaddingCells),
+          );
+          column = math.min(distance - 1, _line.length + maxJump);
+        } else {
+          column = math.min(colLimit - 1, distance - 1);
+        }
       case 'K':
         eraseLine(param);
       case 'X':
@@ -762,6 +951,7 @@ class _AnsiLineBuffer {
           case 2:
             _clearHistory();
             _line.clear();
+            _linePaddingCells = 0;
             _tail = null;
             progressUpdate = false;
             column = 0;
@@ -775,18 +965,23 @@ class _AnsiLineBuffer {
 
   void _applySgr(String paramsRaw) {
     _style = null;
-    final codes = paramsRaw.isEmpty
-        ? const [0]
-        : paramsRaw.split(';').map((s) => int.tryParse(s) ?? 0).toList();
-    for (var i = 0; i < codes.length; i++) {
-      final c = codes[i];
+    final params = paramsRaw.split(';');
+    for (var i = 0; i < params.length; i++) {
+      final param = params[i];
+      if (param.contains(':')) {
+        _applySgrSubparams(param.split(':'));
+        continue;
+      }
+      final c = param.isEmpty ? 0 : int.tryParse(param);
+      if (c == null) continue;
       if (c == 0) {
         fg = null;
         bg = null;
         bold = false;
         dim = false;
         italic = false;
-        underline = false;
+        underline = null;
+        underlineColor = null;
         inverse = false;
       } else if (c == 1) {
         bold = true;
@@ -795,7 +990,7 @@ class _AnsiLineBuffer {
       } else if (c == 3) {
         italic = true;
       } else if (c == 4) {
-        underline = true;
+        underline = TextDecorationStyle.solid;
       } else if (c == 7) {
         inverse = true;
       } else if (c == 22) {
@@ -804,7 +999,7 @@ class _AnsiLineBuffer {
       } else if (c == 23) {
         italic = false;
       } else if (c == 24) {
-        underline = false;
+        underline = null;
       } else if (c == 27) {
         inverse = false;
       } else if (c >= 30 && c <= 37) {
@@ -815,39 +1010,78 @@ class _AnsiLineBuffer {
         bg = standard[c - 40].withValues(alpha: 0.35);
       } else if (c == 49) {
         bg = null;
+      } else if (c == 59) {
+        underlineColor = null;
       } else if (c >= 90 && c <= 97) {
         fg = bright[c - 90];
       } else if (c >= 100 && c <= 107) {
         bg = bright[c - 100].withValues(alpha: 0.35);
-      } else if (c == 38 || c == 48) {
-        final isFg = c == 38;
-        if (i + 2 < codes.length && codes[i + 1] == 5) {
-          final col = _ansi256Color(
-            codes[i + 2].clamp(0, 255),
-            standard,
-            bright,
-          );
-          if (isFg) {
-            fg = col;
-          } else {
-            bg = col.withValues(alpha: 0.35);
-          }
-          i += 2;
-        } else if (i + 4 < codes.length && codes[i + 1] == 2) {
-          final col = Color.fromARGB(
-            255,
-            codes[i + 2].clamp(0, 255),
-            codes[i + 3].clamp(0, 255),
-            codes[i + 4].clamp(0, 255),
-          );
-          if (isFg) {
-            fg = col;
-          } else {
-            bg = col.withValues(alpha: 0.35);
-          }
-          i += 4;
+      } else if ((c == 38 || c == 48 || c == 58) && i + 1 < params.length) {
+        final count = switch (int.tryParse(params[i + 1])) {
+          2 => 4,
+          5 => 2,
+          _ => 0,
+        };
+        if (count > 0 && i + count < params.length) {
+          _applySgrColor(c, params.sublist(i + 1, i + count + 1));
+          i += count;
         }
       }
     }
   }
+
+  void _applySgrSubparams(List<String> params) {
+    switch (params.first) {
+      case '4':
+        if (params.length != 2) return;
+        underline = switch (params[1]) {
+          '0' => null,
+          '1' => TextDecorationStyle.solid,
+          '2' => TextDecorationStyle.double,
+          '3' => TextDecorationStyle.wavy,
+          '4' => TextDecorationStyle.dotted,
+          '5' => TextDecorationStyle.dashed,
+          _ => underline,
+        };
+      case '38':
+      case '48':
+      case '58':
+        // The colon form can include an empty or default RGB color space.
+        if (params.length == 6 &&
+            int.tryParse(params[1]) == 2 &&
+            (params[2].isEmpty || int.tryParse(params[2]) == 0)) {
+          params.removeAt(2);
+        }
+        _applySgrColor(int.parse(params.first), params.sublist(1));
+    }
+  }
+
+  void _applySgrColor(int code, List<String> params) {
+    final mode = int.tryParse(params.first);
+    Color color;
+    if (params.length == 2 && mode == 5) {
+      final index = _colorComponent(params[1]);
+      if (index == null) return;
+      color = _ansi256Color(index, standard, bright);
+    } else if (params.length == 4 && mode == 2) {
+      final r = _colorComponent(params[1]);
+      final g = _colorComponent(params[2]);
+      final b = _colorComponent(params[3]);
+      if (r == null || g == null || b == null) return;
+      color = Color.fromARGB(255, r, g, b);
+    } else {
+      return;
+    }
+    switch (code) {
+      case 38:
+        fg = color;
+      case 48:
+        bg = color.withValues(alpha: 0.35);
+      case 58:
+        underlineColor = color;
+    }
+  }
+
+  int? _colorComponent(String value) =>
+      value.isEmpty ? 0 : int.tryParse(value)?.clamp(0, 255);
 }

@@ -11,4 +11,4 @@ PRODUCT_NAME = Repultion
 PRODUCT_BUNDLE_IDENTIFIER = dev.gitveu.agyClient
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 dev.gitveu. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 Gazyava Technologies LTD. Licensed under AGPL-3.0.

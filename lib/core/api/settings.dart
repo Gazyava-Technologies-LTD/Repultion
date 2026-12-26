@@ -60,6 +60,11 @@ mixin SettingsApi {
   void updateClientSettings(ClientSettings next) =>
       settingsController.updateClientSettings(next);
 
+  double? get inspectorWidth => settingsController.inspectorWidth;
+
+  void setInspectorWidth(double? width) =>
+      settingsController.setInspectorWidth(width);
+
   String? get cloudUnavailableReason =>
       serverPreferences.cloudUnavailableReason;
 
@@ -126,7 +131,7 @@ mixin SettingsApi {
   String get effectiveBackendsFolderPath =>
       backendUpdates.effectiveBackendsFolderPath;
 
-  void refreshAlphaGateState() => backendUpdates.refreshAlphaGateState();
+  Future<void> refreshAlphaGateState() => backendUpdates.refreshAlphaGateState();
 
   void setAlphaChannelOverride(bool next) =>
       backendUpdates.setAlphaChannelOverride(next);
@@ -140,6 +145,16 @@ mixin SettingsApi {
   Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) =>
       backendUpdates.installAndSwitchBackendVersion(release);
 
+  bool backendNeedsReinstall(InstalledBackendVersion installed) =>
+      backendUpdates.backendNeedsReinstall(installed);
+
+  Future<void> reinstallBackendVersion(String version) =>
+      backendUpdates.reinstallBackendVersion(version);
+
+  @visibleForTesting
+  set debugVerifyInstalledBackend(Future<void> Function(String path)? verify) =>
+      backendUpdates.debugVerifyInstalledBackend = verify;
+
   Future<void> applyBackendUpdate() => backendUpdates.applyBackendUpdate();
 
   Future<void> openBackendChangelog() => backendUpdates.openBackendChangelog();
@@ -148,8 +163,10 @@ mixin SettingsApi {
 
   String? get inAppNotice => desktopService.inAppNotice;
 
-  Map<String, dynamic> readClipboardMediaSync() =>
-      desktopService.readClipboardMediaSync();
+  Future<Map<String, dynamic>> readClipboardMedia() =>
+      desktopService.readClipboardMedia();
+
+  void setLastError(String message) => desktopService.setLastError(message);
 
   void setInAppNotice(String message) => desktopService.setInAppNotice(message);
 
@@ -168,7 +185,9 @@ mixin SettingsApi {
   Future<void> openSystemNotificationSettings() =>
       desktopService.openSystemNotificationSettings();
 
-  /// Launches a new independent AgyClient window, optionally opening [workspaceUri].
+  /// Launches a new Repultion window, optionally opening [workspaceUri].
+  /// The new window must use another account profile; an account already open
+  /// in this window is refused on startup.
   Future<void> openNewWindow({String? workspaceUri}) =>
       desktopService.openNewWindow(workspaceUri: workspaceUri);
 

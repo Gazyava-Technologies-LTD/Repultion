@@ -1,6 +1,6 @@
 use crate::config::{
-    apply_prevent_sleep, discover_language_server_binary_in, load_settings, save_settings,
-    ClientSettings,
+    apply_prevent_sleep, discover_language_server_binary_in, load_settings,
+    load_settings_recovering, save_settings, ClientSettings,
 };
 use crate::connect::MAX_CONNECT_FRAME_BYTES;
 use crate::error::{CoreError, CoreResult};
@@ -11,7 +11,7 @@ use rpc::RpcRegistry;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::runtime::Runtime;
 use tokio::sync::{
@@ -30,13 +30,22 @@ pub(crate) use events::{EventOwner, EventQueue};
 
 const MAX_EVENT_QUEUE: usize = 1024;
 const MAX_BATCH_EVENTS_BYTES: usize = 4 * 1024 * 1024;
-const MAX_RPC_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RPC_BYTES: usize = crate::connect::MAX_RPC_RESPONSE_BYTES * 2;
 const RPC_RESULT_RESERVE: usize = 256;
 const MAX_POOL_WORKERS: usize = 16;
+// 16 pool workers plus a PoolWorkerStatus emitted with the active primary owner.
+const POOL_STATUS_RESERVE: usize = MAX_POOL_WORKERS + 1;
 const MAX_ACTIVE_STREAMS: usize = 32;
 const MAX_OPEN_URLS: usize = 32;
-const MAX_STREAM_EVENTS: usize =
-    MAX_EVENT_QUEUE - MAX_PENDING_RPCS - MAX_ACTIVE_STREAMS - MAX_OPEN_URLS - MAX_POOL_WORKERS - 2;
+// VoiceTranscript events are not coalesced; reserve space for unpolled bursts.
+const VOICE_TRANSCRIPT_RESERVE: usize = 16;
+const MAX_STREAM_EVENTS: usize = MAX_EVENT_QUEUE
+    - MAX_PENDING_RPCS
+    - MAX_ACTIVE_STREAMS
+    - MAX_OPEN_URLS
+    - POOL_STATUS_RESERVE
+    - VOICE_TRANSCRIPT_RESERVE
+    - 2; // ServerStatus + VoiceState
 const MAX_PENDING_RPCS: usize = 96;
 const MAX_STREAM_EVENTS_PER_ID: usize = MAX_EVENT_QUEUE / 2;
 // Let each subscription queue at least one full frame while reserving space for others.
@@ -61,6 +70,28 @@ pub struct StartServerOptions {
     pub disable_sidecars: bool,
 }
 
+struct ProcessLease {
+    // Unlock and drop the OS file lock before releasing the in-process mutex
+    // so waiters in this process cannot observe our own lease file as busy,
+    // including across concurrent fork()+exec() in sibling threads.
+    file: std::fs::File,
+    _in_process: OwnedMutexGuard<()>,
+}
+
+impl Drop for ProcessLease {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedStartOptions {
+    binary_path: PathBuf,
+    app_data_dir: String,
+    isolated: bool,
+    disable_sidecars: bool,
+}
+
 #[derive(Default)]
 struct ServerState {
     pool_profile: Option<String>,
@@ -68,11 +99,12 @@ struct ServerState {
     next_subscription: u64,
     subscriptions: HashMap<String, Subscription>,
     status: ServerStatus,
+    start_options: Option<ResolvedStartOptions>,
     starting: Option<PendingStart>,
     running: Option<RunningServer>,
     stop_monitor: Option<oneshot::Sender<()>>,
-    process_lease: Option<OwnedMutexGuard<()>>,
-    terminating: Option<watch::Receiver<bool>>,
+    process_lease: Option<ProcessLease>,
+    terminating: Vec<watch::Receiver<bool>>,
 }
 
 struct Subscription {
@@ -88,8 +120,12 @@ struct PendingStart {
 
 pub struct AgyService {
     rt: Runtime,
+    default_data_dir: Option<PathBuf>,
     data_dir: Mutex<Option<PathBuf>>,
     settings: Mutex<ClientSettings>,
+    settings_write: Mutex<()>,
+    settings_epoch: AtomicU64,
+    settings_write_seq: AtomicU64,
     active_profile_id: Mutex<String>,
     server: Arc<Mutex<ServerState>>,
     pool: Mutex<HashMap<String, Arc<Mutex<ServerState>>>>,
@@ -108,6 +144,15 @@ pub struct AgyService {
 
 impl AgyService {
     pub fn new() -> CoreResult<Self> {
+        Self::with_data_dir(None)
+    }
+
+    /// Uses an explicit data directory, including when init omits it.
+    pub fn new_with_data_dir(dir: PathBuf) -> Self {
+        Self::with_data_dir(Some(dir)).expect("create service runtime")
+    }
+
+    fn with_data_dir(data_dir: Option<PathBuf>) -> CoreResult<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(4)
@@ -115,7 +160,7 @@ impl AgyService {
             .build()
             .map_err(|e| CoreError::Transport(format!("tokio runtime: {e}")))?;
 
-        let settings = load_settings(None).unwrap_or_default();
+        let settings = load_settings(data_dir.as_deref()).unwrap_or_default();
         let active_profile_id = if settings.active_account_id.trim().is_empty() {
             "default".to_string()
         } else {
@@ -124,8 +169,12 @@ impl AgyService {
         let events = EventQueue::default();
         Ok(Self {
             rt,
-            data_dir: Mutex::new(None),
+            default_data_dir: data_dir.clone(),
+            data_dir: Mutex::new(data_dir),
             settings: Mutex::new(settings),
+            settings_write: Mutex::new(()),
+            settings_epoch: AtomicU64::new(0),
+            settings_write_seq: AtomicU64::new(0),
             active_profile_id: Mutex::new(active_profile_id),
             server: Arc::new(Mutex::new(ServerState::default())),
             pool: Mutex::new(HashMap::new()),
@@ -143,15 +192,27 @@ impl AgyService {
         })
     }
 
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        lock_or_recover(&self.data_dir).clone()
+    }
+
     pub fn init(&self, opts: InitOptions) -> CoreResult<ClientSettings> {
         let dir = opts
             .data_dir
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
-        let loaded = load_settings(dir.as_deref())?;
+            .map(PathBuf::from)
+            .or_else(|| self.default_data_dir.clone());
+        let (loaded, recovered_backup) = load_settings_recovering(dir.as_deref())?;
         let log_path = crate::diag_log::init_log_path(dir.as_deref());
+        let active_account = if loaded.active_account_id.trim().is_empty()
+            || loaded.active_account_id == "default"
+        {
+            "default"
+        } else {
+            "[REDACTED]"
+        };
         crate::diag_log::log_line(
             "INFO",
             "CORE",
@@ -159,15 +220,44 @@ impl AgyService {
                 "init pid={} log={} active_account={} planner_mode={}",
                 std::process::id(),
                 log_path.display(),
-                loaded.active_account_id,
+                active_account,
                 loaded.planner_mode
             ),
         );
-        let mut data_dir = lock_or_recover(&self.data_dir);
-        let mut settings = lock_or_recover(&self.settings);
-        apply_prevent_sleep(loaded.prevent_sleep);
-        *data_dir = dir;
-        *settings = loaded.clone();
+        {
+            let mut data_dir = lock_or_recover(&self.data_dir);
+            let mut settings = lock_or_recover(&self.settings);
+            apply_prevent_sleep(loaded.prevent_sleep);
+            *data_dir = dir;
+            *settings = loaded.clone();
+            self.settings_epoch.fetch_add(1, Ordering::Relaxed);
+            self.settings_write_seq.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(backup_path) = recovered_backup {
+            let warning = format!(
+                "Corrupt client_settings.json was moved to {}; loaded default settings.",
+                backup_path.display()
+            );
+            crate::diag_log::log_line("WARN", "CORE", &warning);
+            crate::server::append_log(&self.logs, &warning);
+            let mut server = lock_or_recover(&self.server);
+            if server.status.last_error.is_none() {
+                server.status.last_error = Some(warning);
+            }
+        }
+        let reopened = {
+            let _lifecycle = lock_or_recover(&self.lifecycle);
+            let mut rpcs = lock_or_recover(&self.rpcs);
+            if rpcs.is_shutting_down() {
+                rpcs.reopen();
+                true
+            } else {
+                false
+            }
+        };
+        if reopened {
+            crate::diag_log::log_line("INFO", "CORE", "reopened RPC registry after shutdown");
+        }
         Ok(loaded)
     }
 
@@ -176,13 +266,35 @@ impl AgyService {
     }
 
     pub fn read_settings(&self) -> CoreResult<ClientSettings> {
-        let dir = lock_or_recover(&self.data_dir);
-        let mut current = lock_or_recover(&self.settings);
-        let loaded = load_settings(dir.as_deref())?;
-        if current.prevent_sleep != loaded.prevent_sleep {
-            apply_prevent_sleep(loaded.prevent_sleep);
+        self.read_settings_with(load_settings)
+    }
+
+    fn read_settings_with(
+        &self,
+        load: impl FnOnce(Option<&std::path::Path>) -> std::io::Result<ClientSettings>,
+    ) -> CoreResult<ClientSettings> {
+        let (dir, start_epoch, start_write_seq) = {
+            let dir = lock_or_recover(&self.data_dir).clone();
+            let epoch = self.settings_epoch.load(Ordering::Relaxed);
+            let write_seq = self.settings_write_seq.load(Ordering::Relaxed);
+            (dir, epoch, write_seq)
+        };
+        let loaded = load(dir.as_deref())?;
+        {
+            let current_dir = lock_or_recover(&self.data_dir);
+            let mut current = lock_or_recover(&self.settings);
+            if *current_dir == dir
+                && self.settings_epoch.load(Ordering::Relaxed) == start_epoch
+                && self.settings_write_seq.load(Ordering::Relaxed) == start_write_seq
+                && *current != loaded
+            {
+                if current.prevent_sleep != loaded.prevent_sleep {
+                    apply_prevent_sleep(loaded.prevent_sleep);
+                }
+                *current = loaded.clone();
+                self.settings_epoch.fetch_add(1, Ordering::Relaxed);
+            }
         }
-        *current = loaded.clone();
         Ok(loaded)
     }
 
@@ -191,11 +303,41 @@ impl AgyService {
         before: Option<ClientSettings>,
         next: ClientSettings,
     ) -> CoreResult<ClientSettings> {
-        let dir = lock_or_recover(&self.data_dir);
-        let mut current = lock_or_recover(&self.settings);
-        let merged = save_settings(dir.as_deref(), before.as_ref().unwrap_or(&current), &next)?;
-        apply_prevent_sleep(merged.prevent_sleep);
-        *current = merged.clone();
+        self.save_settings_with(before, next, save_settings, apply_prevent_sleep)
+    }
+
+    fn save_settings_with(
+        &self,
+        before: Option<ClientSettings>,
+        next: ClientSettings,
+        persist: impl FnOnce(
+            Option<&std::path::Path>,
+            &ClientSettings,
+            &ClientSettings,
+        ) -> std::io::Result<ClientSettings>,
+        on_prevent_sleep: impl FnOnce(bool),
+    ) -> CoreResult<ClientSettings> {
+        let _write = lock_or_recover(&self.settings_write);
+        let (dir, base, start_epoch) = {
+            let dir = lock_or_recover(&self.data_dir).clone();
+            let current = lock_or_recover(&self.settings);
+            let base = before.unwrap_or_else(|| current.clone());
+            let epoch = self.settings_epoch.load(Ordering::Relaxed);
+            // Mark a write in flight before releasing locks so an older read_settings
+            // that started earlier cannot commit stale data and invalidate this save.
+            self.settings_write_seq.fetch_add(1, Ordering::Relaxed);
+            (dir, base, epoch)
+        };
+        let merged = persist(dir.as_deref(), &base, &next)?;
+        {
+            let current_dir = lock_or_recover(&self.data_dir);
+            let mut current = lock_or_recover(&self.settings);
+            if *current_dir == dir && self.settings_epoch.load(Ordering::Relaxed) == start_epoch {
+                *current = merged.clone();
+                self.settings_epoch.fetch_add(1, Ordering::Relaxed);
+                on_prevent_sleep(merged.prevent_sleep);
+            }
+        }
         Ok(merged)
     }
 
@@ -205,6 +347,11 @@ impl AgyService {
 
     pub fn get_logs(&self) -> Vec<String> {
         lock_or_recover(&self.logs).iter().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn append_log_for_test(&self, line: &str) {
+        crate::server::append_log(&self.logs, line);
     }
 
     pub fn discover_binary(&self) -> Option<String> {
@@ -328,7 +475,7 @@ impl AgyService {
                     out.push_str("last_ls_logs:\n");
                     for line in tail.into_iter().rev() {
                         out.push_str("  ");
-                        out.push_str(line);
+                        out.push_str(&crate::diag_log::redact_line(line));
                         out.push('\n');
                     }
                 }

@@ -4,7 +4,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
-import 'package:agy_client/ui/pages/workspace_page.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/create_project_dialog.dart';
 import 'package:agy_client/ui/widgets/model_picker_popover.dart';
@@ -27,6 +27,7 @@ class _Controller extends LayoutSweepController {
     List<String> folderPathsOrUris = const [],
     String? name,
     bool isRemote = false,
+    bool reportError = true,
   }) => creation.future;
 
   @override
@@ -206,7 +207,19 @@ void main() {
   testWidgets('SHELL-11 same-file refresh preserves dirty edits', (
     tester,
   ) async {
-    await pump(tester, Scaffold(body: WorkspacePage(controller: ctrl)));
+    await pump(
+      tester,
+      Scaffold(
+        body: InspectorPanel(
+          controller: ctrl,
+          activeTab: InspectorTab.files,
+          onTabChanged: (_) {},
+          onClose: () {},
+        ),
+      ),
+    );
+    await tester.tap(find.text('Edit'));
+    await tester.pump();
     final editor = find.widgetWithText(TextField, 'original content');
     final buffer = tester.widget<TextField>(editor).controller!;
 
@@ -254,6 +267,7 @@ void main() {
         label: disabled.label,
         isButton: true,
         hasEnabledState: true,
+        hasSelectedState: true,
       ),
     );
     await tester.tap(option);

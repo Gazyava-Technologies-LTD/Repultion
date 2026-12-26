@@ -1,3 +1,5 @@
+import 'parsing.dart';
+
 class ModelOption {
   const ModelOption({
     required this.label,
@@ -53,14 +55,37 @@ class ModelOption {
     return {'model': id};
   }
 
-  factory ModelOption.fromJson(Map<String, dynamic> json) {
+  factory ModelOption.fromJson(Map<String, dynamic> json, {DateTime? now}) {
     final moa = json['modelOrAlias'] as Map<String, dynamic>?;
     final modelEnum = moa?['model'];
     final alias = moa?['alias'];
     final modelId = (json['modelId'] as String?)?.isNotEmpty == true
         ? json['modelId'] as String
         : (modelEnum?.toString() ?? alias?.toString() ?? json['label']?.toString() ?? '');
-    final quota = json['quotaInfo'] as Map<String, dynamic>?;
+    final quota = switch (json['quotaInfo']) {
+      final Map<String, dynamic> m => m,
+      _ => null,
+    };
+    final rawFraction = quota?['remainingFraction'];
+    final double? parsedFraction = switch (rawFraction) {
+      final num n when n.isFinite => n.toDouble(),
+      final String s => switch (double.tryParse(s.trim())) {
+        final double d when d.isFinite => d,
+        _ => null,
+      },
+      _ => null,
+    };
+    final rawResetTime = quota?['resetTime'];
+    final resetTime = parseTimestamp(rawResetTime);
+    final isActiveResetWindow =
+        resetTime != null && resetTime.isAfter(now ?? DateTime.now());
+    final resetTimeStr = rawResetTime is String
+        ? rawResetTime
+        : resetTime?.toUtc().toIso8601String();
+    final double? quotaRemainingFraction = quota == null
+        ? null
+        : (parsedFraction ??
+              (rawFraction == null && isActiveResetWindow ? 0.0 : null));
     return ModelOption(
       label: json['label']?.toString() ?? modelId,
       id: modelId,
@@ -74,8 +99,8 @@ class ModelOption {
       isPremium: json['isPremium'] == true,
       disabled: json['disabled'] == true,
       supportsImages: json['supportsImages'] == true,
-      quotaRemainingFraction: (quota?['remainingFraction'] as num?)?.toDouble(),
-      quotaResetTime: quota?['resetTime']?.toString(),
+      quotaRemainingFraction: quotaRemainingFraction,
+      quotaResetTime: resetTimeStr,
     );
   }
 }
@@ -109,7 +134,10 @@ class ModelFamilyGroup {
     for (final v in variants) {
       if (v.variantLabel.toLowerCase() == 'high' && !v.disabled) return v;
     }
-    return variants.first;
+    return variants.firstWhere(
+      (v) => !v.disabled,
+      orElse: () => variants.first,
+    );
   }
 
   static List<ModelFamilyGroup> fromModels(List<ModelOption> models) {

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:agy_client/core/agy_ffi.dart';
@@ -5,6 +7,7 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 void main() {
   group('AgyCoreFfi library candidates', () {
@@ -105,7 +108,7 @@ void main() {
               alphaChannelOverride: row.setting,
             ),
           );
-          final ctrl = AgyController(backend: fake);
+          final ctrl = createHermeticController(backend: fake);
           addTearDown(ctrl.dispose);
           await ctrl.initialize();
 
@@ -128,15 +131,27 @@ void main() {
 
   group('AgyController managedBackendsDir and drafts', () {
     test('effectiveBackendsFolderPath reflects custom dir and clearManagedBackendsDir', () async {
+      final defaultCtrl = AgyController(backend: MockAgyCoreBackend());
+      addTearDown(defaultCtrl.dispose);
+      expect(
+        defaultCtrl.effectiveBackendsFolderPath,
+        managedBackendsRootDir().path,
+      );
+
       final fake = FakeNativeBackend(
         initialSettings: const ClientSettings(autoStartServer: false),
       );
-      final ctrl = AgyController(backend: fake);
+      final backends = Directory.systemTemp.createTempSync('agy-backends-');
+      addTearDown(() => backends.deleteSync(recursive: true));
+      final ctrl = createHermeticController(
+        backend: fake,
+        managedBackendsDir: backends.path,
+      );
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
 
       expect(ctrl.managedBackendsOverrideDir, isNull);
-      expect(ctrl.effectiveBackendsFolderPath, managedBackendsRootDir().path);
+      expect(ctrl.effectiveBackendsFolderPath, backends.path);
 
       ctrl.updateClientSettings(
         ctrl.settings.copyWith(managedBackendsDir: r'D:\CustomBackends'),
@@ -148,7 +163,7 @@ void main() {
         ctrl.settings.copyWith(clearManagedBackendsDir: true),
       );
       expect(ctrl.managedBackendsOverrideDir, isNull);
-      expect(ctrl.effectiveBackendsFolderPath, managedBackendsRootDir().path);
+      expect(ctrl.effectiveBackendsFolderPath, backends.path);
     });
 
     test('switchBackendBinary updates path and restarts running server', () async {
@@ -156,7 +171,7 @@ void main() {
         serverState: 'running',
         initialSettings: const ClientSettings(autoStartServer: false),
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
 
@@ -170,7 +185,7 @@ void main() {
       final fake = FakeNativeBackend(
         initialSettings: const ClientSettings(autoStartServer: false),
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
 
@@ -213,7 +228,7 @@ void main() {
           ],
         ),
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
 
@@ -266,7 +281,7 @@ void main() {
           'RetrieveUserQuotaSummary': (_) => {'response': {'groups': []}},
         },
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
       expect(ctrl.authChecked, isFalse);
@@ -318,7 +333,7 @@ void main() {
           'RetrieveUserQuotaSummary': (_) => {'response': {}},
         },
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
       await ctrl.refreshAuthAndProfile();
@@ -350,7 +365,7 @@ void main() {
               },
         },
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
       await ctrl.refreshModels();
@@ -385,7 +400,7 @@ void main() {
           'RetrieveUserQuotaSummary': (_) => {'response': {'groups': []}},
         },
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
       await ctrl.startLogin(loginHintEmail: 'user@example.com');
@@ -401,7 +416,7 @@ void main() {
       final fake = FakeNativeBackend(
         initialSettings: const ClientSettings(autoStartServer: false),
       );
-      final ctrl = AgyController(backend: fake);
+      final ctrl = createHermeticController(backend: fake);
       await ctrl.initialize();
       expect(ctrl.plannerMode, 'planning');
 
@@ -411,7 +426,7 @@ void main() {
       expect(ClientSettings.fromJson(ctrl.settings.toJson()).plannerMode, 'fast');
       ctrl.dispose();
 
-      final restarted = AgyController(backend: fake);
+      final restarted = createHermeticController(backend: fake);
       addTearDown(restarted.dispose);
       await restarted.initialize();
       expect(restarted.plannerMode, 'fast');

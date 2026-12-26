@@ -1,4 +1,3 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/pages/chat/voice_controls.dart';
@@ -11,8 +10,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _VoiceUiController extends AgyController {
+class _VoiceUiController extends HermeticTestController {
   _VoiceUiController(FakeNativeBackend backend) : super(backend: backend);
 
   @override
@@ -121,8 +121,8 @@ void main() {
       selection: TextSelection(baseOffset: 8, extentOffset: 10),
     );
     insertTranscriptAtSelection(ctrl, 'this');
-    expect(ctrl.text, 'replace this now');
-    expect(ctrl.selection.baseOffset, 12);
+    expect(ctrl.text, 'replace me this now');
+    expect(ctrl.selection.baseOffset, 15);
   });
 
   testWidgets(
@@ -176,7 +176,18 @@ void main() {
       expect(backend.cancelVoiceCalls, 1);
       expect(find.text('Done'), findsNothing);
 
-      // Transcript insertion writes into composer input.
+      // Transcript after cancel is dropped until the next recording starts.
+      ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'cancelled note'});
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '',
+      );
+
+      // Start a new recording and verify transcript insertion writes into composer input.
+      await tester.tap(micFinder);
+      await tester.pump();
+      expect(backend.startVoiceCalls, 2);
       ctrl.emitVoiceTranscript({'targetKey': 'main', 'text': 'voice note'});
       await tester.pump();
       expect(
@@ -357,6 +368,19 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(tester.binding.transientCallbackCount, 0);
       expect(find.text('Transcribing speech…'), findsOneWidget);
+
+      // Cancelling state uses static icon under reduced motion with no overflow.
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': const VoiceState(
+          phase: VoicePhase.cancelling,
+          statusMessage: 'Cancelling…',
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(find.text('Cancelling…'), findsOneWidget);
 
       // Error state renders and dismiss clears it.
       ctrl.emitVoiceState({

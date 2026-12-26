@@ -95,7 +95,11 @@ class ConversationSummary {
   }
 
   bool get isRunning =>
-      status.contains('RUNNING') || notFullyIdle || hasRunningSubagents;
+      status.contains('RUNNING') ||
+      status.contains('CANCELING') ||
+      status.contains('CANCELLING') ||
+      notFullyIdle ||
+      hasRunningSubagents;
 
   bool get isWaitingForUser =>
       status.contains('WAITING') || waitingStepCount > 0;
@@ -191,4 +195,51 @@ class ConversationSummary {
       trajectoryType: trajType,
     );
   }
+
+  ConversationSummary copyWith({
+    String? trajectoryId,
+    String? title,
+    String? snippet,
+    String? workspaceName,
+    int? stepCount,
+    String? status,
+    DateTime? lastModifiedTime,
+    DateTime? createdTime,
+    List<String>? workspaceUris,
+    bool? notFullyIdle,
+    int? waitingStepCount,
+    int? backgroundTaskCount,
+    bool? hasRunningSubagents,
+    bool? pinned,
+    bool? starred,
+    bool? archived,
+    bool? isCloud,
+    String? projectId,
+    String? parentConversationId,
+    bool? isSubagent,
+    String? trajectoryType,
+  }) => ConversationSummary(
+    cascadeId: cascadeId,
+    trajectoryId: trajectoryId ?? this.trajectoryId,
+    title: title ?? this.title,
+    snippet: snippet ?? this.snippet,
+    workspaceName: workspaceName ?? this.workspaceName,
+    stepCount: stepCount ?? this.stepCount,
+    status: status ?? this.status,
+    lastModifiedTime: lastModifiedTime ?? this.lastModifiedTime,
+    createdTime: createdTime ?? this.createdTime,
+    workspaceUris: workspaceUris ?? this.workspaceUris,
+    notFullyIdle: notFullyIdle ?? this.notFullyIdle,
+    waitingStepCount: waitingStepCount ?? this.waitingStepCount,
+    backgroundTaskCount: backgroundTaskCount ?? this.backgroundTaskCount,
+    hasRunningSubagents: hasRunningSubagents ?? this.hasRunningSubagents,
+    pinned: pinned ?? this.pinned,
+    starred: starred ?? this.starred,
+    archived: archived ?? this.archived,
+    isCloud: isCloud ?? this.isCloud,
+    projectId: projectId ?? this.projectId,
+    parentConversationId: parentConversationId ?? this.parentConversationId,
+    isSubagent: isSubagent ?? this.isSubagent,
+    trajectoryType: trajectoryType ?? this.trajectoryType,
+  );
 }

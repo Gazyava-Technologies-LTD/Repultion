@@ -4,6 +4,7 @@ import 'dart:collection';
 import '../agy_ffi.dart';
 import '../chat/state.dart';
 import '../models.dart';
+import '../models/terminal_output.dart';
 import '../session.dart';
 
 class TerminalController {
@@ -27,7 +28,13 @@ class TerminalController {
   final Map<String, TerminalSession> sessionsById = {};
   final Map<String, String> _terminalDrafts = {};
   final Set<String> _terminalStreams = {};
-  final Set<String> _closingTerminals = {};
+  final Map<String, TerminalOutputBuffer> _terminalOutputs = {};
+  final Map<String, Completer<void>> _closingTerminals = {};
+  final Map<
+    String,
+    ({(int, int, String?) context, Object owner, Future<void> tail})
+  >
+  _inputChains = {};
   String? _activeTerminalId;
   int _terminalGeneration = 0;
   int _terminalListRequest = 0;
@@ -99,24 +106,30 @@ class TerminalController {
   void _ensureTerminalStream(TerminalSession session) {
     final id = session.terminalId;
     if (session.exitCode != null ||
-        _closingTerminals.contains(id) ||
+        _closingTerminals.containsKey(id) ||
         !_terminalStreams.add(id)) {
       return;
     }
     try {
-      _backend.startStream(
-        'term_$id',
+      const method = 'StreamTerminalOutput';
+      final service = _session.resolveServiceForRpc(
         kLanguageServerService,
-        'StreamTerminalOutput',
-        {'terminalId': id},
+        method,
       );
+      _backend.startStream('term_$id', service, method, {'terminalId': id});
+      _terminalOutputs
+          .putIfAbsent(id, TerminalOutputBuffer.new)
+          .expectReplay(session.output);
     } catch (e) {
       _terminalStreams.remove(id);
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
     }
   }
 
   void _removeTerminal(String terminalId) {
+    _inputChains.remove(terminalId);
+    _terminalOutputs.remove(terminalId);
+    _closingTerminals.remove(terminalId)?.complete();
     if (_terminalStreams.remove(terminalId)) {
       _backend.stopStream('term_$terminalId');
     }
@@ -126,12 +139,12 @@ class TerminalController {
   }
 
   void resetTerminals() {
+    _inputChains.clear();
     _terminalGeneration++;
     _terminalListRequest++;
     for (final id in sessionsById.keys.toList()) {
       _removeTerminal(id);
     }
-    _closingTerminals.clear();
   }
 
   Future<void> createTerminal() async {
@@ -161,7 +174,7 @@ class TerminalController {
       }
     } catch (e) {
       if (_session.disposed || generation != _terminalGeneration) return;
-      _session.lastError = e.toString();
+      _session.lastError = userMessage(e);
       _notify({});
     }
   }
@@ -174,19 +187,52 @@ class TerminalController {
     _notify({ChangeSlice.terminal});
   }
 
+  (int, int, String?) get _inputContext =>
+      (_terminalGeneration, _session.serverContext, _session.activeRemoteId);
+
   Future<void> sendTerminalInput(String terminalId, String input) async {
     if (!_callCanSendTerminalInput(terminalId)) return;
-    final generation = _terminalGeneration;
-    try {
-      await _rpc('SendTerminalInput', {
-        'terminalId': terminalId,
-        'input': input,
-      });
-    } catch (e) {
-      if (_session.disposed || generation != _terminalGeneration) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
+    final context = _inputContext;
+    final chain = _inputChains[terminalId];
+    final previous = chain?.context == context ? chain : null;
+    // A terminal ID can be reused after its previous session was removed.
+    final owner = previous?.owner ?? Object();
+
+    bool isCurrent() =>
+        !_session.disposed &&
+        context == _inputContext &&
+        identical(_inputChains[terminalId]?.owner, owner);
+
+    late final Future<void> next;
+    next = (previous?.tail ?? Future<void>.value())
+        .then((_) async {
+          // Already accepted input can continue if closing is rejected.
+          while (isCurrent()) {
+            final closing = _closingTerminals[terminalId];
+            if (closing == null) break;
+            await closing.future;
+          }
+          if (!isCurrent() || !_callCanSendTerminalInput(terminalId)) return;
+          try {
+            await _rpc('SendTerminalInput', {
+              'terminalId': terminalId,
+              'input': input,
+            });
+          } catch (e) {
+            // ignore-silent-catch: a retired terminal's failure is stale.
+            if (!isCurrent()) return;
+            _reportCaught('TERMINAL_INPUT', e);
+            _session.lastError = userMessage(e);
+            _notify({});
+          }
+        })
+        .whenComplete(() {
+          if (identical(_inputChains[terminalId]?.tail, next)) {
+            _inputChains.remove(terminalId);
+          }
+        });
+    _inputChains[terminalId] = (context: context, owner: owner, tail: next);
+    await next;
   }
 
   bool canSendTerminalInput(String terminalId) {
@@ -195,28 +241,39 @@ class TerminalController {
         _session.serverStatus.isRunning &&
         session != null &&
         session.exitCode == null &&
-        !_closingTerminals.contains(terminalId);
+        !_closingTerminals.containsKey(terminalId);
   }
 
   Future<void> closeTerminal(String terminalId) async {
-    if (!_session.serverStatus.isRunning ||
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
         !sessionsById.containsKey(terminalId) ||
-        !_closingTerminals.add(terminalId)) {
+        _closingTerminals.containsKey(terminalId)) {
       return;
     }
-    final generation = _terminalGeneration;
+    final context = _inputContext;
+    final closing = Completer<void>();
+    _closingTerminals[terminalId] = closing;
+
+    bool isCurrent() =>
+        !_session.disposed &&
+        context == _inputContext &&
+        identical(_closingTerminals[terminalId], closing);
+
     try {
       await _rpc('CloseTerminal', {'terminalId': terminalId, 'force': true});
-      if (_session.disposed || generation != _terminalGeneration) return;
+      if (!isCurrent()) return;
       _terminalListRequest++;
       _removeTerminal(terminalId);
       _activeTerminalId ??= sessionsById.keys.firstOrNull;
     } catch (e) {
-      if (_session.disposed || generation != _terminalGeneration) return;
-      _session.lastError = e.toString();
+      // ignore-silent-catch: a retired terminal's failure is stale.
+      if (!isCurrent()) return;
+      _reportCaught('TERMINAL_CLOSE', e);
+      _session.lastError = userMessage(e);
     } finally {
-      if (generation == _terminalGeneration) {
-        _closingTerminals.remove(terminalId);
+      if (identical(_closingTerminals[terminalId], closing)) {
+        _closingTerminals.remove(terminalId)?.complete();
       }
     }
     _notify({ChangeSlice.terminal});
@@ -232,15 +289,12 @@ class TerminalController {
       final existing = sessionsById[tid];
       if (existing == null || !_terminalStreams.contains(tid)) return;
       var next = existing;
-      if (payload['output'] is String) {
-        final decoded = decodeBase64Utf8(payload['output'] as String);
-        if (decoded.isNotEmpty) _session.receivedTerminalOutput = true;
-        final combined = next.output + decoded;
-        next = next.copyWith(
-          output: combined.length > 100000
-              ? combined.substring(combined.length - 80000)
-              : combined,
-        );
+      if (payload['output'] case final String output) {
+        final updated = _terminalOutputs[tid]!.append(existing.output, output);
+        if (updated != existing.output) {
+          _session.receivedTerminalOutput = true;
+          next = next.copyWith(output: updated);
+        }
       }
       if (payload['title'] is String &&
           (payload['title'] as String).isNotEmpty) {
@@ -262,6 +316,7 @@ class TerminalController {
   void onTerminalClosed(String streamId) {
     final terminalId = streamId.substring(5);
     if (_terminalStreams.remove(terminalId)) {
+      _terminalOutputs[terminalId]!.finishReplay();
       unawaited(_reconcileTerminals(restartStreams: false));
     }
   }

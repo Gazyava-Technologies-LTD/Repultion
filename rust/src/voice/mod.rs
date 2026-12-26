@@ -3,12 +3,16 @@ pub mod models;
 pub mod stt;
 
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use crate::config::{voice_root_dir, ClientSettings};
 use crate::error::{CoreError, CoreResult};
@@ -29,7 +33,7 @@ use self::stt::{transcribe_local_with_sherpa, transcribe_openai_compatible};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceState {
-    /// "idle" | "recording" | "transcribing" | "installing"
+    /// "idle" | "starting" | "recording" | "transcribing" | "installing" | "cancelling"
     pub phase: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_key: Option<String>,
@@ -40,6 +44,8 @@ pub struct VoiceState {
     pub status_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default)]
+    pub generation: u64,
 }
 
 impl Default for VoiceState {
@@ -52,6 +58,7 @@ impl Default for VoiceState {
             progress: 0.0,
             status_message: None,
             error: None,
+            generation: 0,
         }
     }
 }
@@ -70,12 +77,23 @@ pub struct VoiceStatus {
     pub state: VoiceState,
 }
 
+struct FailedRecording {
+    target_key: String,
+    samples: Vec<i16>,
+    elapsed_ms: u64,
+}
+
 #[derive(Default)]
 struct Inner {
     state: VoiceState,
     generation: u64,
     active_capture: Option<CaptureHandle>,
     cancel_task: Option<watch::Sender<bool>>,
+    active_task_gen: Option<u64>,
+    active_task: Option<JoinHandle<()>>,
+    last_failed_recording: Option<FailedRecording>,
+    #[cfg(test)]
+    test_transcripts: Vec<(String, String)>,
 }
 
 pub struct VoiceController {
@@ -86,6 +104,201 @@ impl Default for VoiceController {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[cfg(test)]
+type StatusProbe = fn(&ClientSettings, &Path) -> (Option<PathBuf>, Vec<VoiceInputDevice>);
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_STATUS_PROBE: std::cell::Cell<Option<StatusProbe>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn probe_status_environment(
+    settings: &ClientSettings,
+    root: &Path,
+) -> (Option<PathBuf>, Vec<VoiceInputDevice>) {
+    (
+        discover_sherpa_binary(settings.voice_runtime_path.as_deref(), root),
+        list_input_devices(),
+    )
+}
+
+pub(super) enum CommandOutcome {
+    Exited(Output),
+    Cancelled,
+    TimedOut,
+    SpawnFailed(std::io::Error),
+    WaitFailed(std::io::Error),
+}
+
+async fn kill_and_reap(
+    child: &mut Child,
+    stdout_task: JoinHandle<Vec<u8>>,
+    stderr_task: JoinHandle<Vec<u8>>,
+) {
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    stdout_task.abort();
+    stderr_task.abort();
+    let _ = stdout_task.await;
+    let _ = stderr_task.await;
+}
+
+const MAX_COMMAND_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+async fn read_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if reader.take(limit as u64).read_to_end(&mut buf).await.is_err() || buf.len() < limit {
+        return buf;
+    }
+    let mut discard = [0_u8; 8192];
+    while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
+    buf
+}
+
+pub(super) async fn run_command_cancellable(
+    mut cmd: Command,
+    timeout: Option<Duration>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> CommandOutcome {
+    if *cancel_rx.borrow() {
+        return CommandOutcome::Cancelled;
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => return CommandOutcome::SpawnFailed(err),
+    };
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_task = tokio::spawn(async move {
+        match stdout_pipe {
+            Some(ref mut out) => read_pipe_bounded(out, MAX_COMMAND_OUTPUT_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+    let stderr_task = tokio::spawn(async move {
+        match stderr_pipe {
+            Some(ref mut err) => read_pipe_bounded(err, MAX_COMMAND_OUTPUT_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+
+    let status = if let Some(limit) = timeout {
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                kill_and_reap(&mut child, stdout_task, stderr_task).await;
+                return CommandOutcome::Cancelled;
+            }
+            res = tokio::time::timeout(limit, child.wait()) => match res {
+                Ok(Ok(status)) => status,
+                Ok(Err(err)) => {
+                    kill_and_reap(&mut child, stdout_task, stderr_task).await;
+                    return CommandOutcome::WaitFailed(err);
+                }
+                Err(_) => {
+                    kill_and_reap(&mut child, stdout_task, stderr_task).await;
+                    return CommandOutcome::TimedOut;
+                }
+            }
+        }
+    } else {
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                kill_and_reap(&mut child, stdout_task, stderr_task).await;
+                return CommandOutcome::Cancelled;
+            }
+            res = child.wait() => match res {
+                Ok(status) => status,
+                Err(err) => {
+                    kill_and_reap(&mut child, stdout_task, stderr_task).await;
+                    return CommandOutcome::WaitFailed(err);
+                }
+            }
+        }
+    };
+
+    let stdout = stdout_task.await.unwrap_or_default();
+    let stderr = stderr_task.await.unwrap_or_default();
+    CommandOutcome::Exited(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+pub(super) fn apply_no_window_tokio(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+const MAX_MTIME_DEPTH: usize = 4;
+
+pub(super) fn newest_entry_mtime(dir: &Path) -> Option<SystemTime> {
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    let mut newest = meta.modified().ok();
+    collect_newest_mtime(dir, MAX_MTIME_DEPTH, &mut newest);
+    newest
+}
+
+fn collect_newest_mtime(dir: &Path, depth: usize, newest: &mut Option<SystemTime>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if let Ok(mtime) = meta.modified() {
+            *newest = Some(match *newest {
+                Some(prev) => prev.max(mtime),
+                None => mtime,
+            });
+        }
+        if meta.is_dir() {
+            collect_newest_mtime(&path, depth - 1, newest);
+        }
+    }
+}
+
+pub(super) fn is_dir_older_than(dir: &Path, max_age: Duration) -> bool {
+    if max_age.is_zero() {
+        return true;
+    }
+    let Some(mtime) = newest_entry_mtime(dir) else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(mtime)
+        .is_ok_and(|age| age >= max_age)
 }
 
 impl VoiceController {
@@ -99,13 +312,19 @@ impl VoiceController {
         lock_or_recover(&self.inner).state.clone()
     }
 
+    pub fn has_failed_recording(&self) -> bool {
+        lock_or_recover(&self.inner).last_failed_recording.is_some()
+    }
+
     pub fn status(&self, settings: &ClientSettings, data_dir: Option<&Path>) -> VoiceStatus {
         let root = voice_root_dir(data_dir);
-        let runtime = discover_sherpa_binary(settings.voice_runtime_path.as_deref(), &root);
+        let probe = probe_status_environment;
+        #[cfg(test)]
+        let probe = TEST_STATUS_PROBE.get().unwrap_or(probe);
+        let (runtime, devices) = probe(settings, &root);
         let active_model_id = effective_model_id(&settings.voice_model_id);
         let active_model_installed = is_model_installed(&root, &active_model_id);
         let models = list_model_statuses(&root);
-        let devices = list_input_devices();
         let state = self.current_state();
 
         VoiceStatus {
@@ -151,6 +370,7 @@ impl VoiceController {
             inner.state = VoiceState {
                 phase: "starting".to_string(),
                 target_key: Some(normalized_target.clone()),
+                generation,
                 ..VoiceState::default()
             };
             generation
@@ -183,6 +403,7 @@ impl VoiceController {
         let next_state = {
             let mut inner = lock_or_recover(&self.inner);
             if inner.generation != generation || inner.state.phase != "starting" {
+                drop(inner);
                 capture.cancel_and_join();
                 return Err(CoreError::InvalidInput(
                     "Voice input start was cancelled.".to_string(),
@@ -197,6 +418,7 @@ impl VoiceController {
                 progress: 0.0,
                 status_message: None,
                 error: None,
+                generation,
             };
             inner.state.clone()
         };
@@ -279,13 +501,18 @@ impl VoiceController {
         settings: ClientSettings,
         data_dir: Option<PathBuf>,
     ) -> CoreResult<VoiceState> {
-        let (capture, generation, target_key, next_state) = {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let root = voice_root_dir(data_dir.as_deref());
+        let next_state = {
             let mut inner = lock_or_recover(&self.inner);
             if inner.state.phase != "recording" {
                 return Ok(inner.state.clone());
             }
             let Some(capture) = inner.active_capture.take() else {
-                inner.state = VoiceState::default();
+                inner.state = VoiceState {
+                    generation: inner.generation,
+                    ..VoiceState::default()
+                };
                 return Ok(inner.state.clone());
             };
             capture.request_stop();
@@ -294,64 +521,142 @@ impl VoiceController {
                 .target_key
                 .clone()
                 .unwrap_or_else(|| "main".to_string());
+            let elapsed_ms = inner.state.elapsed_ms;
             inner.generation = inner.generation.wrapping_add(1);
             let generation = inner.generation;
+            inner.cancel_task = Some(cancel_tx);
+            inner.active_task_gen = Some(generation);
             inner.state = VoiceState {
                 phase: "transcribing".to_string(),
                 target_key: Some(target_key.clone()),
                 level: 0.0,
-                elapsed_ms: inner.state.elapsed_ms,
+                elapsed_ms,
                 progress: 0.0,
                 status_message: Some("Transcribing speech…".to_string()),
                 error: None,
+                generation,
             };
-            (capture, generation, target_key, inner.state.clone())
+            let state_snapshot = inner.state.clone();
+            let inner_arc = Arc::clone(&self.inner);
+            let events_task = Arc::clone(&events);
+            let handle = rt.spawn(async move {
+                let guard = TaskExitGuard {
+                    inner: Arc::clone(&inner_arc),
+                    events: Arc::clone(&events_task),
+                    task_gen: generation,
+                    finished: false,
+                };
+                if let Some(state) = current_state_if_gen(&inner_arc, generation, "transcribing") {
+                    emit_state(&events_task, state);
+                }
+                let finish_res = tokio::task::spawn_blocking(capture_finish(capture)).await;
+                let samples = match finish_res {
+                    Ok(Ok(CaptureOutcome { samples, .. })) => samples,
+                    Ok(Err(err)) => {
+                        guard.finish(Some(err.to_string()));
+                        return;
+                    }
+                    Err(err) => {
+                        guard.finish(Some(format!("Audio capture task failed: {err}")));
+                        return;
+                    }
+                };
+
+                if *cancel_rx.borrow() || !is_current_gen(&inner_arc, generation) {
+                    guard.finish(None);
+                    return;
+                }
+
+                let error = run_transcription_task(
+                    inner_arc,
+                    events_task,
+                    generation,
+                    target_key,
+                    elapsed_ms,
+                    samples,
+                    settings,
+                    root,
+                    cancel_rx,
+                )
+                .await;
+                guard.finish(error);
+            });
+            inner.active_task = Some(handle);
+            state_snapshot
         };
 
-        emit_state(&events, next_state.clone());
+        Ok(next_state)
+    }
 
-        let inner_arc = Arc::clone(&self.inner);
+    #[allow(dead_code)]
+    pub(crate) fn retry_last_transcription(
+        &self,
+        rt: &Handle,
+        events: Arc<Mutex<EventQueue>>,
+        settings: ClientSettings,
+        data_dir: Option<PathBuf>,
+    ) -> CoreResult<VoiceState> {
         let root = voice_root_dir(data_dir.as_deref());
+        validate_engine_ready(&settings, &root)?;
+
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        {
+        let next_state = {
             let mut inner = lock_or_recover(&self.inner);
-            if inner.generation == generation {
-                inner.cancel_task = Some(cancel_tx);
+            if inner.state.phase != "idle" {
+                return Err(CoreError::InvalidInput(format!(
+                    "Voice input is currently busy ({}).",
+                    inner.state.phase
+                )));
             }
-        }
-
-        rt.spawn(async move {
-            let finish_res = tokio::task::spawn_blocking(capture_finish(capture)).await;
-            let samples = match finish_res {
-                Ok(Ok(CaptureOutcome { samples, .. })) => samples,
-                Ok(Err(err)) => {
-                    if let Some(s) = set_idle_if_gen(&inner_arc, generation, Some(err.to_string()))
-                    {
-                        emit_state(&events, s);
-                    }
-                    return;
-                }
-                Err(err) => {
-                    if let Some(s) = set_idle_if_gen(
-                        &inner_arc,
-                        generation,
-                        Some(format!("Audio capture task failed: {err}")),
-                    ) {
-                        emit_state(&events, s);
-                    }
-                    return;
-                }
+            let Some(failed) = inner.last_failed_recording.take() else {
+                return Err(CoreError::InvalidInput(
+                    "No failed recording available to retry.".to_string(),
+                ));
             };
-
-            if *cancel_rx.borrow() || !is_current_gen(&inner_arc, generation) {
-                return;
-            }
-
-            run_transcription_task(
-                inner_arc, events, generation, target_key, samples, settings, root, cancel_rx,
-            )
-            .await;
-        });
+            inner.generation = inner.generation.wrapping_add(1);
+            let generation = inner.generation;
+            inner.cancel_task = Some(cancel_tx);
+            inner.active_task_gen = Some(generation);
+            inner.state = VoiceState {
+                phase: "transcribing".to_string(),
+                target_key: Some(failed.target_key.clone()),
+                level: 0.0,
+                elapsed_ms: failed.elapsed_ms,
+                progress: 0.0,
+                status_message: Some("Transcribing speech…".to_string()),
+                error: None,
+                generation,
+            };
+            let state_snapshot = inner.state.clone();
+            let inner_arc = Arc::clone(&self.inner);
+            let events_task = Arc::clone(&events);
+            let handle = rt.spawn(async move {
+                let guard = TaskExitGuard {
+                    inner: Arc::clone(&inner_arc),
+                    events: Arc::clone(&events_task),
+                    task_gen: generation,
+                    finished: false,
+                };
+                if let Some(state) = current_state_if_gen(&inner_arc, generation, "transcribing") {
+                    emit_state(&events_task, state);
+                }
+                let error = run_transcription_task(
+                    inner_arc,
+                    events_task,
+                    generation,
+                    failed.target_key,
+                    failed.elapsed_ms,
+                    failed.samples,
+                    settings,
+                    root,
+                    cancel_rx,
+                )
+                .await;
+                guard.finish(error);
+            });
+            inner.active_task = Some(handle);
+            state_snapshot
+        };
 
         Ok(next_state)
     }
@@ -362,7 +667,20 @@ impl VoiceController {
             inner.generation = inner.generation.wrapping_add(1);
             let capture = inner.active_capture.take();
             let cancel_tx = inner.cancel_task.take();
-            inner.state = VoiceState::default();
+            inner.last_failed_recording = None;
+            if inner.active_task_gen.is_some() {
+                inner.state = VoiceState {
+                    phase: "cancelling".to_string(),
+                    status_message: Some("Cancelling…".to_string()),
+                    generation: inner.generation,
+                    ..VoiceState::default()
+                };
+            } else {
+                inner.state = VoiceState {
+                    generation: inner.generation,
+                    ..VoiceState::default()
+                };
+            }
             (capture, cancel_tx, inner.state.clone())
         };
         if let Some(tx) = cancel_tx {
@@ -398,8 +716,35 @@ impl VoiceController {
             )));
         }
 
+        let root = voice_root_dir(data_dir.as_deref());
+        let runtime_override = settings.voice_runtime_path.clone();
+
+        self.install_local_with(rt, events, move |cancel_rx, on_progress| async move {
+            install_local_voice(
+                &root,
+                &resolved_model,
+                runtime_override.as_deref(),
+                cancel_rx,
+                &on_progress,
+            )
+            .await
+        })
+    }
+
+    fn install_local_with<F, Fut>(
+        &self,
+        rt: &Handle,
+        events: Arc<Mutex<EventQueue>>,
+        runner: F,
+    ) -> CoreResult<VoiceState>
+    where
+        F: FnOnce(watch::Receiver<bool>, Box<dyn Fn(f32, String) + Send + Sync>) -> Fut
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = CoreResult<()>> + Send + 'static,
+    {
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let (generation, next_state) = {
+        let next_state = {
             let mut inner = lock_or_recover(&self.inner);
             if inner.state.phase != "idle" {
                 return Err(CoreError::InvalidInput(format!(
@@ -410,6 +755,7 @@ impl VoiceController {
             inner.generation = inner.generation.wrapping_add(1);
             let generation = inner.generation;
             inner.cancel_task = Some(cancel_tx);
+            inner.active_task_gen = Some(generation);
             inner.state = VoiceState {
                 phase: "installing".to_string(),
                 target_key: None,
@@ -418,54 +764,48 @@ impl VoiceController {
                 progress: 0.0,
                 status_message: Some("Preparing download…".to_string()),
                 error: None,
+                generation,
             };
-            (generation, inner.state.clone())
-        };
-
-        emit_state(&events, next_state.clone());
-
-        let inner_arc = Arc::clone(&self.inner);
-        let root = voice_root_dir(data_dir.as_deref());
-        let runtime_override = settings.voice_runtime_path.clone();
-
-        rt.spawn(async move {
-            let inner_prog = Arc::clone(&inner_arc);
-            let events_prog = Arc::clone(&events);
-            let result = install_local_voice(
-                &root,
-                &resolved_model,
-                runtime_override.as_deref(),
-                cancel_rx,
-                move |progress, message| {
-                    let state = {
-                        let mut inner = lock_or_recover(&inner_prog);
-                        if inner.generation != generation || inner.state.phase != "installing" {
-                            return;
-                        }
-                        inner.state.progress = progress;
-                        inner.state.status_message = Some(message);
-                        inner.state.clone()
-                    };
-                    emit_state(&events_prog, state);
-                },
-            )
-            .await;
-
-            let error = match result {
-                Ok(()) => None,
-                Err(err) => {
-                    let msg = err.to_string();
-                    if msg == "Cancelled" {
-                        None
-                    } else {
-                        Some(msg)
-                    }
+            let state_snapshot = inner.state.clone();
+            let inner_arc = Arc::clone(&self.inner);
+            let events_task = Arc::clone(&events);
+            let handle = rt.spawn(async move {
+                let guard = TaskExitGuard {
+                    inner: Arc::clone(&inner_arc),
+                    events: Arc::clone(&events_task),
+                    task_gen: generation,
+                    finished: false,
+                };
+                if let Some(state) = current_state_if_gen(&inner_arc, generation, "installing") {
+                    emit_state(&events_task, state);
                 }
-            };
-            if let Some(state) = set_idle_if_gen(&inner_arc, generation, error) {
-                emit_state(&events, state);
-            }
-        });
+                let inner_prog = Arc::clone(&inner_arc);
+                let events_prog = Arc::clone(&events_task);
+                let on_progress: Box<dyn Fn(f32, String) + Send + Sync> =
+                    Box::new(move |progress, message| {
+                        let state = {
+                            let mut inner = lock_or_recover(&inner_prog);
+                            if inner.generation != generation || inner.state.phase != "installing" {
+                                return;
+                            }
+                            inner.state.progress = progress;
+                            inner.state.status_message = Some(message);
+                            inner.state.clone()
+                        };
+                        emit_state(&events_prog, state);
+                    });
+                let result = runner(cancel_rx, on_progress).await;
+
+                let error = match result {
+                    Ok(()) => None,
+                    Err(CoreError::InvalidInput(ref msg)) if msg == "Cancelled" => None,
+                    Err(err) => Some(err.to_string()),
+                };
+                guard.finish(error);
+            });
+            inner.active_task = Some(handle);
+            state_snapshot
+        };
 
         Ok(next_state)
     }
@@ -483,18 +823,92 @@ impl VoiceController {
     }
 
     pub fn shutdown(&self) {
-        let (capture, cancel_tx) = {
+        let (capture, cancel_tx, active_task) = {
             let mut inner = lock_or_recover(&self.inner);
             inner.generation = inner.generation.wrapping_add(1);
-            inner.state = VoiceState::default();
-            (inner.active_capture.take(), inner.cancel_task.take())
+            inner.active_task_gen = None;
+            let active_task = inner.active_task.take();
+            inner.last_failed_recording = None;
+            inner.state = VoiceState {
+                generation: inner.generation,
+                ..VoiceState::default()
+            };
+            (
+                inner.active_capture.take(),
+                inner.cancel_task.take(),
+                active_task,
+            )
         };
         if let Some(tx) = cancel_tx {
             let _ = tx.send(true);
         }
+        if let Some(task) = active_task {
+            task.abort();
+        }
         if let Some(capture) = capture {
             capture.cancel_and_join();
         }
+    }
+}
+
+struct TaskExitGuard {
+    inner: Arc<Mutex<Inner>>,
+    events: Arc<Mutex<EventQueue>>,
+    task_gen: u64,
+    finished: bool,
+}
+
+impl TaskExitGuard {
+    fn finish(mut self, error: Option<String>) {
+        self.finished = true;
+        if let Some(state) = finish_task_slot(&self.inner, self.task_gen, error) {
+            emit_state(&self.events, state);
+        }
+    }
+}
+
+impl Drop for TaskExitGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            if let Some(state) = finish_task_slot(&self.inner, self.task_gen, None) {
+                emit_state(&self.events, state);
+            }
+        }
+    }
+}
+
+fn finish_task_slot(
+    inner: &Mutex<Inner>,
+    task_gen: u64,
+    error: Option<String>,
+) -> Option<VoiceState> {
+    let mut guard = lock_or_recover(inner);
+    if guard.active_task_gen != Some(task_gen) {
+        return None;
+    }
+    guard.active_task_gen = None;
+    guard.active_task = None;
+    guard.cancel_task = None;
+    guard.active_capture = None;
+    let shown_error = if guard.generation == task_gen {
+        error
+    } else {
+        None
+    };
+    guard.state = VoiceState {
+        error: shown_error,
+        generation: guard.generation,
+        ..VoiceState::default()
+    };
+    Some(guard.state.clone())
+}
+
+fn current_state_if_gen(inner: &Mutex<Inner>, generation: u64, phase: &str) -> Option<VoiceState> {
+    let guard = lock_or_recover(inner);
+    if guard.generation == generation && guard.state.phase == phase {
+        Some(guard.state.clone())
+    } else {
+        None
     }
 }
 
@@ -548,9 +962,34 @@ fn set_idle_if_gen(
     guard.active_capture = None;
     guard.state = VoiceState {
         error,
+        generation: guard.generation,
         ..VoiceState::default()
     };
     Some(guard.state.clone())
+}
+
+fn save_failed_recording(
+    inner: &Mutex<Inner>,
+    generation: u64,
+    target_key: String,
+    samples: Vec<i16>,
+    elapsed_ms: u64,
+) {
+    let mut guard = lock_or_recover(inner);
+    if guard.generation == generation {
+        guard.last_failed_recording = Some(FailedRecording {
+            target_key,
+            samples,
+            elapsed_ms,
+        });
+    }
+}
+
+fn clear_failed_recording(inner: &Mutex<Inner>, generation: u64) {
+    let mut guard = lock_or_recover(inner);
+    if guard.generation == generation {
+        guard.last_failed_recording = None;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -565,32 +1004,52 @@ fn launch_transcription(
     root: PathBuf,
 ) {
     let (cancel_tx, cancel_rx) = watch::channel(false);
-    let (generation, state) = {
-        let mut guard = lock_or_recover(&inner);
-        if guard.generation != old_generation {
-            return;
-        }
-        guard.generation = guard.generation.wrapping_add(1);
-        let generation = guard.generation;
-        guard.cancel_task = Some(cancel_tx);
-        guard.state = VoiceState {
-            phase: "transcribing".to_string(),
-            target_key: Some(target_key.clone()),
-            level: 0.0,
-            elapsed_ms: guard.state.elapsed_ms,
-            progress: 0.0,
-            status_message: Some("Transcribing speech…".to_string()),
-            error: None,
-        };
-        (generation, guard.state.clone())
+    let mut guard = lock_or_recover(&inner);
+    if guard.generation != old_generation {
+        return;
+    }
+    let elapsed_ms = guard.state.elapsed_ms;
+    guard.generation = guard.generation.wrapping_add(1);
+    let generation = guard.generation;
+    guard.cancel_task = Some(cancel_tx);
+    guard.active_task_gen = Some(generation);
+    guard.state = VoiceState {
+        phase: "transcribing".to_string(),
+        target_key: Some(target_key.clone()),
+        level: 0.0,
+        elapsed_ms,
+        progress: 0.0,
+        status_message: Some("Transcribing speech…".to_string()),
+        error: None,
+        generation,
     };
-    emit_state(&events, state);
-    rt.spawn(async move {
-        run_transcription_task(
-            inner, events, generation, target_key, samples, settings, root, cancel_rx,
+    let inner_task = Arc::clone(&inner);
+    let events_task = Arc::clone(&events);
+    let handle = rt.spawn(async move {
+        let task_guard = TaskExitGuard {
+            inner: Arc::clone(&inner_task),
+            events: Arc::clone(&events_task),
+            task_gen: generation,
+            finished: false,
+        };
+        if let Some(state) = current_state_if_gen(&inner_task, generation, "transcribing") {
+            emit_state(&events_task, state);
+        }
+        let error = run_transcription_task(
+            inner_task,
+            events_task,
+            generation,
+            target_key,
+            elapsed_ms,
+            samples,
+            settings,
+            root,
+            cancel_rx,
         )
         .await;
+        task_guard.finish(error);
     });
+    guard.active_task = Some(handle);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -599,16 +1058,15 @@ async fn run_transcription_task(
     events: Arc<Mutex<EventQueue>>,
     generation: u64,
     target_key: String,
+    elapsed_ms: u64,
     samples: Vec<i16>,
     settings: ClientSettings,
     root: PathBuf,
     cancel_rx: watch::Receiver<bool>,
-) {
+) -> Option<String> {
     if let Err(msg) = validate_recorded_audio(&samples, VOICE_SAMPLE_RATE) {
-        if let Some(state) = set_idle_if_gen(&inner, generation, Some(msg)) {
-            emit_state(&events, state);
-        }
-        return;
+        clear_failed_recording(&inner, generation);
+        return Some(msg);
     }
 
     let result = if settings.voice_engine == "openai_compatible" {
@@ -624,35 +1082,17 @@ async fn run_transcription_task(
     } else {
         let model_id = effective_model_id(&settings.voice_model_id);
         let Some(spec) = find_model_spec(&model_id) else {
-            if let Some(state) = set_idle_if_gen(
-                &inner,
-                generation,
-                Some("Selected voice model is invalid.".into()),
-            ) {
-                emit_state(&events, state);
-            }
-            return;
+            save_failed_recording(&inner, generation, target_key, samples, elapsed_ms);
+            return Some("Selected voice model is invalid.".into());
         };
         let Some(binary) = discover_sherpa_binary(settings.voice_runtime_path.as_deref(), &root)
         else {
-            if let Some(state) = set_idle_if_gen(
-                &inner,
-                generation,
-                Some("Local speech engine is not installed.".to_string()),
-            ) {
-                emit_state(&events, state);
-            }
-            return;
+            save_failed_recording(&inner, generation, target_key, samples, elapsed_ms);
+            return Some("Local speech engine is not installed.".to_string());
         };
         let Some(files) = resolve_model_files(&model_dir(&root, spec.id), spec.kind) else {
-            if let Some(state) = set_idle_if_gen(
-                &inner,
-                generation,
-                Some("Selected voice model files are missing.".to_string()),
-            ) {
-                emit_state(&events, state);
-            }
-            return;
+            save_failed_recording(&inner, generation, target_key, samples, elapsed_ms);
+            return Some("Selected voice model files are missing.".to_string());
         };
         transcribe_local_with_sherpa(
             &binary,
@@ -665,45 +1105,39 @@ async fn run_transcription_task(
     };
 
     if !is_current_gen(&inner, generation) {
-        return;
+        return None;
     }
 
     match result {
         Ok(text) => {
             let trimmed = text.trim().to_string();
             if trimmed.is_empty() {
-                if let Some(state) = set_idle_if_gen(
-                    &inner,
-                    generation,
-                    Some(
-                        "No speech recognized. Try speaking closer to the microphone.".to_string(),
-                    ),
-                ) {
-                    emit_state(&events, state);
-                }
+                save_failed_recording(&inner, generation, target_key, samples, elapsed_ms);
+                Some("No speech recognized. Try speaking closer to the microphone.".to_string())
             } else {
+                clear_failed_recording(&inner, generation);
+                #[cfg(test)]
+                lock_or_recover(&inner)
+                    .test_transcripts
+                    .push((target_key.clone(), trimmed.clone()));
                 emit_event(
                     &events,
                     CoreEvent::VoiceTranscript {
                         target_key,
                         text: trimmed,
+                        generation,
                     },
                 );
-                if let Some(state) = set_idle_if_gen(&inner, generation, None) {
-                    emit_state(&events, state);
-                }
+                None
             }
         }
+        Err(CoreError::InvalidInput(ref msg)) if msg == "Transcription cancelled" => {
+            clear_failed_recording(&inner, generation);
+            None
+        }
         Err(err) => {
-            let msg = err.to_string();
-            let err_opt = if msg == "Transcription cancelled" {
-                None
-            } else {
-                Some(msg)
-            };
-            if let Some(state) = set_idle_if_gen(&inner, generation, err_opt) {
-                emit_state(&events, state);
-            }
+            save_failed_recording(&inner, generation, target_key, samples, elapsed_ms);
+            Some(err.to_string())
         }
     }
 }
@@ -783,5 +1217,445 @@ mod tests {
         assert!(!controller
             .delete_model("whisper-tiny", Some(dir.path()))
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn cancel_keeps_cancelling_phase_until_task_exits() {
+        let controller = VoiceController::new();
+        let events = Arc::new(Mutex::new(EventQueue::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_wait = Arc::clone(&started);
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let initial = controller
+            .install_local_with(
+                &Handle::current(),
+                Arc::clone(&events),
+                move |mut cancel_rx, _on_progress| async move {
+                    started.notify_one();
+                    let _ = cancel_rx.changed().await;
+                    let _ = release_rx.await;
+                    Err(CoreError::InvalidInput("Cancelled".to_string()))
+                },
+            )
+            .unwrap();
+        assert_eq!(initial.phase, "installing");
+
+        tokio::time::timeout(Duration::from_secs(10), started_wait.notified())
+            .await
+            .expect("install task did not start");
+
+        let cancelling = controller.cancel(&events);
+        assert_eq!(cancelling.phase, "cancelling");
+        assert_eq!(controller.current_state().phase, "cancelling");
+
+        // Second install, delete, and repeated cancel must respect cancelling phase.
+        let second = controller.install_local(
+            &Handle::current(),
+            Arc::clone(&events),
+            Some("whisper-tiny".to_string()),
+            ClientSettings::default(),
+            Some(dir.path().to_path_buf()),
+        );
+        assert!(second.is_err());
+        assert!(controller
+            .delete_model("whisper-tiny", Some(dir.path()))
+            .is_err());
+        assert_eq!(controller.cancel(&events).phase, "cancelling");
+
+        release_tx.send(()).unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while controller.current_state().phase != "idle" {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "voice controller stayed in {}",
+                controller.current_state().phase
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!controller
+            .delete_model("whisper-tiny", Some(dir.path()))
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn shutdown_aborts_active_task() {
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        let controller = VoiceController::new();
+        let events = Arc::new(Mutex::new(EventQueue::default()));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_wait = Arc::clone(&started);
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let initial = controller
+            .install_local_with(
+                &Handle::current(),
+                Arc::clone(&events),
+                move |_cancel_rx, _on_progress| async move {
+                    let _guard = DropSignal(Some(dropped_tx));
+                    started.notify_one();
+                    // Deliberately ignore cancel_rx to prove shutdown aborts the task.
+                    std::future::pending::<()>().await;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(initial.phase, "installing");
+
+        tokio::time::timeout(Duration::from_secs(10), started_wait.notified())
+            .await
+            .expect("install task did not start");
+
+        controller.shutdown();
+        tokio::time::timeout(Duration::from_secs(5), dropped_rx)
+            .await
+            .expect("shutdown did not abort active_task")
+            .unwrap();
+        assert_eq!(controller.current_state().phase, "idle");
+    }
+
+    #[tokio::test]
+    async fn last_failed_recording_is_kept_for_retry() {
+        let controller = VoiceController::new();
+        let events = Arc::new(Mutex::new(EventQueue::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let voice_root = voice_root_dir(Some(dir.path()));
+        let samples: Vec<i16> = (0..16_000)
+            .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+            .collect();
+        let settings = ClientSettings {
+            voice_engine: "local".to_string(),
+            voice_model_id: "whisper-tiny".to_string(),
+            ..ClientSettings::default()
+        };
+
+        {
+            let mut inner = lock_or_recover(&controller.inner);
+            inner.generation = 1;
+            inner.state.phase = "recording".to_string();
+            inner.state.elapsed_ms = 1_000;
+        }
+        launch_transcription(
+            &Handle::current(),
+            Arc::clone(&controller.inner),
+            Arc::clone(&events),
+            1,
+            "main".to_string(),
+            samples,
+            settings.clone(),
+            voice_root.clone(),
+        );
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while controller.current_state().phase != "idle" {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "transcription task did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(controller.current_state().error.is_some());
+        assert!(controller.has_failed_recording());
+
+        // Retrying before engine is ready must fail without dropping the saved buffer.
+        assert!(controller
+            .retry_last_transcription(
+                &Handle::current(),
+                Arc::clone(&events),
+                settings.clone(),
+                Some(dir.path().to_path_buf()),
+            )
+            .is_err());
+        assert!(controller.has_failed_recording());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = dir.path().join(models::sherpa_exe_name());
+            let mode_file = dir.path().join("sherpa.mode");
+            let script = format!(
+                "#!/bin/sh\n\
+                 mode=$(cat \"{mode_file}\")\n\
+                 if [ \"$mode\" = \"fail\" ]; then\n\
+                   echo \"boom\" >&2\n\
+                   exit 1\n\
+                 elif [ \"$mode\" = \"empty\" ]; then\n\
+                   echo '{{\"text\":\"   \"}}'\n\
+                 else\n\
+                   echo '{{\"text\":\"hello retry\"}}'\n\
+                 fi\n",
+                mode_file = mode_file.display()
+            );
+            std::fs::write(&bin, script).unwrap();
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+
+            let mdir = model_dir(&voice_root, "whisper-tiny");
+            std::fs::create_dir_all(&mdir).unwrap();
+            std::fs::write(mdir.join("tiny-encoder.int8.onnx"), b"e").unwrap();
+            std::fs::write(mdir.join("tiny-decoder.int8.onnx"), b"d").unwrap();
+            std::fs::write(mdir.join("tiny-tokens.txt"), b"t").unwrap();
+            std::fs::write(mdir.join(".ready"), b"ok\n").unwrap();
+
+            let ready_settings = ClientSettings {
+                voice_runtime_path: Some(bin.to_string_lossy().into_owned()),
+                ..settings.clone()
+            };
+
+            // Retry failure keeps the buffer.
+            std::fs::write(&mode_file, "fail").unwrap();
+            controller
+                .retry_last_transcription(
+                    &Handle::current(),
+                    Arc::clone(&events),
+                    ready_settings.clone(),
+                    Some(dir.path().to_path_buf()),
+                )
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while controller.current_state().phase != "idle" {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(controller.current_state().error.is_some());
+            assert!(controller.has_failed_recording());
+
+            // Empty transcript ("No speech recognized") keeps the buffer.
+            std::fs::write(&mode_file, "empty").unwrap();
+            controller
+                .retry_last_transcription(
+                    &Handle::current(),
+                    Arc::clone(&events),
+                    ready_settings.clone(),
+                    Some(dir.path().to_path_buf()),
+                )
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while controller.current_state().phase != "idle" {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(controller
+                .current_state()
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("No speech recognized")));
+            assert!(controller.has_failed_recording());
+
+            // Successful retry emits transcript and clears the saved buffer.
+            std::fs::write(&mode_file, "ok").unwrap();
+            let retried = controller
+                .retry_last_transcription(
+                    &Handle::current(),
+                    Arc::clone(&events),
+                    ready_settings,
+                    Some(dir.path().to_path_buf()),
+                )
+                .unwrap();
+            assert_eq!(retried.phase, "transcribing");
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while controller.current_state().phase != "idle" {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "retry transcription task did not finish"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(controller.current_state().error.is_none());
+            assert!(!controller.has_failed_recording());
+
+            let transcripts = lock_or_recover(&controller.inner).test_transcripts.clone();
+            assert_eq!(
+                transcripts,
+                vec![("main".to_string(), "hello retry".to_string())]
+            );
+        }
+
+        // cancel() clears any saved failed recording buffer.
+        {
+            let mut inner = lock_or_recover(&controller.inner);
+            inner.generation = inner.generation.wrapping_add(1);
+            let gen = inner.generation;
+            inner.state.phase = "recording".to_string();
+            inner.state.elapsed_ms = 500;
+            drop(inner);
+            let samples: Vec<i16> = (0..16_000)
+                .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+                .collect();
+            launch_transcription(
+                &Handle::current(),
+                Arc::clone(&controller.inner),
+                Arc::clone(&events),
+                gen,
+                "main".to_string(),
+                samples,
+                settings,
+                dir.path().join("missing-voice-root"),
+            );
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while controller.current_state().phase != "idle" {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(controller.has_failed_recording());
+        assert_eq!(controller.cancel(&events).phase, "idle");
+        assert!(!controller.has_failed_recording());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcript_carries_recording_generation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let controller = VoiceController::new();
+        let events = Arc::new(Mutex::new(EventQueue::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let voice_root = voice_root_dir(Some(dir.path()));
+        let settings = ClientSettings {
+            voice_engine: "local".to_string(),
+            voice_model_id: "whisper-tiny".to_string(),
+            ..ClientSettings::default()
+        };
+
+        let bin = dir.path().join(models::sherpa_exe_name());
+        std::fs::write(&bin, "#!/bin/sh\necho '{\"text\":\"hello gen\"}'\n").unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+
+        let mdir = model_dir(&voice_root, "whisper-tiny");
+        std::fs::create_dir_all(&mdir).unwrap();
+        std::fs::write(mdir.join("tiny-encoder.int8.onnx"), b"e").unwrap();
+        std::fs::write(mdir.join("tiny-decoder.int8.onnx"), b"d").unwrap();
+        std::fs::write(mdir.join("tiny-tokens.txt"), b"t").unwrap();
+        std::fs::write(mdir.join(".ready"), b"ok\n").unwrap();
+
+        let ready_settings = ClientSettings {
+            voice_runtime_path: Some(bin.to_string_lossy().into_owned()),
+            ..settings
+        };
+        let samples: Vec<i16> = (0..16_000)
+            .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+            .collect();
+
+        let mut transcript_gens = Vec::new();
+        for expected_min_gen in [1_u64, 2_u64] {
+            let prev_gen = {
+                let mut inner = lock_or_recover(&controller.inner);
+                inner.generation = inner.generation.wrapping_add(1);
+                let g = inner.generation;
+                inner.state.phase = "recording".to_string();
+                inner.state.elapsed_ms = 500;
+                g
+            };
+            assert!(prev_gen >= expected_min_gen);
+
+            launch_transcription(
+                &Handle::current(),
+                Arc::clone(&controller.inner),
+                Arc::clone(&events),
+                prev_gen,
+                "main".to_string(),
+                samples.clone(),
+                ready_settings.clone(),
+                voice_root.clone(),
+            );
+
+            let transcribing_state = controller.current_state();
+            assert_eq!(transcribing_state.phase, "transcribing");
+            assert!(transcribing_state.generation > prev_gen);
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while controller.current_state().phase != "idle" {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+
+            let batch = lock_or_recover(&events).drain_batch();
+            let mut found = None;
+            let mut transcript_idx = None;
+            let mut idle_idx = None;
+            for (idx, event) in batch.into_iter().enumerate() {
+                match event {
+                    CoreEvent::VoiceTranscript {
+                        target_key,
+                        text,
+                        generation,
+                    } => {
+                        assert_eq!(target_key, "main");
+                        assert_eq!(text, "hello gen");
+                        found = Some(generation);
+                        transcript_idx = Some(idx);
+                    }
+                    CoreEvent::VoiceState { state } => {
+                        assert!(state.generation >= transcribing_state.generation);
+                        if state.phase == "idle" {
+                            idle_idx = Some(idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let tgen = found.expect("expected VoiceTranscript event");
+            let t_idx = transcript_idx.expect("expected transcript index");
+            let i_idx = idle_idx.expect("expected idle VoiceState event");
+            assert!(
+                t_idx < i_idx,
+                "VoiceTranscript (idx {t_idx}) must precede VoiceState(idle) (idx {i_idx})"
+            );
+            assert_eq!(tgen, transcribing_state.generation);
+            assert_eq!(controller.current_state().generation, tgen);
+            transcript_gens.push(tgen);
+        }
+
+        assert!(transcript_gens[1] > transcript_gens[0]);
+    }
+
+    #[tokio::test]
+    async fn read_pipe_bounded_caps_and_drains_reader() {
+        let short = b"hello".to_vec();
+        let mut short_cursor = std::io::Cursor::new(short.clone());
+        assert_eq!(read_pipe_bounded(&mut short_cursor, 16).await, short);
+
+        let large = vec![b'x'; 20_000];
+        let mut large_cursor = std::io::Cursor::new(large.clone());
+        let got = read_pipe_bounded(&mut large_cursor, 128).await;
+        assert_eq!(got.len(), 128);
+        assert_eq!(large_cursor.position(), large.len() as u64);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_cancellable_caps_stdout_without_deadlock() {
+        let bytes = MAX_COMMAND_OUTPUT_BYTES + 128 * 1024;
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(format!("head -c {bytes} /dev/zero"));
+        let (_tx, mut rx) = watch::channel(false);
+        let outcome = run_command_cancellable(cmd, Some(Duration::from_secs(10)), &mut rx).await;
+        match outcome {
+            CommandOutcome::Exited(out) => {
+                assert!(out.status.success(), "expected exit 0, got {}", out.status);
+                assert_eq!(out.stdout.len(), MAX_COMMAND_OUTPUT_BYTES);
+                assert!(out.stderr.is_empty());
+            }
+            CommandOutcome::Cancelled => panic!("unexpected cancel"),
+            CommandOutcome::TimedOut => panic!("unexpected timeout"),
+            CommandOutcome::SpawnFailed(e) | CommandOutcome::WaitFailed(e) => {
+                panic!("unexpected io error: {e}")
+            }
+        }
     }
 }

@@ -11,6 +11,7 @@ class RpcDispatcher {
     required this._backend,
     required this._scheduleNextPoll,
     required this._reportCaught,
+    required this._readWakeupRegistered,
     this._onQuotaConsumingRpc,
   });
 
@@ -25,6 +26,7 @@ class RpcDispatcher {
   final AgyCoreBackend _backend;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final ReportCaught _reportCaught;
+  final bool Function() _readWakeupRegistered;
   final void Function(String profileId)? _onQuotaConsumingRpc;
   int _rpcSeq = 0;
 
@@ -47,10 +49,46 @@ class RpcDispatcher {
     return _submitRpc(method, body, service, timeout);
   }
 
+  final Map<String, ({bool isPrimary, int refs})> _pinnedPoolRoutes = {};
+
   String get primaryProfileId =>
       _session.serverProfileId ??
       _session.startingProfileId ??
       _readActiveAccount().id;
+
+  bool isPoolRoutePrimary(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty) return true;
+    final pinned = _pinnedPoolRoutes[trimmed];
+    if (pinned != null) return pinned.isPrimary;
+    return trimmed == primaryProfileId;
+  }
+
+  void Function() pinPoolRoute(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty) return () {};
+    final existing = _pinnedPoolRoutes[trimmed];
+    final isPrimary = existing?.isPrimary ?? (trimmed == primaryProfileId);
+    _pinnedPoolRoutes[trimmed] = (
+      isPrimary: isPrimary,
+      refs: (existing?.refs ?? 0) + 1,
+    );
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      final current = _pinnedPoolRoutes[trimmed];
+      if (current == null) return;
+      if (current.refs <= 1) {
+        _pinnedPoolRoutes.remove(trimmed);
+      } else {
+        _pinnedPoolRoutes[trimmed] = (
+          isPrimary: current.isPrimary,
+          refs: current.refs - 1,
+        );
+      }
+    };
+  }
 
   Future<Map<String, dynamic>> _submitRpc(
     String method,
@@ -58,13 +96,17 @@ class RpcDispatcher {
     String service,
     Duration timeout, {
     String? workerId,
+    String? requestedProfileId,
   }) {
     if (_session.disposed) {
       return Future.error(StateError('Controller disposed'));
     }
     if (workerId == null &&
         (_session.switchingProfile ||
-            primaryProfileId != _readActiveAccount().id)) {
+            primaryProfileId != _readActiveAccount().id ||
+            (requestedProfileId != null &&
+                requestedProfileId.isNotEmpty &&
+                requestedProfileId != primaryProfileId))) {
       return Future.error(StateError('Switching account'));
     }
     final rid = '${workerId == null ? 'req' : 'pool_req'}_${++_rpcSeq}';
@@ -98,7 +140,7 @@ class RpcDispatcher {
       if (_quotaConsumingMethods.contains(method)) {
         _onQuotaConsumingRpc?.call(ownerProfileId);
       }
-      if (pendingRpcs.length == 1 && !_backend.supportsEventWakeup) {
+      if (pendingRpcs.length == 1 && !_readWakeupRegistered()) {
         _scheduleNextPoll(onlyIfFaster: true);
       }
     } catch (e) {
@@ -126,12 +168,14 @@ class RpcDispatcher {
     Duration timeout = const Duration(seconds: 60),
   ]) {
     final trimmed = profileId.trim();
+    final isPrimary = isPoolRoutePrimary(trimmed);
     return _submitRpc(
       method,
       body,
       service,
       timeout,
-      workerId: trimmed.isEmpty || trimmed == primaryProfileId ? null : trimmed,
+      workerId: isPrimary ? null : trimmed,
+      requestedProfileId: isPrimary && trimmed.isNotEmpty ? trimmed : null,
     );
   }
 
@@ -171,8 +215,13 @@ class RpcDispatcher {
                 : <String, dynamic>{'value': data},
           );
         } else {
+          final rawError = ev.raw['error']?.toString() ?? 'RPC failed';
+          final code = ev.raw['code']?.toString() ?? parseRpcErrorCode(rawError);
+          final error = RpcError(rawError, code: code);
           completer.completeError(
-            StateError(ev.raw['error']?.toString() ?? 'RPC failed'),
+            error.isCancelled
+                ? RpcCancelledException(rawError, code)
+                : error,
           );
         }
       }

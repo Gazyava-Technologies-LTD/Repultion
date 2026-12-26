@@ -1,7 +1,10 @@
 #include "flutter_window.h"
 
+#include <flutter/method_result_functions.h>
 #include <shellapi.h>
 
+#include <climits>
+#include <cwchar>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,6 +17,8 @@ namespace {
 constexpr UINT kTrayIconMessage = WM_APP + 101;
 constexpr UINT kTrayMenuOpenId = 1001;
 constexpr UINT kTrayMenuQuitId = 1002;
+constexpr UINT_PTR kQuitFallbackTimerId = 2;  // Keep distinct from Win32Window's kResizeTimerId (1).
+constexpr UINT kQuitFallbackTimeoutMs = 3000;
 constexpr DWORD kMaxCopyDataWorkspaceBytes = 32768;
 
 Win32Window::AppThemeMode ParseThemeMode(const std::string& mode) {
@@ -36,6 +41,37 @@ std::string WideToUtf8(const std::wstring& wide) {
   WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
                       out.data(), size_needed, nullptr, nullptr);
   return out;
+}
+
+std::wstring Utf8ToWide(const std::string& utf8) {
+  if (utf8.empty() || utf8.size() > static_cast<size_t>(INT_MAX)) return {};
+  int size_needed = MultiByteToWideChar(
+      CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+  if (size_needed <= 0) return {};
+  std::wstring out(size_needed, L'\0');
+  int written = MultiByteToWideChar(
+      CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(),
+      size_needed);
+  if (written <= 0) return {};
+  out.resize(written);
+  return out;
+}
+
+template <size_t N>
+void CopyTruncatedWide(wchar_t (&dest)[N], const std::wstring& src) {
+  static_assert(N > 0, "Destination buffer must be non-empty");
+  size_t len = src.size();
+  if (len >= N) {
+    len = N - 1;
+    // Avoid splitting a UTF-16 surrogate pair at the truncation boundary.
+    if (len > 0 && src[len - 1] >= 0xD800 && src[len - 1] <= 0xDBFF) {
+      --len;
+    }
+  }
+  if (len > 0) {
+    std::wmemcpy(dest, src.data(), len);
+  }
+  dest[len] = L'\0';
 }
 
 }  // namespace
@@ -70,6 +106,8 @@ bool FlutterWindow::OnCreate() {
           &flutter::StandardMethodCodec::GetInstance());
   DragAcceptFiles(GetHandle(), TRUE);
 
+  alive_ = std::make_shared<bool>(true);
+
   // Native Windows System Tray integration (minimize to tray on close).
   tray_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -93,9 +131,41 @@ bool FlutterWindow::OnCreate() {
           } else {
             result->Error("INVALID_ARGS", "Expected string theme mode");
           }
+        } else if (call.method_name() == "showNotification") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          if (args == nullptr) {
+            result->Error("INVALID_ARGS", "Expected notification map");
+            return;
+          }
+          std::string title = "Repultion";
+          std::string body;
+          auto title_it = args->find(flutter::EncodableValue("title"));
+          if (title_it != args->end()) {
+            if (const auto* s = std::get_if<std::string>(&title_it->second)) {
+              title = *s;
+            } else {
+              result->Error("INVALID_ARGS", "Expected string title");
+              return;
+            }
+          }
+          auto body_it = args->find(flutter::EncodableValue("body"));
+          if (body_it != args->end()) {
+            if (const auto* s = std::get_if<std::string>(&body_it->second)) {
+              body = *s;
+            } else {
+              result->Error("INVALID_ARGS", "Expected string body");
+              return;
+            }
+          }
+          if (body.empty()) {
+            result->Error("INVALID_ARGS", "Expected non-empty body");
+            return;
+          }
+          const bool shown = ShowTrayNotification(title, body);
+          result->Success(flutter::EncodableValue(shown));
         } else if (call.method_name() == "quitApp") {
-          force_quit_ = true;
-          DestroyWindow(GetHandle());
+          ForceDestroyWindow();
           result->Success();
         } else {
           result->NotImplemented();
@@ -103,6 +173,23 @@ bool FlutterWindow::OnCreate() {
       });
   activate_instance_message_ =
       RegisterWindowMessageW(kRepultionActivateInstanceMessageName);
+  taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0601
+  if (GetHandle() != nullptr) {
+    // DT-25: Allow non-elevated --workspace delivery and instance activation
+    // into an elevated window (intentional UIPI trade-off).
+    ChangeWindowMessageFilterEx(GetHandle(), WM_COPYDATA, MSGFLT_ALLOW,
+                                 nullptr);
+    if (activate_instance_message_ != 0) {
+      ChangeWindowMessageFilterEx(GetHandle(), activate_instance_message_,
+                                   MSGFLT_ALLOW, nullptr);
+    }
+    if (taskbar_created_message_ != 0) {
+      ChangeWindowMessageFilterEx(GetHandle(), taskbar_created_message_,
+                                   MSGFLT_ALLOW, nullptr);
+    }
+  }
+#endif
   CreateTrayIcon();
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -118,6 +205,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (GetHandle()) {
+    KillTimer(GetHandle(), kQuitFallbackTimerId);
+  }
+  if (alive_) {
+    *alive_ = false;
+  }
   RemoveTrayIcon();
   tray_channel_.reset();
   drop_channel_.reset();
@@ -199,6 +292,58 @@ void FlutterWindow::ShowTrayContextMenu() {
   DestroyMenu(menu);
 }
 
+bool FlutterWindow::ShowTrayNotification(const std::string& title,
+                                         const std::string& body) {
+  if (!GetHandle() || body.empty()) return false;
+  if (!tray_icon_added_) {
+    CreateTrayIcon();
+  }
+  if (!tray_icon_added_) return false;
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = GetHandle();
+  nid.uID = 1;
+  nid.uFlags = NIF_INFO;
+  nid.dwInfoFlags = NIIF_INFO;
+  CopyTruncatedWide(nid.szInfoTitle,
+                    Utf8ToWide(title.empty() ? "Repultion" : title));
+  CopyTruncatedWide(nid.szInfo, Utf8ToWide(body));
+  return Shell_NotifyIconW(NIM_MODIFY, &nid) == TRUE;
+}
+
+void FlutterWindow::ForceDestroyWindow() {
+  if (force_quit_) return;
+  force_quit_ = true;
+  if (GetHandle()) {
+    KillTimer(GetHandle(), kQuitFallbackTimerId);
+    DestroyWindow(GetHandle());
+  }
+}
+
+void FlutterWindow::RequestQuitFromTray() {
+  if (!GetHandle() || quit_requested_) return;
+  if (!tray_channel_) {
+    ForceDestroyWindow();
+    return;
+  }
+  quit_requested_ = true;
+  SetTimer(GetHandle(), kQuitFallbackTimerId, kQuitFallbackTimeoutMs, nullptr);
+  auto alive = alive_;
+  auto result = std::make_unique<
+      flutter::MethodResultFunctions<flutter::EncodableValue>>(
+      [this, alive](const flutter::EncodableValue*) {
+        if (alive && *alive) ForceDestroyWindow();
+      },
+      [this, alive](const std::string&, const std::string&,
+                    const flutter::EncodableValue*) {
+        if (alive && *alive) ForceDestroyWindow();
+      },
+      [this, alive]() {
+        if (alive && *alive) ForceDestroyWindow();
+      });
+  tray_channel_->InvokeMethod("onQuitRequested", nullptr, std::move(result));
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
@@ -216,18 +361,31 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
 
+  if (taskbar_created_message_ != 0 && message == taskbar_created_message_) {
+    tray_icon_added_ = false;
+    CreateTrayIcon();
+    return 0;
+  }
+
   if (message == WM_COPYDATA) {
     const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
     if (cds != nullptr && cds->dwData == kRepultionOpenWorkspaceCopyDataTag &&
         cds->lpData != nullptr && cds->cbData > 0 &&
         cds->cbData <= kMaxCopyDataWorkspaceBytes) {
-      std::string workspace(static_cast<const char*>(cds->lpData), cds->cbData);
-      ShowFromTray();
-      if (tray_channel_ && !workspace.empty()) {
-        tray_channel_->InvokeMethod(
-            "onOpenWorkspace",
-            std::make_unique<flutter::EncodableValue>(workspace));
+      if (!tray_channel_) {
+        return FALSE;
       }
+      std::string workspace(static_cast<const char*>(cds->lpData), cds->cbData);
+      if (workspace.find('\0') != std::string::npos ||
+          MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, workspace.data(),
+                              static_cast<int>(workspace.size()), nullptr,
+                              0) <= 0) {
+        return FALSE;
+      }
+      ShowFromTray();
+      tray_channel_->InvokeMethod(
+          "onOpenWorkspace",
+          std::make_unique<flutter::EncodableValue>(workspace));
       return TRUE;
     }
   }
@@ -250,6 +408,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       break;
 
+    case WM_TIMER:
+      if (wparam == kQuitFallbackTimerId && quit_requested_) {
+        ForceDestroyWindow();
+        return 0;
+      }
+      break;
+
     case kTrayIconMessage: {
       const UINT ev = static_cast<UINT>(lparam);
       if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
@@ -267,8 +432,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       if (cmd == kTrayMenuQuitId) {
-        force_quit_ = true;
-        DestroyWindow(hwnd);
+        RequestQuitFromTray();
         return 0;
       }
       break;
@@ -297,7 +461,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
 
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

@@ -5,8 +5,52 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'badges.dart';
+
+Future<void> _confirmRevokeGrant(
+  BuildContext context,
+  AgyController ctrl,
+  PluginPermissionGrantInfo grant,
+) async {
+  final label = grant.actionLabel.isNotEmpty
+      ? grant.actionLabel
+      : (grant.description.isNotEmpty ? grant.description : grant.grant);
+  var submitted = false;
+  final confirmed = await showManagedDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => AlertDialog(
+        title: const Text('Revoke permission?'),
+        content: Text(
+          'Revoke "$label"${grant.resourceName.isNotEmpty ? ' for ${grant.resourceName}' : ''}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: submitted ? null : () => popRouteOnce(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: submitted
+                ? null
+                : () {
+                    setState(() => submitted = true);
+                    popRouteOnce(ctx, true);
+                  },
+            child: const Text('Revoke'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (confirmed != true || !context.mounted) return;
+  await ctrl.revokePluginPermissionGrant(grant);
+}
 
 Widget buildPermissionsSection(
   BuildContext context,
@@ -41,8 +85,10 @@ Widget buildPermissionsSection(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         grant.actionLabel.isNotEmpty
@@ -50,11 +96,12 @@ Widget buildPermissionsSection(
                             : (grant.description.isNotEmpty
                                   ? grant.description
                                   : grant.grant),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: textTheme.bodyMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(width: 6),
                       BadgeChip(
                         grant.shortScope,
                         background: scheme.surfaceContainerHigh,
@@ -72,8 +119,13 @@ Widget buildPermissionsSection(
                 ],
               ),
               TextButton(
-                onPressed: () =>
-                    unawaited(ctrl.revokePluginPermissionGrant(grant)),
+                onPressed:
+                    !ctrl.serverStatus.isRunning ||
+                        ctrl.isPluginPermissionGrantRevoking(grant)
+                    ? null
+                    : () => unawaited(
+                        _confirmRevokeGrant(context, ctrl, grant),
+                      ),
                 child: Text('Revoke', style: TextStyle(color: scheme.error)),
               ),
             ],

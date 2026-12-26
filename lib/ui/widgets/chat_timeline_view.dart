@@ -1,12 +1,36 @@
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show precisionErrorTolerance;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, precisionErrorTolerance;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, LogicalKeyboardKey;
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+
+typedef _ExtentEstimate = ({
+  int textLength,
+  int checklistLength,
+  int mediaLength,
+  bool waitingForInteraction,
+  int widthBucket,
+  int textScaleBucket,
+  bool showActionBar,
+  double extent,
+});
+
+typedef _GroupExtentEstimate = ({
+  int groupLength,
+  int widthBucket,
+  int textScaleBucket,
+  bool isActiveTurn,
+  bool focusNonEmpty,
+  double extent,
+});
 
 class ChatTimelineEntry {
   const ChatTimelineEntry.single(this.step)
@@ -18,6 +42,14 @@ class ChatTimelineEntry {
   final ChatStep? step;
   final List<ChatStep>? workGroup;
   final String? focusTitle;
+
+  static final _stepExtentCache = Expando<_ExtentEstimate>('stepExtentCache');
+  static final _groupExtentCache = Expando<_GroupExtentEstimate>(
+    'groupExtentCache',
+  );
+
+  @visibleForTesting
+  static int debugEstimateComputeCount = 0;
 
   static Map<ChatTimelineEntry, String> idsFor(
     Iterable<ChatTimelineEntry> entries,
@@ -44,15 +76,63 @@ class ChatTimelineEntry {
     required bool isActiveTurn,
     required bool showActionBar,
   }) {
+    final widthBucket = (width / 8).floor();
+    // Keep the bucket granularity aligned with _measurementScope's
+    // (MediaQuery.textScalerOf(context).scale(14) * 4).round().
+    final textScaleBucket = (textScale * 14 * 4).round();
     final step = this.step;
     if (step == null) {
-      final hasToolSteps = workGroup!.any(
+      final group = workGroup!;
+      final first = group.first;
+      final focusNonEmpty = focusTitle?.isNotEmpty ?? false;
+      final cached = _groupExtentCache[first];
+      if (cached != null &&
+          cached.groupLength == group.length &&
+          cached.widthBucket == widthBucket &&
+          cached.textScaleBucket == textScaleBucket &&
+          cached.isActiveTurn == isActiveTurn &&
+          cached.focusNonEmpty == focusNonEmpty) {
+        return cached.extent;
+      }
+      assert(() {
+        debugEstimateComputeCount++;
+        return true;
+      }());
+      final hasToolSteps = group.any(
         (s) => s.kind != ChatStepKind.updateFocus,
       );
-      final expanded =
-          hasToolSteps && isActiveTurn && (focusTitle?.isNotEmpty ?? false);
-      return (36 + (expanded ? 40 * workGroup!.length : 0)) * textScale;
+      final expanded = hasToolSteps && isActiveTurn && focusNonEmpty;
+      final extent = (36 + (expanded ? 40 * group.length : 0)) * textScale;
+      _groupExtentCache[first] = (
+        groupLength: group.length,
+        widthBucket: widthBucket,
+        textScaleBucket: textScaleBucket,
+        isActiveTurn: isActiveTurn,
+        focusNonEmpty: focusNonEmpty,
+        extent: extent,
+      );
+      return extent;
     }
+
+    final textLength = step.text.length;
+    final checklistLength = step.checklistItems.length;
+    final mediaLength = step.mediaBase64.length;
+    final waitingForInteraction = step.waitingForInteraction;
+    final cached = _stepExtentCache[step];
+    if (cached != null &&
+        cached.textLength == textLength &&
+        cached.checklistLength == checklistLength &&
+        cached.mediaLength == mediaLength &&
+        cached.waitingForInteraction == waitingForInteraction &&
+        cached.widthBucket == widthBucket &&
+        cached.textScaleBucket == textScaleBucket &&
+        cached.showActionBar == showActionBar) {
+      return cached.extent;
+    }
+    assert(() {
+      debugEstimateComputeCount++;
+      return true;
+    }());
 
     final columns = math.max(12, ((width - 32) / (8 * textScale)).floor());
     var lines = 0;
@@ -70,29 +150,48 @@ class ChatTimelineEntry {
     final images = step.mediaBase64.where((item) => item.isImage).length;
     final imageSize = step.kind == ChatStepKind.userInput ? 120.0 : 180.0;
     final imageColumns = math.max(1, (width / (imageSize + 8)).floor());
-    return (28 +
+    final extent =
+        (28 +
                 lines * 21 +
                 fences * 42 +
-                step.checklistItems.length * 30 +
+                checklistLength * 30 +
                 (showActionBar ? 38 : 0) +
-                (step.waitingForInteraction ? 84 : 0)) *
+                (waitingForInteraction ? 84 : 0)) *
             textScale +
         (images / imageColumns).ceil() * (imageSize + 8);
+    _stepExtentCache[step] = (
+      textLength: textLength,
+      checklistLength: checklistLength,
+      mediaLength: mediaLength,
+      waitingForInteraction: waitingForInteraction,
+      widthBucket: widthBucket,
+      textScaleBucket: textScaleBucket,
+      showActionBar: showActionBar,
+      extent: extent,
+    );
+    return extent;
   }
 }
 
-Map<String, dynamic> chatInteractionDecision(ChatStepKind kind, bool allow) =>
-    switch (kind) {
-      ChatStepKind.runCommand => {
-        'runCommand': {'confirm': allow},
-      },
-      ChatStepKind.mcpTool => {
-        'mcp': {'confirm': allow},
-      },
-      _ => {
-        'permission': {'allow': allow},
-      },
-    };
+class _PrefixOffsetsNotifier extends ChangeNotifier
+    implements ValueListenable<List<double>> {
+  _PrefixOffsetsNotifier(this._value);
+
+  List<double> _value;
+
+  @override
+  List<double> get value => _value;
+
+  set value(List<double> next) {
+    _value = next;
+    notifyListeners();
+  }
+
+  /// Updates the cached prefix offsets during build without notifying listeners.
+  void replaceQuietly(List<double> next) {
+    _value = next;
+  }
+}
 
 /// A lazy timeline with entry IDs and builder indices ordered newest first.
 class ChatTimelineView extends StatefulWidget {
@@ -120,16 +219,64 @@ class ChatTimelineView extends StatefulWidget {
   final VoidCallback? onUserScrollGesture;
 
   @override
-  State<ChatTimelineView> createState() => _ChatTimelineViewState();
+  ChatTimelineViewState createState() => ChatTimelineViewState();
 }
 
-class _ChatTimelineViewState extends State<ChatTimelineView> {
+class ChatTimelineViewState extends State<ChatTimelineView> {
   final _heights = <String, double>{};
   final _pendingHeights = <String, double>{};
   final _metricsChanges = ValueNotifier<int>(0);
+  final _prefixOffsets = _PrefixOffsetsNotifier(const [0]);
+  final _mountedBoxes = <String, _ExtentBox>{};
+  List<String> _cachedIds = const [];
+  Map<String, int> _cachedIndexById = const {};
+  List<double> _cachedExtents = const [];
   (Object?, int, int)? _measurementScope;
   Object _measurementGeneration = Object();
   bool _measurementScheduled = false;
+
+  /// Returns the scroll offset from the bottom (newest-first) edge for [id],
+  /// including bottom padding, separators, and measured heights where known.
+  double? offsetForEntryId(String id) {
+    final index = _cachedIndexById[id];
+    final prefixes = _prefixOffsets.value;
+    if (index == null || index >= prefixes.length - 1) return null;
+    return widget.padding.bottom + prefixes[index];
+  }
+
+  /// Scrolls the currently mounted entry with [id] into view using its layout
+  /// box, returning `false` when the entry is outside the sliver's active range.
+  bool ensureEntryVisible(
+    String id, {
+    double alignment = 1.0,
+    Duration duration = Duration.zero,
+    Curve curve = Curves.easeOutCubic,
+  }) {
+    final controller = widget.scrollController;
+    final box = _mountedBoxes[id];
+    if (controller.positions.length != 1 || box == null || !box.attached) {
+      return false;
+    }
+    unawaited(
+      controller.position.ensureVisible(
+        box,
+        alignment: alignment,
+        duration: duration,
+        curve: curve,
+      ),
+    );
+    return true;
+  }
+
+  void _attachBox(String id, _ExtentBox box) {
+    _mountedBoxes[id] = box;
+  }
+
+  void _detachBox(String id, _ExtentBox box) {
+    if (identical(_mountedBoxes[id], box)) {
+      _mountedBoxes.remove(id);
+    }
+  }
 
   void _reportExtent(Object generation, String id, double extent) {
     if (generation != _measurementGeneration ||
@@ -154,16 +301,47 @@ class _ChatTimelineViewState extends State<ChatTimelineView> {
           widget.scrollController.isThumbDragActive) {
         return;
       }
-      setState(() {
-        _heights.addAll(_pendingHeights);
-        _pendingHeights.clear();
-      });
+      _applyPendingHeights();
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  void _applyPendingHeights() {
+    if (_pendingHeights.isEmpty) return;
+    final ids = _cachedIds;
+    final indexById = _cachedIndexById;
+    final extents = _cachedExtents;
+    final currentPrefixes = _prefixOffsets.value;
+    if (currentPrefixes.length != ids.length + 1 ||
+        extents.length != ids.length) {
+      _heights.addAll(_pendingHeights);
+      _pendingHeights.clear();
+      return;
+    }
+    var minChangedIndex = ids.length;
+    _pendingHeights.forEach((id, extent) {
+      if (_heights[id] == extent) return;
+      _heights[id] = extent;
+      final idx = indexById[id];
+      if (idx != null) {
+        extents[idx] = extent;
+        if (idx < minChangedIndex) minChangedIndex = idx;
+      }
+    });
+    _pendingHeights.clear();
+    if (minChangedIndex >= ids.length) return;
+    final updated = List<double>.of(currentPrefixes, growable: false);
+    for (var i = minChangedIndex; i < ids.length; i++) {
+      final separator = i == ids.length - 1 ? 0.0 : widget.separatorExtent;
+      updated[i + 1] = updated[i] + extents[i] + separator;
+    }
+    _prefixOffsets.value = updated;
+  }
+
   @override
   void dispose() {
+    _mountedBoxes.clear();
+    _prefixOffsets.dispose();
     _metricsChanges.dispose();
     super.dispose();
   }
@@ -189,16 +367,24 @@ class _ChatTimelineViewState extends State<ChatTimelineView> {
 
       final ids = widget.entryIds;
       final indexByKey = <Key, int>{};
-      final prefixOffsets = <double>[0];
+      final indexById = <String, int>{};
+      final extents = List<double>.filled(ids.length, 0.0);
+      final prefixOffsets = List<double>.filled(ids.length + 1, 0.0);
       for (var index = 0; index < ids.length; index++) {
         final id = ids[index];
         indexByKey[ValueKey('entry_$id')] = index;
+        indexById[id] = index;
         final extent = _heights[id] ?? widget.estimateExtent(index);
+        extents[index] = extent;
         final separator = index == ids.length - 1
             ? 0.0
             : widget.separatorExtent;
-        prefixOffsets.add(prefixOffsets.last + extent + separator);
+        prefixOffsets[index + 1] = prefixOffsets[index] + extent + separator;
       }
+      _cachedIds = List<String>.of(ids, growable: false);
+      _cachedIndexById = indexById;
+      _cachedExtents = extents;
+      _prefixOffsets.replaceQuietly(prefixOffsets);
 
       final controller = widget.scrollController;
       return Stack(
@@ -219,8 +405,13 @@ class _ChatTimelineViewState extends State<ChatTimelineView> {
               },
               child: Listener(
                 onPointerSignal: (event) {
+                  final keys = HardwareKeyboard.instance.logicalKeysPressed;
+                  final isCtrl =
+                      keys.contains(LogicalKeyboardKey.controlLeft) ||
+                      keys.contains(LogicalKeyboardKey.controlRight);
                   if (event is PointerScrollEvent &&
-                      event.scrollDelta.dy != 0) {
+                      event.scrollDelta.dy != 0 &&
+                      !isCtrl) {
                     widget.onUserScrollGesture?.call();
                   }
                 },
@@ -252,6 +443,8 @@ class _ChatTimelineViewState extends State<ChatTimelineView> {
                                 id: id,
                                 generation: _measurementGeneration,
                                 onExtent: _reportExtent,
+                                onAttach: _attachBox,
+                                onDetach: _detachBox,
                                 child: widget.itemBuilder(context, index),
                               ),
                             );
@@ -273,7 +466,7 @@ class _ChatTimelineViewState extends State<ChatTimelineView> {
               scopeId: widget.scopeId,
               controller: controller,
               metricsChanges: _metricsChanges,
-              prefixOffsets: prefixOffsets,
+              prefixOffsets: _prefixOffsets,
               verticalPadding: widget.padding.vertical,
               onUserScrollGesture: widget.onUserScrollGesture,
               onDragEnd: _scheduleMeasurements,
@@ -377,7 +570,7 @@ class _TimelineScrollbar extends StatefulWidget {
   final Object? scopeId;
   final SmoothScrollController controller;
   final Listenable metricsChanges;
-  final List<double> prefixOffsets;
+  final ValueListenable<List<double>> prefixOffsets;
   final double verticalPadding;
   final VoidCallback? onUserScrollGesture;
   final VoidCallback onDragEnd;
@@ -438,7 +631,7 @@ class _TimelineScrollbarState extends State<_TimelineScrollbar> {
       track: track,
       thumbHeight: thumb.height,
       grabOffset: isOnThumb ? y - thumb.top : thumb.height / 2,
-      prefixOffsets: widget.prefixOffsets,
+      prefixOffsets: widget.prefixOffsets.value,
       verticalPadding: widget.verticalPadding,
       initialMaxExtent: position.maxScrollExtent,
       viewportHeight: position.viewportDimension,
@@ -514,7 +707,11 @@ class _TimelineScrollbarState extends State<_TimelineScrollbar> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => ListenableBuilder(
-      listenable: Listenable.merge([widget.controller, widget.metricsChanges]),
+      listenable: Listenable.merge([
+        widget.controller,
+        widget.metricsChanges,
+        widget.prefixOffsets,
+      ]),
       builder: (context, _) {
         final drag = _drag;
         final position = _position;
@@ -536,7 +733,7 @@ class _TimelineScrollbarState extends State<_TimelineScrollbar> {
         final totalExtent =
             drag?.totalExtent ??
             _timelineExtent(
-              widget.prefixOffsets,
+              widget.prefixOffsets.value,
               widget.verticalPadding,
               viewport,
               maxExtent,
@@ -619,40 +816,81 @@ typedef _ExtentCallback = void Function(
   double extent,
 );
 
+typedef _BoxLifecycleCallback = void Function(String id, _ExtentBox box);
+
 class _MeasureExtent extends SingleChildRenderObjectWidget {
   const _MeasureExtent({
     required this.id,
     required this.generation,
     required this.onExtent,
+    required this.onAttach,
+    required this.onDetach,
     required super.child,
   });
 
   final String id;
   final Object generation;
   final _ExtentCallback onExtent;
+  final _BoxLifecycleCallback onAttach;
+  final _BoxLifecycleCallback onDetach;
 
   @override
   _ExtentBox createRenderObject(BuildContext context) =>
-      _ExtentBox(id, generation, onExtent);
+      _ExtentBox(id, generation, onExtent, onAttach, onDetach);
 
   @override
   void updateRenderObject(BuildContext context, _ExtentBox renderObject) {
-    renderObject.update(id, generation, onExtent);
+    renderObject.update(id, generation, onExtent, onAttach, onDetach);
   }
 }
 
 class _ExtentBox extends RenderProxyBox {
-  _ExtentBox(this._id, this._generation, this._onExtent);
+  _ExtentBox(
+    this._id,
+    this._generation,
+    this._onExtent,
+    this._onAttach,
+    this._onDetach,
+  );
 
   String _id;
   Object _generation;
   _ExtentCallback _onExtent;
+  _BoxLifecycleCallback _onAttach;
+  _BoxLifecycleCallback _onDetach;
 
-  void update(String id, Object generation, _ExtentCallback onExtent) {
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _onAttach(_id, this);
+  }
+
+  @override
+  void detach() {
+    _onDetach(_id, this);
+    super.detach();
+  }
+
+  void update(
+    String id,
+    Object generation,
+    _ExtentCallback onExtent,
+    _BoxLifecycleCallback onAttach,
+    _BoxLifecycleCallback onDetach,
+  ) {
+    final oldId = _id;
     _onExtent = onExtent;
-    if (_id == id && _generation == generation) return;
+    _onAttach = onAttach;
+    _onDetach = onDetach;
+    if (oldId != id && attached) {
+      _onDetach(oldId, this);
+    }
+    if (oldId == id && _generation == generation) return;
     _id = id;
     _generation = generation;
+    if (attached) {
+      _onAttach(_id, this);
+    }
     markNeedsLayout();
   }
 

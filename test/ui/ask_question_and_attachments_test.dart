@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _ClipboardBackend extends FakeNativeBackend {
   _ClipboardBackend()
@@ -30,7 +31,7 @@ class _ClipboardBackend extends FakeNativeBackend {
   Map<String, dynamic> readClipboardMedia() => clipboard;
 }
 
-class _TestController extends AgyController {
+class _TestController extends HermeticTestController {
   _TestController({required super.backend});
 
   @override
@@ -454,6 +455,7 @@ void main() {
               'questions': [
                 {
                   'question': 'Pick mode',
+                  'isMultiSelect': true,
                   'options': [
                     {'id': 'fast', 'text': 'Fast'},
                     {'id': 'full', 'text': updatedLabel},
@@ -652,7 +654,21 @@ void main() {
         await tester.pump();
         expect(controller.getDraftAttachments(null), hasLength(3));
 
-        // 5. Shift+Insert with plain-text clipboard (kind: none) passes through.
+        // 5. Shift+Insert with plain-text clipboard (kind: none) falls back to normal text paste.
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.getData') {
+            return <String, dynamic>{'text': 'plain shift insert'};
+          }
+          if (call.method == 'Clipboard.hasStrings') {
+            return <String, dynamic>{'value': true};
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        });
         backend.clipboard = const {'kind': 'none'};
         await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
         try {
@@ -664,10 +680,17 @@ void main() {
               timeStamp: Duration.zero,
             ),
           );
-          expect(plainResult, KeyEventResult.ignored);
+          expect(plainResult, KeyEventResult.handled);
         } finally {
           await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
         }
+        await tester.pump();
+        await tester.pump();
+        expect(
+          tester.widget<EditableText>(editable).controller.text,
+          'plain shift insert',
+        );
+        expect(controller.getDraftAttachments(null), hasLength(3));
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
@@ -809,6 +832,7 @@ void main() {
 
     testWidgets(
       'file and folder pickers fall back to Linux GTK channel when portal fails',
+      // testWidgets accepts only bool? skip; requires Linux GTK file picker channel.
       skip: !Platform.isLinux,
       (tester) async {
         final tempDir = Directory.systemTemp.createTempSync('repultion_lpick_');

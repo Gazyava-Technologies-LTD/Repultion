@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
 import '../helpers/layout_fixtures.dart';
+import '../helpers/test_controller.dart';
 
 final _rail = find.byKey(const ValueKey('chat_timeline_scrollbar'));
 final _timeline = find.byType(ChatTimelineView);
@@ -244,21 +245,36 @@ void main() {
       await mouse.up();
       await tester.tap(find.text('Allow'));
       await tester.pump();
+      expect(find.text('Response sent…'), findsOneWidget);
+      await tester.tap(find.text('Deny'));
+      await tester.pump();
+      expect(controller.interactions, hasLength(1));
+
+      controller.advanceSideBToDenyStep();
+      await controller.openSplitConversation('side-b', isSideQuestion: true);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Deny'));
       await tester.pump();
 
       expect(controller.activeCascadeId, 'main');
       expect(controller.splitCascadeId, 'side-b');
       expect(controller.interactions, [
-        for (final allow in [true, false])
-          {
-            'cascadeId': 'side-b',
-            'interaction': {
-              'trajectoryId': 'side-b',
-              'stepIndex': 250,
-              'runCommand': {'confirm': allow},
-            },
+        {
+          'cascadeId': 'side-b',
+          'interaction': {
+            'trajectoryId': 'side-b',
+            'stepIndex': 250,
+            'runCommand': {'confirm': true},
           },
+        },
+        {
+          'cascadeId': 'side-b',
+          'interaction': {
+            'trajectoryId': 'side-b',
+            'stepIndex': 251,
+            'runCommand': {'confirm': false},
+          },
+        },
       ]);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -376,13 +392,18 @@ ChatStep _message(int index, String text, {bool withImage = false}) => ChatStep(
       : const [],
 );
 
-class _SplitController extends AgyController {
+class _SplitController extends HermeticTestController {
   _SplitController()
     : super(
         backend: FakeNativeBackend(nativeLoaded: false, serverState: 'running'),
       );
 
   final interactions = <Map<String, dynamic>>[];
+  bool _sideBAdvanced = false;
+
+  void advanceSideBToDenyStep() {
+    _sideBAdvanced = true;
+  }
 
   @override
   Future<Map<String, dynamic>> rpc(
@@ -403,6 +424,12 @@ class _SplitController extends AgyController {
             'plannerResponse': {
               'response': index == 249 ? '$id newest' : '$id message $index',
             },
+          },
+        if (id == 'side-b' && _sideBAdvanced)
+          {
+            'type': 'CORTEX_STEP_TYPE_RUN_COMMAND',
+            'status': 'CORTEX_STEP_STATUS_DONE',
+            'runCommand': {'commandLine': 'dart --version'},
           },
         if (id == 'side-b')
           {

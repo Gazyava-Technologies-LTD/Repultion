@@ -1,18 +1,23 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::error::{CoreError, CoreResult};
 
+use super::{apply_no_window_tokio, is_dir_older_than, run_command_cancellable, CommandOutcome};
+
 pub const SHERPA_RUNTIME_VERSION: &str = "v2.0.4";
 pub const DEFAULT_VOICE_MODEL_ID: &str = "giga-am-v4-ru-en";
 const READY_MARKER: &str = ".ready";
+const STAGING_PREFIX: &str = ".staging-";
+const STAGING_DEST_MARKER: &str = "old-dest-rel.txt";
+const STALE_STAGING_MAX_AGE: Duration = Duration::from_secs(15 * 60);
 const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -35,7 +40,7 @@ pub struct VoiceModelSpec {
     pub archive_name: &'static str,
     pub url: &'static str,
     pub expected_size: u64,
-    pub sha256: Option<&'static str>,
+    pub sha256: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,7 +73,7 @@ pub const MODEL_CATALOG: &[VoiceModelSpec] = &[
         archive_name: "sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28.tar.bz2",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28.tar.bz2",
         expected_size: 166_999_918,
-        sha256: Some("e4221f872c942dd8b552df3c855eb7a7a01ab11893a0aceae7578bef2b5b2b23"),
+        sha256: "e4221f872c942dd8b552df3c855eb7a7a01ab11893a0aceae7578bef2b5b2b23",
     },
     VoiceModelSpec {
         id: "fast-conformer-multilingual",
@@ -78,7 +83,7 @@ pub const MODEL_CATALOG: &[VoiceModelSpec] = &[
         archive_name: "sherpa-onnx-nemo-fast-conformer-transducer-be-de-en-es-fr-hr-it-pl-ru-uk-20k-int8.tar.bz2",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-fast-conformer-transducer-be-de-en-es-fr-hr-it-pl-ru-uk-20k-int8.tar.bz2",
         expected_size: 106_546_673,
-        sha256: Some("06072bad277f0f4c29cc866d7c62b0e47936da39afafeae453faa925025ccad6"),
+        sha256: "06072bad277f0f4c29cc866d7c62b0e47936da39afafeae453faa925025ccad6",
     },
     VoiceModelSpec {
         id: "whisper-tiny",
@@ -88,7 +93,7 @@ pub const MODEL_CATALOG: &[VoiceModelSpec] = &[
         archive_name: "sherpa-onnx-whisper-tiny.tar.bz2",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2",
         expected_size: 116_204_861,
-        sha256: None,
+        sha256: "c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1",
     },
     VoiceModelSpec {
         id: "whisper-base",
@@ -98,7 +103,7 @@ pub const MODEL_CATALOG: &[VoiceModelSpec] = &[
         archive_name: "sherpa-onnx-whisper-base.tar.bz2",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
         expected_size: 207_557_382,
-        sha256: None,
+        sha256: "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
     },
     VoiceModelSpec {
         id: "whisper-small",
@@ -108,7 +113,7 @@ pub const MODEL_CATALOG: &[VoiceModelSpec] = &[
         archive_name: "sherpa-onnx-whisper-small.tar.bz2",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2",
         expected_size: 639_387_718,
-        sha256: None,
+        sha256: "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
     },
     VoiceModelSpec {
         id: "whisper-turbo",
@@ -118,7 +123,7 @@ pub const MODEL_CATALOG: &[VoiceModelSpec] = &[
         archive_name: "sherpa-onnx-whisper-turbo.tar.bz2",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
         expected_size: 563_790_207,
-        sha256: None,
+        sha256: "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22",
     },
 ];
 
@@ -423,6 +428,16 @@ pub async fn install_local_voice(
         .ok_or_else(|| CoreError::InvalidInput(format!("Unknown voice model: {model_id}")))?;
     fs::create_dir_all(voice_root)?;
 
+    let root_for_sweep = voice_root.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        sweep_stale_staging_dirs(&root_for_sweep, STALE_STAGING_MAX_AGE);
+    })
+    .await;
+
+    if *cancel_rx.borrow() {
+        return Err(CoreError::InvalidInput("Cancelled".to_string()));
+    }
+
     let need_runtime = discover_sherpa_binary(explicit_runtime, voice_root).is_none();
     let need_model = !is_model_installed(voice_root, spec.id);
 
@@ -456,7 +471,7 @@ pub async fn install_local_voice(
             &dest,
             asset.url,
             asset.archive_name,
-            Some(asset.sha256),
+            asset.sha256,
             expected_size,
             &mut cancel_rx,
             |received, file_total| {
@@ -547,19 +562,150 @@ impl Drop for StagingGuard {
     }
 }
 
+fn parse_allowed_dest_rel(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split('/');
+    let category = parts.next()?;
+    let name = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    match category {
+        "models" => {
+            find_model_spec(name)?;
+            Some(PathBuf::from("models").join(name))
+        }
+        "runtime" => {
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            {
+                return None;
+            }
+            Some(PathBuf::from("runtime").join(name))
+        }
+        _ => None,
+    }
+}
+
+fn format_dest_rel_marker(voice_root: &Path, dest: &Path) -> Option<String> {
+    let rel = dest.strip_prefix(voice_root).ok()?;
+    let mut segments = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(s) => segments.push(s.to_str()?.to_string()),
+            _ => return None,
+        }
+    }
+    let formatted = segments.join("/");
+    parse_allowed_dest_rel(&formatted)?;
+    Some(formatted)
+}
+
+fn try_restore_old_dest(voice_root: &Path, staging: &Path, backup: &Path) -> bool {
+    let marker_path = staging.join(STAGING_DEST_MARKER);
+    if !fs::symlink_metadata(&marker_path)
+        .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    {
+        return true;
+    }
+    let Ok(marker) = fs::read_to_string(&marker_path) else {
+        return true;
+    };
+    let Some(rel) = parse_allowed_dest_rel(&marker) else {
+        return true;
+    };
+    let target = voice_root.join(rel);
+    match fs::symlink_metadata(&target) {
+        Ok(_) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = target.parent() {
+                if fs::create_dir_all(parent).is_err() {
+                    return false;
+                }
+                if fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return true;
+                }
+            }
+            fs::rename(backup, &target).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Removes orphaned `.staging-*` directories older than `max_age`.
+/// If a crashed replacement left `old-dest` while its recorded target directory
+/// is missing, restores `old-dest` before deleting the staging directory.
+pub fn sweep_stale_staging_dirs(voice_root: &Path, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(voice_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(STAGING_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if !is_dir_older_than(&path, max_age) {
+            continue;
+        }
+        let backup = path.join("old-dest");
+        let backup_is_real_dir = fs::symlink_metadata(&backup)
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        let safe_to_remove = if backup_is_real_dir {
+            try_restore_old_dest(voice_root, &path, &backup)
+        } else {
+            true
+        };
+        if safe_to_remove {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+pub(crate) fn verify_downloaded_archive(
+    received: u64,
+    content_length: u64,
+    expected_size: u64,
+    digest: &str,
+    expected_sha256: &str,
+) -> CoreResult<()> {
+    if received == 0 || received != expected_size || (content_length > 0 && received != content_length)
+    {
+        return Err(CoreError::Transport(format!(
+            "Downloaded archive is incomplete (received {received} bytes, expected {expected_size} bytes)"
+        )));
+    }
+    if !digest.eq_ignore_ascii_case(expected_sha256) {
+        return Err(CoreError::InvalidInput(
+            "Downloaded archive failed SHA-256 verification".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn download_and_install_archive(
     voice_root: &Path,
     dest: &Path,
     url: &str,
     archive_name: &str,
-    expected_sha256: Option<&str>,
+    expected_sha256: &str,
     expected_size: u64,
     cancel_rx: &mut watch::Receiver<bool>,
     on_download_progress: impl Fn(u64, u64) + Send + Sync,
     on_extracting: impl Fn() + Send + Sync,
 ) -> CoreResult<()> {
-    let staging = voice_root.join(format!(".staging-{}", uuid::Uuid::new_v4()));
+    let staging = voice_root.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&staging)?;
     let _guard = StagingGuard(staging.clone());
 
@@ -569,7 +715,7 @@ async fn download_and_install_archive(
 
     let client = reqwest::Client::builder()
         .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
-        .user_agent("Repultion/0.2.0")
+        .user_agent(concat!("Repultion/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| CoreError::Transport(format!("HTTP client error: {e}")))?;
 
@@ -592,6 +738,11 @@ async fn download_and_install_archive(
         return Err(CoreError::InvalidInput(
             "Download archive exceeds maximum allowed size".to_string(),
         ));
+    }
+    if content_length > 0 && content_length != expected_size {
+        return Err(CoreError::Transport(format!(
+            "Downloaded archive size mismatch (server reported {content_length} bytes, expected {expected_size} bytes)"
+        )));
     }
     let total = if content_length > 0 {
         content_length
@@ -627,6 +778,11 @@ async fn download_and_install_archive(
                 "Download archive exceeds maximum allowed size".to_string(),
             ));
         }
+        if received > expected_size {
+            return Err(CoreError::Transport(format!(
+                "Downloaded archive exceeds expected size ({expected_size} bytes)"
+            )));
+        }
         hasher.update(&chunk);
         file.write_all(&chunk)?;
         if last_emit.elapsed() >= Duration::from_millis(120) {
@@ -638,33 +794,24 @@ async fn download_and_install_archive(
     drop(file);
     on_download_progress(received, total);
 
-    if received == 0 || (content_length > 0 && received != content_length) {
-        return Err(CoreError::Transport(
-            "Downloaded archive is incomplete".to_string(),
-        ));
-    }
-
     let digest = hasher.finalize_hex();
-    if let Some(pinned) = expected_sha256 {
-        if !digest.eq_ignore_ascii_case(pinned) {
-            return Err(CoreError::InvalidInput(
-                "Downloaded archive failed SHA-256 verification".to_string(),
-            ));
-        }
-    }
+    verify_downloaded_archive(received, content_length, expected_size, &digest, expected_sha256)?;
 
     if *cancel_rx.borrow() {
         return Err(CoreError::InvalidInput("Cancelled".to_string()));
     }
 
     on_extracting();
-    let archive_clone = archive_path.clone();
-    let extract_clone = extract_dir.clone();
-    tokio::task::spawn_blocking(move || extract_tar_bz2(&archive_clone, &extract_clone))
-        .await
-        .map_err(|e| CoreError::Io(io::Error::other(format!("extract task failed: {e}"))))??;
+    extract_tar_bz2_async(&archive_path, &extract_dir, cancel_rx).await?;
 
-    validate_extracted_tree(&extract_dir)?;
+    if *cancel_rx.borrow() {
+        return Err(CoreError::InvalidInput("Cancelled".to_string()));
+    }
+
+    let extract_validate = extract_dir.clone();
+    tokio::task::spawn_blocking(move || validate_extracted_tree(&extract_validate))
+        .await
+        .map_err(|e| CoreError::Io(io::Error::other(format!("validate task failed: {e}"))))??;
 
     if *cancel_rx.borrow() {
         return Err(CoreError::InvalidInput("Cancelled".to_string()));
@@ -674,6 +821,9 @@ async fn download_and_install_archive(
 
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
+    }
+    if let Some(marker) = format_dest_rel_marker(voice_root, dest) {
+        fs::write(staging.join(STAGING_DEST_MARKER), format!("{marker}\n"))?;
     }
     let backup = staging.join("old-dest");
     match fs::symlink_metadata(dest) {
@@ -712,36 +862,38 @@ fn ensure_executable(path: &Path) -> CoreResult<()> {
     Ok(())
 }
 
-fn apply_no_window(cmd: &mut Command) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = cmd;
-    }
-}
-
-fn extract_tar_bz2(archive: &Path, dest: &Path) -> CoreResult<()> {
+async fn extract_tar_bz2_async(
+    archive: &Path,
+    dest: &Path,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> CoreResult<()> {
     let mut tar_cmd = Command::new("tar");
     tar_cmd.arg("-xjf").arg(archive).arg("-C").arg(dest);
-    apply_no_window(&mut tar_cmd);
+    apply_no_window_tokio(&mut tar_cmd);
 
-    let tar_res = tar_cmd.output();
-    if let Ok(output) = tar_res {
-        if output.status.success() {
-            return Ok(());
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
+    let tar_error = match run_command_cancellable(tar_cmd, None, cancel_rx).await {
+        CommandOutcome::Cancelled => return Err(CoreError::InvalidInput("Cancelled".to_string())),
+        CommandOutcome::Exited(output) => {
+            if output.status.success() {
+                return Ok(());
+            }
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(CoreError::Io(io::Error::other(format!(
+            CoreError::Io(io::Error::other(format!(
                 "Failed to extract archive with tar: {}",
                 stderr.trim()
-            ))));
+            )))
         }
+        CommandOutcome::SpawnFailed(err) | CommandOutcome::WaitFailed(err) => CoreError::Io(
+            io::Error::new(err.kind(), format!("Failed to run tar: {err}")),
+        ),
+        CommandOutcome::TimedOut => {
+            CoreError::Transport("Archive extraction with tar timed out".to_string())
+        }
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(tar_error)
     }
 
     #[cfg(target_os = "windows")]
@@ -758,12 +910,27 @@ fn extract_tar_bz2(archive: &Path, dest: &Path) -> CoreResult<()> {
                 .arg("-y")
                 .arg(format!("-o{}", inner_dir.display()))
                 .arg(archive);
-            apply_no_window(&mut step1);
-            let out1 = step1.output().map_err(CoreError::Io)?;
-            if !out1.status.success() {
-                return Err(CoreError::Io(io::Error::other(
-                    "Failed to decompress bz2 archive with 7-Zip",
-                )));
+            apply_no_window_tokio(&mut step1);
+            match run_command_cancellable(step1, None, cancel_rx).await {
+                CommandOutcome::Cancelled => {
+                    return Err(CoreError::InvalidInput("Cancelled".to_string()));
+                }
+                CommandOutcome::Exited(out1) if out1.status.success() => {}
+                CommandOutcome::Exited(out1) => {
+                    let stderr = String::from_utf8_lossy(&out1.stderr);
+                    return Err(CoreError::Io(io::Error::other(format!(
+                        "Failed to decompress bz2 archive with 7-Zip: {}",
+                        stderr.trim()
+                    ))));
+                }
+                CommandOutcome::SpawnFailed(err) | CommandOutcome::WaitFailed(err) => {
+                    return Err(CoreError::Io(err));
+                }
+                CommandOutcome::TimedOut => {
+                    return Err(CoreError::Transport(
+                        "Archive decompression with 7-Zip timed out".to_string(),
+                    ));
+                }
             }
             let inner_tar = fs::read_dir(&inner_dir)?
                 .flatten()
@@ -778,17 +945,32 @@ fn extract_tar_bz2(archive: &Path, dest: &Path) -> CoreResult<()> {
                 .arg("-y")
                 .arg(format!("-o{}", dest.display()))
                 .arg(&inner_tar);
-            apply_no_window(&mut step2);
-            let out2 = step2.output().map_err(CoreError::Io)?;
-            if out2.status.success() {
-                return Ok(());
+            apply_no_window_tokio(&mut step2);
+            match run_command_cancellable(step2, None, cancel_rx).await {
+                CommandOutcome::Cancelled => {
+                    return Err(CoreError::InvalidInput("Cancelled".to_string()));
+                }
+                CommandOutcome::Exited(out2) if out2.status.success() => return Ok(()),
+                CommandOutcome::Exited(out2) => {
+                    let stderr = String::from_utf8_lossy(&out2.stderr);
+                    return Err(CoreError::Io(io::Error::other(format!(
+                        "Failed to extract inner .tar archive with 7-Zip: {}",
+                        stderr.trim()
+                    ))));
+                }
+                CommandOutcome::SpawnFailed(err) | CommandOutcome::WaitFailed(err) => {
+                    return Err(CoreError::Io(err));
+                }
+                CommandOutcome::TimedOut => {
+                    return Err(CoreError::Transport(
+                        "Archive extraction with 7-Zip timed out".to_string(),
+                    ));
+                }
             }
         }
-    }
 
-    Err(CoreError::Io(io::Error::other(
-        "Failed to extract .tar.bz2 archive (ensure tar with bzip2 support is installed)",
-    )))
+        Err(tar_error)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1031,10 +1213,8 @@ mod tests {
             assert!(m
                 .url
                 .starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
-            if let Some(sha) = m.sha256 {
-                assert_eq!(sha.len(), 64);
-                assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
-            }
+            assert_eq!(m.sha256.len(), 64);
+            assert!(m.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
         }
     }
 
@@ -1131,5 +1311,206 @@ mod tests {
         std::os::unix::fs::symlink("/nonexistent/voice-target", &mdir).unwrap();
         assert!(delete_local_model("whisper-tiny", dir.path()).is_err());
         assert!(fs::symlink_metadata(&mdir).is_ok());
+    }
+
+    #[tokio::test]
+    async fn stale_staging_dirs_are_swept_and_old_dest_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(sherpa_exe_name());
+        fs::write(&bin, b"bin").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&bin, perms).unwrap();
+        }
+
+        // Simulate a crash between rename(dest -> old-dest) and rename(extracted -> dest).
+        let broken_staging = dir.path().join(".staging-interrupted");
+        let old_dest = broken_staging.join("old-dest");
+        fs::create_dir_all(&old_dest).unwrap();
+        fs::write(old_dest.join("tiny-encoder.int8.onnx"), b"e").unwrap();
+        fs::write(old_dest.join("tiny-decoder.int8.onnx"), b"d").unwrap();
+        fs::write(old_dest.join("tiny-tokens.txt"), b"t").unwrap();
+        fs::write(old_dest.join(READY_MARKER), b"restored\n").unwrap();
+        fs::write(
+            broken_staging.join(STAGING_DEST_MARKER),
+            "models/whisper-tiny\n",
+        )
+        .unwrap();
+
+        let stale_orphan = dir.path().join(".staging-stale");
+        fs::create_dir_all(&stale_orphan).unwrap();
+        fs::write(stale_orphan.join("partial.tar.bz2"), b"partial").unwrap();
+
+        // Marker escaping voice_root must not be restored.
+        let evil_staging = dir.path().join(".staging-evil");
+        let evil_backup = evil_staging.join("old-dest");
+        fs::create_dir_all(&evil_backup).unwrap();
+        fs::write(evil_staging.join(STAGING_DEST_MARKER), "../outside\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            fn set_tree_mtime(path: &Path, time: std::time::SystemTime) {
+                if let Ok(entries) = fs::read_dir(path) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            set_tree_mtime(&p, time);
+                        } else {
+                            File::open(&p).unwrap().set_modified(time).unwrap();
+                        }
+                    }
+                }
+                File::open(path).unwrap().set_modified(time).unwrap();
+            }
+
+            let old_time =
+                std::time::SystemTime::now() - (STALE_STAGING_MAX_AGE + Duration::from_secs(60));
+            for root in [&stale_orphan, &broken_staging, &evil_staging] {
+                set_tree_mtime(root, old_time);
+            }
+
+            let fresh = dir.path().join(".staging-fresh");
+            fs::create_dir_all(&fresh).unwrap();
+
+            // Old outer staging dir with a fresh nested file must not be swept.
+            let nested_fresh = dir.path().join(".staging-nested-fresh");
+            let nested_sub = nested_fresh.join("extracted").join("sub");
+            fs::create_dir_all(&nested_sub).unwrap();
+            let nested_file = nested_sub.join("part.onnx");
+            fs::write(&nested_file, b"active").unwrap();
+            for p in [
+                nested_fresh.join("extracted"),
+                nested_fresh.clone(),
+            ] {
+                File::open(&p).unwrap().set_modified(old_time).unwrap();
+            }
+
+            let outside = tempfile::tempdir().unwrap();
+            let outside_keep = outside.path().join("keep.txt");
+            fs::write(&outside_keep, b"keep").unwrap();
+            let sym_staging = dir.path().join(".staging-symlink");
+            std::os::unix::fs::symlink(outside.path(), &sym_staging).unwrap();
+
+            let (_tx, rx) = watch::channel(false);
+            install_local_voice(
+                dir.path(),
+                "whisper-tiny",
+                Some(&bin.to_string_lossy()),
+                rx,
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+            assert!(!stale_orphan.exists(), "stale .staging-* dir must be swept");
+            assert!(!broken_staging.exists(), "recovered staging dir must be removed");
+            assert!(!evil_staging.exists(), "invalid staging dir must be swept");
+            assert!(fresh.exists(), "fresh .staging-* dir must not be swept");
+            assert!(nested_fresh.exists(), "staging dir with fresh nested file must not be swept");
+            assert!(fs::symlink_metadata(&sym_staging).is_ok(), "symlinked .staging-* entry must not be removed");
+            assert!(outside_keep.exists(), "symlinked .staging-* target must not be deleted");
+            assert!(is_model_installed(dir.path(), "whisper-tiny"), "old-dest must be restored");
+            assert_eq!(
+                fs::read_to_string(model_dir(dir.path(), "whisper-tiny").join(READY_MARKER))
+                    .unwrap(),
+                "restored\n"
+            );
+
+            // Symlinked marker file must be ignored rather than followed.
+            let sym_marker_staging = dir.path().join(".staging-sym-marker");
+            let sym_marker_backup = sym_marker_staging.join("old-dest");
+            fs::create_dir_all(&sym_marker_backup).unwrap();
+            let target_file = outside.path().join("marker.txt");
+            fs::write(&target_file, "models/whisper-base\n").unwrap();
+            let sym_marker = sym_marker_staging.join(STAGING_DEST_MARKER);
+            std::os::unix::fs::symlink(&target_file, &sym_marker).unwrap();
+            sweep_stale_staging_dirs(dir.path(), Duration::ZERO);
+            assert!(!sym_marker_staging.exists());
+            assert!(!model_dir(dir.path(), "whisper-base").exists());
+        }
+
+        #[cfg(not(unix))]
+        {
+            sweep_stale_staging_dirs(dir.path(), Duration::ZERO);
+            assert!(!stale_orphan.exists());
+            assert!(!broken_staging.exists());
+            assert!(!evil_staging.exists());
+            assert!(is_model_installed(dir.path(), "whisper-tiny"));
+        }
+
+        assert_eq!(
+            parse_allowed_dest_rel("runtime/v2.0.4"),
+            Some(PathBuf::from("runtime").join("v2.0.4"))
+        );
+        assert_eq!(
+            parse_allowed_dest_rel("models/whisper-tiny"),
+            Some(PathBuf::from("models").join("whisper-tiny"))
+        );
+        assert_eq!(parse_allowed_dest_rel("runtime/.."), None);
+        assert_eq!(parse_allowed_dest_rel("runtime/."), None);
+        assert_eq!(parse_allowed_dest_rel("runtime/"), None);
+        assert_eq!(parse_allowed_dest_rel("models/unknown-id"), None);
+        assert_eq!(parse_allowed_dest_rel("models/whisper-tiny/extra"), None);
+        assert_eq!(parse_allowed_dest_rel("/etc/passwd"), None);
+        assert_eq!(parse_allowed_dest_rel("C:/Windows/System32"), None);
+        assert_eq!(parse_allowed_dest_rel("../outside"), None);
+    }
+
+    #[tokio::test]
+    async fn every_catalog_entry_has_sha256_and_size_is_checked() {
+        for m in MODEL_CATALOG {
+            let sha: &str = m.sha256;
+            assert_eq!(sha.len(), 64, "model {} sha256 length", m.id);
+            assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(m.expected_size > 0);
+        }
+        if let Some(asset) = current_runtime_asset() {
+            assert_eq!(asset.sha256.len(), 64);
+            assert!(asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(asset.expected_size > 0);
+        }
+
+        let payload = b"hello";
+        let digest = sha256_bytes_hex(payload);
+        // Without Content-Length (0), truncated download must still be rejected by expected_size.
+        assert!(verify_downloaded_archive(payload.len() as u64 - 1, 0, payload.len() as u64, &digest, &digest).is_err());
+        assert!(verify_downloaded_archive(payload.len() as u64, 0, payload.len() as u64 + 1, &digest, &digest).is_err());
+        assert!(verify_downloaded_archive(payload.len() as u64, 0, payload.len() as u64, "0".repeat(64).as_str(), &digest).is_err());
+        assert!(verify_downloaded_archive(payload.len() as u64, 0, payload.len() as u64, &digest, &digest).is_ok());
+
+        // End-to-end loopback check: chunked response without Content-Length that ends short of expected_size.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = socket.read(&mut req_buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let dest = model_dir(dir.path(), "whisper-tiny");
+        let (_tx, mut rx) = watch::channel(false);
+        let url = format!("http://{addr}/model.tar.bz2");
+        let err = download_and_install_archive(
+            dir.path(),
+            &dest,
+            &url,
+            "model.tar.bz2",
+            &digest,
+            (payload.len() + 10) as u64,
+            &mut rx,
+            |_, _| {},
+            || {},
+        )
+        .await
+        .expect_err("truncated chunked response without Content-Length must fail");
+        assert!(err.to_string().contains("incomplete"), "unexpected error: {err}");
+        let _ = server.await;
     }
 }

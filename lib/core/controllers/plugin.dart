@@ -57,7 +57,7 @@ class PluginController {
   final Future<void> Function() _callRefreshPlugins;
   final Future<void> Function() _callRefreshCustomizations;
   final Future<void> Function() _callRefreshTriggersAndSidecars;
-  final Future<void> Function() _refreshSlashCommands;
+  final Future<void> Function({bool force}) _refreshSlashCommands;
   final Future<void> Function() _callRefreshPluginUpdates;
   final PluginItem? Function(String) _callInstalledPluginForCatalogId;
   final List<PluginAuthProviderInfo> Function(String)
@@ -69,7 +69,7 @@ class PluginController {
   final Future<List<PluginPermissionGrantInfo>> Function(String)
   _callRefreshPluginPermissionGrants;
   final void Function(ClientSettings) _updateClientSettings;
-  final PluginItem? Function(String) _callFindPluginForMcpServer;
+  final PluginItem? Function(McpServerItem) _callFindPluginForMcpServer;
   final ModelOption? Function() _readSelectedModelOption;
   final Map<String, dynamic> Function(ModelOption model)
   _buildSlashCommandCascadeConfig;
@@ -108,6 +108,21 @@ class PluginController {
     extensionRpc: _extensionRpc,
     callRefreshMcpServers: _callRefreshMcpServers,
     findPluginForMcpServer: _callFindPluginForMcpServer,
+    findPluginByKey: findPluginByKey,
+    callPluginAuthProvidersFor: _callPluginAuthProvidersFor,
+    callRefreshPluginAuthProviders: _callRefreshPluginAuthProviders,
+    callStartPluginAuthSignIn:
+        ({
+          required plugin,
+          required provider,
+          accountId,
+          addAccount = false,
+        }) => access.startPluginAuthSignIn(
+          plugin: plugin,
+          provider: provider,
+          accountId: accountId,
+          addAccount: addAccount,
+        ),
   );
 
   List<CustomizationItem> _skills = const [];
@@ -118,9 +133,14 @@ class PluginController {
       const CustomizationTokenBase();
 
   List<PluginItem> _plugins = const [];
+  bool _pluginsLoading = false;
   List<Map<String, dynamic>> _triggers = const [];
   List<Map<String, dynamic>> _sidecars = const [];
   List<SidecarStatusItem> _sidecarItems = const [];
+  final Map<String, String> _sidecarLogsErrors = {};
+  final Set<String> _togglingPluginKeys = {};
+  final Set<String> _uninstallingPluginKeys = {};
+  final Set<String> _managingSidecarIds = {};
   int _pluginRefreshSeq = 0;
   int _sidecarRefreshSeq = 0;
   List<CustomizationItem> get skills => _skills;
@@ -130,9 +150,20 @@ class PluginController {
   CustomizationTokenBase get customizationTokenBase => _customizationTokenBase;
 
   List<PluginItem> get plugins => _plugins;
+  bool get pluginsLoading =>
+      _pluginsLoading &&
+      (_session.serverStatus.isStarting || _session.serverStatus.isRunning);
   List<Map<String, dynamic>> get triggers => _triggers;
   List<Map<String, dynamic>> get sidecars => _sidecars;
   List<SidecarStatusItem> get sidecarItems => _sidecarItems;
+  String? sidecarLogsErrorFor(String sidecarId) =>
+      _sidecarLogsErrors[sidecarId];
+  bool isPluginToggling(PluginItem plugin) =>
+      _togglingPluginKeys.contains(plugin.pluginKey.encode());
+  bool isPluginUninstalling(PluginItem plugin) =>
+      _uninstallingPluginKeys.contains(plugin.pluginKey.encode());
+  bool isSidecarBusy(String sidecarId) =>
+      _managingSidecarIds.contains(sidecarId);
   Future<void> refreshCustomizations() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
@@ -195,6 +226,7 @@ class PluginController {
     final previousTheme = _readActivePluginTheme();
     _pluginRefreshSeq++;
     _plugins = plugins;
+    _pluginsLoading = false;
     slices.add(ChangeSlice.extensions);
     final theme = _readActivePluginTheme();
     if (theme != previousTheme) {
@@ -211,7 +243,7 @@ class PluginController {
     final owners = plugins.where(
       (plugin) => plugin.themes.any((theme) => theme.id == themeId),
     );
-    if (owners.isEmpty ||
+    if (owners.isNotEmpty &&
         owners.any((plugin) => !plugin.enabled || plugin.forceDisabled)) {
       final context = _session.serverContext;
       scheduleMicrotask(() {
@@ -243,6 +275,12 @@ class PluginController {
       _notify(slices);
     } catch (e) {
       _reportCaught('PLUGINS', e);
+      if (!_session.disposed &&
+          context == _session.serverContext &&
+          request == _pluginRefreshSeq) {
+        _pluginsLoading = false;
+        _notify({ChangeSlice.extensions});
+      }
     }
   }
 
@@ -283,8 +321,9 @@ class PluginController {
   static void _setExtensionConfigValue(
     Map<String, dynamic> config,
     List<String> path,
-    Object value,
-  ) {
+    Object value, {
+    bool mergeMap = false,
+  }) {
     assert(path.length >= 3);
     var entry = config;
     for (final key in path.take(path.length - 1)) {
@@ -293,25 +332,41 @@ class PluginController {
       entry[key] = child;
       entry = child;
     }
+    if (mergeMap && value is Map) {
+      final raw = entry[path.last];
+      final existing = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      entry[path.last] = <String, dynamic>{
+        ...existing,
+        ...value.cast<String, dynamic>(),
+      };
+      return;
+    }
     entry[path.last] = value;
   }
 
   static Future<void> _patchGeminiExtensionConfig(
     File file,
     List<String> path,
-    Object value,
-  ) => Isolate.run(
+    Object value, {
+    bool mergeMap = false,
+    String? homeDir,
+  }) => Isolate.run(
     () => SettingsController.editGeminiConfig(
       file,
-      (root) => _setExtensionConfigValue(root, path, value),
+      (root) =>
+          _setExtensionConfigValue(root, path, value, mergeMap: mergeMap),
+      homeDir: homeDir,
     ),
   );
 
   Future<bool> _writeExtensionConfig(
     List<String> path,
     Object value,
-    int context,
-  ) {
+    int context, {
+    bool mergeMap = false,
+  }) {
     final write = SettingsController.geminiSettingsWrite.then((_) async {
       if (_session.disposed || context != _session.serverContext) return false;
       if (_session.serverStatus.isRunning) {
@@ -324,21 +379,22 @@ class PluginController {
           }
           checkExtensionResponse(response, 'Could not read Gemini user config');
           operation = 'Decode Gemini user config';
-          final rawConfig =
-              response['userConfig'] ??
-              (const [
-                    'plugins',
-                    'sidecars',
-                    'userSettings',
-                  ].any(response.containsKey)
-                  ? response
-                  : null);
+          final hasUserConfigKey = response.containsKey('userConfig');
+          final rawConfig = hasUserConfigKey
+              ? (response['userConfig'] ?? const <String, dynamic>{})
+              : (const [
+                      'plugins',
+                      'sidecars',
+                      'userSettings',
+                    ].any(response.containsKey)
+                    ? response
+                    : const <String, dynamic>{});
           if (rawConfig is! Map) {
             throw const FormatException('Gemini user config must be an object');
           }
           final config =
               jsonDecode(jsonEncode(rawConfig)) as Map<String, dynamic>;
-          _setExtensionConfigValue(config, path, value);
+          _setExtensionConfigValue(config, path, value, mergeMap: mergeMap);
           operation = 'JetboxWriteState';
           final written = await _rpc(operation, {'userConfig': config});
           if (_session.disposed || context != _session.serverContext) {
@@ -373,7 +429,13 @@ class PluginController {
       }
       final file = _settings.geminiConfigFile();
       if (file == null) throw StateError('Gemini config path is unavailable');
-      await _patchGeminiExtensionConfig(file, path, value);
+      await _patchGeminiExtensionConfig(
+        file,
+        path,
+        value,
+        mergeMap: mergeMap,
+        homeDir: _settings.geminiConfigHomeDir(),
+      );
       return !_session.disposed && context == _session.serverContext;
     });
     SettingsController.geminiSettingsWrite = write.then<void>(
@@ -394,7 +456,7 @@ class PluginController {
       _callRefreshMcpServers(),
       _callRefreshCustomizations(),
       _callRefreshTriggersAndSidecars(),
-      _refreshSlashCommands(),
+      _refreshSlashCommands(force: true),
       if (includeUpdates) _callRefreshPluginUpdates(),
     ]);
   }
@@ -411,6 +473,9 @@ class PluginController {
     }
     final context = _session.serverContext;
     final dirKey = plugin.effectiveDirName;
+    final pluginKey = plugin.pluginKey.encode();
+    if (!_togglingPluginKeys.add(pluginKey)) return false;
+    _notify({ChangeSlice.extensions});
     try {
       final saved = await _writeExtensionConfig(
         ['plugins', dirKey, 'enabled'],
@@ -423,7 +488,7 @@ class PluginController {
       final slices = <ChangeSlice>{};
       final clearTheme =
           !enabled &&
-          [plugin, ..._plugins.where((item) => item.effectiveDirName == dirKey)]
+          [plugin, ..._plugins.where((item) => item.sameIdentity(plugin))]
               .expand((item) => item.themes)
               .any(
                 (theme) => theme.id == _session.settings.activePluginThemeId,
@@ -431,7 +496,7 @@ class PluginController {
       _replacePlugins(
         List.unmodifiable([
           for (final item in _plugins)
-            item.effectiveDirName == dirKey
+            item.sameIdentity(plugin)
                 ? item.copyWith(enabled: enabled)
                 : item,
         ]),
@@ -457,6 +522,13 @@ class PluginController {
           'Failed to update plugin ${plugin.effectiveDisplayName}: $e';
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
+    } finally {
+      if (context == _session.serverContext) {
+        final removed = _togglingPluginKeys.remove(pluginKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
+      }
     }
   }
 
@@ -472,6 +544,7 @@ class PluginController {
         ['plugins', plugin.effectiveDirName, 'mcp', serverName, 'variables'],
         Map.of(variables),
         context,
+        mergeMap: true,
       );
       if (_session.disposed || context != _session.serverContext || !saved) {
         return false;
@@ -488,11 +561,15 @@ class PluginController {
         try {
           await _rpc('RefreshMcpServers', {'serverName': refreshName});
         } catch (e) {
-          _reportCaught('MCP', e, null, 'DEBUG');
+          final error = SettingsController.sanitizeConfigError(e);
+          _reportCaught('MCP', error);
           if (_session.disposed || context != _session.serverContext) {
             return false;
           }
-          await _rpc('RefreshMcpServers');
+          _session.lastError =
+              'Saved MCP variables for $serverName, but failed to restart $refreshName: $error';
+          _notify({ChangeSlice.extensions}, shellVisible: true);
+          return false;
         }
         if (_session.disposed || context != _session.serverContext) {
           return false;
@@ -501,7 +578,12 @@ class PluginController {
       }
       return !_session.disposed && context == _session.serverContext;
     } catch (e) {
-      _reportCaught('MCP', e);
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught('MCP', error);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _session.lastError =
+          'Failed to save MCP variables for $serverName: $error';
+      _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     }
   }
@@ -522,24 +604,35 @@ class PluginController {
     }
     final context = _session.serverContext;
     final dirKey = plugin.effectiveDirName;
+    final pluginKey = plugin.pluginKey.encode();
+    if (!_uninstallingPluginKeys.add(pluginKey)) return false;
+    _notify({ChangeSlice.extensions});
     try {
-      final resp = await _rpc('DeletePlugin', {'pluginId': dirKey});
+      final resp = await _rpc(
+        'DeletePlugin',
+        {
+          'pluginId': dirKey,
+          'scope': plugin.effectiveScope,
+          if (plugin.path.isNotEmpty) 'path': plugin.path,
+        },
+        kLanguageServerService,
+        PluginMarketplace.installTimeout,
+      );
       if (_session.disposed || context != _session.serverContext) return false;
       checkExtensionResponse(resp, 'Could not uninstall plugin.');
       final slices = <ChangeSlice>{};
-      final installed = _plugins.where(
-        (item) => item.effectiveDirName == dirKey,
-      );
+      final installed = _plugins.where((item) => item.sameIdentity(plugin));
       final clearTheme = [plugin, ...installed]
           .expand((item) => item.themes)
           .any((theme) => theme.id == _session.settings.activePluginThemeId);
-      marketplace.evict(plugin.catalogId);
-      _replacePlugins(
-        List.unmodifiable(
-          _plugins.where((item) => item.effectiveDirName != dirKey),
-        ),
-        slices,
+      final remaining = List<PluginItem>.unmodifiable(
+        _plugins.where((item) => !item.sameIdentity(plugin)),
       );
+      if (plugin.catalogId.isNotEmpty &&
+          !remaining.any((item) => item.catalogId == plugin.catalogId)) {
+        marketplace.evict(plugin.catalogId);
+      }
+      _replacePlugins(remaining, slices);
       if (clearTheme) {
         await _callSetActivePluginTheme(null);
         if (_session.disposed || context != _session.serverContext) {
@@ -559,13 +652,26 @@ class PluginController {
         'Failed to uninstall ${plugin.effectiveDisplayName}: $e',
       );
       return false;
+    } finally {
+      if (context == _session.serverContext) {
+        final removed = _uninstallingPluginKeys.remove(pluginKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
+      }
     }
   }
 
   Future<PluginItem?> fetchPluginDetails(String pluginId) async {
     final context = _session.serverContext;
+    final parsed = PluginKey.parse(pluginId);
+    final match = parsed.scope.isNotEmpty ? findPluginByKey(pluginId) : null;
     try {
-      final resp = await _extensionRpc('GetPlugin', {'pluginId': pluginId});
+      final resp = await _extensionRpc('GetPlugin', {
+        'pluginId': parsed.dirName,
+        if (parsed.scope.isNotEmpty) 'scope': parsed.scope,
+        if (match != null && match.path.isNotEmpty) 'path': match.path,
+      });
       if (_session.disposed || context != _session.serverContext) return null;
       final plugin = resp?['plugin'];
       return plugin is Map
@@ -615,6 +721,8 @@ class PluginController {
       _ => null,
     };
     final context = _session.serverContext;
+    if (!_managingSidecarIds.add(sidecarId)) return false;
+    _notify({ChangeSlice.extensions});
     try {
       var managed = false;
       if (_session.serverStatus.isRunning) {
@@ -655,8 +763,19 @@ class PluginController {
       await _callRefreshTriggersAndSidecars();
       return !_session.disposed && context == _session.serverContext;
     } catch (e) {
-      _reportCaught('SIDECARS', e);
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught('SIDECARS', error);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _session.lastError = 'Failed to manage sidecar $sidecarId: $error';
+      _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
+    } finally {
+      if (context == _session.serverContext) {
+        final removed = _managingSidecarIds.remove(sidecarId);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
+      }
     }
   }
 
@@ -664,13 +783,35 @@ class PluginController {
     String sidecarId, {
     int tailLines = 200,
   }) async {
+    if (_session.disposed) return '';
+    if (!_session.serverStatus.isRunning) {
+      const message = 'Connect to language_server to view sidecar logs.';
+      _sidecarLogsErrors[sidecarId] = message;
+      _desktop.setInAppNotice(message);
+      return '';
+    }
     final context = _session.serverContext;
-    final resp = await _extensionRpc('GetSidecarLogs', {
-      'sidecarId': sidecarId,
-      'tailLines': tailLines,
-    });
-    if (_session.disposed || context != _session.serverContext) return '';
-    return resp?['logs']?.toString() ?? '';
+    try {
+      final resp = pluginRpcResponse(
+        await _rpc('GetSidecarLogs', {
+          'sidecarId': sidecarId,
+          'tailLines': tailLines,
+        }),
+      );
+      if (_session.disposed || context != _session.serverContext) return '';
+      checkExtensionResponse(resp, 'Could not load sidecar logs.');
+      _sidecarLogsErrors.remove(sidecarId);
+      return resp['logs']?.toString() ?? '';
+    } catch (e) {
+      final error = SettingsController.sanitizeConfigError(e);
+      _reportCaught('SIDECARS', error);
+      if (_session.disposed || context != _session.serverContext) return '';
+      final message = 'Failed to load logs for $sidecarId: $error';
+      _sidecarLogsErrors[sidecarId] = message;
+      _session.lastError = message;
+      _notify({ChangeSlice.extensions}, shellVisible: true);
+      return '';
+    }
   }
 
   PluginItem? _findPlugin(
@@ -695,45 +836,131 @@ class PluginController {
     return null;
   }
 
-  PluginItem? findPluginByKey(String key) => _findPlugin(key, [
-    (plugin) => [plugin.effectiveDirName],
-    (plugin) => [
-      plugin.catalogId,
-      plugin.id,
-      plugin.name,
-      plugin.effectiveDisplayName,
-    ],
-  ]);
+  PluginItem? findPluginByKey(String key) {
+    final parsed = PluginKey.parse(key);
+    if (parsed.scope.isNotEmpty) {
+      final targetDir = parsed.dirName.trim().toLowerCase();
+      if (targetDir.isEmpty) return null;
+      return _plugins
+              .where((plugin) => plugin.pluginKey == parsed)
+              .firstOrNull ??
+          _plugins
+              .where(
+                (plugin) =>
+                    plugin.effectiveScope == parsed.scope &&
+                    plugin.effectiveDirName.trim().toLowerCase() == targetDir,
+              )
+              .firstOrNull;
+    }
+    return _findPlugin(key, [
+      (plugin) => [plugin.effectiveDirName],
+      (plugin) => [
+        plugin.catalogId,
+        plugin.id,
+        plugin.name,
+        plugin.effectiveDisplayName,
+      ],
+    ]);
+  }
 
   PluginItem? installedPluginForCatalogId(String catalogId) =>
       _findPlugin(catalogId, [
         (plugin) => [plugin.catalogId],
-        (plugin) => [plugin.effectiveDirName],
-        (plugin) => [plugin.id],
       ]);
 
-  PluginItem? findPluginForMcpServer(String serverName) {
-    if (serverName.isEmpty) return null;
-    return _plugins
+  PluginItem? installedPluginForMarketplace(
+    String catalogId, {
+    String marketplace = '',
+  }) {
+    final targetId = catalogId.trim().toLowerCase();
+    final targetMarket = marketplace.trim().toLowerCase();
+    if (targetId.isEmpty) return null;
+    return _plugins.where((plugin) {
+      final info = plugin.installedFrom;
+      if (info == null || info.id.trim().toLowerCase() != targetId) {
+        return false;
+      }
+      if (targetMarket.isEmpty) return true;
+      final installedMarket = info.marketplace.trim().toLowerCase();
+      return installedMarket.isEmpty || installedMarket == targetMarket;
+    }).firstOrNull;
+  }
+
+  static PluginItem? _matchPluginBySource(
+    List<PluginItem> plugins,
+    String source,
+  ) {
+    if (source.isEmpty) return null;
+    return plugins.where((p) => p.id.isNotEmpty && p.id == source).firstOrNull ??
+        plugins
             .where(
-              (plugin) => plugin.mcpServers.any(
-                (server) =>
-                    server.effectiveName == serverName ||
-                    server.originalServerName == serverName ||
-                    (plugin.name.isNotEmpty &&
-                        server.originalServerName.isNotEmpty &&
-                        '${plugin.name}_${server.originalServerName}' ==
-                            serverName),
-              ),
+              (p) =>
+                  p.effectiveDirName.isNotEmpty &&
+                  p.effectiveDirName == source,
             )
             .firstOrNull ??
-        _plugins
-            .where(
-              (plugin) => [plugin.name, plugin.effectiveDirName, plugin.id].any(
-                (name) => name.isNotEmpty && serverName.startsWith('${name}_'),
-              ),
-            )
+        plugins
+            .where((p) => p.name.isNotEmpty && p.name == source)
             .firstOrNull;
+  }
+
+  static bool _isQualifiedPluginServerName(
+    PluginItem plugin,
+    PluginMcpServerInfo entry,
+    String serverName,
+  ) {
+    if (entry.serverName.isEmpty ||
+        entry.serverName != serverName ||
+        entry.originalServerName.isEmpty ||
+        entry.serverName == entry.originalServerName) {
+      return false;
+    }
+    return (plugin.name.isNotEmpty &&
+            entry.serverName == '${plugin.name}_${entry.originalServerName}') ||
+        (plugin.effectiveDirName.isNotEmpty &&
+            entry.serverName ==
+                '${plugin.effectiveDirName}_${entry.originalServerName}') ||
+        (plugin.id.isNotEmpty &&
+            entry.serverName == '${plugin.id}_${entry.originalServerName}');
+  }
+
+  PluginItem? findPluginForMcpServer(McpServerItem server) {
+    final source = server.pluginName.trim();
+    if (source.isNotEmpty) {
+      return _matchPluginBySource(_plugins, source);
+    }
+    if (server.name.isEmpty) return null;
+    return _plugins
+        .where(
+          (plugin) => plugin.mcpServers.any(
+            (entry) => _isQualifiedPluginServerName(plugin, entry, server.name),
+          ),
+        )
+        .firstOrNull;
+  }
+
+  McpServerItem? findLiveMcpServerForPlugin(
+    PluginItem plugin,
+    PluginMcpServerInfo srv,
+  ) {
+    for (final live in mcp.mcpServers) {
+      final owner = findPluginForMcpServer(live);
+      if (owner == null ||
+          owner.id != plugin.id ||
+          !owner.sameIdentity(plugin)) {
+        continue;
+      }
+      if (srv.serverName.isNotEmpty) {
+        if (live.name == srv.serverName) return live;
+      } else if (live.pluginName.isNotEmpty &&
+          srv.originalServerName.isNotEmpty &&
+          (live.name == srv.originalServerName ||
+              (plugin.name.isNotEmpty &&
+                  live.name == '${plugin.name}_${srv.originalServerName}'))) {
+        return live;
+      }
+    }
+    return null;
   }
 
   PluginThemeInfo? get activePluginTheme {
@@ -792,8 +1019,27 @@ class PluginController {
   }
 
   void clearPluginSession() {
+    _slashCommandsRequest++;
+    _pluginRefreshSeq++;
+    _sidecarRefreshSeq++;
+    _lastSlashConfigKey = null;
+    _inFlightSlashConfigKey = null;
+    _slashCommands = const [];
+    _skills = const [];
+    _rules = const [];
+    _workflows = const [];
+    _customizationTokenBase = const CustomizationTokenBase();
+    _triggers = const [];
+    _plugins = const [];
+    _pluginsLoading = true;
     _sidecars = const [];
     _sidecarItems = const [];
+    _sidecarLogsErrors.clear();
+    _togglingPluginKeys.clear();
+    _uninstallingPluginKeys.clear();
+    _managingSidecarIds.clear();
+    mcp.reset();
+    mcp.markLoading();
     marketplace.clearSession();
     access.clearSession();
   }
@@ -801,16 +1047,46 @@ class PluginController {
   List<SlashCommandItem> _slashCommands = const [];
   List<SlashCommandItem> get slashCommands => _slashCommands;
   int _slashCommandsRequest = 0;
+  String? _lastSlashConfigKey;
+  String? _inFlightSlashConfigKey;
 
-  Future<void> refreshSlashCommands() async {
+  Future<void> refreshSlashCommands({
+    bool force = false,
+    bool clearOnError = false,
+  }) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
     final model = _readSelectedModelOption();
-    if (model == null) return;
+    if (model == null) {
+      if (clearOnError) {
+        _slashCommandsRequest++;
+        _inFlightSlashConfigKey = null;
+        _lastSlashConfigKey = null;
+        if (_slashCommands.isNotEmpty) {
+          _slashCommands = const [];
+          _notify({ChangeSlice.mainConversation});
+        }
+      }
+      return;
+    }
+    final cascadeConfig = _buildSlashCommandCascadeConfig(model);
+    final configKey = jsonEncode(cascadeConfig);
+    if (!force &&
+        (configKey == _lastSlashConfigKey ||
+            configKey == _inFlightSlashConfigKey)) {
+      if (configKey == _lastSlashConfigKey &&
+          _inFlightSlashConfigKey != null &&
+          _inFlightSlashConfigKey != configKey) {
+        _slashCommandsRequest++;
+        _inFlightSlashConfigKey = null;
+      }
+      return;
+    }
     final context = _session.serverContext;
     final request = ++_slashCommandsRequest;
+    _inFlightSlashConfigKey = configKey;
     try {
       final cmds = await _rpc('GetSlashCommands', {
-        'cascadeConfig': _buildSlashCommandCascadeConfig(model),
+        'cascadeConfig': cascadeConfig,
       });
       if (_session.disposed ||
           context != _session.serverContext ||
@@ -821,8 +1097,20 @@ class PluginController {
         cmds['commands'],
         SlashCommandItem.fromJson,
       ).where((command) => command.name.length > 1).toList();
+      _lastSlashConfigKey = configKey;
     } catch (e) {
       _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
+      if (clearOnError &&
+          !_session.disposed &&
+          context == _session.serverContext &&
+          request == _slashCommandsRequest) {
+        _slashCommands = const [];
+        _lastSlashConfigKey = null;
+      }
+    } finally {
+      if (request == _slashCommandsRequest) {
+        _inFlightSlashConfigKey = null;
+      }
     }
     if (_session.disposed ||
         context != _session.serverContext ||
@@ -834,6 +1122,9 @@ class PluginController {
 
   void resetPlugins() {
     _slashCommandsRequest++;
+    _pluginRefreshSeq++;
+    _lastSlashConfigKey = null;
+    _inFlightSlashConfigKey = null;
     _slashCommands = const [];
     mcp.reset();
     _skills = const [];
@@ -841,6 +1132,11 @@ class PluginController {
     _workflows = const [];
     _customizationTokenBase = const CustomizationTokenBase();
     _plugins = const [];
+    _pluginsLoading = false;
     _triggers = const [];
+    _sidecarLogsErrors.clear();
+    _togglingPluginKeys.clear();
+    _uninstallingPluginKeys.clear();
+    _managingSidecarIds.clear();
   }
 }

@@ -1,9 +1,10 @@
-use super::events::{json_bytes, EventOwner, EventQueue, QueuedEvent, WakeupCallback};
+use super::events::{event_json_bytes, json_bytes, EventNotice, EventOwner, EventQueue, QueuedEvent};
 use super::{AgyService, CoreEvent, ServerState, RPC_RESULT_RESERVE};
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use futures_util::future::{AbortHandle as RpcAbortHandle, Abortable};
-use serde_json::{json, Value};
+use serde_json::value::RawValue;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
@@ -16,7 +17,7 @@ enum RpcKey {
 
 pub(super) enum RpcDestination {
     Event(String),
-    Unary(oneshot::Sender<CoreResult<Value>>),
+    Unary(oneshot::Sender<CoreResult<Box<RawValue>>>),
 }
 
 struct PendingRpc {
@@ -44,6 +45,14 @@ impl RpcRegistry {
         }
     }
 
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.shutting_down
+    }
+
+    pub(super) fn reopen(&mut self) {
+        self.shutting_down = false;
+    }
+
     pub(super) fn cancel_owner(&self, owner: &EventOwner) {
         for rpc in self.pending.values().filter(|rpc| &rpc.owner == owner) {
             rpc.abort.abort();
@@ -68,9 +77,12 @@ impl AgyService {
             method.to_owned(),
             body_json.to_owned(),
         )?;
-        self.rt
+        let raw = self
+            .rt
             .block_on(receive)
-            .map_err(|error| CoreError::Transport(error.to_string()))?
+            .map_err(|error| CoreError::Transport(error.to_string()))??;
+        serde_json::from_str(raw.get())
+            .map_err(|e| CoreError::Transport(format!("{method} invalid json: {e}")))
     }
 
     pub fn rpc_async(
@@ -182,25 +194,21 @@ impl AgyService {
             let reply = Abortable::new(
                 async {
                     let mut request_bytes = request_bytes;
-                    let body: Value = if body_json.trim().is_empty() {
-                        json!({})
-                    } else {
-                        serde_json::from_str::<Value>(&body_json).map_err(|error| {
-                            CoreError::InvalidInput(format!("invalid json body: {error}"))
-                        })?
-                    };
                     let input_bytes = body_json.len();
-                    drop(body_json);
-                    let payload_bytes = json_bytes(&body);
-                    crate::connect::check_rpc_body_size(payload_bytes, &method)?;
-                    if payload_bytes > input_bytes {
-                        request_bytes.merge(Self::reserve_rpc_bytes(
-                            &budget,
-                            payload_bytes - input_bytes,
-                        )?);
-                    }
-                    let payload = serde_json::to_vec(&body)?;
-                    drop(body);
+                    let payload = if body_json.trim().is_empty() {
+                        drop(body_json);
+                        if 2 > input_bytes {
+                            request_bytes
+                                .merge(Self::reserve_rpc_bytes(&budget, 2 - input_bytes)?);
+                        }
+                        b"{}".to_vec()
+                    } else {
+                        let raw = RawValue::from_string(body_json).map_err(|error| {
+                            CoreError::InvalidInput(format!("invalid json body: {error}"))
+                        })?;
+                        crate::connect::check_rpc_body_size(raw.get().len(), &method)?;
+                        Box::<str>::from(raw).into_string().into_bytes()
+                    };
                     client
                         .call_unary_json(&service, &method, payload, |len| {
                             bytes.merge(Self::reserve_rpc_bytes(&budget, len)?);
@@ -255,15 +263,15 @@ impl AgyService {
         budget: &Arc<Semaphore>,
         owner: EventOwner,
         destination: RpcDestination,
-        result: CoreResult<Value>,
+        result: CoreResult<Box<RawValue>>,
         slot: OwnedSemaphorePermit,
         mut bytes: OwnedSemaphorePermit,
-    ) -> Option<WakeupCallback> {
+    ) -> EventNotice {
         let request_id = match destination {
             RpcDestination::Event(request_id) => request_id,
             RpcDestination::Unary(sender) => {
                 let _ = sender.send(result);
-                return None;
+                return EventNotice::none();
             }
         };
         let event = match result {
@@ -297,13 +305,13 @@ impl AgyService {
                         *data = None;
                         *event_error = Some(error.to_string());
                     }
-                    item.event_bytes = json_bytes(&item.event);
+                    item.event_bytes = event_json_bytes(&item.event);
                 }
             }
         }
         let Some(reservation) = bytes.split(item.event_bytes) else {
-            tracing::error!("RPC result exceeds its byte reservation");
-            return None;
+            crate::diag_log::log_line("ERROR", "RPC", "RPC result exceeds its byte reservation");
+            return EventNotice::none();
         };
         item._slot = Some(slot);
         item._rpc_bytes = Some(reservation);

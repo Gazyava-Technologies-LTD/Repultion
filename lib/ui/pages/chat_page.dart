@@ -103,6 +103,7 @@ class _ChatPageContent extends StatefulWidget {
 class _ChatPageState extends State<_ChatPageContent> {
   ChatPage get _page => widget.currentPage();
   final _composer = GlobalKey<ChatComposerState>();
+  final _timelineViewKey = GlobalKey<ChatTimelineViewState>();
   final _timeline = TimelineIndex();
   final TextEditingController _chatSearchCtrl = TextEditingController();
   final FocusNode _chatSearchFocusNode = FocusNode();
@@ -115,6 +116,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   final _showScrollToBottom = ValueNotifier<bool>(false);
   int _conversationSelectionRevision = 0;
   int _userScrollRevision = 0;
+  int _turnNavigationRevision = 0;
   final Set<int> _expandedTurnChangeSteps = {};
   @override
   void initState() {
@@ -136,6 +138,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     widget.controller.mainConversationChanges.addListener(_syncSelection);
     widget.controller.draftChanges.addListener(_syncSelection);
     _conversationSelectionRevision++;
+    _turnNavigationRevision++;
     _showScrollToBottom.value = false;
     _clearTimelineCache();
     _syncSelection();
@@ -152,6 +155,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     _lastNewDraftRevision = revision;
     if (changedConversation) {
       _conversationSelectionRevision++;
+      _turnNavigationRevision++;
       _clearTimelineCache();
       _showScrollToBottom.value = false;
       _focusBeforeChatSearch = null;
@@ -217,35 +221,60 @@ class _ChatPageState extends State<_ChatPageContent> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final ctrl = widget.controller;
-    return ListenableBuilder(
-      listenable: Listenable.merge([
+  AgyController? _slicesController;
+  bool? _slicesIncludeSidebar;
+  Listenable? _mergedSlices;
+
+  /// Shared slice listenable for both the timeline and composer slot.
+  /// `ChatComposer` reads fields across these slices directly without an outer
+  /// `ListenableBuilder` of its own:
+  /// - `mainConversationChanges`: `isEmptyDraft`, `showOpenElsewhereBanner`,
+  ///   `activeIsRunning`, `activeExecutionStatus`, `activeGenerating`,
+  ///   `queuedMessages`, `creatingConversation`.
+  /// - `serverChanges`: `selectedModelOption`, `models`, `quotaGroups`,
+  ///   `serverStatus`, `authStatus`, remote/cloud status.
+  /// - `settingsChanges`: `conversationMaxWidth`, `plannerMode`,
+  ///   `effectivePermissionPreset`, `sendKeyMode`, `queuedMessageDelivery`.
+  /// - `workspaceChanges` / `sidebarChanges` (when drafting): `draftProject`,
+  ///   `visibleProjects`, `vcsState.currentRef`, mention candidates.
+  /// - `extensionsChanges`: `mcpServersNeedingAuth`, slash/mention candidates.
+  /// `draftChanges` is intentionally excluded so keystrokes only rebuild inside
+  /// `ChatComposer`.
+  Listenable _chatSlices(AgyController ctrl) {
+    final includeSidebar = ctrl.activeCascadeId == null;
+    if (!identical(_slicesController, ctrl) ||
+        _slicesIncludeSidebar != includeSidebar ||
+        _mergedSlices == null) {
+      _slicesController = ctrl;
+      _slicesIncludeSidebar = includeSidebar;
+      _mergedSlices = Listenable.merge([
         ctrl.mainConversationChanges,
         ctrl.serverChanges,
         ctrl.settingsChanges,
         ctrl.workspaceChanges,
         ctrl.extensionsChanges,
-        if (ctrl.activeCascadeId == null) ctrl.sidebarChanges,
-      ]),
-      builder: (context, _) => _buildPage(ctrl),
-    );
+        if (includeSidebar) ctrl.sidebarChanges,
+      ]);
+    }
+    return _mergedSlices!;
   }
 
-  Widget _buildPage(AgyController ctrl) {
-    final steps = ctrl.activeVisibleSteps;
-    if (steps.isEmpty) _clearTimelineCache();
+  /// Short-circuits before reading `activeVisibleSteps` when a conversation is
+  /// already open or loading so stream ticks in `_buildComposerSlot` avoid
+  /// touching step lists.
+  bool _isEmptyDraft(AgyController ctrl) =>
+      ctrl.activeCascadeId == null &&
+      !ctrl.loadingConversation &&
+      ctrl.activeVisibleSteps.isEmpty;
 
-    final isEmptyDraft =
-        ctrl.activeCascadeId == null &&
-        steps.isEmpty &&
-        !ctrl.loadingConversation;
-
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final slices = _chatSlices(ctrl);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
-          if (!isEmptyDraft) {
+          if (!_isEmptyDraft(ctrl)) {
             if (!_chatSearchOpen) {
               _focusBeforeChatSearch = FocusManager.instance.primaryFocus;
               setState(() => _chatSearchOpen = true);
@@ -261,14 +290,81 @@ class _ChatPageState extends State<_ChatPageContent> {
           const SingleActivator(LogicalKeyboardKey.escape): _closeChatSearch,
       },
       child: LayoutBuilder(
-        builder: (context, constraints) => _buildChatBody(
-          context,
-          ctrl,
-          steps,
-          constraints,
-          isEmptyDraft: isEmptyDraft,
-        ),
+        builder: (context, constraints) {
+          final horizontalInset = constraints.maxWidth < 480
+              ? ExpressiveSpacing.medium
+              : ExpressiveSpacing.extraLarge;
+          return Column(
+            children: [
+              Expanded(
+                child: ListenableBuilder(
+                  listenable: slices,
+                  builder: (context, _) =>
+                      _buildPage(context, ctrl, constraints, horizontalInset),
+                ),
+              ),
+              _buildComposerSlot(ctrl, slices, constraints, horizontalInset),
+            ],
+          );
+        },
       ),
+    );
+  }
+
+  Widget _buildComposerSlot(
+    AgyController ctrl,
+    Listenable slices,
+    BoxConstraints constraints,
+    double horizontalInset,
+  ) {
+    return ListenableBuilder(
+      listenable: slices,
+      builder: (context, _) {
+        final isEmptyDraft = _isEmptyDraft(ctrl);
+        final contentWidth = ctrl.settings.conversationMaxWidth;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 16),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isEmptyDraft ? 780 : contentWidth,
+                maxHeight: constraints.maxHeight * 0.72,
+              ),
+              child: ChatComposer(
+                key: _composer,
+                controller: ctrl,
+                onSend: _sendMessage,
+                onOpenPlugins: () => _page.onOpenPlugins?.call(),
+                isEmptyDraft: isEmptyDraft,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPage(
+    BuildContext context,
+    AgyController ctrl,
+    BoxConstraints constraints,
+    double horizontalInset,
+  ) {
+    final steps = ctrl.activeVisibleSteps;
+    if (steps.isEmpty) _clearTimelineCache();
+
+    final isEmptyDraft =
+        ctrl.activeCascadeId == null &&
+        !ctrl.loadingConversation &&
+        steps.isEmpty;
+
+    return _buildChatBody(
+      context,
+      ctrl,
+      steps,
+      constraints,
+      horizontalInset,
+      isEmptyDraft: isEmptyDraft,
     );
   }
 
@@ -295,14 +391,18 @@ class _ChatPageState extends State<_ChatPageContent> {
     BuildContext context,
     AgyController ctrl,
     List<ChatStep> steps,
-    BoxConstraints constraints, {
+    BoxConstraints constraints,
+    double horizontalInset, {
     required bool isEmptyDraft,
   }) {
-    final horizontalInset = constraints.maxWidth < 480
-        ? ExpressiveSpacing.medium
-        : ExpressiveSpacing.extraLarge;
     final contentWidth = ctrl.settings.conversationMaxWidth;
     final showSearch = _chatSearchOpen && !isEmptyDraft;
+    final entries = isEmptyDraft || steps.isEmpty
+        ? const <ChatTimelineEntry>[]
+        : _timeline.entries(steps, ctrl.activeSteps, _chatSearchQuery);
+    final matchCountLabel = entries.isEmpty
+        ? '0 matches'
+        : '${entries.length} ${entries.length == 1 ? 'match' : 'matches'}';
     return Column(
       children: [
         _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
@@ -333,6 +433,25 @@ class _ChatPageState extends State<_ChatPageContent> {
                               }),
                             ),
                           ),
+                          if (_chatSearchQuery.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                matchCountLabel,
+                                maxLines: 1,
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 4),
                           IconButton(
                             tooltip: 'Close search (Esc)',
@@ -353,30 +472,13 @@ class _ChatPageState extends State<_ChatPageContent> {
                   context,
                   ctrl,
                   steps,
+                  entries,
                   horizontalInset,
                   math.min(
                     contentWidth,
                     constraints.maxWidth - 2 * horizontalInset,
                   ),
                 ),
-        ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 16),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: isEmptyDraft ? 780 : contentWidth,
-                maxHeight: constraints.maxHeight * 0.72,
-              ),
-              child: ChatComposer(
-                key: _composer,
-                controller: ctrl,
-                onSend: _sendMessage,
-                onOpenPlugins: () => _page.onOpenPlugins?.call(),
-                isEmptyDraft: isEmptyDraft,
-              ),
-            ),
-          ),
         ),
       ],
     );
@@ -405,6 +507,8 @@ class _ChatPageState extends State<_ChatPageContent> {
       );
     }
 
+    bool isCurrentController() =>
+        mounted && identical(widget.controller, ctrl);
     final cascadeId = ctrl.activeCascadeId;
     final active = ctrl.conversations
         .where((c) => c.cascadeId == cascadeId)
@@ -500,6 +604,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 ],
               if (cascadeId != null || (showTools && compact))
                 ConversationActionsMenu(
+                  controller: ctrl,
                   showTools: showTools && compact,
                   hasConversation: cascadeId != null,
                   tools: tools,
@@ -534,6 +639,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           cascadeId,
                           active?.title ??
                               'This conversation will be permanently deleted.',
+                          isSourceCurrent: isCurrentController,
                         );
                       }
                     }
@@ -680,11 +786,16 @@ class _ChatPageState extends State<_ChatPageContent> {
     BuildContext context,
     AgyController ctrl,
     List<ChatStep> steps,
+    List<ChatTimelineEntry> entries,
     double horizontalInset,
     double contentWidth,
   ) {
     if (steps.isEmpty) {
       return TimelineEmptyState(loading: ctrl.loadingConversation);
+    }
+
+    if (_chatSearchQuery.isNotEmpty && entries.isEmpty) {
+      return const TimelineEmptyState(loading: false, message: 'No matches');
     }
 
     void openFile(String uri) {
@@ -694,11 +805,6 @@ class _ChatPageState extends State<_ChatPageContent> {
       }
     }
 
-    final entries = _timeline.entries(
-      steps,
-      ctrl.activeSteps,
-      _chatSearchQuery,
-    );
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     bool isFinalTurnResponse(int entryIndex) =>
         entries[entryIndex].step?.kind == ChatStepKind.plannerResponse &&
@@ -707,6 +813,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     return Stack(
       children: [
         ChatTimelineView(
+          key: _timelineViewKey,
           scopeId: (ctrl.activeCascadeId, _conversationSelectionRevision),
           scrollController: _scrollCtrl,
           padding: EdgeInsets.fromLTRB(
@@ -752,6 +859,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
                             isActiveTurn: isLatestEntry && ctrl.activeIsRunning,
+                            conversationRunning: ctrl.activeIsRunning,
                             focusTitle: entry.focusTitle,
                             onOpenFile: openFile,
                           )
@@ -759,6 +867,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                             step: entry.step!,
                             showThinking: ctrl.settings.showThinking,
                             codeFontSize: ctrl.settings.codeFontSize,
+                            conversationRunning: ctrl.activeIsRunning,
                             showActionBar: showActionBar,
                             controller: ctrl,
                             tokenUsage: showActionBar
@@ -803,6 +912,10 @@ class _ChatPageState extends State<_ChatPageContent> {
                               ctrl.activeCascadeId,
                               entry.step!.index,
                             ),
+                            interactionAnswered: ctrl.isInteractionAnswered(
+                              ctrl.activeCascadeId,
+                              entry.step!.index,
+                            ),
                             onSubmitAskQuestion:
                                 (responses, {bool cancelled = false}) =>
                                     unawaited(
@@ -836,6 +949,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                                     () => mounted,
                                   )
                                 : null,
+                            feedbackGiven: entry.step!.messageId.isNotEmpty
+                                ? ctrl.feedbackForMessage(entry.step!.messageId)
+                                : null,
                             onFeedback: entry.step!.messageId.isNotEmpty
                                 ? (pos) => ctrl.sendFeedback(
                                     entry.step!.messageId,
@@ -855,39 +971,14 @@ class _ChatPageState extends State<_ChatPageContent> {
           builder: (context, show, child) =>
               show ? child! : const SizedBox.shrink(),
         ),
-        if (contentWidth >= 420)
-          _buildTurnNavigator(context, ctrl, entries, contentWidth, textScale),
+        if (contentWidth >= 420 && _chatSearchQuery.isEmpty)
+          _buildTurnNavigator(entries),
       ],
     );
   }
 
-  Widget _buildTurnNavigator(
-    BuildContext context,
-    AgyController ctrl,
-    List<ChatTimelineEntry> entries,
-    double contentWidth,
-    double textScale,
-  ) {
-    final turns =
-        <({int turnNumber, String preview, double targetScrollOffset})>[];
-    // Precompute reverse-ordered extents (0 = newest bottom entry).
-    var cumulativeFromBottom = 0.0;
-    final offsetsFromBottom = List<double>.filled(entries.length, 0.0);
-    for (var revIdx = 0; revIdx < entries.length; revIdx++) {
-      final entryIndex = entries.length - 1 - revIdx;
-      offsetsFromBottom[entryIndex] = cumulativeFromBottom;
-      final isFinal =
-          entries[entryIndex].step?.kind == ChatStepKind.plannerResponse &&
-          (entryIndex == entries.length - 1 ||
-              entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
-      cumulativeFromBottom += entries[entryIndex].estimateExtent(
-        width: contentWidth,
-        textScale: textScale,
-        isActiveTurn: revIdx == 0 && ctrl.activeIsRunning,
-        showActionBar: isFinal,
-      );
-    }
-
+  Widget _buildTurnNavigator(List<ChatTimelineEntry> entries) {
+    final turns = <({int turnNumber, String preview, String entryId})>[];
     var turnNo = 0;
     for (var i = 0; i < entries.length; i++) {
       final step = entries[i].step;
@@ -905,35 +996,124 @@ class _ChatPageState extends State<_ChatPageContent> {
       turns.add((
         turnNumber: turnNo,
         preview: preview,
-        targetScrollOffset: offsetsFromBottom[i],
+        entryId: _timeline.idFor(entries[i]),
       ));
     }
 
     return ConversationTurnNavigator(
       turns: turns,
-      onSelectTurn: _scrollToOffset,
+      onSelectTurn: _scrollToEntry,
     );
   }
 
-  void _scrollToOffset(double offset) {
+  static const int _maxTurnJumpIterations = 24;
+  static const int _maxPostAlignChecks = 3;
+
+  bool _isTurnNavActive({
+    required int navRevision,
+    required int selectionRevision,
+    required int userScrollRevision,
+  }) =>
+      mounted &&
+      _scrollCtrl.positions.length == 1 &&
+      !_scrollCtrl.isThumbDragActive &&
+      navRevision == _turnNavigationRevision &&
+      selectionRevision == _conversationSelectionRevision &&
+      userScrollRevision == _userScrollRevision;
+
+  void _scrollToEntry(String entryId) {
     if (_scrollCtrl.positions.length != 1) return;
+    final navRevision = ++_turnNavigationRevision;
+    final selectionRevision = _conversationSelectionRevision;
+    final userScrollRevision = _userScrollRevision;
+    // Jumps are intentionally instantaneous (Duration.zero / jumpTo): in a
+    // lazy SliverList.builder, prefix offsets shift as entries mount and
+    // measure across frames, so animating would chase a moving target and drift.
+    _jumpAndAlignEntry(
+      entryId,
+      navRevision: navRevision,
+      selectionRevision: selectionRevision,
+      userScrollRevision: userScrollRevision,
+      iterationsLeft: _maxTurnJumpIterations,
+    );
+  }
+
+  void _jumpAndAlignEntry(
+    String entryId, {
+    required int navRevision,
+    required int selectionRevision,
+    required int userScrollRevision,
+    required int iterationsLeft,
+    double? previousTarget,
+    int stableFramesLeft = 1,
+    int postAlignChecksLeft = _maxPostAlignChecks,
+  }) {
+    if (!_isTurnNavActive(
+      navRevision: navRevision,
+      selectionRevision: selectionRevision,
+      userScrollRevision: userScrollRevision,
+    )) {
+      return;
+    }
+    final timelineState = _timelineViewKey.currentState;
+    if (timelineState == null) return;
+    if (timelineState.ensureEntryVisible(
+      entryId,
+      alignment: 1.0,
+      duration: Duration.zero,
+    )) {
+      if (postAlignChecksLeft > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _jumpAndAlignEntry(
+            entryId,
+            navRevision: navRevision,
+            selectionRevision: selectionRevision,
+            userScrollRevision: userScrollRevision,
+            iterationsLeft: iterationsLeft,
+            postAlignChecksLeft: postAlignChecksLeft - 1,
+          );
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
+      return;
+    }
+
+    final offset = timelineState.offsetForEntryId(entryId);
+    if (offset == null) return;
     final pos = _scrollCtrl.position;
     final target = offset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
-    if (!MediaQuery.disableAnimationsOf(context)) {
-      _scrollCtrl.animateTo(
-        target,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-      );
-    } else {
+    final moved = pos.pixels != target;
+    if (moved) {
       _scrollCtrl.jumpTo(target);
     }
+    final targetChanged =
+        previousTarget == null || (target - previousTarget).abs() > 0.5;
+    final nextStableFramesLeft = moved || targetChanged ? 1 : stableFramesLeft - 1;
+    // Allow one extra frame when unchanged so post-frame _ExtentBox height
+    // measurements scheduled in the same frame can revise offsetForEntryId.
+    if (iterationsLeft <= 0 || (!moved && !targetChanged && stableFramesLeft <= 0)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _jumpAndAlignEntry(
+        entryId,
+        navRevision: navRevision,
+        selectionRevision: selectionRevision,
+        userScrollRevision: userScrollRevision,
+        iterationsLeft: iterationsLeft - 1,
+        previousTarget: target,
+        stableFramesLeft: nextStableFramesLeft,
+        postAlignChecksLeft: postAlignChecksLeft,
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> _renameActiveConversation(
     AgyController ctrl,
     ConversationSummary item,
   ) async {
+    final isCurrent = ctrl.captureConversationContext();
     final editCtrl = TextEditingController(text: item.title);
     final next = await showManagedDialog<String>(
       context: context,
@@ -958,7 +1138,12 @@ class _ChatPageState extends State<_ChatPageContent> {
       ),
     );
     editCtrl.dispose();
-    if (next != null && next.isNotEmpty && next != item.title) {
+    if (next != null &&
+        next.isNotEmpty &&
+        next != item.title &&
+        mounted &&
+        identical(widget.controller, ctrl) &&
+        isCurrent()) {
       await ctrl.updateConversationAnnotations(item.cascadeId, title: next);
     }
   }

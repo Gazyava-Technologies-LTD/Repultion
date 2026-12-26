@@ -26,7 +26,6 @@ abstract class AgyCoreBackend {
     String? profileId,
     bool isolated = false,
   });
-  ServerStatus stopServer();
   ServerStatus stopServerAsync();
   ServerStatus getServerStatus();
   List<String> getServerLogs();
@@ -43,6 +42,8 @@ abstract class AgyCoreBackend {
   bool hasPendingEvents() => true;
   void setEventWakeup(VoidCallback? onWakeup) {}
   Map<String, dynamic> readClipboardMedia();
+  Future<Map<String, dynamic>> readClipboardMediaAsync() =>
+      Future<Map<String, dynamic>>.sync(readClipboardMedia);
   Map<String, dynamic> getAlphaGateState();
   void logDiag(String level, String tag, String message);
   void uiHeartbeat(String breadcrumb, {bool paused = false});
@@ -84,13 +85,22 @@ abstract class AgyCoreBackend {
   );
   bool get supportsVoiceInput => false;
   VoiceStatus getVoiceStatus() => const VoiceStatus();
+  Future<VoiceStatus> getVoiceStatusAsync() =>
+      Future<VoiceStatus>.sync(getVoiceStatus);
   VoiceState startVoiceRecording({String targetKey = 'main'}) =>
       throw StateError('Voice input is not supported by this native library.');
+  Future<VoiceState> startVoiceRecordingAsync({String targetKey = 'main'}) =>
+      Future<VoiceState>.sync(
+        () => startVoiceRecording(targetKey: targetKey),
+      );
   VoiceState stopVoiceRecording() => const VoiceState();
   VoiceState cancelVoiceInput() => const VoiceState();
   VoiceState installLocalVoice({String? modelId}) =>
       throw StateError('Voice input is not supported by this native library.');
   bool deleteLocalVoiceModel(String modelId) => false;
+  Future<bool> deleteLocalVoiceModelAsync(String modelId) =>
+      Future<bool>.sync(() => deleteLocalVoiceModel(modelId));
+  bool removeProfileDir(String profileId) => false;
   void shutdown();
 }
 
@@ -130,7 +140,6 @@ class AgyCoreFfi extends AgyCoreBackend {
     _init = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_init');
     _discoverBinary = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_discover_binary');
     _startServerAsync = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_start_server_async');
-    _stopServer = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_stop_server');
     _stopServerAsync = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
       'agy_core_stop_server_async',
     );
@@ -205,6 +214,11 @@ class AgyCoreFfi extends AgyCoreBackend {
         'agy_core_voice_delete_model',
       );
     }
+    if (_lib.providesSymbol('agy_core_remove_profile_dir')) {
+      _removeProfileDir = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+        'agy_core_remove_profile_dir',
+      );
+    }
   }
 
   final DynamicLibrary _lib;
@@ -212,7 +226,6 @@ class AgyCoreFfi extends AgyCoreBackend {
   late final _Str1Dart _init;
   late final _NoArgDart _discoverBinary;
   late final _Str1Dart _startServerAsync;
-  late final _NoArgDart _stopServer;
   late final _NoArgDart _stopServerAsync;
   late final _NoArgDart _serverStatus;
   late final _NoArgDart _serverLogs;
@@ -244,6 +257,7 @@ class AgyCoreFfi extends AgyCoreBackend {
   _NoArgDart? _voiceCancel;
   _Str1Dart? _voiceInstallLocal;
   _Str1Dart? _voiceDeleteModel;
+  _Str1Dart? _removeProfileDir;
   late final _NoArgDart _shutdown;
 
   @override
@@ -251,6 +265,15 @@ class AgyCoreFfi extends AgyCoreBackend {
 
   @override
   String? get loadError => null;
+
+  static Future<T> _runInIsolate<T>(T Function(AgyCoreFfi ffi) action) =>
+      Isolate.run(() {
+        final backend = loadOrMock();
+        if (backend is! AgyCoreFfi) {
+          throw StateError(backend.loadError ?? 'Native core unavailable');
+        }
+        return action(backend);
+      });
 
   static AgyCoreBackend loadOrMock() {
     final fileName = switch (Platform.operatingSystem) {
@@ -367,12 +390,6 @@ class AgyCoreFfi extends AgyCoreBackend {
         'isolated': isolated,
       }),
     );
-  }
-
-  @override
-  ServerStatus stopServer() {
-    final data = _consume(_stopServer());
-    return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
   }
 
   @override
@@ -510,6 +527,10 @@ class AgyCoreFfi extends AgyCoreBackend {
       return const {'kind': 'none'};
     }
   }
+
+  @override
+  Future<Map<String, dynamic>> readClipboardMediaAsync() =>
+      _runInIsolate((ffi) => ffi.readClipboardMedia());
 
   @override
   Map<String, dynamic> getAlphaGateState() {
@@ -677,6 +698,10 @@ class AgyCoreFfi extends AgyCoreBackend {
   }
 
   @override
+  Future<VoiceStatus> getVoiceStatusAsync() =>
+      _runInIsolate((ffi) => ffi.getVoiceStatus());
+
+  @override
   VoiceState startVoiceRecording({String targetKey = 'main'}) {
     final fn = _voiceStart;
     if (fn == null) {
@@ -685,6 +710,10 @@ class AgyCoreFfi extends AgyCoreBackend {
     final data = _call1(fn, jsonEncode({'targetKey': targetKey}));
     return VoiceState.fromJson((data as Map<String, dynamic>?) ?? const {});
   }
+
+  @override
+  Future<VoiceState> startVoiceRecordingAsync({String targetKey = 'main'}) =>
+      _runInIsolate((ffi) => ffi.startVoiceRecording(targetKey: targetKey));
 
   @override
   VoiceState stopVoiceRecording() {
@@ -720,6 +749,17 @@ class AgyCoreFfi extends AgyCoreBackend {
     final fn = _voiceDeleteModel;
     if (fn == null) return false;
     return _call1(fn, modelId) == true;
+  }
+
+  @override
+  Future<bool> deleteLocalVoiceModelAsync(String modelId) =>
+      _runInIsolate((ffi) => ffi.deleteLocalVoiceModel(modelId));
+
+  @override
+  bool removeProfileDir(String profileId) {
+    final fn = _removeProfileDir;
+    if (fn == null) return false;
+    return _call1(fn, profileId) == true;
   }
 
   @override
@@ -782,13 +822,10 @@ class MockAgyCoreBackend extends AgyCoreBackend {
   }
 
   @override
-  ServerStatus stopServer() {
+  ServerStatus stopServerAsync() {
     _status = const ServerStatus(state: 'stopped');
     return _status;
   }
-
-  @override
-  ServerStatus stopServerAsync() => stopServer();
 
   @override
   ServerStatus getServerStatus() => _status;

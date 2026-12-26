@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
@@ -15,8 +14,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _ImeTestController extends AgyController {
+class _ImeTestController extends HermeticTestController {
   _ImeTestController({this.sendKeyMode = 'enter'})
       : super(
           backend: FakeNativeBackend(
@@ -143,6 +143,7 @@ void main() {
 
       final ctrl = _ImeTestController()..startServer();
       addTearDown(ctrl.dispose);
+      await pumpUntilRunning(tester, ctrl);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -251,6 +252,7 @@ void main() {
 
       final ctrl = _ImeTestController()..startServer();
       addTearDown(ctrl.dispose);
+      await pumpUntilRunning(tester, ctrl);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -316,6 +318,7 @@ void main() {
 
       final ctrl = _ImeTestController()..startServer();
       addTearDown(ctrl.dispose);
+      await pumpUntilRunning(tester, ctrl);
 
       final fileUri = pathToFileUri(
         p.join(Directory.systemTemp.path, 'agy-ime-test', 'main.dart'),

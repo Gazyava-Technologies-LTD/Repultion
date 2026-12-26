@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart' show listEquals;
 
 import '../../../core/models.dart';
@@ -74,6 +76,7 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
             ...entries[removedIdx - 1].workGroup!,
             ...entries[removedIdx].workGroup!,
           ]),
+          focusTitle: entries[removedIdx - 1].focusTitle,
         );
         entries[removedIdx - 1] = merged;
         entries.removeAt(removedIdx);
@@ -181,6 +184,8 @@ class TimelineIndex {
       _stepSearchFields[step] ??= [
         step.text.toLowerCase(),
         step.title.toLowerCase(),
+        if (step.subtitle.isNotEmpty) step.subtitle.toLowerCase(),
+        if (step.codeOrOutput.isNotEmpty) step.codeOrOutput.toLowerCase(),
         for (final item in step.checklistItems) item.title.toLowerCase(),
       ];
 
@@ -224,7 +229,8 @@ class TimelineIndex {
         );
       } else if (step.kind == ChatStepKind.codeAction && !step.isArtifact) {
         final uri = step.fileUri ?? '';
-        final key = (uri.isNotEmpty ? uri : step.text).toLowerCase();
+        final rawKey = uri.isNotEmpty ? uri : step.text;
+        final key = Platform.isWindows ? rawKey.toLowerCase() : rawKey;
         if (key.isEmpty) continue;
 
         final match = _changeStatPattern.firstMatch(step.subtitle);

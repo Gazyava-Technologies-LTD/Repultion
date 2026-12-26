@@ -1,8 +1,11 @@
+import 'dart:collection' show LinkedHashMap;
 import 'dart:convert';
 import 'dart:typed_data';
 
 // ignore: depend_on_referenced_packages
 import 'package:meta/meta.dart' show visibleForTesting;
+
+import 'parsing.dart';
 
 typedef _Base64CacheKey = ({
   int length,
@@ -14,6 +17,8 @@ typedef _Base64CacheKey = ({
 });
 
 final _base64DecodeCache = <_Base64CacheKey, Uint8List>{};
+final _base64KeyByString = LinkedHashMap<String, _Base64CacheKey>.identity();
+final _base64StringsByKey = <_Base64CacheKey, List<String>>{};
 
 const _base64CacheMaxEntries = 64;
 
@@ -21,10 +26,65 @@ const _base64CacheMaxBytes = 8 * 1024 * 1024;
 
 const _base64CacheMaxPayload = 3 * 1024 * 1024;
 
+const _base64MaxAliasesPerKey = 2;
+
+// Cap ASCII base64 strings retained by _base64KeyByString (1 byte per code unit).
+const _base64KeyStringMaxBytes = 8 * 1024 * 1024;
+
 var _base64CacheBytes = 0;
+var _base64KeyStringBytes = 0;
+
+class _LargeAttachmentEntry {
+  _LargeAttachmentEntry({
+    required this.bytes,
+    required this.byteLength,
+    required this.sourceLength,
+    required this.generation,
+    required this.source,
+  });
+
+  Uint8List? bytes;
+  final int byteLength;
+  final int sourceLength;
+  final int generation;
+  String? source;
+}
+
+// Dart forbids Expando/WeakReference on String, so large images (> 3 MiB) are
+// cached via an Expando on PendingAttachment backed by a byte-bounded LRU map
+// keyed by string identity (no FNV scan over multi-MB payloads).
+// Total cap counts both decoded bytes and ASCII base64 source code units so a
+// single 15–16 MiB attachment fits without retaining ~75 MiB across entries.
+final _largeAttachmentExpando = Expando<_LargeAttachmentEntry>();
+final _largeAttachmentByString =
+    LinkedHashMap<String, _LargeAttachmentEntry>.identity();
+const _largeAttachmentCacheMaxEntries = 8;
+const _largeAttachmentCacheMaxBytes = 32 * 1024 * 1024;
+const _largeAttachmentCacheMaxTotalBytes = 40 * 1024 * 1024;
+const _largeAttachmentCacheMaxPayload = 16 * 1024 * 1024;
+var _largeAttachmentCacheBytes = 0;
+var _largeAttachmentSourceBytes = 0;
+var _largeAttachmentCacheGeneration = 0;
+
+var _base64KeyComputeCount = 0;
+var _base64DecodeCount = 0;
+
+int _estimateBase64DecodedBytes(String b64) {
+  final len = b64.length;
+  if (len == 0) return 0;
+  var padding = 0;
+  if (b64.endsWith('==')) {
+    padding = 2;
+  } else if (b64.endsWith('=')) {
+    padding = 1;
+  }
+  final est = (len * 3) ~/ 4 - padding;
+  return est < 0 ? 0 : est;
+}
 
 _Base64CacheKey _base64CacheKey(String data) {
-  // Hash code units directly so the cache never owns a copy of the input.
+  _base64KeyComputeCount++;
+  // Hash code units directly; identity maps retain bounded references to recent inputs.
   var hash1 = 0xcbf29ce484222325;
   var hash2 = 0x9e3779b97f4a7c15;
   for (var i = 0; i < data.length; i++) {
@@ -43,9 +103,75 @@ _Base64CacheKey _base64CacheKey(String data) {
   );
 }
 
+void _forgetBase64Alias(String alias, [_Base64CacheKey? knownKey]) {
+  final key = _base64KeyByString.remove(alias);
+  if (key == null) return;
+  _base64KeyStringBytes -= alias.length;
+  final targetKey = knownKey ?? key;
+  final aliases = _base64StringsByKey[targetKey];
+  if (aliases != null) {
+    aliases.removeWhere((s) => identical(s, alias));
+    if (aliases.isEmpty) {
+      _base64StringsByKey.remove(targetKey);
+    }
+  }
+}
+
+void _rememberBase64Key(String data, _Base64CacheKey key) {
+  if (_base64KeyByString.containsKey(data)) {
+    _base64KeyByString.remove(data);
+    _base64KeyByString[data] = key;
+    final aliases = _base64StringsByKey[key];
+    if (aliases != null && aliases.length > 1) {
+      aliases.removeWhere((s) => identical(s, data));
+      aliases.add(data);
+    }
+    return;
+  }
+  if (data.length > _base64KeyStringMaxBytes) return;
+  final existing = _base64StringsByKey[key];
+  if (existing != null) {
+    while (existing.length >= _base64MaxAliasesPerKey) {
+      _forgetBase64Alias(existing.first, key);
+    }
+  }
+  while (_base64KeyByString.isNotEmpty &&
+      _base64KeyStringBytes + data.length > _base64KeyStringMaxBytes) {
+    _forgetBase64Alias(_base64KeyByString.keys.first);
+  }
+  _base64StringsByKey.putIfAbsent(key, () => <String>[]).add(data);
+  _base64KeyByString[data] = key;
+  _base64KeyStringBytes += data.length;
+}
+
+void _evictOldestBase64Entry() {
+  final oldestKey = _base64DecodeCache.keys.first;
+  final oldest = _base64DecodeCache.remove(oldestKey)!;
+  _base64CacheBytes -= oldest.buffer.lengthInBytes;
+  final aliases = _base64StringsByKey.remove(oldestKey);
+  if (aliases != null) {
+    for (final s in aliases) {
+      if (_base64KeyByString.remove(s) != null) {
+        _base64KeyStringBytes -= s.length;
+      }
+    }
+  }
+}
+
 void clearBase64DecodeCache() {
   _base64DecodeCache.clear();
   _base64CacheBytes = 0;
+  _base64KeyByString.clear();
+  _base64StringsByKey.clear();
+  _base64KeyStringBytes = 0;
+  for (final entry in _largeAttachmentByString.values) {
+    entry.bytes = null;
+    entry.source = null;
+  }
+  _largeAttachmentByString.clear();
+  _largeAttachmentCacheBytes = 0;
+  _largeAttachmentSourceBytes = 0;
+  _largeAttachmentCacheGeneration++;
 }
 
 @visibleForTesting
@@ -55,7 +181,31 @@ int get base64DecodeCacheEntryCount => _base64DecodeCache.length;
 int get base64DecodeCacheBytes => _base64CacheBytes;
 
 @visibleForTesting
+int get base64KeyStringBytes => _base64KeyStringBytes;
+
+@visibleForTesting
 Iterable<Object> get base64DecodeCacheKeys => _base64DecodeCache.keys;
+
+@visibleForTesting
+int get largeAttachmentCacheEntryCount => _largeAttachmentByString.length;
+
+@visibleForTesting
+int get largeAttachmentCacheBytes => _largeAttachmentCacheBytes;
+
+@visibleForTesting
+int get largeAttachmentSourceBytes => _largeAttachmentSourceBytes;
+
+@visibleForTesting
+int get base64KeyComputeCount => _base64KeyComputeCount;
+
+@visibleForTesting
+int get base64DecodeCount => _base64DecodeCount;
+
+@visibleForTesting
+void resetBase64DebugCounters() {
+  _base64KeyComputeCount = 0;
+  _base64DecodeCount = 0;
+}
 
 int? boundedImageCachePxForDpr(
   double logicalPx,
@@ -76,23 +226,101 @@ int? boundedImageCachePxForDpr(
 /// never re-decode large PNG/JPEG attachments on every frame or keystroke.
 Uint8List? decodeBase64Cached(String b64) {
   if (b64.isEmpty) return null;
-  final key = _base64CacheKey(b64);
+  // Skip FNV scanning when the decoded payload cannot fit in this cache.
+  if (_estimateBase64DecodedBytes(b64) > _base64CacheMaxPayload) {
+    try {
+      _base64DecodeCount++;
+      return base64Decode(b64);
+    } catch (_) {
+      return null;
+    }
+  }
+  final key = _base64KeyByString[b64] ?? _base64CacheKey(b64);
   final hit = _base64DecodeCache.remove(key);
   if (hit != null) {
     _base64DecodeCache[key] = hit;
+    _rememberBase64Key(b64, key);
     return hit;
   }
   try {
+    _base64DecodeCount++;
     final decoded = base64Decode(b64);
     final bytes = decoded.buffer.lengthInBytes;
     if (bytes <= _base64CacheMaxPayload) {
       while (_base64DecodeCache.length >= _base64CacheMaxEntries ||
           _base64CacheBytes + bytes > _base64CacheMaxBytes) {
-        final oldest = _base64DecodeCache.remove(_base64DecodeCache.keys.first)!;
-        _base64CacheBytes -= oldest.buffer.lengthInBytes;
+        _evictOldestBase64Entry();
       }
       _base64DecodeCache[key] = decoded;
       _base64CacheBytes += bytes;
+      _rememberBase64Key(b64, key);
+    }
+    return decoded;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Decodes a [PendingAttachment] base64 payload, caching both small payloads
+/// (via [decodeBase64Cached] with identity-cached keys) and large payloads
+/// (> 3 MiB up to 16 MiB) in a byte-bounded LRU backed by an [Expando] on
+/// [attachment] so rebuilds return the identical [Uint8List] without FNV scans.
+Uint8List? decodeAttachmentBase64Cached(PendingAttachment attachment) {
+  final b64 = attachment.base64Data;
+  if (b64.isEmpty) return null;
+  if (_estimateBase64DecodedBytes(b64) <= _base64CacheMaxPayload) {
+    return decodeBase64Cached(b64);
+  }
+  final expandoHit = _largeAttachmentExpando[attachment];
+  if (expandoHit != null &&
+      expandoHit.generation == _largeAttachmentCacheGeneration &&
+      expandoHit.bytes != null &&
+      expandoHit.source != null) {
+    _largeAttachmentByString.remove(expandoHit.source);
+    _largeAttachmentByString[expandoHit.source!] = expandoHit;
+    return expandoHit.bytes;
+  }
+  final stringHit = _largeAttachmentByString.remove(b64);
+  if (stringHit != null && stringHit.bytes != null) {
+    _largeAttachmentByString[b64] = stringHit;
+    _largeAttachmentExpando[attachment] = stringHit;
+    return stringHit.bytes;
+  }
+  try {
+    _base64DecodeCount++;
+    final decoded = base64Decode(b64);
+    final bytes = decoded.buffer.lengthInBytes;
+    final sourceBytes = b64.length;
+    if (bytes <= _largeAttachmentCacheMaxPayload &&
+        bytes <= _largeAttachmentCacheMaxBytes &&
+        bytes + sourceBytes <= _largeAttachmentCacheMaxTotalBytes) {
+      while (_largeAttachmentByString.isNotEmpty &&
+          (_largeAttachmentByString.length >= _largeAttachmentCacheMaxEntries ||
+              _largeAttachmentCacheBytes + bytes >
+                  _largeAttachmentCacheMaxBytes ||
+              _largeAttachmentCacheBytes +
+                      _largeAttachmentSourceBytes +
+                      bytes +
+                      sourceBytes >
+                  _largeAttachmentCacheMaxTotalBytes)) {
+        final oldestKey = _largeAttachmentByString.keys.first;
+        final oldest = _largeAttachmentByString.remove(oldestKey)!;
+        _largeAttachmentCacheBytes -= oldest.byteLength;
+        _largeAttachmentSourceBytes -= oldest.sourceLength;
+        oldest.bytes = null;
+        oldest.source = null;
+      }
+      final entry = _LargeAttachmentEntry(
+        bytes: decoded,
+        byteLength: bytes,
+        sourceLength: sourceBytes,
+        generation: _largeAttachmentCacheGeneration,
+        source: b64,
+      );
+      _largeAttachmentByString[b64] = entry;
+      _largeAttachmentCacheBytes += bytes;
+      _largeAttachmentSourceBytes += sourceBytes;
+      _largeAttachmentExpando[attachment] = entry;
     }
     return decoded;
   } catch (_) {
@@ -106,18 +334,46 @@ class PendingAttachment {
     required this.mimeType,
     required this.base64Data,
     this.filePath,
+    this.uri,
   });
 
   final String name;
   final String mimeType;
   final String base64Data;
   final String? filePath;
+  final String? uri;
 
-  bool get isImage => mimeType.startsWith('image/');
+  bool get isImage {
+    final normalized = mimeType.trim().toLowerCase();
+    return normalized.startsWith('image/') &&
+        !normalized.startsWith('image/svg+xml');
+  }
 
-  Map<String, dynamic> toMediaJson() => {
-        'mimeType': mimeType,
-        'inlineData': base64Data,
-        if (name.isNotEmpty) 'description': name,
-      };
+  String? get effectiveUri {
+    final rawUri = uri?.trim() ?? '';
+    if (rawUri.isNotEmpty) return rawUri;
+    final rawPath = filePath?.trim() ?? '';
+    if (rawPath.isEmpty) return null;
+    final parsed = Uri.tryParse(rawPath);
+    if (parsed != null && parsed.hasScheme && parsed.scheme.length > 1) {
+      return rawPath;
+    }
+    return pathToFileUri(rawPath);
+  }
+
+  bool get hasSendableMedia =>
+      base64Data.trim().isNotEmpty || effectiveUri != null;
+
+  Map<String, dynamic> toMediaJson() {
+    final trimmedData = base64Data.trim();
+    final resolvedUri = effectiveUri;
+    return {
+      'mimeType': mimeType,
+      if (trimmedData.isNotEmpty)
+        'inlineData': trimmedData
+      else
+        'uri': ?resolvedUri,
+      if (name.isNotEmpty) 'description': name,
+    };
+  }
 }

@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' show FileSystemException;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../../core/agy_controller.dart';
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
+import '../../../core/services/git_process.dart';
 import '../../theme.dart' show agyFieldDecoration;
 import '../../widgets/code_syntax.dart';
 import '../../widgets/dialog_lifecycle.dart';
@@ -33,7 +34,7 @@ class InspectorGitActions {
   List<({String name, bool isCurrent})> gitBranches = const [];
   List<({String hash, String subject, String author, String when})> gitCommits =
       const [];
-  bool gitMetaRequested = false;
+  ({String repo, String ref, int ahead})? _gitMetaSnapshot;
   String? gitInlineDiffPath;
   String gitInlineDiffOrig = '';
   String gitInlineDiffMod = '';
@@ -56,7 +57,7 @@ class InspectorGitActions {
       invalidateGitInlineDiff();
       gitCommits = const [];
       gitBranches = const [];
-      gitMetaRequested = false;
+      _gitMetaSnapshot = null;
       _gitMetaRequest++;
       _worktreesRequest++;
       worktreesRepoPath = null;
@@ -131,7 +132,7 @@ class InspectorGitActions {
 
     Future<void> commit(BuildContext dialog, StateSetter update) async {
       if (!isGitScopeCurrent(scope)) {
-        Navigator.of(dialog).pop();
+        popRouteOnce(dialog);
         return;
       }
       final message = msgCtrl.text.trim();
@@ -153,9 +154,12 @@ class InspectorGitActions {
             return;
           }
           if (commitCtrl.text == initialDraft) commitCtrl.clear();
-          Navigator.of(dialog).pop();
+          popRouteOnce(dialog);
           try {
-            await ctrl.refreshActiveDiffs();
+            await Future.wait([
+              ctrl.refreshActiveDiffs(),
+              refreshGitMeta(scope),
+            ]);
           } catch (error) {
             reportCaughtError('DIFFS', error);
           }
@@ -224,9 +228,7 @@ class InspectorGitActions {
             ),
             actions: [
               TextButton(
-                onPressed: committing
-                    ? null
-                    : () => Navigator.of(dialogCtx).pop(),
+                onPressed: committing ? null : () => popRouteOnce(dialogCtx),
                 child: const Text('Cancel'),
               ),
               FilledButton(
@@ -259,43 +261,41 @@ class InspectorGitActions {
         (!force && (loadingWorktrees || worktreesRepoPath == repoPath))) {
       return;
     }
+    final root = fileUriToPath(repoPath);
+    if (root.isEmpty) return;
     final request = ++_worktreesRequest;
     worktreesRepoPath = repoPath;
     loadingWorktrees = true;
     try {
-      final res = await Process.run('git', [
+      final res = await runGitProcess([
         'worktree',
         'list',
         '--porcelain',
-      ], workingDirectory: fileUriToPath(repoPath));
-      if (res.exitCode != 0 ||
+        '-z',
+      ], workingDirectory: root);
+      if (!res.ok ||
           !isGitScopeCurrent(scope) ||
           request != _worktreesRequest ||
           repoPath != scope.controller.vcsState.repoPath) {
         return;
       }
       final parsed = <({String path, String branch})>[];
-      String? curPath;
-      String curBranch = '';
-      for (final raw in const LineSplitter().convert(res.stdout.toString())) {
-        final line = raw.trim();
-        if (line.startsWith('worktree ')) {
-          if (curPath != null) {
-            parsed.add((path: curPath, branch: curBranch));
-          }
-          curPath = line.substring('worktree '.length).trim();
-          curBranch = '';
-        } else if (line.startsWith('branch ')) {
-          curBranch = line
-              .substring('branch '.length)
-              .replaceFirst('refs/heads/', '')
-              .trim();
-        } else if (line == 'detached') {
-          curBranch = 'detached HEAD';
+      const pathPrefix = 'worktree ';
+      const branchPrefix = 'branch refs/heads/';
+      String? path;
+      var branch = '';
+      for (final field in res.stdout.split('\x00')) {
+        if (field.startsWith(pathPrefix)) {
+          path = field.substring(pathPrefix.length);
+          branch = '';
+        } else if (field.startsWith(branchPrefix)) {
+          branch = field.substring(branchPrefix.length);
+        } else if (field == 'detached') {
+          branch = 'detached HEAD';
+        } else if (field.isEmpty && path != null) {
+          parsed.add((path: path, branch: branch));
+          path = null;
         }
-      }
-      if (curPath != null) {
-        parsed.add((path: curPath, branch: curBranch));
       }
       updatePanel(() => worktrees = parsed);
     } catch (e) {
@@ -329,15 +329,15 @@ class InspectorGitActions {
             labelText: 'New branch name',
             hintText: 'feat/my-task',
           ),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(branchCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, branchCtrl.text.trim()),
             child: const Text('Create'),
           ),
         ],
@@ -352,13 +352,14 @@ class InspectorGitActions {
       return;
     }
     final root = fileUriToPath(repoPath);
+    if (root.isEmpty) return;
     final safeDir = branch.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     final targetDir = p.join(p.dirname(root), '${p.basename(root)}-$safeDir');
     await withGitAction(scope, (isCurrent) async {
       bool isCurrentRepo() => isCurrent() && ctrl.vcsState.repoPath == repoPath;
       String error;
       try {
-        final result = await Process.run('git', [
+        final result = await runGitProcess([
           'worktree',
           'add',
           '-b',
@@ -366,12 +367,12 @@ class InspectorGitActions {
           targetDir,
         ], workingDirectory: root);
         if (!isCurrentRepo()) return;
-        if (result.exitCode == 0) {
+        if (result.ok) {
           await loadGitWorktrees(scope, repoPath, force: true);
           if (isCurrentRepo()) await ctrl.openWorkspace(targetDir);
           return;
         }
-        error = result.stderr.toString().trim();
+        error = result.stderr.trim();
       } catch (exception) {
         error = exception.toString();
       }
@@ -383,22 +384,33 @@ class InspectorGitActions {
     });
   }
 
-  Future<void> refreshGitMeta(GitScope scope) async {
-    if (!isGitScopeCurrent(scope)) return;
-    gitMetaRequested = true;
-    final request = ++_gitMetaRequest;
-    final ctrl = scope.controller;
+  static ({String repo, String ref, int ahead}) _gitMetaKey(VcsState vcs) =>
+      (repo: vcs.repoPath, ref: vcs.currentRef, ahead: vcs.commitsAhead);
 
-    bool isCurrent() => isGitScopeCurrent(scope) && request == _gitMetaRequest;
+  bool needsGitMeta(VcsState vcs) =>
+      vcs.repoPath.isNotEmpty && _gitMetaSnapshot != _gitMetaKey(vcs);
+
+  Future<void> refreshGitMeta(
+    GitScope scope, {
+    bool clearBranches = false,
+  }) async {
+    if (!isGitScopeCurrent(scope)) return;
+    final ctrl = scope.controller;
+    final snapshot = _gitMetaSnapshot = _gitMetaKey(ctrl.vcsState);
+    final request = ++_gitMetaRequest;
+    if (clearBranches) updatePanel(() => gitBranches = const []);
+
+    bool isCurrent() =>
+        isGitScopeCurrent(scope) &&
+        request == _gitMetaRequest &&
+        snapshot == _gitMetaKey(ctrl.vcsState);
     try {
       final branches = await ctrl.gitListBranches();
       if (!isCurrent()) return;
+      updatePanel(() => gitBranches = branches);
       final commits = await ctrl.gitLog(limit: 12);
       if (!isCurrent()) return;
-      updatePanel(() {
-        gitBranches = branches;
-        gitCommits = commits;
-      });
+      updatePanel(() => gitCommits = commits);
     } catch (error) {
       reportCaughtError('GIT_META', error, null, 'DEBUG');
     }
@@ -523,15 +535,15 @@ class InspectorGitActions {
           controller: nameCtrl,
           autofocus: true,
           decoration: agyFieldDecoration(dCtx, hintText: 'feature/my-branch'),
-          onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
+          onSubmitted: (v) => popRouteOnce(dCtx, v.trim()),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
+            onPressed: () => popRouteOnce(dCtx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(nameCtrl.text.trim()),
+            onPressed: () => popRouteOnce(dCtx, nameCtrl.text.trim()),
             child: const Text('Create'),
           ),
         ],

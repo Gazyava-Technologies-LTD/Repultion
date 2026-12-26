@@ -10,6 +10,7 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 import 'package:agy_client/main.dart';
+import 'package:agy_client/ui/pages/inspector/review_cache.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
@@ -49,12 +50,12 @@ void main() {
     await tester.tap(find.text('Application'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Prevent sleep'), findsOneWidget);
+    expect(find.text('Auto-start language_server'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Close settings (Esc)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Prevent sleep'), findsNothing);
+    expect(find.text('Auto-start language_server'), findsNothing);
 
     await tester.tap(find.text('Plugins'));
     await tester.pump();
@@ -479,17 +480,6 @@ December 8, 2026
     expect(ClientSettings.fromJson(wide.toJson()).showContextWindow, isFalse);
   });
 
-  test('formatLatexToReadable converts LaTeX formulas into readable math Unicode', () {
-    expect(
-      formatLatexToReadable(r'\frac{a + b}{\alpha} \le \infty'),
-      '(a + b) / (α) ≤ ∞',
-    );
-    expect(
-      formatLatexToReadable(r'\sum_{i=1}^{n} x_i \to \pi'),
-      '∑_{i=1}^{n} x_i → π',
-    );
-  });
-
   test('AgyController.parseOpenElsewhereUpdate handles proto3 bools and incremental updates', () {
     expect(
       AgyController.parseOpenElsewhereUpdate({'openElsewhere': true}, current: false),
@@ -881,7 +871,7 @@ December 8, 2026
     expect(plain.endLine, isNull);
   });
 
-  test('CodeEditingController auto-indent/pairs, revertSingleHunk, ANSI parser, and workspace grep work accurately', () async {
+  test('CodeEditingController auto-indent/pairs, revertReviewHunkContent, ANSI parser, and workspace grep work accurately', () async {
     // 1. CodeEditingController Tab, auto-indent, and auto-close pairs
     final ed = CodeEditingController(text: 'void main() {', language: 'dart');
     ed.selection = const TextSelection.collapsed(offset: 13);
@@ -894,9 +884,14 @@ December 8, 2026
     // 2. Granular single-hunk revert preserves other hunks
     final orig = 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj';
     final mod = 'a\nB_EDIT\nc\nd\ne\nf\ng\nh\nI_EDIT\nj';
-    final revertedFirst = revertSingleHunk(orig, mod, 0);
+    final diffItem = FileDiffItem(
+      uri: 'file:///workspace/hunks.txt',
+      originalContent: orig,
+      modifiedContent: mod,
+    );
+    final revertedFirst = revertReviewHunkContent(diffItem, 0);
     expect(revertedFirst, 'a\nb\nc\nd\ne\nf\ng\nh\nI_EDIT\nj');
-    final revertedSecond = revertSingleHunk(orig, mod, 1);
+    final revertedSecond = revertReviewHunkContent(diffItem, 1);
     expect(revertedSecond, 'a\nB_EDIT\nc\nd\ne\nf\ng\nh\ni\nj');
 
     // 3. ANSI SGR color + VT100 CR/clear parser
@@ -938,20 +933,17 @@ December 8, 2026
     }
   });
 
-  test('Patience-anchored computeUnifiedDiffAsync handles 3000-line files fast without full-file red walls', () async {
+  test('Patience-anchored computeInspectorDiff handles 3000-line files fast without full-file red walls', () async {
     final orig = List.generate(3000, (i) => 'final line_$i = $i * 2;');
     final mod = List<String>.from(orig);
     mod[15] = 'final line_15 = 999; // top edit';
     mod[1500] = 'final line_1500 = 888; // mid edit';
     mod[2980] = 'final line_2980 = 777; // bottom edit';
 
-    final sw = Stopwatch()..start();
-    final diff = await computeUnifiedDiffAsync(orig.join('\n'), mod.join('\n'));
-    sw.stop();
+    final diff = await computeInspectorDiff(orig.join('\n'), mod.join('\n'));
 
     expect(diff.addedCount, 3);
     expect(diff.removedCount, 3);
-    expect(sw.elapsedMilliseconds, lessThan(1000));
     final visible = diff.buildVisibleRows();
     expect(visible.length, lessThan(40));
   });

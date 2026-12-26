@@ -1,11 +1,52 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import 'agy_search_field.dart';
 import 'chat_composer_shortcuts.dart';
+
+@visibleForTesting
+({String path, String uri, String name})? resolvePaletteWorkspaceFile(
+  String raw,
+  String workspaceUri, {
+  bool? windows,
+}) {
+  final useWindows = windows ?? (p.style == p.Style.windows);
+  final usePosix = !useWindows || isPosixFileUri(workspaceUri);
+  if (usePosix) {
+    final workspacePath = fileUriToPath(workspaceUri, windows: false);
+    final resultPath = fileUriToPath(raw, windows: false);
+    if (resultPath.isEmpty) return null;
+    final path = p.posix.isAbsolute(resultPath)
+        ? resultPath
+        : (workspacePath.isNotEmpty
+              ? p.posix.join(workspacePath, resultPath)
+              : resultPath);
+    final uri = raw.startsWith('file://')
+        ? raw
+        : Uri.file(path, windows: false).toString();
+    return (path: path, uri: uri, name: p.posix.basename(path));
+  }
+  final workspacePath = fileUriToPath(workspaceUri, windows: true);
+  final resultPath = fileUriToPath(raw, windows: true);
+  if (resultPath.isEmpty) return null;
+  final path = p.windows.isAbsolute(resultPath)
+      ? resultPath
+      : (workspacePath.isNotEmpty
+            ? p.windows.normalize(p.windows.join(workspacePath, resultPath))
+            : resultPath);
+  final uri = raw.startsWith('file://')
+      ? raw
+      : Uri.file(path, windows: true).toString();
+  return (path: path, uri: uri, name: p.windows.basename(path));
+}
 
 class _PaletteAction {
   const _PaletteAction({
@@ -94,6 +135,7 @@ class _CommandPaletteDialog extends StatefulWidget {
 }
 
 class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
+  static const _maxEmptyResults = 18;
   static const _maxFilteredResults = 24;
 
   final TextEditingController _queryCtrl = TextEditingController();
@@ -109,7 +151,16 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   int _selected = 0;
   int _filterCount = 0;
   bool _executing = false;
-  late (List<ConversationSummary>, List<ProjectItem>, List<WorkspaceEntry>)
+  Timer? _fileSearchTimer;
+  int _fileSearchRequestId = 0;
+  String _lastSearchedFileQuery = '';
+  String? _workspaceSearchUri;
+  List<String> _workspaceSearchFiles = const [];
+  late (
+    List<ConversationSummary>,
+    List<ProjectItem>,
+    List<WorkspaceEntry>,
+  )
   _dataRevision;
   String? _filteredQuery;
   List<_PaletteAction>? _filteredItems;
@@ -130,6 +181,62 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     });
   }
 
+  void _scheduleWorkspaceFileSearch(String rawQuery) {
+    _fileSearchTimer?.cancel();
+    final requestId = ++_fileSearchRequestId;
+    final q = rawQuery.trim();
+    final ctrl = widget.controller;
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    if (q.isEmpty || !ctrl.serverStatus.isRunning || wsUri == null) {
+      _lastSearchedFileQuery = '';
+      _workspaceSearchUri = null;
+      _workspaceSearchFiles = const [];
+      _filteredItems = null;
+      return;
+    }
+    _fileSearchTimer = Timer(const Duration(milliseconds: 180), () {
+      if (!mounted ||
+          requestId != _fileSearchRequestId ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      final currentWsUri = ctrl.settings.activeWorkspaceUri;
+      if (currentWsUri != wsUri || !ctrl.serverStatus.isRunning) return;
+      final lowerQ = q.toLowerCase();
+      unawaited(
+        ctrl.queryWorkspaceFiles(q).then((results) {
+          if (!mounted ||
+              requestId != _fileSearchRequestId ||
+              currentWsUri != ctrl.settings.activeWorkspaceUri) {
+            return;
+          }
+          if (_lastSearchedFileQuery == lowerQ &&
+              _workspaceSearchUri == currentWsUri &&
+              listEquals(_workspaceSearchFiles, results)) {
+            return;
+          }
+          _lastSearchedFileQuery = lowerQ;
+          _workspaceSearchUri = currentWsUri;
+          _workspaceSearchFiles = results;
+          final nextItems = _buildItems(lowerQ);
+          _filterCount++;
+          final clamped = nextItems.isEmpty
+              ? 0
+              : _selected.clamp(0, nextItems.length - 1);
+          if (clamped != _selected) {
+            _select(clamped, forward: false);
+          }
+          setState(() {
+            _filteredQuery = lowerQ;
+            _filteredItems = nextItems;
+          });
+        }).catchError((Object e, StackTrace st) {
+          reportCaughtError('COMMAND_PALETTE', e, st, 'DEBUG');
+        }),
+      );
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -143,6 +250,8 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
 
   @override
   void dispose() {
+    _fileSearchTimer?.cancel();
+    _fileSearchRequestId++;
     widget.controller.sidebarChanges.removeListener(_catalogChanged);
     widget.controller.workspaceChanges.removeListener(_catalogChanged);
     for (final selected in _rowSelection) {
@@ -163,9 +272,56 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     return _filteredItems!;
   }
 
+  List<_PaletteAction> _selectWithQuotas({
+    required List<_PaletteAction> commands,
+    required List<_PaletteAction> chats,
+    required List<_PaletteAction> projects,
+    required List<_PaletteAction> files,
+    required bool isEmptyQuery,
+  }) {
+    final limit = isEmptyQuery ? _maxEmptyResults : _maxFilteredResults;
+    final commandQuota = isEmptyQuery ? 6 : 4;
+    final chatQuota = isEmptyQuery ? 5 : 10;
+    final projectQuota = isEmptyQuery ? 3 : 4;
+    final fileQuota = isEmptyQuery ? 4 : 6;
+
+    final pickedCommands = commands.take(commandQuota).toList();
+    final pickedChats = chats.take(chatQuota).toList();
+    final pickedProjects = projects.take(projectQuota).toList();
+    final pickedFiles = files.take(fileQuota).toList();
+
+    var remaining =
+        limit -
+        pickedCommands.length -
+        pickedChats.length -
+        pickedProjects.length -
+        pickedFiles.length;
+
+    void fill(List<_PaletteAction> target, List<_PaletteAction> source) {
+      if (remaining <= 0 || target.length >= source.length) return;
+      final available = source.length - target.length;
+      final take = available < remaining ? available : remaining;
+      target.addAll(source.sublist(target.length, target.length + take));
+      remaining -= take;
+    }
+
+    fill(pickedChats, chats);
+    fill(pickedProjects, projects);
+    fill(pickedFiles, files);
+    fill(pickedCommands, commands);
+
+    return [...pickedCommands, ...pickedChats, ...pickedProjects, ...pickedFiles];
+  }
+
   List<_PaletteAction> _buildItems(String q) {
     final ctrl = widget.controller;
-    final items = <_PaletteAction>[
+    bool matches(_PaletteAction it) =>
+        q.isEmpty ||
+        it.title.toLowerCase().contains(q) ||
+        it.subtitle.toLowerCase().contains(q) ||
+        it.category.toLowerCase().contains(q);
+
+    final commands = <_PaletteAction>[
       _PaletteAction(
         category: 'Command',
         title: 'New Conversation',
@@ -208,62 +364,110 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         icon: Icons.system_update_alt_rounded,
         onSelect: () => ctrl.checkBackendUpdates(),
       ),
-    ];
+    ].where(matches).toList();
 
+    final internalProjectConvIds = <String>{};
+    for (final p in _dataRevision.$2) {
+      if (p.isInternalProject &&
+          p.id != 'outside-of-project' &&
+          p.name.toLowerCase() != 'outside of project') {
+        internalProjectConvIds.addAll(p.conversationIds);
+      }
+    }
+
+    final chats = <_PaletteAction>[];
     for (final conv in _dataRevision.$1) {
-      items.add(
-        _PaletteAction(
-          category: conv.isCloud ? 'Cloud' : 'Chat',
-          title: conv.title,
-          subtitle: [
-            if (conv.workspaceName.isNotEmpty) conv.workspaceName,
-            if (conv.shortAgeLabel.isNotEmpty) conv.shortAgeLabel,
-          ].join(' · '),
-          icon: conv.isCloud
-              ? Icons.cloud_outlined
-              : Icons.chat_bubble_outline_rounded,
-          onSelect: () => widget.onSelectConversation(conv.cascadeId),
-        ),
+      if (conv.archived ||
+          conv.isHiddenFromSidebar ||
+          internalProjectConvIds.contains(conv.cascadeId)) {
+        continue;
+      }
+      final action = _PaletteAction(
+        category: conv.isCloud ? 'Cloud' : 'Chat',
+        title: conv.title,
+        subtitle: [
+          if (conv.workspaceName.isNotEmpty) conv.workspaceName,
+          if (conv.shortAgeLabel.isNotEmpty) conv.shortAgeLabel,
+        ].join(' · '),
+        icon: conv.isCloud
+            ? Icons.cloud_outlined
+            : Icons.chat_bubble_outline_rounded,
+        onSelect: () => widget.onSelectConversation(conv.cascadeId),
       );
+      if (matches(action)) chats.add(action);
     }
 
+    final convById = {for (final c in _dataRevision.$1) c.cascadeId: c};
+
+    final projects = <_PaletteAction>[];
     for (final proj in _dataRevision.$2) {
-      items.add(
-        _PaletteAction(
-          category: 'Project',
-          title: proj.name,
-          subtitle: '${proj.conversationIds.length} conversations',
-          icon: proj.isCloud
-              ? Icons.cloud_queue_rounded
-              : Icons.folder_outlined,
-          onSelect: () => widget.onSelectProject(proj),
-        ),
+      if (proj.archived || proj.isInternalProject) continue;
+      final visibleCount = <String>{...proj.conversationIds}.where((id) {
+        final c = convById[id];
+        return c != null &&
+            !c.archived &&
+            !c.isHiddenFromSidebar &&
+            !internalProjectConvIds.contains(id);
+      }).length;
+      final action = _PaletteAction(
+        category: 'Project',
+        title: proj.name,
+        subtitle: visibleCount == 1
+            ? '1 conversation'
+            : '$visibleCount conversations',
+        icon: proj.isCloud
+            ? Icons.cloud_queue_rounded
+            : Icons.folder_outlined,
+        onSelect: () => widget.onSelectProject(proj),
       );
+      if (matches(action)) projects.add(action);
     }
 
+    final files = <_PaletteAction>[];
+    final seenFileKeys = <String>{};
     for (final entry in _dataRevision.$3) {
       if (entry.isDirectory) continue;
-      items.add(
-        _PaletteAction(
-          category: 'File',
-          title: entry.name,
-          subtitle: fileUriToPath(entry.uri),
-          icon: Icons.description_outlined,
-          onSelect: () => widget.onOpenFile(entry.uri),
-        ),
+      final path = fileUriToPath(entry.uri);
+      seenFileKeys.add(path.toLowerCase());
+      final action = _PaletteAction(
+        category: 'File',
+        title: entry.name,
+        subtitle: path,
+        icon: Icons.description_outlined,
+        onSelect: () => widget.onOpenFile(entry.uri),
       );
+      if (matches(action)) files.add(action);
+    }
+    final activeWsUri = widget.controller.settings.activeWorkspaceUri;
+    if (q.isNotEmpty &&
+        _lastSearchedFileQuery == q &&
+        activeWsUri != null &&
+        _workspaceSearchUri == activeWsUri) {
+      for (final raw in _workspaceSearchFiles) {
+        final resolved = resolvePaletteWorkspaceFile(raw, activeWsUri);
+        if (resolved == null) continue;
+        final path = resolved.path;
+        final uri = resolved.uri;
+        final name = resolved.name;
+        if (!seenFileKeys.add(path.toLowerCase())) continue;
+        final action = _PaletteAction(
+          category: 'File',
+          title: name.isNotEmpty ? name : path,
+          subtitle: path,
+          icon: Icons.description_outlined,
+          onSelect: () => widget.onOpenFile(uri),
+        );
+        if (matches(action)) files.add(action);
+      }
     }
 
-    if (q.isEmpty) return items.take(18).toList();
-    return items
-        .where(
-          (it) =>
-              it.title.toLowerCase().contains(q) ||
-              it.subtitle.toLowerCase().contains(q) ||
-              it.category.toLowerCase().contains(q),
-        )
-        .take(_maxFilteredResults)
-        .toList();
+    return _selectWithQuotas(
+      commands: commands,
+      chats: chats,
+      projects: projects,
+      files: files,
+      isEmptyQuery: q.isEmpty,
+    );
   }
 
   void _highlight(int index) {
@@ -359,7 +563,8 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                       controller: _queryCtrl,
                       focusNode: _focusNode,
                       hintText: 'Search chats, projects, files, or commands…',
-                      onChanged: (_) {
+                      onChanged: (value) {
+                        _scheduleWorkspaceFileSearch(value);
                         _select(0, forward: false);
                         setState(() {});
                       },

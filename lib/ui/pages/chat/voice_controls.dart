@@ -8,9 +8,9 @@ import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../shell/navigation.dart';
 
-/// Inserts [transcript] at the active cursor/selection of [ctrl] with smart
-/// spacing around neighboring text. Places the caret at the end of the
-/// inserted transcript.
+/// Inserts [transcript] at the active cursor or at the end of a non-empty
+/// selection of [ctrl] with smart spacing around neighboring text. Places the
+/// caret at the end of the inserted transcript.
 void insertTranscriptAtSelection(
   TextEditingController ctrl,
   String transcript,
@@ -21,15 +21,12 @@ void insertTranscriptAtSelection(
   final value = ctrl.value;
   final text = value.text;
   final selection = value.selection;
-  final start = selection.isValid
-      ? selection.start.clamp(0, text.length)
-      : text.length;
-  final end = selection.isValid
-      ? selection.end.clamp(start, text.length)
+  final insertOffset = selection.isValid
+      ? selection.end.clamp(0, text.length)
       : text.length;
 
-  final before = text.substring(0, start);
-  final after = text.substring(end);
+  final before = text.substring(0, insertOffset);
+  final after = text.substring(insertOffset);
   final startsWithPunctuation = RegExp(r'^[.,!?:;)\]}]|\s').hasMatch(clean);
   final endsBeforePunctuation = RegExp(r'^[.,!?:;)\]}]|\s').hasMatch(after);
 
@@ -48,6 +45,14 @@ void insertTranscriptAtSelection(
     text: nextText,
     selection: TextSelection.collapsed(offset: nextOffset),
   );
+}
+
+/// Focuses [inputFocusNode] only when no other control currently holds focus.
+void focusComposerIfAppropriate(FocusNode inputFocusNode) {
+  final primary = FocusManager.instance.primaryFocus;
+  if (primary == null || primary is FocusScopeNode) {
+    inputFocusNode.requestFocus();
+  }
 }
 
 class ComposerVoiceButton extends StatelessWidget {
@@ -77,7 +82,9 @@ class ComposerVoiceButton extends StatelessWidget {
         final isRecordingHere = state.isRecording && isOwnTarget;
         final isTranscribingHere = state.isTranscribing && isOwnTarget;
         final isInstalling = state.isInstalling;
-        final activeElsewhere = state.isActive && !isOwnTarget && !isInstalling;
+        final isCancelling = state.isCancelling;
+        final activeElsewhere =
+            state.isActive && !isOwnTarget && !isInstalling && !isCancelling;
 
         final VoidCallback? onPressed;
         final String tooltip;
@@ -129,6 +136,25 @@ class ComposerVoiceButton extends StatelessWidget {
                     color: scheme.primary,
                   ),
           );
+        } else if (isCancelling) {
+          onPressed = null;
+          tooltip = 'Cancelling…';
+          backgroundColor = scheme.surfaceContainerHigh;
+          foregroundColor = scheme.onSurfaceVariant;
+          icon = SizedBox(
+            width: 15,
+            height: 15,
+            child: reduceMotion
+                ? Icon(
+                    Icons.hourglass_top_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  )
+                : CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.onSurfaceVariant,
+                  ),
+          );
         } else if (activeElsewhere) {
           onPressed = null;
           tooltip = 'Voice input is active in another pane';
@@ -150,11 +176,9 @@ class ComposerVoiceButton extends StatelessWidget {
           icon = const Icon(Icons.mic_none_rounded, size: 18);
         }
 
-        return Tooltip(
-          message: tooltip,
-          child: Semantics(
-            button: true,
-            label: tooltip,
+        return MergeSemantics(
+          child: Tooltip(
+            message: tooltip,
             child: FilledButton(
               onPressed: onPressed,
               style: FilledButton.styleFrom(
@@ -214,6 +238,10 @@ class ComposerVoiceStrip extends StatelessWidget {
             state.isInstalling &&
             (state.targetKey == targetKey ||
                 (state.targetKey == null && targetKey == 'main'));
+        final showCancelling =
+            state.isCancelling &&
+            (state.targetKey == targetKey ||
+                (state.targetKey == null && targetKey == 'main'));
         final error = controller.voiceError;
         final showError =
             error != null &&
@@ -221,12 +249,14 @@ class ComposerVoiceStrip extends StatelessWidget {
             !state.isRecording &&
             !state.isTranscribing &&
             !state.isInstalling &&
+            !state.isCancelling &&
             isOwnTarget;
 
         if (!showPrompt &&
             !showRecording &&
             !showTranscribing &&
             !showInstalling &&
+            !showCancelling &&
             !showError) {
           return const SizedBox.shrink();
         }
@@ -241,6 +271,7 @@ class ComposerVoiceStrip extends StatelessWidget {
               if (showRecording) _buildRecording(context, state),
               if (showTranscribing) _buildTranscribing(context, state),
               if (showInstalling) _buildInstalling(context, state),
+              if (showCancelling) _buildCancelling(context, state),
               if (showPrompt) _buildSetupPrompt(context),
               if (showError) _buildError(context, error),
             ],
@@ -465,6 +496,44 @@ class ComposerVoiceStrip extends StatelessWidget {
               value: progress ?? (reduceMotion ? 0.35 : null),
               minHeight: 4,
               backgroundColor: scheme.surfaceContainerHighest,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCancelling(BuildContext context, VoiceState state) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return _buildShell(
+      context,
+      backgroundColor: scheme.surfaceContainerHigh,
+      borderColor: scheme.outlineVariant.withValues(alpha: 0.55),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: reduceMotion
+                ? Icon(
+                    Icons.hourglass_top_rounded,
+                    size: 14,
+                    color: scheme.onSurfaceVariant,
+                  )
+                : CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.onSurfaceVariant,
+                  ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              state.statusMessage ?? 'Cancelling…',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
             ),
           ),
         ],

@@ -141,14 +141,16 @@ Widget buildMcpServersSection(
       for (final srv in plugin.mcpServers)
         Builder(
           builder: (context) {
-            final live = ctrl.mcpServers
-                .where(
-                  (m) =>
-                      m.name == srv.effectiveName ||
-                      m.name == srv.originalServerName ||
-                      m.name == '${plugin.name}_${srv.originalServerName}',
-                )
-                .firstOrNull;
+            final live = ctrl.findLiveMcpServerForPlugin(plugin, srv);
+            final serverName = (live?.name ?? '').trim().isNotEmpty
+                ? live!.name.trim()
+                : (srv.serverName.trim().isNotEmpty
+                      ? srv.serverName.trim()
+                      : (srv.originalServerName.trim().isNotEmpty
+                            ? (plugin.name.isNotEmpty
+                                  ? '${plugin.name}_${srv.originalServerName.trim()}'
+                                  : '${plugin.effectiveDirName}_${srv.originalServerName.trim()}')
+                            : ''));
             return ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -186,13 +188,25 @@ Widget buildMcpServersSection(
                     children: [
                       if (live != null && live.needsAuth)
                         FilledButton.tonal(
-                          onPressed: () =>
-                              unawaited(ctrl.startMcpOAuthSignIn(live)),
+                          onPressed:
+                              !ctrl.serverStatus.isRunning ||
+                                  ctrl.isMcpServerSigningIn(live.name)
+                              ? null
+                              : () => unawaited(ctrl.startMcpOAuthSignIn(live)),
                           child: const Text('Sign in'),
                         ),
                       IconButton(
-                        tooltip: 'Restart MCP servers',
-                        onPressed: () => unawaited(ctrl.reloadMcpServers()),
+                        tooltip: serverName.isNotEmpty
+                            ? 'Restart $serverName'
+                            : 'Restart MCP server',
+                        onPressed:
+                            !ctrl.serverStatus.isRunning ||
+                                serverName.isEmpty ||
+                                ctrl.isMcpServerReloading(serverName)
+                            ? null
+                            : () => unawaited(
+                                ctrl.reloadMcpServers(serverName: serverName),
+                              ),
                         icon: const Icon(Icons.refresh_rounded, size: 17),
                       ),
                       if (live != null)
@@ -376,18 +390,24 @@ Widget buildThemesSection(
                       ),
                     ),
                   const SizedBox(width: 6),
-                  Text(
-                    t.label.isNotEmpty ? t.label : t.id,
-                    style: textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      t.label.isNotEmpty ? t.label : t.id,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   if (t.mode.isNotEmpty) ...[
                     const SizedBox(width: 6),
-                    BadgeChip(
-                      t.mode,
-                      background: scheme.surfaceContainerHigh,
-                      foreground: scheme.onSurfaceVariant,
+                    Flexible(
+                      child: BadgeChip(
+                        t.mode,
+                        background: scheme.surfaceContainerHigh,
+                        foreground: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ],

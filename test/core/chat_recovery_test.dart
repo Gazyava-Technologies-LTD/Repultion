@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const attachment = PendingAttachment(
   name: 'note.txt',
@@ -41,7 +42,7 @@ void main() {
     'a side question retains its own target while another split opens',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       await controller.initialize();
       try {
         final original = backend.hold('GetCascadeTrajectorySteps', 'side');
@@ -69,7 +70,7 @@ void main() {
     'a late initial hydration does not roll back an already delivered stream step',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       await controller.initialize();
       try {
         final snapshot = backend.hold('GetCascadeTrajectorySteps', 'a');
@@ -100,7 +101,7 @@ void main() {
 
   testWidgets('an empty queue preserves the last send barrier', (tester) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     await controller.initialize();
     try {
       await open(tester, controller, 'a');
@@ -135,7 +136,7 @@ void main() {
     tester,
   ) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     await controller.initialize();
     try {
       await open(tester, controller, 'a');
@@ -158,7 +159,7 @@ void main() {
     'a pending first send does not take selection back from another chat',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       await controller.initialize();
       try {
         final creating = backend.hold('StartCascade');
@@ -179,7 +180,7 @@ void main() {
     tester,
   ) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await open(tester, controller, 'a');
@@ -227,7 +228,7 @@ void main() {
       final controller = _AttachmentController(backend);
       final oldPicker = FilePickerPlatform.instance;
       final picker = _DelayedPicker();
-      final directory = Directory.current.createTempSync(
+      final directory = Directory.systemTemp.createTempSync(
         'agy-chat-audit-fixture-',
       );
       final file = File('${directory.path}/only-in-a.txt')
@@ -294,8 +295,8 @@ void main() {
     },
   );
 
-  test('unsent drafts stay with their project and survive many open chats', () {
-    final controller = AgyController(backend: _AuditBackend());
+  test('unsent drafts move with preserveDraft and survive many open chats', () {
+    final controller = createHermeticController(backend: _AuditBackend());
     addTearDown(controller.dispose);
     const first = ProjectItem(id: 'project-a', name: 'Project A');
     const second = ProjectItem(id: 'project-b', name: 'Project B');
@@ -309,6 +310,12 @@ void main() {
       controller.setDraftAttachments('chat-$i', [attachment]);
     }
     controller.startNewDraft(project: second, preserveDraft: true);
+    expect(controller.getDraftText(null), 'unsent first chat');
+    expect(controller.getDraftAttachments(null), [attachment]);
+    controller.startNewDraft(project: first, preserveDraft: true);
+    expect(controller.getDraftText(null), 'unsent first chat');
+    expect(controller.getDraftAttachments(null), [attachment]);
+    controller.startNewDraft(project: second);
     expect(controller.getDraftText(null), isEmpty);
     expect(controller.getDraftAttachments(null), isEmpty);
     controller.startNewDraft(project: first, preserveDraft: true);
@@ -322,7 +329,7 @@ void main() {
     'a split draft survives switching and uses the configured send key',
     (tester) async {
       final backend = _AuditBackend(sendKeyMode: 'ctrl_enter');
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'main');
@@ -366,7 +373,7 @@ void main() {
     tester,
   ) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await open(tester, controller, 'a');
@@ -400,7 +407,7 @@ void main() {
     tester,
   ) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await open(tester, controller, 'a');
@@ -423,7 +430,7 @@ void main() {
     'a late split rejection stays retryable in its own conversation',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await openSplit(tester, controller, 'left');
@@ -466,7 +473,7 @@ void main() {
     'an editor quote appears in the composer without moving its selection',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -504,7 +511,7 @@ void main() {
     tester,
   ) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await open(tester, controller, 'a');
@@ -536,7 +543,7 @@ void main() {
     tester,
   ) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await open(tester, controller, 'main');
@@ -558,7 +565,7 @@ void main() {
     tester,
   ) async {
     final backend = _AuditBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       final snapshot = backend.hold('GetCascadeTrajectorySteps', 'a');
@@ -583,7 +590,7 @@ void main() {
     (tester) async {
       final backend = _AuditBackend();
       backend.stepsById['a'] = [userStep('initial'), response('loaded')];
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -645,7 +652,7 @@ void main() {
     (tester) async {
       final backend = _AuditBackend();
       backend.stepsById['a'] = [userStep('same'), response('loaded')];
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -700,7 +707,7 @@ void main() {
     'a pending turn observed during delayed hydration dispatches the next queued message',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -747,7 +754,7 @@ void main() {
     'a stream reconnect sync hydrating a pending turn does not stall the next queued message',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -798,7 +805,7 @@ void main() {
         'status': 'CASCADE_RUN_STATUS_RUNNING',
         'notFullyIdle': true,
       };
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         final initialRefresh = controller.refreshConversations();
@@ -849,7 +856,7 @@ void main() {
     'SendUserCascadeMessage confirmation carrying the turn unblocks the next queued message on idle',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -890,7 +897,7 @@ void main() {
     'sendSplitMessage queues behind active queued messages and uses active planner/permission config',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -980,7 +987,7 @@ void main() {
         userStep('u1'),
         response('r1'),
       ];
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -1010,7 +1017,7 @@ void main() {
     'SplitChatPane._send isolates and clears only the split draft when sharing the active conversation',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -1098,7 +1105,7 @@ void main() {
     'dismissQueuedMessage does not remove a queued message while it is being edited',
     (tester) async {
       final backend = _AuditBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await open(tester, controller, 'a');
@@ -1170,7 +1177,7 @@ Future<void> openSplit(
   await opening;
 }
 
-class _SelectingController extends AgyController {
+class _SelectingController extends HermeticTestController {
   _SelectingController(FakeNativeBackend backend) : super(backend: backend);
 
   String selected = 'a';
@@ -1179,7 +1186,7 @@ class _SelectingController extends AgyController {
   String get activeCascadeId => selected;
 }
 
-class _AttachmentController extends AgyController {
+class _AttachmentController extends HermeticTestController {
   _AttachmentController(FakeNativeBackend backend) : super(backend: backend);
 
   Completer<void>? added;

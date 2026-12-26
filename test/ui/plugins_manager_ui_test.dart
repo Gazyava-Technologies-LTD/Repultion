@@ -1,4 +1,3 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
@@ -11,8 +10,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _ManagerTestController extends AgyController {
+class _ManagerTestController extends HermeticTestController {
   _ManagerTestController({
     List<PluginItem>? plugins,
     List<MarketplaceItem>? marketplaceItems,
@@ -22,9 +22,7 @@ class _ManagerTestController extends AgyController {
     List<SidecarStatusItem>? sidecarItems,
     Map<String, List<PluginAuthProviderInfo>>? authProviders,
     Map<String, List<PluginPermissionGrantInfo>>? grants,
-    List<McpServerItem>? mcpServers,
   }) : _plugins = plugins ?? const [],
-       _mcpServers = mcpServers ?? const [],
        _marketItems = marketplaceItems ?? const [],
        _featured = featured ?? const [],
        _shelves = shelves ?? const [],
@@ -35,7 +33,6 @@ class _ManagerTestController extends AgyController {
        super(backend: FakeNativeBackend(serverState: 'running'));
 
   List<PluginItem> _plugins;
-  final List<McpServerItem> _mcpServers;
   final List<MarketplaceItem> _marketItems;
   final List<MarketplaceFeaturedCard> _featured;
   final List<MarketplaceShelfGroup> _shelves;
@@ -54,39 +51,6 @@ class _ManagerTestController extends AgyController {
 
   @override
   List<PluginItem> get plugins => _plugins;
-
-  @override
-  List<McpServerItem> get mcpServers => _mcpServers;
-
-  @override
-  List<McpServerItem> get userMcpServers =>
-      _mcpServers.where((m) => !isPluginMcpServer(m.name)).toList();
-
-  @override
-  List<McpServerItem> get pluginMcpServers =>
-      _mcpServers.where((m) => isPluginMcpServer(m.name)).toList();
-
-  @override
-  bool isPluginMcpServer(String serverName) =>
-      findPluginForMcpServer(serverName) != null ||
-      _mcpServers.any((m) => m.name == serverName && m.pluginName.isNotEmpty);
-
-  @override
-  PluginItem? findPluginForMcpServer(String serverName) => _plugins
-      .where(
-        (p) => p.mcpServers.any(
-          (s) =>
-              s.effectiveName == serverName ||
-              s.originalServerName == serverName ||
-              '${p.name}_${s.originalServerName}' == serverName,
-        ),
-      )
-      .firstOrNull;
-
-  @override
-  Future<void> toggleMcpServer(String serverName, bool enable) async {
-    events.add('toggleMcp:$serverName:$enable');
-  }
 
   @override
   List<MarketplaceItem> get marketplaceItems => _marketItems;
@@ -162,9 +126,14 @@ class _ManagerTestController extends AgyController {
   @override
   Future<bool> revokePluginPermissionGrant(PluginPermissionGrantInfo grant) async {
     events.add('revoke:${grant.grant}');
-    final list = List<PluginPermissionGrantInfo>.from(_grants[grant.plugin] ?? const []);
+    final key = _grants.entries
+        .where((e) => e.value.any((g) => g.grant == grant.grant))
+        .map((e) => e.key)
+        .firstOrNull ??
+        grant.plugin;
+    final list = List<PluginPermissionGrantInfo>.from(_grants[key] ?? const []);
     list.removeWhere((g) => g.grant == grant.grant);
-    _grants[grant.plugin] = list;
+    _grants[key] = list;
     notifyListeners();
     return true;
   }
@@ -430,7 +399,7 @@ void main() {
         ),
       ],
       authProviders: const {
-        'acme': [
+        'workspace:acme-dir': [
           PluginAuthProviderInfo(
             plugin: 'acme',
             provider: 'oauth',
@@ -443,7 +412,7 @@ void main() {
         ],
       },
       grants: const {
-        'acme': [
+        'workspace:acme-dir': [
           PluginPermissionGrantInfo(
             grant: 'net(acme.test)',
             plugin: 'acme',
@@ -495,7 +464,7 @@ void main() {
     }
 
     await scrollAndTap(find.text('Set default'));
-    expect(ctrl.events, contains('default:acme:oauth:a2'));
+    expect(ctrl.events, contains('default:workspace:acme-dir:oauth:a2'));
 
     await tester.scrollUntilVisible(find.text('Save & Restart MCP'), 200, scrollable: mainScroll);
     await tester.ensureVisible(find.byType(TextField).first);
@@ -512,6 +481,16 @@ void main() {
     expect(find.text('Active · Reset'), findsOneWidget);
 
     await scrollAndTap(find.text('Revoke'));
+    expect(find.text('Revoke permission?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Revoke permission?'), findsNothing);
+    expect(ctrl.events, isNot(contains('revoke:net(acme.test)')));
+
+    await scrollAndTap(find.text('Revoke'));
+    expect(find.text('Revoke permission?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Revoke'));
+    await tester.pumpAndSettle();
     expect(ctrl.events, contains('revoke:net(acme.test)'));
 
     // Scroll back up to uninstall button
@@ -763,14 +742,50 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    final ctrl = _ManagerTestController(
-      plugins: [_sampleUserPlugin()],
-      mcpServers: const [
-        McpServerItem(name: 'acme_api', status: 'CONNECTED'),
-        McpServerItem(name: 'custom_local', status: 'CONNECTED'),
-      ],
+    final ctrl = _RealPluginRpcController(
+      handlers: {
+        'GetAllPlugins': (_) async => {
+          'plugins': [
+            {
+              'id': 'acme-dir',
+              'name': 'acme',
+              'displayName': 'Acme Kit',
+              'description': 'Complete Antigravity developer kit.',
+              'path': '/plugins/acme-dir',
+              'enabled': true,
+              'readme': '# Acme Kit',
+              'mcpServers': [
+                {
+                  'serverName': 'acme_api',
+                  'originalServerName': 'api',
+                },
+              ],
+            },
+          ],
+        },
+        'GetMcpServerStates': (_) async => {
+          'states': [
+            {
+              'spec': {
+                'serverName': 'acme_api',
+                'pluginId': 'acme-dir',
+                'disabled': false,
+              },
+              'status': 'CONNECTED',
+            },
+            {
+              'spec': {'serverName': 'custom_local', 'disabled': false},
+              'status': 'CONNECTED',
+            },
+          ],
+        },
+        'ToggleMcpServer': (_) async => const {},
+      },
     );
     addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await ctrl.refreshPlugins();
+    await ctrl.refreshMcpServers();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -800,7 +815,10 @@ void main() {
 
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
-    expect(ctrl.events, ['toggleMcp:custom_local:false']);
+    expect(
+      ctrl.calls.where((c) => c.$1 == 'ToggleMcpServer').single.$2,
+      {'serverName': 'custom_local', 'enable': false},
+    );
 
     await tester.tap(find.byTooltip('Open Acme Kit'));
     await tester.pumpAndSettle();
@@ -814,4 +832,26 @@ void main() {
     expect(find.text('Enabled'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+}
+
+class _RealPluginRpcController extends HermeticTestController {
+  _RealPluginRpcController({required this.handlers})
+    : super(backend: FakeNativeBackend(serverState: 'running'));
+
+  final Map<String, Future<Map<String, dynamic>> Function(Map<String, dynamic>)>
+      handlers;
+  final List<(String method, Map<String, dynamic> body)> calls = [];
+
+  @override
+  Future<Map<String, dynamic>> rpc(
+    String method, [
+    Map<String, dynamic> body = const {},
+    String service = kLanguageServerService,
+    Duration timeout = const Duration(seconds: 60),
+  ]) async {
+    calls.add((method, Map<String, dynamic>.from(body)));
+    final handler = handlers[method];
+    if (handler != null) return handler(body);
+    return const {};
+  }
 }

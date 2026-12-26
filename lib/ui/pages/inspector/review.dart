@@ -129,6 +129,7 @@ class InspectorReviewTab extends StatelessWidget {
       (d) => state.diffs.collapsedDiffUris.contains(d.uri),
     );
 
+    var reviewTotalsPartial = false;
     final reviewFiles = diffs.map((d) {
       final fsPath = fileUriToPath(d.uri);
       final relDir = state.relativeDirFor(d.uri, ctrl);
@@ -166,6 +167,9 @@ class InspectorReviewTab extends StatelessWidget {
       }
       final collapsed = state.diffs.collapsedDiffUris.contains(d.uri);
       final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(d, schedule: false);
+      if (cachedDiff == null) {
+        reviewTotalsPartial = true;
+      }
       final failed = state.diffs.diffFailed(d.uri);
       final oversized = state.diffs.isOversized(d.uri);
       final evicted =
@@ -209,6 +213,11 @@ class InspectorReviewTab extends StatelessWidget {
     var reviewTotalAdded = 0;
     var reviewTotalRemoved = 0;
     for (final rf in reviewFiles) {
+      if (rf.customCardBuilder != null ||
+          AgyController.classifyFilePreviewKind(rf.filePath) ==
+              FilePreviewKind.image) {
+        continue;
+      }
       reviewTotalAdded += rf.diff.addedCount;
       reviewTotalRemoved += rf.diff.removedCount;
     }
@@ -231,10 +240,21 @@ class InspectorReviewTab extends StatelessWidget {
               allDiffs.length,
               reviewTotalAdded,
               reviewTotalRemoved,
+              reviewTotalsPartial,
               diffs,
               allCollapsed,
               canShowSidebar,
             ),
+            if (state.diffs.selectedTurnStepIndex != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                child: Text(
+                  'Turn selection filters only the file list; diffs remain cumulative.',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             if (activeUri == null)
               Expanded(
                 child: Center(
@@ -296,6 +316,7 @@ class InspectorReviewTab extends StatelessWidget {
     int fileCount,
     int reviewTotalAdded,
     int reviewTotalRemoved,
+    bool reviewTotalsPartial,
     List<FileDiffItem> diffs,
     bool allCollapsed,
     bool canShowSidebar,
@@ -309,10 +330,13 @@ class InspectorReviewTab extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           _turnSelector(context, turns, turnLabel, fileCount),
-          if (reviewTotalAdded > 0 || reviewTotalRemoved > 0)
+          if (reviewTotalAdded > 0 ||
+              reviewTotalRemoved > 0 ||
+              reviewTotalsPartial)
             InspectorDiffTotals(
               added: reviewTotalAdded,
               removed: reviewTotalRemoved,
+              partial: reviewTotalsPartial,
             ),
           Wrap(
             spacing: 4,
@@ -388,7 +412,7 @@ class InspectorReviewTab extends StatelessWidget {
     String? turnLabel,
     int fileCount,
   ) {
-    const uncommittedTurn = -1;
+    const allAgentEdits = -1;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ConstrainedBox(
@@ -402,15 +426,26 @@ class InspectorReviewTab extends StatelessWidget {
           padding: EdgeInsets.zero,
           position: PopupMenuPosition.under,
           onSelected: (val) => state.updatePanel(
-            () => state.diffs.selectedTurnStepIndex = val == uncommittedTurn
+            () => state.diffs.selectedTurnStepIndex = val == allAgentEdits
                 ? null
                 : val,
           ),
           itemBuilder: (_) => [
             PopupMenuItem<int>(
-              value: uncommittedTurn,
-              child: Text('Uncommitted ($fileCount files)'),
+              value: allAgentEdits,
+              child: Text('Agent edits ($fileCount)'),
             ),
+            if (turns.isNotEmpty)
+              PopupMenuItem<int>(
+                enabled: false,
+                height: 28,
+                child: Text(
+                  'Turn filters only the file list',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             for (final t in turns.reversed)
               PopupMenuItem<int>(
                 value: t.stepIndex,
@@ -429,7 +464,7 @@ class InspectorReviewTab extends StatelessWidget {
               children: [
                 Flexible(
                   child: Text(
-                    turnLabel ?? 'Uncommitted',
+                    turnLabel ?? 'Agent edits ($fileCount)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.labelMedium?.copyWith(
@@ -568,11 +603,11 @@ class InspectorReviewTab extends StatelessWidget {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(dCtx).pop(false),
+                  onPressed: () => popRouteOnce(dCtx, false),
                   child: const Text('Cancel'),
                 ),
                 FilledButton(
-                  onPressed: () => Navigator.of(dCtx).pop(true),
+                  onPressed: () => popRouteOnce(dCtx, true),
                   child: const Text('Revert'),
                 ),
               ],
@@ -595,17 +630,76 @@ class InspectorReviewTab extends StatelessWidget {
           }
         },
         onRevertHunk: (uri, hunkIdx) async {
+          if (state.confirmingRevertHunk) return;
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
           final rendered = reviewFiles
               .where((file) => file.uri == uri)
               .firstOrNull;
           if (target == null || rendered == null || rendered.loading) return;
-          final patched = revertReviewHunkContent(
-            target,
-            hunkIdx,
-            precomputedDiff: rendered.diff,
-          );
-          final ok = await ctrl.revertFileDiff(target, patched: patched);
+          final generation = ctrl.workspaceGeneration;
+          final String? patched;
+          try {
+            patched = revertReviewHunkContent(
+              target,
+              hunkIdx,
+              precomputedDiff: rendered.diff,
+            );
+          } on RangeError {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Hunk ${hunkIdx + 1} is out of date in ${target.displayName}',
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+            return;
+          }
+          state.confirmingRevertHunk = true;
+          bool? confirmed;
+          try {
+            confirmed = await showManagedDialog<bool>(
+              context: context,
+              builder: (dCtx) => AlertDialog(
+                title: Text('Revert hunk ${hunkIdx + 1} in ${target.displayName}?'),
+                content: Text(
+                  patched == null
+                      ? 'This deletes the newly created file from disk.'
+                      : 'This restores hunk ${hunkIdx + 1} on disk to its state before the agent edited it.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => popRouteOnce(dCtx, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => popRouteOnce(dCtx, true),
+                    child: const Text('Revert'),
+                  ),
+                ],
+              ),
+            );
+          } finally {
+            state.confirmingRevertHunk = false;
+          }
+          if (confirmed != true ||
+              !context.mounted ||
+              state.activeTab != InspectorTab.diffs ||
+              !identical(state.controller, ctrl) ||
+              ctrl.workspaceGeneration != generation) {
+            return;
+          }
+          final currentTarget = ctrl.activeDiffs
+              .where((d) => d.uri == uri)
+              .firstOrNull;
+          if (currentTarget == null ||
+              currentTarget.isNewFile != target.isNewFile ||
+              snapshotOf(currentTarget) != snapshotOf(target)) {
+            return;
+          }
+          final ok = await ctrl.revertFileDiff(currentTarget, patched: patched);
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
@@ -638,25 +732,53 @@ class InspectorReviewTab extends StatelessWidget {
           state.reviewCommentTarget = ctrl.captureChatDraft();
         },
         onAddLineComment: (uri, fsPath, lineNo, comment) {
-          final note = '@$fsPath#L$lineNo $comment';
-          final added = ctrl.appendToChatDraft(
-            note,
-            target: state.reviewCommentTarget,
+          _appendReviewComment(
+            context,
+            fsPath: fsPath,
+            lineNo: lineNo,
+            comment: comment,
+            isOriginalLine: false,
           );
-          final fileName = p.basename(fsPath);
-          if (added && context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Added review comment on $fileName:$lineNo to chat draft',
-                ),
-                duration: const Duration(seconds: 2),
-              ),
-            );
-          }
+        },
+        onAddRemovedLineComment: (uri, fsPath, lineNo, comment) {
+          _appendReviewComment(
+            context,
+            fsPath: fsPath,
+            lineNo: lineNo,
+            comment: comment,
+            isOriginalLine: true,
+          );
         },
       ),
     );
+  }
+
+  void _appendReviewComment(
+    BuildContext context, {
+    required String fsPath,
+    required int lineNo,
+    required String comment,
+    required bool isOriginalLine,
+  }) {
+    final location = isOriginalLine
+        ? '$fsPath (original line $lineNo)'
+        : '$fsPath#L$lineNo';
+    final fileName = p.basename(fsPath);
+    final displayLocation = isOriginalLine
+        ? '$fileName (original line $lineNo)'
+        : '$fileName:$lineNo';
+    final added = ctrl.appendToChatDraft(
+      '@$location $comment',
+      target: state.reviewCommentTarget,
+    );
+    if (added && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Added review comment on $displayLocation to chat draft'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   Widget _agentEdits(

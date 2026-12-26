@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _VersionBackend extends FakeNativeBackend {
   _VersionBackend(this.initialPath) : super(serverState: 'running');
@@ -22,7 +22,7 @@ class _VersionBackend extends FakeNativeBackend {
   );
 }
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_VersionBackend backend) : super(backend: backend);
 
   @override
@@ -40,6 +40,9 @@ class _ArchiveClient implements HttpClient {
 
   @override
   set connectionTimeout(Duration? value) {}
+
+  @override
+  set findProxy(String Function(Uri url)? f) {}
 
   @override
   Future<HttpClientRequest> getUrl(Uri url) async =>
@@ -171,7 +174,8 @@ void main() {
       );
       expect((await Process.run(path, const [])).exitCode, 0);
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and /bin/true' : false,
+    tags: const ['system'],
   );
 
   test(
@@ -293,7 +297,8 @@ void main() {
         isEmpty,
       );
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and /bin/true' : false,
+    tags: const ['system'],
   );
 
   test(
@@ -494,7 +499,7 @@ void main() {
       );
       expect(existingBin.readAsStringSync(), 'keep-old');
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   test(
@@ -563,7 +568,7 @@ void main() {
         realBin.path,
       );
     },
-    skip: Platform.isWindows,
+    skip: Platform.isWindows ? 'Requires POSIX symlink semantics' : false,
   );
 
   test(
@@ -604,7 +609,8 @@ void main() {
         isFalse,
       );
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux tar and POSIX symlinks' : false,
+    tags: const ['system'],
   );
 
   test(
@@ -718,6 +724,7 @@ void main() {
         isNull,
       );
     },
-    skip: !Platform.isLinux,
+    skip: !Platform.isLinux ? 'Requires Linux /bin/true and chmod' : false,
+    tags: const ['system'],
   );
 }

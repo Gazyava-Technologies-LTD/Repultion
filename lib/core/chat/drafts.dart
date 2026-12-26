@@ -1,8 +1,46 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import '../session.dart';
 import 'state.dart';
+
+String normalizeAttachmentPath(String path) {
+  final normalized = p.normalize(p.absolute(path));
+  return Platform.isWindows ? normalized.toLowerCase() : normalized;
+}
+
+List<PendingAttachment> mergeUniqueAttachments(
+  List<PendingAttachment> existing,
+  List<PendingAttachment> incoming,
+) {
+  final combined = List<PendingAttachment>.from(existing);
+  final seenPaths = <String>{
+    for (final item in existing)
+      if (item.filePath != null && item.filePath!.isNotEmpty)
+        normalizeAttachmentPath(item.filePath!),
+  };
+  final seenData = <String>{
+    for (final item in existing)
+      if (item.base64Data.isNotEmpty) item.base64Data,
+  };
+  for (final item in incoming) {
+    final rawPath = item.filePath;
+    final pathKey = (rawPath != null && rawPath.isNotEmpty)
+        ? normalizeAttachmentPath(rawPath)
+        : null;
+    final dupPath = pathKey != null && seenPaths.contains(pathKey);
+    final dupData =
+        item.base64Data.isNotEmpty && seenData.contains(item.base64Data);
+    if (dupPath || dupData) continue;
+    if (pathKey != null) seenPaths.add(pathKey);
+    if (item.base64Data.isNotEmpty) seenData.add(item.base64Data);
+    combined.add(item);
+  }
+  return combined;
+}
 
 class ChatDraftTarget {
   const ChatDraftTarget._(
@@ -10,12 +48,15 @@ class ChatDraftTarget {
     this.key,
     this.revision,
     this.accountRevision,
+    this.newDraftRevision,
   );
 
   final String? _cascadeId;
+  String? get cascadeId => _cascadeId;
   final (String profileId, String name) key;
   final int revision;
   final int accountRevision;
+  final int newDraftRevision;
 }
 
 class ChatDrafts extends ChangeNotifier {
@@ -40,6 +81,11 @@ class ChatDrafts extends ChangeNotifier {
   final Map<(String, String), String> draftTexts = {};
   final Map<(String, String), List<PendingAttachment>> draftAttachments = {};
   final Map<(String, String), int> draftRevisions = {};
+  final Map<
+    (String, String),
+    ({String cascadeId, int accountRevision, int newDraftRevision})
+  >
+  createdConversations = {};
   int newDraftRevision = 0;
 
   (String, String) draftKey(String? cascadeId, {bool split = false}) {
@@ -66,11 +112,7 @@ class ChatDrafts extends ChangeNotifier {
       draftTexts[key] = text;
     }
     notifyListeners();
-    _notify({
-      key.$2.startsWith('split/')
-          ? ChangeSlice.splitConversation
-          : ChangeSlice.mainConversation,
-    });
+    _notify({ChangeSlice.draft});
   }
 
   List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
@@ -98,8 +140,51 @@ class ChatDrafts extends ChangeNotifier {
       draftAttachments[key] = List.of(items);
     }
     notifyListeners();
-    _notify({ChangeSlice.mainConversation});
+    _notify({ChangeSlice.draft});
   }
+
+  void moveDraft((String, String) from, (String, String) to) {
+    if (_session.disposed || from == to) return;
+    final fromText = draftTexts.remove(from);
+    final fromAttachments = draftAttachments.remove(from);
+    if (fromText == null && fromAttachments == null) return;
+    draftRevisions[from] = (draftRevisions[from] ?? 0) + 1;
+    if (fromText != null && fromText.isNotEmpty) {
+      final toText = draftTexts[to] ?? '';
+      draftTexts[to] = toText.isEmpty ? fromText : '$toText\n$fromText';
+    }
+    if (fromAttachments != null && fromAttachments.isNotEmpty) {
+      draftAttachments[to] = mergeUniqueAttachments(
+        draftAttachments[to] ?? const [],
+        fromAttachments,
+      );
+    }
+    notifyListeners();
+    _notify({ChangeSlice.draft});
+  }
+
+  void recordCreatedConversation(ChatDraftTarget source, String cascadeId) {
+    if (_session.disposed || cascadeId.isEmpty) return;
+    createdConversations[source.key] = (
+      cascadeId: cascadeId,
+      accountRevision: source.accountRevision,
+      newDraftRevision: source.newDraftRevision,
+    );
+  }
+
+  String? createdConversationFor(ChatDraftTarget target) {
+    final record = createdConversations[target.key];
+    if (record == null ||
+        record.accountRevision != target.accountRevision ||
+        record.newDraftRevision != target.newDraftRevision) {
+      return null;
+    }
+    return record.cascadeId;
+  }
+
+  bool isSameAccount(ChatDraftTarget target) =>
+      !_session.disposed &&
+      _state.conversationAccountRevision == target.accountRevision;
 
   void clearDraft(String? cascadeId, {bool split = false}) {
     if (_session.disposed) return;
@@ -123,20 +208,37 @@ class ChatDrafts extends ChangeNotifier {
       key,
       draftRevisions[key] ?? 0,
       _state.conversationAccountRevision,
+      newDraftRevision,
+    );
+  }
+
+  ChatDraftTarget? captureSplitDraft(String? cascadeId) {
+    if (cascadeId == null) return null;
+    final key = draftKey(cascadeId, split: true);
+    return ChatDraftTarget._(
+      cascadeId,
+      key,
+      draftRevisions[key] ?? 0,
+      _state.conversationAccountRevision,
+      newDraftRevision,
     );
   }
 
   bool isCurrentDraft(ChatDraftTarget target) =>
       !_session.disposed &&
       _state.conversationAccountRevision == target.accountRevision &&
-      (draftRevisions[target.key] ?? 0) == target.revision;
+      (draftRevisions[target.key] ?? 0) == target.revision &&
+      (target._cascadeId != null ||
+          newDraftRevision == target.newDraftRevision);
 
   void addChatDraftAttachments(
     ChatDraftTarget target,
     List<PendingAttachment> items,
   ) {
     if (items.isEmpty || !isCurrentDraft(target)) return;
-    final combined = [...?draftAttachments[target.key], ...items];
+    final existing = draftAttachments[target.key] ?? const <PendingAttachment>[];
+    final combined = mergeUniqueAttachments(existing, items);
+    if (combined.length == existing.length) return;
     if (target.key == draftKey(target._cascadeId)) {
       _callSetDraftAttachments(target._cascadeId, combined);
     } else {
@@ -167,5 +269,6 @@ class ChatDrafts extends ChangeNotifier {
     draftTexts.removeWhere((key, _) => key.$1 == accountId);
     draftAttachments.removeWhere((key, _) => key.$1 == accountId);
     draftRevisions.removeWhere((key, _) => key.$1 == accountId);
+    createdConversations.removeWhere((key, _) => key.$1 == accountId);
   }
 }

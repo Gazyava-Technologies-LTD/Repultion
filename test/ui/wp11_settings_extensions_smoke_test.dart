@@ -32,6 +32,9 @@ class _UnavailableMarketplace implements HttpClient {
   set connectionTimeout(Duration? value) {}
 
   @override
+  set findProxy(String Function(Uri url)? f) {}
+
+  @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     throw const HttpException('Unavailable in test');
   }

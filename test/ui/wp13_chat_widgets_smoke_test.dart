@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/layout_fixtures.dart';
+import '../helpers/test_controller.dart';
 
 class _ConversationController extends LayoutSweepController {
   @override
@@ -50,6 +51,7 @@ const _command = ChatStep(
   exitCode: 2,
   thinkingDuration: Duration(seconds: 12),
   waitingForInteraction: true,
+  requestedInteraction: {'runCommand': <String, dynamic>{}},
 );
 
 Future<void> _pump(
@@ -93,6 +95,7 @@ void main() {
     final controller = LayoutSweepController();
     addTearDown(controller.dispose);
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await _pump(
       tester,
       AgyAppShell(controller: controller),
@@ -111,6 +114,7 @@ void main() {
     final controller = _ConversationController();
     addTearDown(controller.dispose);
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     controller.showConversation();
     await _pump(tester, AgyAppShell(controller: controller));
 
@@ -249,7 +253,9 @@ void main() {
     );
     File(p.join(directory.path, 'swarm', 'plan.json'))
         .writeAsStringSync('{"goal":{"title":"Review layouts"}}');
-    final controller = _SwarmController(directory.path);
+    debugSwarmBrainRoot = p.dirname(directory.path);
+    addTearDown(() => debugSwarmBrainRoot = null);
+    final controller = _SwarmController(p.basename(directory.path));
     addTearDown(controller.dispose);
     await tester.runAsync(() async {
       await _pump(

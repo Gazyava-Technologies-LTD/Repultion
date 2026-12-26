@@ -61,7 +61,12 @@ String? revertReviewHunkContent(
       computeUnifiedDiff(target.originalContent, target.modifiedContent);
   final hunks = extractDiffHunks(diff);
   if (hunkIdx < 0 || hunkIdx >= hunks.length) {
-    return target.modifiedContent;
+    throw RangeError.index(
+      hunkIdx,
+      hunks,
+      'hunkIdx',
+      hunks.isEmpty ? 'No hunks available to revert' : 'Hunk index out of range',
+    );
   }
   if (target.isNewFile && target.originalContent.isEmpty && hunks.length == 1) {
     return null;

@@ -5,8 +5,9 @@ import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_WakeupBackend backend) : super(backend: backend);
 
   @override

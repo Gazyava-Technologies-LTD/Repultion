@@ -1,11 +1,11 @@
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/events.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _VoiceTestController extends AgyController {
+class _VoiceTestController extends HermeticTestController {
   _VoiceTestController(FakeNativeBackend backend) : super(backend: backend);
 
   @override
@@ -314,5 +314,45 @@ void main() {
     expect(ctrl.voiceError, isNull);
     expect(ctrl.voiceState.isRecording, isTrue);
     unregister();
+  });
+
+  test('VoicePhase.cancelling parses as active/busy and blocks start/install until idle', () async {
+    expect(VoicePhase.parse('cancelling'), VoicePhase.cancelling);
+    const cancelling = VoiceState(
+      phase: VoicePhase.cancelling,
+      statusMessage: 'Cancelling…',
+    );
+    expect(cancelling.isCancelling, isTrue);
+    expect(cancelling.isActive, isTrue);
+    expect(cancelling.isIdle, isFalse);
+    expect(VoiceState.fromJson(cancelling.toJson()), cancelling);
+
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': cancelling.toJson(),
+    });
+    expect(ctrl.voiceState.isCancelling, isTrue);
+    expect(ctrl.voiceState.isActive, isTrue);
+
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    await ctrl.installLocalVoiceEngine();
+    expect(backend.startVoiceCalls, 0);
+    expect(backend.installVoiceCalls, 0);
+
+    ctrl.emitVoiceState({
+      'type': 'voiceState',
+      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(ctrl.voiceState.isIdle, isTrue);
+    expect(ctrl.voiceStatus.localReady, isTrue);
   });
 }

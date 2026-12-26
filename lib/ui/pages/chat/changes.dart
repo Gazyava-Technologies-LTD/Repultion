@@ -1,4 +1,5 @@
 import '../../design/design.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme.dart' show kCodeFontFamily;
@@ -54,63 +55,68 @@ class TurnFilesChangedCard extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: InkWell(
-                  onTap: onToggle,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          '${turnChanges.files} ${turnChanges.files == 1 ? 'file' : 'files'} changed',
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(
-                                color: scheme.onSurface,
-                                fontWeight: FontWeight.w500,
-                              ),
-                        ),
-                        if (turnChanges.added > 0 ||
-                            turnChanges.removed > 0) ...[
+                child: Semantics(
+                  expanded: expanded,
+                  child: InkWell(
+                    onTap: onToggle,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
                           Text(
-                            '+${turnChanges.added}',
+                            '${turnChanges.files} ${turnChanges.files == 1 ? 'file' : 'files'} changed',
                             style: Theme.of(context).textTheme.labelMedium
                                 ?.copyWith(
-                                  fontFamily: kCodeFontFamily,
-                                  fontWeight: FontWeight.w600,
-                                  color: diffAddedForeground(scheme.brightness),
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                                  color: scheme.onSurface,
+                                  fontWeight: FontWeight.w500,
                                 ),
                           ),
-                          Text(
-                            '-${turnChanges.removed}',
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(
-                                  fontFamily: kCodeFontFamily,
-                                  fontWeight: FontWeight.w600,
-                                  color: diffRemovedForeground(
-                                    scheme.brightness,
+                          if (turnChanges.added > 0 ||
+                              turnChanges.removed > 0) ...[
+                            Text(
+                              '+${turnChanges.added}',
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(
+                                    fontFamily: kCodeFontFamily,
+                                    fontWeight: FontWeight.w600,
+                                    color: diffAddedForeground(
+                                      scheme.brightness,
+                                    ),
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
                                   ),
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
+                            ),
+                            Text(
+                              '-${turnChanges.removed}',
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(
+                                    fontFamily: kCodeFontFamily,
+                                    fontWeight: FontWeight.w600,
+                                    color: diffRemovedForeground(
+                                      scheme.brightness,
+                                    ),
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                            ),
+                          ],
+                          AnimatedRotation(
+                            turns: expanded ? 0.25 : 0.0,
+                            duration: duration,
+                            curve: ExpressiveMotion.emphasizedDecelerate,
+                            child: Icon(
+                              Icons.keyboard_arrow_right_rounded,
+                              size: 16,
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
                         ],
-                        AnimatedRotation(
-                          turns: expanded ? 0.25 : 0.0,
-                          duration: duration,
-                          curve: ExpressiveMotion.emphasizedDecelerate,
-                          child: Icon(
-                            Icons.keyboard_arrow_right_rounded,
-                            size: 16,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),

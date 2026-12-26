@@ -174,13 +174,18 @@ mixin ChatApi {
     List<String> folderPathsOrUris = const [],
     String? name,
     bool isRemote = false,
+    bool reportError = true,
   }) => chatController.createProject(
     folderPathsOrUris: folderPathsOrUris,
     name: name,
     isRemote: isRemote,
+    reportError: reportError,
   );
 
-  Future<void> deleteProject(String projectId) =>
+  bool Function() captureConversationContext() =>
+      chatController.captureConversationContext();
+
+  Future<bool> deleteProject(String projectId) =>
       chatController.deleteProject(projectId);
 
   void startNewConversationInProject(ProjectItem proj) =>
@@ -209,6 +214,21 @@ mixin ChatApi {
         stepIndex,
         conversationOnly: conversationOnly,
       );
+
+  Future<bool> editAndResendMessage({
+    required String cascadeId,
+    required int stepIndex,
+    required String text,
+    List<PendingAttachment> attachments = const [],
+  }) => chatController.editAndResendMessage(
+    cascadeId: cascadeId,
+    stepIndex: stepIndex,
+    text: text,
+    attachments: attachments,
+  );
+
+  bool? feedbackForMessage(String messageId) =>
+      chatController.feedbackForMessage(messageId);
 
   Future<void> sendFeedback(String messageId, {required bool positive}) =>
       chatController.sendFeedback(messageId, positive: positive);
@@ -258,6 +278,13 @@ mixin ChatApi {
 
   bool isInteractionPending(String? cascadeId, int stepIndex) =>
       conversationState.isInteractionPending(cascadeId, stepIndex);
+
+  bool isInteractionAnswered(String? cascadeId, int stepIndex) =>
+      conversationState.isInteractionAnswered(cascadeId, stepIndex);
+
+  @visibleForTesting
+  Future<void> checkExpiredAnsweredInteractions() =>
+      chatController.checkExpiredAnsweredInteractions();
 
   Future<void> respondToInteraction({
     required int stepIndex,

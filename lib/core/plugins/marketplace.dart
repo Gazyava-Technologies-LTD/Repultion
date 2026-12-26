@@ -2,13 +2,19 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
+import '../agy_ffi.dart';
 import '../models.dart';
 import '../services/desktop.dart';
 import '../session.dart';
+import '../updates/transfer.dart' show createUpdateHttpClient;
 import 'responses.dart';
 
 class PluginMarketplace {
+  static const Duration installTimeout = Duration(minutes: 3);
+  static const int maxMarketplaceResponseBytes = 4 * 1024 * 1024;
+
   PluginMarketplace({
     required this._session,
     required this._rpc,
@@ -42,6 +48,8 @@ class PluginMarketplace {
   int _pluginUpdatesRequestSeq = 0;
   List<MarketplacePluginUpdateInfo> _pluginUpdates = const [];
   final Set<String> _installingCatalogIds = {};
+  bool _batchUpdating = false;
+  bool _pendingBatchRefresh = false;
 
   final LinkedHashMap<
     String,
@@ -63,6 +71,8 @@ class PluginMarketplace {
 
   Set<String> get installingCatalogIds =>
       Set.unmodifiable(_installingCatalogIds);
+
+  bool get isUpdatingAllPlugins => _batchUpdating;
 
   bool isInstallingCatalogId(String catalogId) =>
       _installingCatalogIds.contains(catalogId.trim().toLowerCase());
@@ -135,34 +145,31 @@ class PluginMarketplace {
     assert(_marketplaceItemCache.length <= 128);
   }
 
+  static DateTime? _parseMarketplaceTimestamp(Map<String, dynamic> json) {
+    for (final (camel, snake) in const [
+      ('updatedAt', 'updated_at'),
+      ('createdAt', 'created_at'),
+      ('publishedAt', 'published_at'),
+      ('updateTime', 'update_time'),
+      ('createTime', 'create_time'),
+    ]) {
+      final raw = json[camel] ?? json[snake];
+      if (raw is String && raw.trim().isNotEmpty) {
+        final parsed = DateTime.tryParse(raw.trim());
+        if (parsed != null) return parsed;
+      }
+    }
+    return null;
+  }
+
   void _adoptMarketplaceResults(
     Map<String, dynamic> response, {
     Map<String, dynamic> featured = const {},
     String filterQuery = '',
+    String filterGroupId = '',
+    String sort = '',
   }) {
-    final items = <String, MarketplaceItem>{};
-    for (final source in [
-      response['customizations'] ?? response['items'],
-      response['plugins'],
-      featured['customizations'] ?? featured['items'],
-    ]) {
-      for (final item in rpcItems(source, MarketplaceItem.fromJson)) {
-        final key = item.id.trim().toLowerCase();
-        if (key.isNotEmpty) items.putIfAbsent(key, () => item);
-      }
-    }
-    _marketplaceItems = List.unmodifiable(
-      items.values.where(
-        (item) =>
-            filterQuery.isEmpty ||
-            [
-              item.id,
-              item.displayName,
-              item.description,
-            ].any((text) => text.toLowerCase().contains(filterQuery)),
-      ),
-    );
-    _marketplaceShelves = rpcItems(
+    final shelves = rpcItems(
       response['shelves'] ??
           response['shelfGroups'] ??
           response['groups'] ??
@@ -170,6 +177,101 @@ class PluginMarketplace {
           featured['shelfGroups'],
       MarketplaceShelfGroup.fromJson,
     );
+    final items = <String, MarketplaceItem>{};
+    final timestamps = <String, DateTime>{};
+    for (final source in [
+      response['customizations'] ?? response['items'],
+      response['plugins'],
+      featured['customizations'] ?? featured['items'],
+    ]) {
+      if (source is! List) continue;
+      for (final raw in source) {
+        if (raw is! Map) continue;
+        final map = raw is Map<String, dynamic>
+            ? raw
+            : Map<String, dynamic>.from(raw);
+        final item = MarketplaceItem.fromJson(map);
+        final key = item.id.trim().toLowerCase();
+        if (key.isEmpty || items.containsKey(key)) continue;
+        items[key] = item;
+        final ts = _parseMarketplaceTimestamp(map);
+        if (ts != null) timestamps[key] = ts;
+      }
+    }
+    final normalizedGroup = filterGroupId.trim().toLowerCase();
+    final shelfMemberIds = <String>{};
+    final shelfNames = <String>{};
+    if (normalizedGroup.isNotEmpty) {
+      shelfNames.add(normalizedGroup);
+      for (final shelf in shelves) {
+        if (shelf.id.trim().toLowerCase() == normalizedGroup ||
+            shelf.displayName.trim().toLowerCase() == normalizedGroup) {
+          shelfNames.add(shelf.id.trim().toLowerCase());
+          if (shelf.displayName.trim().isNotEmpty) {
+            shelfNames.add(shelf.displayName.trim().toLowerCase());
+          }
+          for (final memberId in shelf.memberIds) {
+            final memberKey = memberId.trim().toLowerCase();
+            if (memberKey.isNotEmpty) shelfMemberIds.add(memberKey);
+          }
+        }
+      }
+    }
+    final filtered = items.values.where((item) {
+      final matchesQuery =
+          filterQuery.isEmpty ||
+          [
+            item.id,
+            item.displayName,
+            item.description,
+          ].any((text) => text.toLowerCase().contains(filterQuery));
+      if (!matchesQuery) return false;
+      if (normalizedGroup.isEmpty) return true;
+      final itemKey = item.id.trim().toLowerCase();
+      final itemShelf = item.shelf.trim().toLowerCase();
+      return shelfMemberIds.contains(itemKey) || shelfNames.contains(itemShelf);
+    }).toList();
+    if (sort.isNotEmpty) {
+      filtered.sort((a, b) {
+        switch (sort) {
+          case 'MARKETPLACE_SORT_NAME':
+            final byName = a.displayName.toLowerCase().compareTo(
+              b.displayName.toLowerCase(),
+            );
+            return byName != 0
+                ? byName
+                : a.id.toLowerCase().compareTo(b.id.toLowerCase());
+          case 'MARKETPLACE_SORT_NEWEST':
+            final aTs = timestamps[a.id.trim().toLowerCase()];
+            final bTs = timestamps[b.id.trim().toLowerCase()];
+            if (aTs != null && bTs != null) {
+              final byTime = bTs.compareTo(aTs);
+              if (byTime != 0) return byTime;
+            } else if (aTs != null) {
+              return -1;
+            } else if (bTs != null) {
+              return 1;
+            }
+            final byName = a.displayName.toLowerCase().compareTo(
+              b.displayName.toLowerCase(),
+            );
+            return byName != 0
+                ? byName
+                : a.id.toLowerCase().compareTo(b.id.toLowerCase());
+          case 'MARKETPLACE_SORT_MOST_INSTALLED':
+          default:
+            final byInstalls = b.installCount.compareTo(a.installCount);
+            if (byInstalls != 0) return byInstalls;
+            final byUsers = b.userCount.compareTo(a.userCount);
+            if (byUsers != 0) return byUsers;
+            return a.displayName.toLowerCase().compareTo(
+              b.displayName.toLowerCase(),
+            );
+        }
+      });
+    }
+    _marketplaceItems = List.unmodifiable(filtered);
+    _marketplaceShelves = shelves;
     _marketplaceBundles = rpcItems(
       response['bundles'] ?? featured['bundles'],
       MarketplaceBundleInfo.fromJson,
@@ -247,24 +349,33 @@ class PluginMarketplace {
         }
       }
       const timeout = Duration(seconds: 12);
-      client = HttpClient();
-      client.connectionTimeout = timeout;
-      final req = await client
-          .getUrl(Uri.parse('https://antigravity.google/api/marketplace'))
-          .timeout(timeout);
+      final uri = Uri.parse('https://antigravity.google/api/marketplace');
+      client = createUpdateHttpClient()..connectionTimeout = timeout;
+      final req = await client.getUrl(uri).timeout(timeout);
       if (!isCurrent()) return;
       req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
       final resp = await req.close().timeout(timeout);
       if (!isCurrent()) return;
       if (resp.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${resp.statusCode}');
+        throw HttpException('HTTP ${resp.statusCode}', uri: uri);
       }
-      final body = await resp.transform(utf8.decoder).join().timeout(timeout);
-      if (!isCurrent()) return;
-      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final body = await _readResponseBodyCapped(
+        resp,
+        uri: uri,
+        maxBytes: maxMarketplaceResponseBytes,
+        timeout: timeout,
+        isCurrent: isCurrent,
+      );
+      if (body == null || !isCurrent()) return;
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Marketplace response must be a JSON object');
+      }
       _adoptMarketplaceResults(
         decoded,
         filterQuery: query.trim().toLowerCase(),
+        filterGroupId: groupId.trim(),
+        sort: sort,
       );
     } catch (e) {
       _reportCaught('MARKETPLACE', e, null, 'DEBUG');
@@ -282,6 +393,88 @@ class PluginMarketplace {
         _notify({ChangeSlice.extensions});
       }
     }
+  }
+
+  static Future<String?> _readResponseBodyCapped(
+    HttpClientResponse response, {
+    required Uri uri,
+    required int maxBytes,
+    required Duration timeout,
+    required bool Function() isCurrent,
+  }) {
+    if (response.contentLength > maxBytes) {
+      return Future.error(
+        HttpException(
+          'Marketplace response exceeds $maxBytes bytes',
+          uri: uri,
+        ),
+      );
+    }
+    final completer = Completer<String?>();
+    final builder = BytesBuilder(copy: false);
+    StreamSubscription<List<int>>? sub;
+    var done = false;
+
+    void finishValue(String? value) {
+      if (done) return;
+      done = true;
+      sub?.cancel().ignore();
+      if (!completer.isCompleted) completer.complete(value);
+    }
+
+    void finishError(Object error, [StackTrace? stackTrace]) {
+      if (done) return;
+      done = true;
+      sub?.cancel().ignore();
+      if (!completer.isCompleted) completer.completeError(error, stackTrace);
+    }
+
+    sub = response.listen(
+      (chunk) {
+        if (done) return;
+        if (!isCurrent()) {
+          finishValue(null);
+          return;
+        }
+        if (chunk.length > maxBytes - builder.length) {
+          finishError(
+            HttpException(
+              'Marketplace response exceeds $maxBytes bytes',
+              uri: uri,
+            ),
+          );
+          return;
+        }
+        builder.add(chunk);
+      },
+      onError: finishError,
+      onDone: () {
+        if (done) return;
+        done = true;
+        if (!isCurrent()) {
+          completer.complete(null);
+          return;
+        }
+        try {
+          completer.complete(utf8.decode(builder.takeBytes()));
+        } catch (e, st) {
+          completer.completeError(e, st);
+        }
+      },
+      cancelOnError: true,
+    );
+    if (done) {
+      sub.cancel().ignore();
+    }
+
+    return completer.future.timeout(
+      timeout,
+      onTimeout: () {
+        done = true;
+        sub?.cancel().ignore();
+        throw TimeoutException('Marketplace request timed out', timeout);
+      },
+    );
   }
 
   Future<({MarketplaceItem? item, PluginItem? previewPlugin})>
@@ -347,6 +540,19 @@ class PluginMarketplace {
       _desktop.setInAppNotice('Connect to language_server to install plugins.');
       return false;
     }
+    final knownItem =
+        _marketplaceItemCache[key]?.item ??
+        _marketplaceItems
+            .where((item) => item.id.trim().toLowerCase() == key)
+            .firstOrNull;
+    if (knownItem != null && knownItem.forceDisabled) {
+      _desktop.setInAppNotice(
+        knownItem.disabledReason.isNotEmpty
+            ? knownItem.disabledReason
+            : 'This plugin is disabled by policy.',
+      );
+      return false;
+    }
     final context = _session.serverContext;
     _installingCatalogIds.add(key);
     _notify({ChangeSlice.extensions});
@@ -354,20 +560,31 @@ class PluginMarketplace {
       if (_session.disposed || context != _session.serverContext) return false;
       final bundle = bundleId?.trim() ?? '';
       final resp = pluginRpcResponse(
-        await _rpc('InstallCustomization', {
-          'id': catalogId,
-          if (bundle.isNotEmpty) 'bundleId': bundle,
-          if (isUpgrade) 'isUpgrade': true,
-        }),
+        await _rpc(
+          'InstallCustomization',
+          {
+            'id': catalogId,
+            if (bundle.isNotEmpty) 'bundleId': bundle,
+            if (isUpgrade) 'isUpgrade': true,
+          },
+          kLanguageServerService,
+          installTimeout,
+        ),
       );
       if (_session.disposed || context != _session.serverContext) return false;
       checkExtensionResponse(resp, 'Could not install plugin.');
       _marketplaceItemCache.remove(key);
-      await _refreshPluginDependents(includeUpdates: true);
-      if (_session.disposed || context != _session.serverContext) return false;
-      _desktop.setInAppNotice(
-        isUpgrade ? 'Updated plugin.' : 'Installed plugin.',
-      );
+      if (_batchUpdating) {
+        _pendingBatchRefresh = true;
+      } else {
+        await _refreshPluginDependents(includeUpdates: true);
+        if (_session.disposed || context != _session.serverContext) {
+          return false;
+        }
+        _desktop.setInAppNotice(
+          isUpgrade ? 'Updated plugin.' : 'Installed plugin.',
+        );
+      }
       return true;
     } catch (e) {
       _reportCaught('MARKETPLACE', e);
@@ -378,6 +595,74 @@ class PluginMarketplace {
       if (!_session.disposed && context == _session.serverContext) {
         _installingCatalogIds.remove(key);
         _notify({ChangeSlice.extensions});
+      }
+    }
+  }
+
+  Future<int> updateAllPlugins(
+    List<MarketplacePluginUpdateInfo> updates, {
+    bool? serverRunning,
+    required Future<bool> Function(String catalogId) installOne,
+  }) async {
+    if (_session.disposed || _batchUpdating) return 0;
+    if (!(serverRunning ?? _session.serverStatus.isRunning)) {
+      _desktop.setInAppNotice('Connect to language_server to update plugins.');
+      return 0;
+    }
+    final context = _session.serverContext;
+    final snapshot = List<MarketplacePluginUpdateInfo>.of(updates);
+    _batchUpdating = true;
+    _pendingBatchRefresh = false;
+    _notify({ChangeSlice.extensions});
+    var updatedCount = 0;
+    final skippedDisabled = <String>[];
+    try {
+      for (final upd in snapshot) {
+        if (_session.disposed || context != _session.serverContext) break;
+        if (upd.customization?.forceDisabled == true) {
+          final label = upd.displayName.trim().isNotEmpty
+              ? upd.displayName.trim()
+              : upd.pluginId.trim();
+          final reason = upd.customization!.disabledReason.trim();
+          skippedDisabled.add(
+            reason.isNotEmpty ? '$label ($reason)' : label,
+          );
+          continue;
+        }
+        final customId = upd.customization?.id.trim() ?? '';
+        final cid = customId.isNotEmpty ? customId : upd.pluginId.trim();
+        if (cid.isEmpty) continue;
+        final ok = await installOne(cid);
+        if (ok) updatedCount++;
+      }
+      if (_pendingBatchRefresh &&
+          !_session.disposed &&
+          context == _session.serverContext) {
+        await _refreshPluginDependents(includeUpdates: true);
+      }
+      if (!_session.disposed && context == _session.serverContext) {
+        if (updatedCount > 0 && skippedDisabled.isNotEmpty) {
+          _desktop.setInAppNotice(
+            'Updated $updatedCount plugin${updatedCount == 1 ? '' : 's'}. Skipped ${skippedDisabled.length} disabled by policy: ${skippedDisabled.join(', ')}.',
+          );
+        } else if (skippedDisabled.isNotEmpty) {
+          _desktop.setInAppNotice(
+            'Skipped ${skippedDisabled.length} update${skippedDisabled.length == 1 ? '' : 's'} disabled by policy: ${skippedDisabled.join(', ')}.',
+          );
+        } else if (_pendingBatchRefresh && updatedCount > 0) {
+          _desktop.setInAppNotice(
+            'Updated $updatedCount plugin${updatedCount == 1 ? '' : 's'}.',
+          );
+        }
+      }
+      return updatedCount;
+    } finally {
+      if (context == _session.serverContext) {
+        _pendingBatchRefresh = false;
+        _batchUpdating = false;
+        if (!_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -412,6 +697,8 @@ class PluginMarketplace {
     _marketplaceRequest = null;
     _pluginUpdates = const [];
     _installingCatalogIds.clear();
+    _batchUpdating = false;
+    _pendingBatchRefresh = false;
     clearCache();
   }
 }

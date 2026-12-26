@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
+import '../git_discard.dart';
 import '../models.dart';
 import '../session.dart';
 
@@ -79,6 +80,9 @@ class WorkspaceController {
     required this._updateClientSettings,
     required this._watchPlugins,
     required this._refreshPlugins,
+    required this._refreshCustomizations,
+    required this._refreshTriggersAndSidecars,
+    required this._refreshMcpServers,
     required this._callLoadDirectory,
     required this._watch,
     required this._recordBreadcrumb,
@@ -90,7 +94,8 @@ class WorkspaceController {
   final bool Function() _readCanNavigateFileForward;
   final ServerSession _session;
   final RpcCall _rpc;
-  final Future<void> Function() _refreshSlashCommands;
+  final Future<void> Function({bool force, bool clearOnError})
+  _refreshSlashCommands;
   final NotifyChanges _notify;
   final ReportCaught _reportCaught;
   final void Function(String) _stopWatch;
@@ -98,6 +103,9 @@ class WorkspaceController {
   final void Function(ClientSettings) _updateClientSettings;
   final void Function() _watchPlugins;
   final Future<void> Function() _refreshPlugins;
+  final Future<void> Function() _refreshCustomizations;
+  final Future<void> Function() _refreshTriggersAndSidecars;
+  final Future<void> Function() _refreshMcpServers;
   final Future<void> Function(String) _callLoadDirectory;
   final void Function(String, String, String, Map<String, dynamic>) _watch;
   final void Function(String) _recordBreadcrumb;
@@ -107,6 +115,8 @@ class WorkspaceController {
   int _directoryRequest = 0;
   int workspaceGeneration = 0;
   final gitRoots = <String, String>{};
+  final resolvedWorkspaceKeys = <String, String>{};
+  final _sweptReviewRoots = <String>{};
   String? _vcsStreamId;
   String? _vcsWorkspaceUri;
   String? openedFileUri;
@@ -114,6 +124,7 @@ class WorkspaceController {
   List<int>? openedFileBase;
   String? openedFileTarget;
   bool openedFileRemote = false;
+  bool openedFileReadOnlyEncoding = false;
 
   final fileEdits =
       <
@@ -121,6 +132,7 @@ class WorkspaceController {
         ({
           int revision,
           String text,
+          bool prependBom,
           List<int>? base,
           String? target,
           bool remote,
@@ -134,12 +146,81 @@ class WorkspaceController {
   static const maxImagePreviewBytes = 16 * 1024 * 1024;
   final savingFiles = <String>{};
   final savingTargets = <String>{};
-  bool gitWorkingTreeBusy = false;
+  final activeWorkingTreeOps = <int, ({String workspaceKey, String? repoKey})>{};
+  final activeWorkingTreeAliases = <int, String>{};
   int gitWorkingTreeOp = 0;
   int currentWorkingTreeRevision = 0;
   int _fileRevision = 0;
   int openRequest = 0;
   String? lastOpenKey;
+
+  bool get gitWorkingTreeBusy =>
+      isGitWorkingTreeBusyFor(_session.settings.activeWorkspaceUri);
+
+  static String _normalizeBusyKey(String key) {
+    final stripped = stripWindowsVerbatimPrefix(key);
+    final normalized = Platform.isWindows ? stripped.toLowerCase() : stripped;
+    // Trim trailing separators without collapsing roots (`/` or `C:\`).
+    final trimmed = normalized.replaceFirst(
+      RegExp(r'(?<![A-Za-z]:)[\\/]+$'),
+      '',
+    );
+    return trimmed.isEmpty ? normalized : trimmed;
+  }
+
+  bool isGitWorkingTreeBusyFor(String? workspaceUriOrPath) {
+    if (activeWorkingTreeOps.isEmpty) return false;
+    if (workspaceUriOrPath == null || workspaceUriOrPath.isEmpty) return false;
+    final rawWsKey = fileKey(workspaceUriOrPath);
+    final wsKey = _normalizeBusyKey(rawWsKey);
+    final rawResolvedWsKey =
+        resolvedWorkspaceKeys[rawWsKey] ?? resolvedWorkspaceKeys[wsKey];
+    final resolvedWsKey = rawResolvedWsKey == null
+        ? null
+        : _normalizeBusyKey(rawResolvedWsKey);
+    String? repoKey;
+    for (final entry in gitRoots.entries) {
+      final entryKey = _normalizeBusyKey(fileKey(entry.key));
+      if (entryKey == wsKey ||
+          (resolvedWsKey != null && entryKey == resolvedWsKey)) {
+        repoKey = _normalizeBusyKey(fileKey(entry.value));
+        break;
+      }
+    }
+    for (final entry in activeWorkingTreeOps.entries) {
+      final op = entry.value;
+      final opWsKey = _normalizeBusyKey(op.workspaceKey);
+      final opRepoKey = op.repoKey == null
+          ? null
+          : _normalizeBusyKey(op.repoKey!);
+      final rawOpAlias = activeWorkingTreeAliases[entry.key];
+      final opAlias = rawOpAlias == null
+          ? null
+          : _normalizeBusyKey(rawOpAlias);
+      final opKey = opRepoKey ?? opWsKey;
+      final matchesWorkspace =
+          wsKey == opWsKey ||
+          (resolvedWsKey != null && resolvedWsKey == opWsKey) ||
+          (opAlias != null &&
+              (wsKey == opAlias ||
+                  (resolvedWsKey != null && resolvedWsKey == opAlias))) ||
+          (opRepoKey != null &&
+              (wsKey == opRepoKey ||
+                  p.isWithin(opRepoKey, wsKey) ||
+                  (resolvedWsKey != null &&
+                      (resolvedWsKey == opRepoKey ||
+                          p.isWithin(opRepoKey, resolvedWsKey)))));
+      final matchesRepo =
+          repoKey != null &&
+          (repoKey == opKey ||
+              p.isWithin(opKey, repoKey) ||
+              (opRepoKey == null && p.isWithin(repoKey, opWsKey)));
+      if (matchesWorkspace || matchesRepo) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   FilePreviewKind openedFileKind = FilePreviewKind.text;
 
@@ -159,6 +240,8 @@ class WorkspaceController {
   List<WorkspaceEntry> get dirEntries => _dirEntries;
   bool isFileDirty(String uri) => fileEdits.containsKey(fileKey(uri));
 
+  int? fileEditRevision(String uri) => fileEdits[fileKey(uri)]?.revision;
+
   bool get openedFileDirty =>
       openedFileUri != null && _callIsFileDirty(openedFileUri!);
 
@@ -173,7 +256,9 @@ class WorkspaceController {
   }
 
   static String fileKey(String uri) {
-    final path = p.normalize(p.absolute(fileUriToPath(uri)));
+    final localPath = fileUriToPath(uri);
+    if (localPath.isEmpty) return uri;
+    final path = p.normalize(p.absolute(localPath));
     return Platform.isWindows ? path.toLowerCase() : path;
   }
 
@@ -280,12 +365,14 @@ class WorkspaceController {
 
   void invalidateWorkingTreeOperation() {
     gitWorkingTreeOp++;
-    gitWorkingTreeBusy = false;
   }
+
+  bool get hasVcsWatch => _vcsStreamId != null;
 
   void resetWorkspaceWatch() {
     workspaceGeneration++;
     gitRoots.clear();
+    resolvedWorkspaceKeys.clear();
     invalidateWorkingTreeOperation();
     final stream = _vcsStreamId;
     _vcsStreamId = null;
@@ -295,72 +382,151 @@ class WorkspaceController {
     _releaseInactiveCaches();
   }
 
+  void restoreWatch() {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final targetUri = currentDirUri;
+    if (targetUri == null || targetUri.isEmpty) return;
+    final context = _session.serverContext;
+    final generation = workspaceGeneration;
+    unawaited(
+      _rpc('AddTrackedWorkspace', {'workspace': targetUri}).catchError((
+        Object e,
+      ) {
+        if (!_session.disposed &&
+            context == _session.serverContext &&
+            generation == workspaceGeneration) {
+          _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
+        }
+        return <String, dynamic>{};
+      }),
+    );
+    if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
+      final previous = _vcsStreamId;
+      final stream = 'vcs_state_$generation';
+      _vcsStreamId = stream;
+      _vcsWorkspaceUri = targetUri;
+      if (previous != null) _stopWatch(previous);
+      _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
+        'workspaceUri': targetUri,
+      });
+    }
+  }
+
   Future<void> openWorkspace(String fsPathOrUri) async {
     if (_session.disposed) return;
     final uri = pathToFileUri(fsPathOrUri);
-    final workspaceChanged = _session.settings.activeWorkspaceUri != uri;
-    resetWorkspaceWatch();
+    final activeUri = _session.settings.activeWorkspaceUri;
+    final workspaceChanged =
+        activeUri == null || fileKey(activeUri) != fileKey(uri);
+    final targetUri = workspaceChanged ? uri : activeUri;
+    final targetKey = fileKey(targetUri);
+    final fsPath = fileUriToPath(targetUri);
+    if (fsPath.isNotEmpty && _sweptReviewRoots.add(targetKey)) {
+      unawaited(sweepLeftoverReviewFiles(fsPath));
+    }
+    if (workspaceChanged) {
+      resetWorkspaceWatch();
+      openRequest++;
+      _dirEntries = const [];
+      _fileSearchRequestId++;
+      _searchResults = const [];
+    }
     final context = _session.serverContext;
     final generation = workspaceGeneration;
     _directoryRequest++;
-    if (workspaceChanged) openRequest++;
-    currentDirUri = uri;
-    _dirEntries = const [];
-    _fileSearchRequestId++;
-    _searchResults = const [];
+    currentDirUri = targetUri;
     final recent = [
-      uri,
-      ..._session.settings.recentWorkspaces.where((w) => w != uri),
+      targetUri,
+      ..._session.settings.recentWorkspaces.where(
+        (w) => fileKey(w) != targetKey,
+      ),
     ].take(12).toList();
     _updateClientSettings(
       _session.settings.copyWith(
-        activeWorkspaceUri: uri,
+        activeWorkspaceUri: targetUri,
         recentWorkspaces: recent,
       ),
     );
-    if (!trackedWorkspaces.contains(uri)) {
-      trackedWorkspaces = [uri, ...trackedWorkspaces];
+    final alreadyTracked = trackedWorkspaces.any(
+      (w) => fileKey(w) == targetKey,
+    );
+    if (!alreadyTracked) {
+      trackedWorkspaces = [targetUri, ...trackedWorkspaces];
+    }
+
+    if (fsPath.isNotEmpty) {
+      unawaited(
+        Directory(fsPath)
+            .resolveSymbolicLinks()
+            .then((resolved) {
+              if (!_session.disposed &&
+                  context == _session.serverContext &&
+                  generation == workspaceGeneration) {
+                final resolvedKey = fileKey(resolved);
+                if (resolvedWorkspaceKeys[targetKey] != resolvedKey) {
+                  resolvedWorkspaceKeys[targetKey] = resolvedKey;
+                  if (activeWorkingTreeOps.isNotEmpty) {
+                    _notify({ChangeSlice.workspace});
+                  }
+                }
+              }
+            })
+            .catchError((Object e) {
+              if (e is! FileSystemException) {
+                _reportCaught('WORKSPACE_RESOLVE', e, null, 'DEBUG');
+              }
+            }),
+      );
     }
 
     if (!_session.disposed &&
         context == _session.serverContext &&
         generation == workspaceGeneration &&
         _session.serverStatus.isRunning) {
-      final trackWorkspace = _rpc('AddTrackedWorkspace', {'workspace': uri})
-          .catchError((Object e) {
-            _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
-            return <String, dynamic>{};
-          });
+      final trackWorkspace = _rpc('AddTrackedWorkspace', {
+        'workspace': targetUri,
+      }).catchError((Object e) {
+        _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
+        return <String, dynamic>{};
+      });
       if (workspaceChanged) {
         _watchPlugins();
         unawaited(_refreshPlugins());
+        unawaited(_refreshCustomizations());
+        unawaited(_refreshTriggersAndSidecars());
+        unawaited(_refreshMcpServers());
         unawaited(
           trackWorkspace.then((_) async {
             if (!_session.disposed &&
                 context == _session.serverContext &&
                 generation == workspaceGeneration &&
                 _session.serverStatus.isRunning) {
-              await _refreshSlashCommands();
+              await _refreshSlashCommands(
+                force: !alreadyTracked || activeUri != null,
+                clearOnError: true,
+              );
             }
           }),
         );
       } else {
         unawaited(trackWorkspace);
       }
-      await _callLoadDirectory(uri);
+      await _callLoadDirectory(targetUri);
       if (_session.disposed ||
           context != _session.serverContext ||
           generation != workspaceGeneration ||
-          _session.settings.activeWorkspaceUri != uri ||
+          _session.settings.activeWorkspaceUri != targetUri ||
           !_session.serverStatus.isRunning) {
         return;
       }
-      final stream = 'vcs_state_$generation';
-      _vcsStreamId = stream;
-      _vcsWorkspaceUri = uri;
-      _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
-        'workspaceUri': uri,
-      });
+      if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
+        final stream = 'vcs_state_$generation';
+        _vcsStreamId = stream;
+        _vcsWorkspaceUri = targetUri;
+        _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
+          'workspaceUri': targetUri,
+        });
+      }
     }
     _notify({ChangeSlice.workspace});
   }
@@ -402,16 +568,57 @@ class WorkspaceController {
     }
   }
 
+  static ({String text, bool readOnlyEncoding}) decodeFileContent(
+    List<int>? bytes,
+  ) {
+    if (bytes == null) return (text: '', readOnlyEncoding: false);
+    try {
+      return (text: utf8.decode(bytes), readOnlyEncoding: false);
+    } on FormatException {
+      // ignore-silent-catch: the error is surfaced as the editor's read-only banner.
+      return (
+        text: utf8.decode(bytes, allowMalformed: true),
+        readOnlyEncoding: true,
+      );
+    }
+  }
+
+  static bool _hasUtf8Bom(List<int>? bytes) =>
+      bytes != null &&
+      bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF;
+
+  // Utf8Decoder strips a leading BOM from the editor text.
+  static String _textForWrite(String text, bool prependBom) =>
+      prependBom ? '\uFEFF$text' : text;
+
+  static bool _matchesEditBase(String text, List<int>? base, bool prependBom) =>
+      base != null &&
+      listEquals(utf8.encode(_textForWrite(text, prependBom)), base);
+
   Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
+    await _openFile(fileUri, recordHistory: recordHistory);
+  }
+
+  Future<bool> _openFile(
+    String fileUri, {
+    required bool recordHistory,
+    int? discardRevision,
+  }) async {
+    final parsed = parseFileLineFragment(fileUri);
+    final path = fileUriToPath(parsed.cleanUri);
+    if (path.isEmpty) return false;
+    final normalizedUri = parsed.cleanUri.startsWith('file://')
+        ? parsed.cleanUri
+        : pathToFileUri(path);
+    final fsPath = fileUriToPath(normalizedUri);
+    if (fsPath.isEmpty) return false;
     _recordBreadcrumb('open_file:${p.basename(fileUri)}');
     final request = ++openRequest;
     final workingTreeRevision = currentWorkingTreeRevision;
-    final parsed = parseFileLineFragment(fileUri);
-    final normalizedUri = parsed.cleanUri.startsWith('file://')
-        ? parsed.cleanUri
-        : pathToFileUri(parsed.cleanUri);
-    _openedFileHighlightStart = parsed.startLine;
-    _openedFileHighlightEnd = parsed.endLine;
+    final generation = workspaceGeneration;
     if (recordHistory) {
       if (_fileNavIndex >= 0 && _fileNavIndex + 1 < _fileNavHistory.length) {
         _fileNavHistory.removeRange(_fileNavIndex + 1, _fileNavHistory.length);
@@ -424,14 +631,31 @@ class WorkspaceController {
     }
     final key = fileKey(normalizedUri);
     lastOpenKey = key;
-    final fsPath = fileUriToPath(normalizedUri);
     var kind = classifyFilePreviewKind(fsPath);
     final serverContext = _session.serverContext;
     var usedServer = false;
+    bool isCurrent() =>
+        !_session.disposed &&
+        request == openRequest &&
+        (!usedServer || serverContext == _session.serverContext) &&
+        (discardRevision == null ||
+            (generation == workspaceGeneration &&
+                serverContext == _session.serverContext &&
+                fileEdits[key]?.revision == discardRevision &&
+                !savingOpenedFile));
     try {
       final localFile = File(fsPath);
       final target = await fileTargetKey(fsPath);
       final stat = await localFile.stat();
+      if (stat.type == FileSystemEntityType.notFound) {
+        try {
+          await localFile.resolveSymbolicLinks();
+        } on FileSystemException catch (e) {
+          final code = e.osError?.errorCode;
+          final isMissing = code == 2 || (Platform.isWindows && code == 3);
+          if (!isMissing) rethrow;
+        }
+      }
       final sizeBytes = stat.type == FileSystemEntityType.file
           ? stat.size
           : null;
@@ -442,7 +666,7 @@ class WorkspaceController {
                   ? maxImagePreviewBytes
                   : maxTextPreviewBytes);
       if (tooLarge) kind = FilePreviewKind.binary;
-      if (_session.disposed || request != openRequest) return;
+      if (!isCurrent()) return false;
 
       List<int>? disk;
       List<int>? base;
@@ -451,7 +675,8 @@ class WorkspaceController {
         base = disk;
         if (disk == null &&
             stat.type == FileSystemEntityType.notFound &&
-            !fileEdits.containsKey(key) &&
+            (!fileEdits.containsKey(key) ||
+                (discardRevision != null && fileEdits[key]?.remote == true)) &&
             _session.serverStatus.isRunning) {
           usedServer = true;
           base = await _readServerFile(normalizedUri);
@@ -464,23 +689,30 @@ class WorkspaceController {
         }
       }
       final diskTarget = await fileTargetKey(fsPath);
-      if (_session.disposed ||
-          request != openRequest ||
-          (usedServer && serverContext != _session.serverContext)) {
-        return;
-      }
-      if (workingTreeRevision != currentWorkingTreeRevision) {
-        return await _callOpenFile(fileUri, recordHistory: false);
+      final localAppeared = usedServer && await localFile.exists();
+      if (!isCurrent()) return false;
+      if (workingTreeRevision != currentWorkingTreeRevision || localAppeared) {
+        return await _openFile(
+          fileUri,
+          recordHistory: false,
+          discardRevision: discardRevision,
+        );
       }
       if (diskTarget != target) {
         throw StateError('File target changed while opening');
       }
+      if (discardRevision != null) {
+        fileEdits.remove(key);
+        fileConflicts.remove(key);
+      }
       final latestEdit = fileEdits[key];
       final remote = usedServer && base != null;
-      final text = base == null ? '' : utf8.decode(base, allowMalformed: true);
+      final effectiveBase = latestEdit == null ? base : latestEdit.base;
+      final decoded = decodeFileContent(effectiveBase);
       openedFileUri = normalizedUri;
-      openedFileContent = latestEdit?.text ?? text;
-      openedFileBase = latestEdit == null ? base : latestEdit.base;
+      openedFileContent = latestEdit?.text ?? decoded.text;
+      openedFileReadOnlyEncoding = decoded.readOnlyEncoding;
+      openedFileBase = effectiveBase;
       openedFileTarget = latestEdit == null ? target : latestEdit.target;
       openedFileRemote = latestEdit?.remote ?? remote;
       if (latestEdit != null) {
@@ -502,44 +734,105 @@ class WorkspaceController {
           }
         }
       }
+      if (discardRevision == null) {
+        _openedFileHighlightStart = parsed.startLine;
+        _openedFileHighlightEnd = parsed.endLine;
+      }
       openedFileKind = kind;
       openedFileSizeBytes = sizeBytes ?? base?.length;
       _notify({ChangeSlice.workspace});
+      return true;
     } catch (e) {
-      if (_session.disposed ||
-          request != openRequest ||
-          (usedServer && serverContext != _session.serverContext)) {
-        return;
+      if (isCurrent()) {
+        final opened = openedFileUri;
+        lastOpenKey = opened == null ? null : fileKey(opened);
+        _session.lastError = e.toString();
+        _notify({});
       }
-      _session.lastError = e.toString();
-      _notify({});
+      return false;
     }
   }
 
   void updateOpenedFileContent(String next) {
     final uri = openedFileUri;
-    if (uri == null) return;
+    if (uri == null ||
+        openedFileReadOnlyEncoding ||
+        openedFileKind == FilePreviewKind.binary ||
+        openedFileKind == FilePreviewKind.image ||
+        next == openedFileContent) {
+      return;
+    }
     openedFileContent = next;
     final key = fileKey(uri);
+    final base = openedFileBase;
+    final prependBom = fileEdits[key]?.prependBom ?? _hasUtf8Bom(base);
+    // Keep an edit made during WriteFile until the actual new base is known.
+    if (!savingFiles.contains(key) &&
+        _matchesEditBase(next, base, prependBom)) {
+      if (prependBom != _hasUtf8Bom(base)) {
+        openedFileContent = decodeFileContent(base).text;
+      }
+      fileEdits.remove(key);
+      fileConflicts.remove(key);
+      _notify({ChangeSlice.workspace});
+      return;
+    }
     fileEdits[key] = (
       revision: ++_fileRevision,
       text: next,
-      base: openedFileBase,
+      prependBom: prependBom,
+      base: base,
       target: openedFileTarget,
       remote: openedFileRemote,
     );
     _notify({ChangeSlice.workspace});
   }
 
+  Future<bool> discardOpenedFileEdits() async {
+    final uri = openedFileUri;
+    if (uri == null) return false;
+    return discardFileEdits(uri);
+  }
+
+  Future<bool> discardFileEdits(String uri) async {
+    final key = fileKey(uri);
+    final edit = fileEdits[key];
+    if (_session.disposed ||
+        edit == null ||
+        savingFiles.contains(key) ||
+        savingTargets.contains(edit.target)) {
+      return false;
+    }
+    if (openedFileUri case final opened? when fileKey(opened) == key) {
+      if (lastOpenKey != key) return false;
+      return _openFile(
+        opened,
+        recordHistory: false,
+        discardRevision: edit.revision,
+      );
+    }
+    if (lastOpenKey == key) return false;
+    fileEdits.remove(key);
+    fileConflicts.remove(key);
+    _notify({ChangeSlice.workspace});
+    return true;
+  }
+
   Future<void> saveOpenedFile() async {
     final uri = openedFileUri;
-    if (uri == null || !_session.serverStatus.isRunning || gitWorkingTreeBusy) {
+    if (uri == null || !_session.serverStatus.isRunning) return;
+    if (gitWorkingTreeBusy) {
+      _session.lastError =
+          'Git operation in progress, try again when it finishes.';
+      _notify({});
       return;
     }
     final key = fileKey(uri);
     final edit = fileEdits[key];
     final writeTarget = edit?.target;
     if (edit == null ||
+        openedFileReadOnlyEncoding ||
+        decodeFileContent(edit.base).readOnlyEncoding ||
         writeTarget == null ||
         savingTargets.contains(key) ||
         savingTargets.contains(writeTarget) ||
@@ -578,22 +871,36 @@ class WorkspaceController {
             'File changed on disk. Compare with your edits before saving.';
         return;
       }
-      await _rpc('WriteFile', {'uri': uri, 'content': edit.text});
+      final textForWrite = _textForWrite(edit.text, edit.prependBom);
+      await _rpc('WriteFile', {'uri': uri, 'content': textForWrite});
       if (_session.disposed || serverContext != _session.serverContext) return;
       if (lastOpenKey == key) currentWorkingTreeRevision++;
-      final base = utf8.encode(edit.text);
+      final base = utf8.encode(textForWrite);
+      final latest = fileEdits[key] ?? edit;
+      // The first U+FEFF may now belong to the base's BOM. Move only that
+      // character out of the editor text, and honor a newer edit that removed it.
+      final prefixBecameBom =
+          _hasUtf8Bom(base) &&
+          !latest.prependBom &&
+          latest.text.startsWith('\uFEFF');
+      final text = prefixBecameBom ? latest.text.substring(1) : latest.text;
+      final prependBom = prefixBecameBom || latest.prependBom;
+      final clean =
+          latest.revision == edit.revision ||
+          _matchesEditBase(text, base, prependBom);
       if (openedFileUri != null && fileKey(openedFileUri!) == key) {
         openedFileBase = base;
         openedFileTarget = target;
         openedFileRemote = remote;
+        openedFileContent = clean ? utf8.decode(base) : text;
       }
-      final latest = fileEdits[key];
-      if (latest?.revision == edit.revision) {
+      if (clean) {
         fileEdits.remove(key);
-      } else if (latest != null) {
+      } else {
         fileEdits[key] = (
           revision: latest.revision,
-          text: latest.text,
+          text: text,
+          prependBom: prependBom,
           base: base,
           target: target,
           remote: remote,
@@ -607,7 +914,20 @@ class WorkspaceController {
     } finally {
       savingFiles.remove(key);
       savingTargets.remove(writeTarget);
-      if (!_session.disposed) _notify({ChangeSlice.workspace});
+      if (!_session.disposed) {
+        final latest = fileEdits[key];
+        if (latest != null &&
+            _matchesEditBase(latest.text, latest.base, latest.prependBom)) {
+          if (openedFileUri != null &&
+              fileKey(openedFileUri!) == key &&
+              latest.prependBom != _hasUtf8Bom(latest.base)) {
+            openedFileContent = decodeFileContent(latest.base).text;
+          }
+          fileEdits.remove(key);
+          fileConflicts.remove(key);
+        }
+        _notify({ChangeSlice.workspace});
+      }
     }
   }
 
@@ -686,23 +1006,70 @@ class WorkspaceController {
     if (openedFileUri != uri) return;
     final key = fileKey(uri);
     final edit = fileEdits[key];
-    if (edit == null ||
+    final disk = comparison.disk;
+    if (lastOpenKey != key ||
+        edit == null ||
         fileConflicts[key] != comparison ||
-        savingFiles.contains(key)) {
+        savingOpenedFile ||
+        (disk != null && isLikelyBinaryBytes(disk)) ||
+        decodeFileContent(disk).readOnlyEncoding) {
       return;
     }
     openedFileBase = comparison.disk;
     openedFileTarget = comparison.target;
     openedFileRemote = comparison.remote;
+    fileConflicts.remove(key);
+    // The comparison updates the disk baseline. The edit controls the output BOM.
+    if (_matchesEditBase(edit.text, disk, edit.prependBom)) {
+      if (edit.prependBom != _hasUtf8Bom(disk)) {
+        openedFileContent = decodeFileContent(disk).text;
+      }
+      fileEdits.remove(key);
+      _notify({ChangeSlice.workspace});
+      return;
+    }
     fileEdits[key] = (
       revision: ++_fileRevision,
       text: edit.text,
-      base: comparison.disk,
+      prependBom: edit.prependBom,
+      base: disk,
       target: comparison.target,
       remote: comparison.remote,
     );
-    fileConflicts.remove(key);
     _notify({ChangeSlice.workspace});
+  }
+
+  /// Read-only workspace file search that does not mutate [searchResults] or
+  /// notify [ChangeSlice.workspace].
+  Future<List<String>> queryWorkspaceFiles(String query) async {
+    final ws = _session.settings.activeWorkspaceUri;
+    final trimmedQuery = query.trim();
+    if (ws == null ||
+        trimmedQuery.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    try {
+      final resp = await _rpc('SearchFiles', {
+        'workspaceUri': ws,
+        'query': trimmedQuery,
+      });
+      final raw =
+          (resp['files'] ?? resp['uris'] ?? resp['results'])
+              as List<dynamic>? ??
+          const [];
+      return raw
+          .map(
+            (e) => e is Map
+                ? (e['uri'] ?? e['path'] ?? '').toString()
+                : e.toString(),
+          )
+          .where((s) => s.isNotEmpty)
+          .toList();
+    } catch (e) {
+      _reportCaught('FILE_SEARCH', e, null, 'DEBUG');
+      return const [];
+    }
   }
 
   Future<void> searchFilesInWorkspace(String query) async {
@@ -717,27 +1084,7 @@ class WorkspaceController {
       _notify({ChangeSlice.workspace});
       return;
     }
-    List<String> results = const [];
-    try {
-      final resp = await _rpc('SearchFiles', {
-        'workspaceUri': ws,
-        'query': trimmedQuery,
-      });
-      final raw =
-          (resp['files'] ?? resp['uris'] ?? resp['results'])
-              as List<dynamic>? ??
-          const [];
-      results = raw
-          .map(
-            (e) => e is Map
-                ? (e['uri'] ?? e['path'] ?? '').toString()
-                : e.toString(),
-          )
-          .where((s) => s.isNotEmpty)
-          .toList();
-    } catch (e) {
-      _reportCaught('FILE_SEARCH', e, null, 'DEBUG');
-    }
+    final results = await queryWorkspaceFiles(trimmedQuery);
     if (_session.disposed ||
         context != _session.serverContext ||
         requestId != _fileSearchRequestId ||
@@ -748,9 +1095,31 @@ class WorkspaceController {
     _notify({ChangeSlice.workspace});
   }
 
+  static bool _vcsChangesEqual(List<VcsChangeItem> a, List<VcsChangeItem> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].path != b[i].path ||
+          a[i].status != b[i].status ||
+          a[i].staged != b[i].staged) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _vcsStatesEqual(VcsState a, VcsState b) =>
+      identical(a, b) ||
+      (a.vcsType == b.vcsType &&
+          a.currentRef == b.currentRef &&
+          a.repoPath == b.repoPath &&
+          a.commitsAhead == b.commitsAhead &&
+          a.commitsBehind == b.commitsBehind &&
+          _vcsChangesEqual(a.stagedChanges, b.stagedChanges) &&
+          _vcsChangesEqual(a.workingChanges, b.workingChanges));
+
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
       !_session.disposed &&
-      identical(snapshot, _vcsState) &&
+      _vcsStatesEqual(snapshot, _vcsState) &&
       _vcsWorkspaceUri != null &&
       _vcsWorkspaceUri == _session.settings.activeWorkspaceUri;
 

@@ -22,11 +22,18 @@ Widget buildHeroCard(
   final scopeLabel = plugin.isBuiltin
       ? 'Built-in'
       : (plugin.isGlobal ? 'Global' : 'Workspace');
+  final updateCatalogId = () {
+    if (update == null) return '';
+    final customId = update.customization?.id.trim() ?? '';
+    if (customId.isNotEmpty) return customId;
+    final pluginCat = plugin.catalogId.trim();
+    if (pluginCat.isNotEmpty) return pluginCat;
+    return update.pluginId.trim();
+  }();
   final isUpdating =
-      update != null &&
-      ctrl.installingCatalogIds.contains(
-        (update.customization?.id ?? plugin.catalogId).trim().toLowerCase(),
-      );
+      updateCatalogId.isNotEmpty &&
+      ctrl.installingCatalogIds.contains(updateCatalogId.toLowerCase());
+  final isToggling = ctrl.isPluginToggling(plugin);
 
   return ExpressiveCard(
     corner: 10,
@@ -114,14 +121,20 @@ Widget buildHeroCard(
             ),
             const SizedBox(width: 12),
             Tooltip(
-              message: plugin.forceDisabled
-                  ? (plugin.disabledReason.isNotEmpty
-                        ? plugin.disabledReason
-                        : 'Disabled by policy')
-                  : (plugin.enabled ? 'Disable plugin' : 'Enable plugin'),
+              message: !ctrl.serverStatus.isRunning
+                  ? 'Connect to language_server'
+                  : (plugin.forceDisabled
+                        ? (plugin.disabledReason.isNotEmpty
+                              ? plugin.disabledReason
+                              : 'Disabled by policy')
+                        : (plugin.enabled ? 'Disable plugin' : 'Enable plugin')),
               child: Switch(
                 value: plugin.enabled && !plugin.forceDisabled,
-                onChanged: plugin.forceDisabled || busyAction
+                onChanged:
+                    !ctrl.serverStatus.isRunning ||
+                        plugin.forceDisabled ||
+                        busyAction ||
+                        isToggling
                     ? null
                     : (v) => unawaited(ctrl.togglePluginEnabled(plugin, v)),
               ),
@@ -135,6 +148,18 @@ Widget buildHeroCard(
             style: textTheme.bodySmall?.copyWith(color: scheme.error),
           ),
         ],
+        if (update?.customization?.forceDisabled == true &&
+            !(plugin.forceDisabled &&
+                plugin.disabledReason ==
+                    update!.customization!.disabledReason)) ...[
+          const SizedBox(height: 10),
+          Text(
+            update!.customization!.disabledReason.isNotEmpty
+                ? update.customization!.disabledReason
+                : 'Update disabled by policy',
+            style: textTheme.bodySmall?.copyWith(color: scheme.error),
+          ),
+        ],
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
@@ -142,23 +167,46 @@ Widget buildHeroCard(
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (update != null)
-              FilledButton.tonalIcon(
-                onPressed: isUpdating
-                    ? null
-                    : () => unawaited(
-                        ctrl.installMarketplaceCustomization(
-                          update.customization?.id ?? plugin.catalogId,
-                          isUpgrade: true,
-                        ),
+              Builder(
+                builder: (context) {
+                  final updateBlocked =
+                      update.customization?.forceDisabled == true;
+                  final updateReason =
+                      updateBlocked &&
+                          update.customization!.disabledReason.isNotEmpty
+                      ? update.customization!.disabledReason
+                      : 'Update disabled by policy';
+                  return Tooltip(
+                    message: updateBlocked ? updateReason : '',
+                    child: FilledButton.tonalIcon(
+                      onPressed:
+                          isUpdating ||
+                              updateCatalogId.isEmpty ||
+                              updateBlocked
+                          ? null
+                          : () => unawaited(
+                              confirmAndInstallMarketplaceItem(
+                                context,
+                                ctrl,
+                                catalogId: updateCatalogId,
+                                item: update.customization,
+                                isUpgrade: true,
+                              ),
+                            ),
+                      icon: const Icon(
+                        Icons.system_update_alt_rounded,
+                        size: 16,
                       ),
-                icon: const Icon(Icons.system_update_alt_rounded, size: 16),
-                label: Text(
-                  isUpdating
-                      ? 'Updating…'
-                      : (update.latestVersion.isNotEmpty
-                            ? 'Update to v${update.latestVersion}'
-                            : 'Update'),
-                ),
+                      label: Text(
+                        isUpdating
+                            ? 'Updating…'
+                            : (update.latestVersion.isNotEmpty
+                                  ? 'Update to v${update.latestVersion}'
+                                  : 'Update'),
+                      ),
+                    ),
+                  );
+                },
               ),
             if (plugin.homepage.isNotEmpty)
               OutlinedButton.icon(

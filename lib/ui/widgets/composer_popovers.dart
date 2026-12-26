@@ -59,21 +59,28 @@ class _AddContextButtonState extends State<AddContextButton> {
         onDismiss: _close,
         child: _buildOverlay(context, layoutInfo),
       ),
-      child: Material(
-        color: _portalCtrl.isShowing
-            ? scheme.surfaceContainerHigh
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: widget.enabled ? _toggle : null,
-          child: SizedBox.square(
-            dimension: 32,
-            child: Center(
-              child: Icon(
-                Icons.add_rounded,
-                size: 18,
-                color: scheme.onSurfaceVariant,
+      child: Semantics(
+        button: true,
+        enabled: widget.enabled,
+        child: Tooltip(
+          message: 'Add context',
+          child: Material(
+            color: _portalCtrl.isShowing
+                ? scheme.surfaceContainerHigh
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: widget.enabled ? _toggle : null,
+              child: SizedBox.square(
+                dimension: 32,
+                child: Center(
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
               ),
             ),
           ),
@@ -445,18 +452,31 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                           widget.onSelected('local');
                         },
                       ),
-                      _envOption(
-                        context,
-                        icon: Icons.cloud_outlined,
-                        title: 'Remote',
-                        subtitle: 'Run in a remote sandbox environment.',
-                        selected: !isSsh && widget.isCloud,
-                        onTap: () {
-                          _close();
-                          if (isSsh) {
-                            widget.onSelectSshRemote?.call(null);
-                          }
-                          widget.onSelected('cloud');
+                      Builder(
+                        builder: (context) {
+                          final reason = widget.cloudUnavailableReason?.trim();
+                          final cloudEnabled =
+                              widget.cloudAvailable &&
+                              (reason == null || reason.isEmpty);
+                          return _envOption(
+                            context,
+                            icon: Icons.cloud_outlined,
+                            title: 'Remote',
+                            subtitle: cloudEnabled
+                                ? 'Run in a remote sandbox environment.'
+                                : (reason != null && reason.isNotEmpty
+                                      ? reason
+                                      : 'Remote sandbox environment is unavailable.'),
+                            selected: !isSsh && widget.isCloud,
+                            enabled: cloudEnabled,
+                            onTap: () {
+                              _close();
+                              if (isSsh) {
+                                widget.onSelectSshRemote?.call(null);
+                              }
+                              widget.onSelected('cloud');
+                            },
+                          );
                         },
                       ),
                       if (showSshSection) ...[
@@ -672,26 +692,31 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
     required String title,
     required String subtitle,
     required bool selected,
+    bool enabled = true,
     required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: selected ? scheme.secondaryContainer : Colors.transparent,
+    final disabledColor = scheme.onSurface.withValues(alpha: 0.38);
+    final iconColor = !enabled
+        ? disabledColor
+        : (selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant);
+    final titleColor = !enabled
+        ? disabledColor
+        : (selected ? scheme.onSecondaryContainer : scheme.onSurface);
+    final subtitleColor = !enabled
+        ? disabledColor
+        : (selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant);
+    final tile = Material(
+      color: selected && enabled ? scheme.secondaryContainer : Colors.transparent,
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: onTap,
+        onTap: enabled ? onTap : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             children: [
-              Icon(
-                icon,
-                size: 16,
-                color: selected
-                    ? scheme.onSecondaryContainer
-                    : scheme.onSurfaceVariant,
-              ),
+              Icon(icon, size: 16, color: iconColor),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -701,24 +726,20 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                       title,
                       style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w600,
-                        color: selected
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurface,
+                        color: titleColor,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: selected
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurfaceVariant,
+                        color: subtitleColor,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (selected) ...[
+              if (selected && enabled) ...[
                 const SizedBox(width: 8),
                 Icon(
                   Icons.check_rounded,
@@ -731,6 +752,10 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
         ),
       ),
     );
+    if (!enabled) {
+      return Tooltip(message: subtitle, child: tile);
+    }
+    return tile;
   }
 }
 

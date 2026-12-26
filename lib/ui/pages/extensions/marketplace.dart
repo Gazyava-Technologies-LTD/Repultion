@@ -195,47 +195,70 @@ Widget buildMarketplaceTab(
                                 for (final card in featured)
                                   SizedBox(
                                     width: 260,
-                                    child: ExpressiveCard(
-                                      corner: 10,
+                                    child: Material(
                                       color: scheme.secondaryContainer
                                           .withValues(alpha: 0.45),
-                                      padding: const EdgeInsets.all(12),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          if (card.eyebrow.isNotEmpty)
-                                            Text(
-                                              card.eyebrow,
-                                              style: textTheme.labelSmall
-                                                  ?.copyWith(
-                                                    color: scheme.primary,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                            ),
-                                          Text(
-                                            card.displayName,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.titleSmall
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.w700,
+                                      clipBehavior: Clip.antiAlias,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: ExpressiveShape.radius(
+                                          10,
+                                        ),
+                                      ),
+                                      child: InkWell(
+                                        onTap: _featuredCardTapAction(
+                                          context,
+                                          ctrl,
+                                          card,
+                                          items: items,
+                                          shelves: shelves,
+                                          onShelf: onShelf,
+                                          reload: reload,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              if (card.eyebrow.isNotEmpty)
+                                                Text(
+                                                  card.eyebrow,
+                                                  style: textTheme.labelSmall
+                                                      ?.copyWith(
+                                                        color: scheme.primary,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
                                                 ),
+                                              Text(
+                                                card.displayName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: textTheme.titleSmall
+                                                    ?.copyWith(
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                              ),
+                                              if (card
+                                                  .description
+                                                  .isNotEmpty) ...[
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  card.description,
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: textTheme.bodySmall
+                                                      ?.copyWith(
+                                                        color: scheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                ),
+                                              ],
+                                            ],
                                           ),
-                                          if (card.description.isNotEmpty) ...[
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              card.description,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: textTheme.bodySmall
-                                                  ?.copyWith(
-                                                    color:
-                                                        scheme.onSurfaceVariant,
-                                                  ),
-                                            ),
-                                          ],
-                                        ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -263,6 +286,54 @@ Widget buildMarketplaceTab(
   );
 }
 
+VoidCallback? _featuredCardTapAction(
+  BuildContext context,
+  AgyController ctrl,
+  MarketplaceFeaturedCard card, {
+  required List<MarketplaceItem> items,
+  required List<MarketplaceShelfGroup> shelves,
+  required ValueChanged<String> onShelf,
+  required VoidCallback reload,
+}) {
+  final cardId = card.id.trim().toLowerCase();
+  final matchingShelf = shelves
+      .where((s) => cardId.isNotEmpty && s.id.trim().toLowerCase() == cardId)
+      .firstOrNull;
+  if (matchingShelf != null) {
+    return () {
+      onShelf(matchingShelf.id);
+      reload();
+    };
+  }
+  final targetId = card.memberIds.isNotEmpty
+      ? card.memberIds.first.trim()
+      : card.id.trim();
+  if (targetId.isEmpty) return null;
+  final targetLower = targetId.toLowerCase();
+  final item = items
+      .where((it) => it.id.trim().toLowerCase() == targetLower)
+      .firstOrNull;
+  if (item != null) {
+    return () => unawaited(_showMarketplacePreview(context, ctrl, item));
+  }
+  if (card.memberIds.length == 1) {
+    return () => unawaited(
+      _showMarketplacePreview(
+        context,
+        ctrl,
+        MarketplaceItem(
+          id: targetId,
+          displayName: card.displayName.isNotEmpty
+              ? card.displayName
+              : targetId,
+          description: card.description,
+        ),
+      ),
+    );
+  }
+  return null;
+}
+
 Future<void> _showMarketplacePreview(
   BuildContext context,
   AgyController ctrl,
@@ -274,6 +345,7 @@ Future<void> _showMarketplacePreview(
   );
   if (!context.mounted) return;
   final preview = result.previewPlugin;
+  final hasHooks = item.hasHooks || (preview?.hasHooks ?? false);
   await showManagedDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -304,12 +376,48 @@ Future<void> _showMarketplacePreview(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (item.description.isNotEmpty) Text(item.description),
+              if (item.forceDisabled) ...[
+                const SizedBox(height: 10),
+                Text(
+                  item.disabledReason.isNotEmpty
+                      ? item.disabledReason
+                      : 'Disabled by policy',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              if (hasHooks) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Warning: This plugin includes hooks that can run arbitrary commands.',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (preview != null && preview.componentSummary.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 Text(
                   preview.componentSummary,
                   style: Theme.of(ctx).textTheme.labelMedium
                       ?.copyWith(color: Theme.of(ctx).colorScheme.primary),
+                ),
+              ],
+              if (preview != null && preview.mcpServers.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'MCP servers: ${preview.mcpServers.map((s) => s.effectiveName).where((s) => s.isNotEmpty).join(', ')}',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ],
+              if (preview != null && preview.sidecars.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Sidecars: ${preview.sidecars.map((s) => s.effectiveDisplayName).where((s) => s.isNotEmpty).join(', ')}',
+                  style: Theme.of(ctx).textTheme.bodySmall,
                 ),
               ],
               if (preview != null && preview.suggestedPrompts.isNotEmpty) ...[
@@ -344,17 +452,31 @@ Future<void> _showMarketplacePreview(
           onPressed: () => Navigator.of(ctx).pop(),
           child: const Text('Close'),
         ),
-        if (ctrl.installedPluginForCatalogId(item.id) == null)
+        if ((item.marketplace.isNotEmpty
+                ? ctrl.installedPluginForMarketplace(
+                    item.id,
+                    marketplace: item.marketplace,
+                  )
+                : ctrl.installedPluginForCatalogId(item.id)) ==
+            null)
           FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              unawaited(
-                ctrl.installMarketplaceCustomization(
-                  item.id,
-                  bundleId: item.bundleId.isNotEmpty ? item.bundleId : null,
-                ),
-              );
-            },
+            onPressed: item.forceDisabled
+                ? null
+                : () {
+                    Navigator.of(ctx).pop();
+                    unawaited(
+                      confirmAndInstallMarketplaceItem(
+                        context,
+                        ctrl,
+                        catalogId: item.id,
+                        item: item,
+                        previewPlugin: preview,
+                        bundleId: item.bundleId.isNotEmpty
+                            ? item.bundleId
+                            : null,
+                      ),
+                    );
+                  },
             child: const Text('Install'),
           ),
       ],
@@ -379,7 +501,12 @@ class _MarketplaceItemCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final installed = controller.installedPluginForCatalogId(item.id);
+    final installed = item.marketplace.isNotEmpty
+        ? controller.installedPluginForMarketplace(
+            item.id,
+            marketplace: item.marketplace,
+          )
+        : controller.installedPluginForCatalogId(item.id);
     final update = installed != null
         ? controller.pluginUpdateFor(installed)
         : null;
@@ -433,6 +560,18 @@ class _MarketplaceItemCard extends StatelessWidget {
                         scheme.surfaceContainerHigh,
                         scheme.onSurfaceVariant,
                       ),
+                    if (item.hasHooks)
+                      SmallChip(
+                        'Hooks',
+                        scheme.errorContainer,
+                        scheme.onErrorContainer,
+                      ),
+                    if (item.forceDisabled)
+                      SmallChip(
+                        'Disabled by policy',
+                        scheme.errorContainer,
+                        scheme.onErrorContainer,
+                      ),
                   ],
                 ),
                 if (item.author.name.isNotEmpty ||
@@ -476,59 +615,122 @@ class _MarketplaceItemCard extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (item.forceDisabled ||
+                    (update?.customization?.forceDisabled ?? false)) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    () {
+                      if (update?.customization?.forceDisabled == true &&
+                          update!.customization!.disabledReason.isNotEmpty) {
+                        return update.customization!.disabledReason;
+                      }
+                      if (item.forceDisabled &&
+                          item.disabledReason.isNotEmpty) {
+                        return item.disabledReason;
+                      }
+                      return 'Disabled by policy';
+                    }(),
+                    style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   children: [
                     if (installed == null)
-                      FilledButton.icon(
-                        onPressed: installing
-                            ? null
-                            : () => unawaited(
-                                controller.installMarketplaceCustomization(
-                                  item.id,
-                                  bundleId: item.bundleId.isNotEmpty
-                                      ? item.bundleId
-                                      : null,
+                      Tooltip(
+                        message: item.forceDisabled
+                            ? (item.disabledReason.isNotEmpty
+                                  ? item.disabledReason
+                                  : 'Disabled by policy')
+                            : '',
+                        child: FilledButton.icon(
+                          onPressed: installing || item.forceDisabled
+                              ? null
+                              : () => unawaited(
+                                  confirmAndInstallMarketplaceItem(
+                                    context,
+                                    controller,
+                                    catalogId: item.id,
+                                    item: item,
+                                    bundleId: item.bundleId.isNotEmpty
+                                        ? item.bundleId
+                                        : null,
+                                  ),
                                 ),
-                              ),
-                        icon: installing
-                            ? SizedBox.square(
-                                dimension: 14,
-                                child: MediaQuery.disableAnimationsOf(context)
-                                    ? Icon(
-                                        Icons.hourglass_top_rounded,
-                                        size: 14,
-                                        color: scheme.onPrimary,
-                                        semanticLabel: 'Adding plugin',
-                                      )
-                                    : CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: scheme.onPrimary,
-                                      ),
-                              )
-                            : const Icon(Icons.add_rounded, size: 15),
-                        label: Text(installing ? 'Adding…' : 'Add'),
+                          icon: installing
+                              ? SizedBox.square(
+                                  dimension: 14,
+                                  child: MediaQuery.disableAnimationsOf(context)
+                                      ? Icon(
+                                          Icons.hourglass_top_rounded,
+                                          size: 14,
+                                          color: scheme.onPrimary,
+                                          semanticLabel: 'Adding plugin',
+                                        )
+                                      : CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: scheme.onPrimary,
+                                        ),
+                                )
+                              : const Icon(Icons.add_rounded, size: 15),
+                          label: Text(installing ? 'Adding…' : 'Add'),
+                        ),
                       )
                     else ...[
                       OutlinedButton.icon(
                         onPressed: () =>
-                            onManagePlugin(installed.effectiveDirName),
+                            onManagePlugin(installed.pluginKey.encode()),
                         icon: const Icon(Icons.tune_rounded, size: 15),
                         label: const Text('Installed · Manage'),
                       ),
                       if (update != null)
-                        FilledButton.tonal(
-                          onPressed: installing
-                              ? null
-                              : () => unawaited(
-                                  controller.installMarketplaceCustomization(
-                                    item.id,
-                                    isUpgrade: true,
-                                  ),
-                                ),
-                          child: const Text('Update'),
+                        Builder(
+                          builder: (context) {
+                            final custom = update.customization;
+                            final customId = custom?.id.trim() ?? '';
+                            final updateId = customId.isNotEmpty
+                                ? customId
+                                : item.id.trim();
+                            final updateBlocked =
+                                (custom?.forceDisabled ?? false) ||
+                                item.forceDisabled;
+                            final updateReason =
+                                custom?.forceDisabled == true &&
+                                    custom!.disabledReason.isNotEmpty
+                                ? custom.disabledReason
+                                : (item.disabledReason.isNotEmpty
+                                      ? item.disabledReason
+                                      : 'Disabled by policy');
+                            final updateBundleId =
+                                custom?.bundleId.trim().isNotEmpty == true
+                                ? custom!.bundleId.trim()
+                                : (item.bundleId.trim().isNotEmpty
+                                      ? item.bundleId.trim()
+                                      : null);
+                            return Tooltip(
+                              message: updateBlocked ? updateReason : '',
+                              child: FilledButton.tonal(
+                                onPressed:
+                                    installing ||
+                                        updateBlocked ||
+                                        updateId.isEmpty
+                                    ? null
+                                    : () => unawaited(
+                                        confirmAndInstallMarketplaceItem(
+                                          context,
+                                          controller,
+                                          catalogId: updateId,
+                                          item: custom ?? item,
+                                          bundleId: updateBundleId,
+                                          isUpgrade: true,
+                                        ),
+                                      ),
+                                child: const Text('Update'),
+                              ),
+                            );
+                          },
                         ),
                     ],
                     TextButton(

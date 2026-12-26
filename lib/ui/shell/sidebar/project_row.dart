@@ -1,13 +1,20 @@
+import 'package:flutter/services.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
 import '../layout.dart';
 
+class _OpenProjectMenuIntent extends Intent {
+  const _OpenProjectMenuIntent();
+}
+
 class SidebarProjectRow extends StatefulWidget {
   const SidebarProjectRow({
     super.key,
+    required this.controller,
     required this.project,
     required this.expanded,
     required this.conversationCount,
@@ -18,6 +25,7 @@ class SidebarProjectRow extends StatefulWidget {
     required this.onRefresh,
   });
 
+  final AgyController controller;
   final ProjectItem project;
   final bool expanded;
   final int conversationCount;
@@ -33,8 +41,17 @@ class SidebarProjectRow extends StatefulWidget {
 
 class _SidebarProjectRowState extends State<SidebarProjectRow> {
   bool hovered = false;
+  bool focused = false;
+
+  void _openMenuFromKeyboard() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    openContextMenu(box.localToGlobal(Offset(box.size.width - 26, box.size.height)));
+  }
 
   Future<void> openContextMenu(Offset globalPos) async {
+    final target = widget;
+    final isCurrentContext = target.controller.captureConversationContext();
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
     final position = RelativeRect.fromRect(
@@ -61,7 +78,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
             ],
           ),
         ),
-        if (widget.onOpenFiles != null)
+        if (target.onOpenFiles != null)
           const PopupMenuItem(
             value: 'files',
             child: Row(
@@ -78,16 +95,16 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
               ],
             ),
           ),
-        if (widget.onRevealInExplorer != null)
-          const PopupMenuItem(
+        if (target.onRevealInExplorer != null)
+          PopupMenuItem(
             value: 'explorer',
             child: Row(
               children: [
-                Icon(Icons.open_in_new_rounded, size: 16),
-                SizedBox(width: 8),
+                const Icon(Icons.open_in_new_rounded, size: 16),
+                const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    'Open Folder in Explorer',
+                    openFolderLabel(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -113,19 +130,50 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
         ),
       ],
     );
-    if (selected == 'new') widget.onNewConversation();
-    if (selected == 'files') widget.onOpenFiles?.call();
-    if (selected == 'explorer') widget.onRevealInExplorer?.call();
-    if (selected == 'refresh') widget.onRefresh();
+    if (!mounted ||
+        !identical(widget.controller, target.controller) ||
+        !isCurrentContext()) {
+      return;
+    }
+    if (selected == 'new') target.onNewConversation();
+    if (selected == 'files') target.onOpenFiles?.call();
+    if (selected == 'explorer') target.onRevealInExplorer?.call();
+    if (selected == 'refresh') target.onRefresh();
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return MouseRegion(
-      onEnter: (_) => setState(() => hovered = true),
-      onExit: (_) => setState(() => hovered = false),
-      child: GestureDetector(
+    final showActions = hovered || focused;
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.contextMenu):
+            _OpenProjectMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            _OpenProjectMenuIntent(),
+      },
+      child: Actions(
+        actions: {
+          _OpenProjectMenuIntent: CallbackAction<_OpenProjectMenuIntent>(
+            onInvoke: (_) {
+              _openMenuFromKeyboard();
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          canRequestFocus: false,
+          onFocusChange: (v) {
+            if (focused != v) setState(() => focused = v);
+          },
+          child: MouseRegion(
+            onEnter: (_) {
+              if (!hovered) setState(() => hovered = true);
+            },
+            onExit: (_) {
+              if (hovered) setState(() => hovered = false);
+            },
+            child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
         child: Material(
@@ -171,7 +219,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                       style: Theme.of(context).textTheme.labelLarge,
                     ),
                   ),
-                  if (hovered) ...[
+                  if (showActions) ...[
                     Builder(
                       builder: (btnCtx) => Tooltip(
                         message: 'Project actions',
@@ -234,6 +282,9 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
               ),
             ),
           ),
+        ),
+      ),
+        ),
         ),
       ),
     );

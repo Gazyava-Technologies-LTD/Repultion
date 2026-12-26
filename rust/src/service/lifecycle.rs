@@ -1,10 +1,19 @@
-use super::events::{EventOwner, EventQueue, WakeupCallback};
+use super::events::{EventNotice, EventOwner, EventQueue, QueuedEvent};
 use super::rpc::RpcRegistry;
-use super::{AgyService, CoreEvent, PendingStart, ServerState, StartServerOptions};
-use crate::config::{apply_prevent_sleep, discover_language_server_binary_in, profile_gemini_dir};
+use super::{
+    AgyService, CoreEvent, PendingStart, ProcessLease, ResolvedStartOptions, ServerState,
+    StartServerOptions,
+};
+use crate::config::{
+    acquire_profile_lease, apply_prevent_sleep, discover_language_server_binary_in,
+    profile_gemini_dir, resolve_data_dir, DEFAULT_APP_DATA_DIR_NAME,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
-use crate::server::{append_log, spawn_language_server_cancellable, ServerEvent, ServerStatus};
+use crate::server::{
+    append_log, process_exited_error_from_lines, redact_server_secrets,
+    spawn_language_server_cancellable, RunningServer, ServerEvent, ServerStatus,
+};
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::future::Future;
@@ -12,9 +21,56 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::Poll;
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
+
+const PROFILE_BUSY_ERROR: &str = "Account is open in another Repultion window";
+const TERMINATING_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn is_glog_level(line: &str, prefix: u8) -> bool {
+    let bytes = line.as_bytes();
+    bytes.len() >= 6
+        && bytes[0] == prefix
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b' '
+}
+
+fn pool_log_level(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim_start();
+    if is_glog_level(trimmed, b'I') {
+        return None;
+    }
+    if is_glog_level(trimmed, b'E') || is_glog_level(trimmed, b'F') {
+        return Some("ERROR");
+    }
+    if is_glog_level(trimmed, b'W') {
+        return Some("WARN");
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if upper.contains("FATAL")
+        || upper.contains("PANIC:")
+        || upper.contains("ERROR:")
+        || upper.contains("[ERROR]")
+        || upper.contains("LEVEL=ERROR")
+        || upper.starts_with("ERROR ")
+    {
+        return Some("ERROR");
+    }
+    if upper.contains("WARNING:")
+        || upper.contains("WARN:")
+        || upper.contains("[WARN]")
+        || upper.contains("[WARNING]")
+        || upper.contains("LEVEL=WARN")
+        || upper.starts_with("WARN ")
+        || upper.starts_with("WARNING ")
+    {
+        return Some("WARN");
+    }
+    None
+}
 
 pub(super) struct StartupCompletion {
     pub(super) server: Arc<Mutex<ServerState>>,
@@ -25,12 +81,13 @@ pub(super) struct StartupCompletion {
 
 impl StartupCompletion {
     fn fail(&self, message: impl Into<String>) {
-        let wakeup = {
+        let update = {
             let mut current = lock_or_recover(&self.server);
             if current.generation != self.generation || current.status.state != "starting" {
                 return;
             }
             current.starting = None;
+            current.start_options = None;
             let status = ServerStatus {
                 state: "error".to_owned(),
                 binary_path: current.status.binary_path.clone(),
@@ -39,7 +96,7 @@ impl StartupCompletion {
             };
             current.set_status(&self.events, status)
         };
-        EventQueue::notify_wakeup(&self.events, wakeup);
+        update.finish(&self.events);
     }
 }
 
@@ -72,46 +129,91 @@ impl ServerState {
         events: &Mutex<EventQueue>,
         rpcs: &Mutex<RpcRegistry>,
         generation: u64,
-    ) {
+    ) -> EventNotice {
         let owner = self.owner();
         lock_or_recover(rpcs).cancel_owner(&owner);
         self.generation = generation;
-        self.abort_streams();
-        lock_or_recover(events).discard_owner_events(&owner);
+        let aborted = self.take_aborted_streams();
+        let mut queue = lock_or_recover(events);
+        queue.discard_owner_events(&owner);
+        let new_owner = self.owner();
+        let mut wakeup = EventNotice::none();
+        for (stream_id, subscription) in aborted {
+            let mut item = QueuedEvent::new(
+                new_owner.clone(),
+                CoreEvent::StreamClosed {
+                    stream_id,
+                    error: Some("server stopped".to_owned()),
+                },
+            );
+            item.stream_generation = Some(subscription.generation);
+            item._slot = Some(subscription.close_slot);
+            let (_, next_wakeup) = queue.insert(item);
+            wakeup = wakeup.merge(next_wakeup);
+        }
+        wakeup
     }
 
     pub(super) fn has_process(&self) -> bool {
         self.running.is_some()
             || self.starting.is_some()
-            || self
-                .terminating
-                .as_ref()
-                .is_some_and(|done| !*done.borrow() && done.has_changed().is_ok())
+            || self.terminating.iter().any(is_terminating_active)
     }
 
+    fn prune_terminating(&mut self) {
+        self.terminating.retain(is_terminating_active);
+    }
+}
+
+struct StatusUpdate {
+    wakeup: EventNotice,
+    level: &'static str,
+    tag: &'static str,
+    message: String,
+}
+
+impl StatusUpdate {
+    fn finish(self, events: &Mutex<EventQueue>) {
+        crate::diag_log::log_line(self.level, self.tag, &self.message);
+        EventQueue::notify_wakeup(events, self.wakeup);
+    }
+}
+
+impl ServerState {
     fn set_status(
         &mut self,
         events: &Mutex<EventQueue>,
         next: ServerStatus,
-    ) -> Option<WakeupCallback> {
-        crate::diag_log::log_line(
-            if next.state == "error" {
-                "ERROR"
+    ) -> StatusUpdate {
+        let level = if next.state == "error" {
+            "ERROR"
+        } else {
+            "INFO"
+        };
+        let tag = if self.pool_profile.is_some() {
+            "POOL"
+        } else {
+            "SERVER"
+        };
+        let profile = self.pool_profile.as_deref().map(|id| {
+            if id.trim().is_empty() || id == "default" {
+                "default"
             } else {
-                "INFO"
-            },
-            if self.pool_profile.is_some() {
-                "POOL"
-            } else {
-                "SERVER"
-            },
-            &format!(
-                "profile={:?} state={} port={} pid={:?} err={:?}",
-                self.pool_profile, next.state, next.port, next.pid, next.last_error
-            ),
+                "[REDACTED]"
+            }
+        });
+        let message = format!(
+            "profile={profile:?} state={} port={} pid={:?} err={:?}",
+            next.state, next.port, next.pid, next.last_error
         );
         self.status = next.clone();
-        lock_or_recover(events).push_owned(self.owner(), self.status_event(next))
+        let wakeup = lock_or_recover(events).push_owned(self.owner(), self.status_event(next));
+        StatusUpdate {
+            wakeup,
+            level,
+            tag,
+            message,
+        }
     }
 
     pub(super) fn status_event(&self, status: ServerStatus) -> CoreEvent {
@@ -124,11 +226,14 @@ impl ServerState {
         }
     }
 
-    fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
+    fn terminate_previous(&mut self, runtime: &Handle) -> Vec<watch::Receiver<bool>> {
         drop(self.stop_monitor.take());
+        self.prune_terminating();
         if let Some(starting) = self.starting.take() {
             let _ = starting.cancel.send(true);
-            self.terminating = Some(starting.done);
+            if is_terminating_active(&starting.done) {
+                self.terminating.push(starting.done);
+            }
         }
         if let Some(mut running) = self.running.take() {
             let lease = self.process_lease.take();
@@ -139,10 +244,14 @@ impl ServerState {
                 drop(lease);
                 let _ = done.send(true);
             });
-            self.terminating = Some(receiver);
+            self.terminating.push(receiver);
         }
         self.terminating.clone()
     }
+}
+
+fn is_terminating_active(done: &watch::Receiver<bool>) -> bool {
+    !*done.borrow() && done.has_changed().is_ok()
 }
 
 impl AgyService {
@@ -177,8 +286,12 @@ impl AgyService {
             let _lifecycle = lock_or_recover(&self.lifecycle);
             self.stop_state(&self.server)
         };
-        if let Some(mut done) = terminating {
-            let _ = self.rt.block_on(done.wait_for(|done| *done));
+        if !terminating.is_empty() {
+            self.rt.block_on(async {
+                for mut done in terminating {
+                    let _ = done.wait_for(|done| *done).await;
+                }
+            });
         }
         Ok(status)
     }
@@ -195,7 +308,7 @@ impl AgyService {
     pub(super) fn stop_state(
         &self,
         server: &Mutex<ServerState>,
-    ) -> (ServerStatus, Option<watch::Receiver<bool>>) {
+    ) -> (ServerStatus, Vec<watch::Receiver<bool>>) {
         let status = ServerStatus::default();
         let mut server = lock_or_recover(server);
         if server.pool_profile.is_some()
@@ -203,13 +316,17 @@ impl AgyService {
             && server.starting.is_none()
             && server.running.is_none()
         {
+            server.prune_terminating();
             return (status, server.terminating.clone());
         }
-        server.advance_generation(&self.events, &self.rpcs, self.new_generation());
-        let wakeup = server.set_status(&self.events, status.clone());
+        server.start_options = None;
+        let close_wakeup =
+            server.advance_generation(&self.events, &self.rpcs, self.new_generation());
+        let update = server.set_status(&self.events, status.clone());
         let terminating = server.terminate_previous(self.rt.handle());
         drop(server);
-        EventQueue::notify_wakeup(&self.events, wakeup);
+        crate::diag_log::log_line(update.level, update.tag, &update.message);
+        EventQueue::notify_wakeup(&self.events, update.wakeup.merge(close_wakeup));
         (status, terminating)
     }
 
@@ -254,13 +371,12 @@ impl AgyService {
         lock
     }
 
-    pub(super) fn queue_start(
+    pub(super) fn resolve_start_options(
         &self,
-        server: Arc<Mutex<ServerState>>,
-        profile_lock: Arc<AsyncMutex<()>>,
+        opts: &StartServerOptions,
         profile_id: &str,
-        opts: StartServerOptions,
-    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        is_primary: bool,
+    ) -> (CoreResult<PathBuf>, Option<ResolvedStartOptions>) {
         let settings = self.get_settings();
         let binary = if let Some(path) = opts
             .binary_path
@@ -284,6 +400,43 @@ impl AgyService {
                 }))
             })
         };
+        let resolved = binary.as_ref().ok().map(|path| ResolvedStartOptions {
+            binary_path: path.clone(),
+            app_data_dir: opts
+                .app_data_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_APP_DATA_DIR_NAME)
+                .to_owned(),
+            isolated: opts.isolated || (!is_primary && profile_id != "default"),
+            disable_sidecars: opts.disable_sidecars,
+        });
+        (binary, resolved)
+    }
+
+    pub(super) fn queue_start(
+        &self,
+        server: Arc<Mutex<ServerState>>,
+        profile_lock: Arc<AsyncMutex<()>>,
+        profile_id: &str,
+        opts: StartServerOptions,
+    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        let is_primary = lock_or_recover(&server).pool_profile.is_none();
+        let (binary, resolved_opts) = self.resolve_start_options(&opts, profile_id, is_primary);
+        self.queue_start_resolved(server, profile_lock, profile_id, opts, binary, resolved_opts)
+    }
+
+    pub(super) fn queue_start_resolved(
+        &self,
+        server: Arc<Mutex<ServerState>>,
+        profile_lock: Arc<AsyncMutex<()>>,
+        profile_id: &str,
+        opts: StartServerOptions,
+        binary: CoreResult<PathBuf>,
+        resolved_opts: Option<ResolvedStartOptions>,
+    ) -> (ServerStatus, JoinHandle<CoreResult<ServerStatus>>) {
+        let settings = self.get_settings();
         let initial_status = match &binary {
             Ok(path) => ServerStatus {
                 state: "starting".to_string(),
@@ -300,22 +453,29 @@ impl AgyService {
         let (cancel, mut cancelled) = watch::channel(false);
         let (start_done, done) = watch::channel(false);
         let generation = self.new_generation();
-        let (terminating, is_primary, wakeup) = {
+        let (terminating, is_primary, close_wakeup, update) = {
             let mut current = lock_or_recover(&server);
-            current.advance_generation(&self.events, &self.rpcs, generation);
-            let wakeup = current.set_status(&self.events, initial_status.clone());
+            let close_wakeup = current.advance_generation(&self.events, &self.rpcs, generation);
+            let update = current.set_status(&self.events, initial_status.clone());
             let terminating = current.terminate_previous(self.rt.handle());
             if binary.is_ok() {
                 current.starting = Some(PendingStart { cancel, done });
+                current.start_options = resolved_opts;
+            } else {
+                current.start_options = None;
             }
-            (terminating, current.pool_profile.is_none(), wakeup)
+            (terminating, current.pool_profile.is_none(), close_wakeup, update)
         };
-        EventQueue::notify_wakeup(&self.events, wakeup);
+        crate::diag_log::log_line(update.level, update.tag, &update.message);
+        EventQueue::notify_wakeup(&self.events, update.wakeup.merge(close_wakeup));
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
         let rpcs = Arc::clone(&self.rpcs);
         let next_generation = Arc::clone(&self.next_generation);
         let data_dir = lock_or_recover(&self.data_dir).clone();
+        let lease_data_dir = resolve_data_dir(data_dir.as_deref());
+        let lease_profile_id = profile_id.to_owned();
+        let pool_log_profile = (!is_primary).then(|| profile_id.to_owned());
         let isolate = opts.isolated || (!is_primary && profile_id != "default");
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(Some(profile_id), isolate);
@@ -329,18 +489,89 @@ impl AgyService {
         let task = self.rt.spawn(async move {
             // Keep the pending start visible to Stop until process and pipe cleanup finishes.
             let startup = startup;
-            if let Some(mut done) = terminating {
-                let _ = done.wait_for(|done| *done).await;
+            if !terminating.is_empty() {
+                let deadline = tokio::time::Instant::now() + TERMINATING_WAIT_TIMEOUT;
+                for mut done in terminating {
+                    let wait_result = tokio::select! {
+                        biased;
+                        _ = cancelled.wait_for(|cancelled| *cancelled) => {
+                            return Err(CoreError::StartSuperseded);
+                        }
+                        result = tokio::time::timeout_at(
+                            deadline,
+                            done.wait_for(|done| *done),
+                        ) => result,
+                    };
+                    if wait_result.is_err() {
+                        let message = format!(
+                            "timed out waiting for previous language server to terminate after {}s",
+                            TERMINATING_WAIT_TIMEOUT.as_secs()
+                        );
+                        let tag = pool_log_profile
+                            .as_deref()
+                            .map(|id| format!("POOL[{id}]"))
+                            .unwrap_or_else(|| "SERVER".to_string());
+                        crate::diag_log::log_line("ERROR", &tag, &message);
+                        startup.fail(message.clone());
+                        return Err(CoreError::Transport(message));
+                    }
+                }
             }
             let binary_path = binary?;
-            let lease = tokio::select! {
+            let in_process_lease = match tokio::select! {
                 biased;
                 _ = cancelled.wait_for(|cancelled| *cancelled) => return Err(CoreError::StartSuperseded),
-                lease = profile_lock.lock_owned() => lease,
+                result = tokio::time::timeout(TERMINATING_WAIT_TIMEOUT, profile_lock.lock_owned()) => result,
+            } {
+                Ok(lease) => lease,
+                Err(_) => {
+                    let message = format!(
+                        "timed out waiting for in-process profile lease after {}s",
+                        TERMINATING_WAIT_TIMEOUT.as_secs()
+                    );
+                    let tag = pool_log_profile
+                        .as_deref()
+                        .map(|id| format!("POOL[{id}]"))
+                        .unwrap_or_else(|| "SERVER".to_string());
+                    crate::diag_log::log_line("ERROR", &tag, &message);
+                    startup.fail(message.clone());
+                    return Err(CoreError::Transport(message));
+                }
             };
             {
                 let current = lock_or_recover(&server);
                 if current.generation != generation {
+                    return Err(CoreError::StartSuperseded);
+                }
+            }
+            let file_lease = match tokio::task::spawn_blocking(move || {
+                acquire_profile_lease(&lease_data_dir, &lease_profile_id)
+            })
+            .await
+            {
+                Ok(Ok(Some(file))) => file,
+                Ok(Ok(None)) => {
+                    startup.fail(PROFILE_BUSY_ERROR);
+                    return Err(CoreError::Transport(PROFILE_BUSY_ERROR.to_string()));
+                }
+                Ok(Err(err)) => {
+                    startup.fail(err.to_string());
+                    return Err(CoreError::Io(err));
+                }
+                Err(err) => {
+                    let message = format!("failed to acquire profile lease: {err}");
+                    startup.fail(message.clone());
+                    return Err(CoreError::Transport(message));
+                }
+            };
+            let lease = ProcessLease {
+                file: file_lease,
+                _in_process: in_process_lease,
+            };
+            {
+                let current = lock_or_recover(&server);
+                if current.generation != generation {
+                    drop(lease);
                     return Err(CoreError::StartSuperseded);
                 }
                 if is_primary {
@@ -357,11 +588,25 @@ impl AgyService {
                     return;
                 }
                 let event = match event {
-                    ServerEvent::StatusChanged(status) => current.status_event(status),
                     ServerEvent::OpenExternalUrl(url) if is_primary => CoreEvent::OpenExternalUrl { url },
-                    ServerEvent::LogLine(line) if is_primary => {
-                        append_log(&logs, &line);
-                        CoreEvent::LogLine { line }
+                    ServerEvent::LogLine(line) => {
+                        if is_primary {
+                            append_log(&logs, &line);
+                            CoreEvent::LogLine { line }
+                        } else {
+                            let profile = current.pool_profile.clone();
+                            drop(current);
+                            if let (Some(profile_id), Some(level)) =
+                                (profile, pool_log_level(&line))
+                            {
+                                crate::diag_log::log_line(
+                                    level,
+                                    &format!("POOL[{profile_id}]"),
+                                    &line,
+                                );
+                            }
+                            return;
+                        }
                     }
                     _ => return,
                 };
@@ -388,6 +633,16 @@ impl AgyService {
             let mut running = match spawned {
                 Ok(running) => running,
                 Err(err) => {
+                    if !matches!(err, CoreError::StartSuperseded) {
+                        if let Some(ref profile_id) = pool_log_profile {
+                            crate::diag_log::log_line(
+                                "ERROR",
+                                &format!("POOL[{profile_id}]"),
+                                &format!("startup failed: {err}"),
+                            );
+                        }
+                    }
+                    drop(lease);
                     startup.fail(err.to_string());
                     return Err(err);
                 }
@@ -407,9 +662,9 @@ impl AgyService {
                     current.starting = None;
                     current.running = Some(running);
                     current.process_lease = Some(lease);
-                    let wakeup = current.set_status(&events, status.clone());
+                    let update = current.set_status(&events, status.clone());
                     drop(current);
-                    EventQueue::notify_wakeup(&events, wakeup);
+                    update.finish(&events);
                     tokio::spawn(Self::monitor_server(
                         Arc::clone(&server),
                         Arc::clone(&events),
@@ -435,7 +690,7 @@ impl AgyService {
         next_generation: Arc<AtomicU64>,
         generation: u64,
     ) {
-        let (stop, stopped) = oneshot::channel();
+        let (stop, mut stopped) = oneshot::channel();
         {
             let mut current = lock_or_recover(&server);
             if current.generation != generation || current.running.is_none() {
@@ -455,16 +710,67 @@ impl AgyService {
             let wait = std::pin::pin!(running.child.wait());
             wait.poll(cx).map(Some)
         });
-        let error = tokio::select! {
+        let (exit_result, readers) = tokio::select! {
             biased;
-            _ = stopped => return,
+            _ = &mut stopped => return,
             exit = exit => match exit {
                 None => return,
-                Some(Ok(exit)) => CoreError::ProcessExited(exit.to_string()),
-                Some(Err(err)) => CoreError::Io(err),
+                Some(exit) => {
+                    let readers = {
+                        let mut current = lock_or_recover(&server);
+                        if current.generation != generation {
+                            return;
+                        }
+                        current.running.as_mut().map(RunningServer::take_readers)
+                    };
+                    (exit, readers)
+                }
             },
         };
-        let wakeup = {
+        if let Some(mut readers) = readers {
+            tokio::select! {
+                biased;
+                _ = &mut stopped => return,
+                () = readers.drain() => {}
+            }
+        }
+        let (pool_log, error) = {
+            let current = lock_or_recover(&server);
+            if current.generation != generation {
+                return;
+            }
+            let tail_lines = match current.running.as_ref() {
+                Some(running) => lock_or_recover(&running.stderr_tail)
+                    .iter()
+                    .map(|line| redact_server_secrets(line, &running.csrf_token))
+                    .collect::<Vec<_>>(),
+                None => Vec::new(),
+            };
+            let (error, log_header) = match exit_result {
+                Ok(exit) => {
+                    let exit_str = exit.to_string();
+                    let header = format!("language server exited unexpectedly: {exit_str}");
+                    (process_exited_error_from_lines(exit_str, &tail_lines), header)
+                }
+                Err(err) => {
+                    let header = err.to_string();
+                    (CoreError::Io(err), header)
+                }
+            };
+            let pool_log = current.pool_profile.clone().map(|profile_id| {
+                let tail_body = if tail_lines.is_empty() {
+                    "<empty>".to_string()
+                } else {
+                    tail_lines.join("\n")
+                };
+                (profile_id, format!("{log_header}\n{tail_body}"))
+            });
+            (pool_log, error)
+        };
+        if let Some((profile_id, message)) = pool_log {
+            crate::diag_log::log_line("ERROR", &format!("POOL[{profile_id}]"), &message);
+        }
+        let (close_wakeup, update) = {
             let mut current = lock_or_recover(&server);
             if current.generation != generation {
                 return;
@@ -475,15 +781,18 @@ impl AgyService {
                 last_error: Some(error.to_string()),
                 ..ServerStatus::default()
             };
-            current.advance_generation(
+            current.start_options = None;
+            let close_wakeup = current.advance_generation(
                 &events,
                 &rpcs,
                 next_generation.fetch_add(1, Ordering::Relaxed),
             );
             current.terminate_previous(&Handle::current());
-            current.set_status(&events, status)
+            let update = current.set_status(&events, status);
+            (close_wakeup, update)
         };
-        EventQueue::notify_wakeup(&events, wakeup);
+        crate::diag_log::log_line(update.level, update.tag, &update.message);
+        EventQueue::notify_wakeup(&events, update.wakeup.merge(close_wakeup));
     }
 
     pub fn shutdown(&self) {
@@ -499,10 +808,27 @@ impl AgyService {
             waiters.extend(self.stop_state(&self.server).1);
             waiters
         };
-        self.rt.block_on(async {
-            for mut done in waiters {
-                let _ = done.wait_for(|done| *done).await;
-            }
-        });
+        let timed_out = self
+            .rt
+            .block_on(async {
+                tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+                    for mut done in waiters {
+                        let _ = done.wait_for(|done| *done).await;
+                    }
+                })
+                .await
+            })
+            .is_err();
+        if timed_out {
+            crate::diag_log::log_line(
+                "WARN",
+                "CORE",
+                &format!(
+                    "shutdown timed out waiting for processes to stop after {}s",
+                    SHUTDOWN_TIMEOUT.as_secs()
+                ),
+            );
+        }
+        crate::diag_log::flush();
     }
 }

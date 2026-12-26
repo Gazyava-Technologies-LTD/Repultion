@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -43,6 +44,7 @@ import 'services/rpc.dart';
 import 'services/stream.dart';
 import 'services/tray.dart';
 import 'session.dart';
+import 'update_checker.dart' show sweepStaleBackendLeftovers;
 import 'updates/backend.dart';
 
 export 'controllers/workspace.dart' show FilePreviewKind;
@@ -57,7 +59,11 @@ export 'services/desktop.dart'
         buildExternalFileOpenCommand,
         buildRevealInFileManagerCommand,
         isSafeWslDistroName,
-        buildWslTerminalCommand;
+        buildWslTerminalCommand,
+        kExecutableFileExtensions,
+        isExecutableFilePath,
+        debugExternalProcessStarter,
+        startDetachedProcess;
 
 /// Coordinates feature lifetimes and notifications. The API mixins delegate
 /// public calls to the same instances used by the rest of the application.
@@ -67,16 +73,27 @@ class AgyController extends ControllerNotifications
   static const Duration quotaAutoRefreshInterval = Duration(minutes: 5);
 
   AgyController({
-    AgyCoreBackend? backend,
-    File? geminiConfigFile,
+    required this._backend,
+    String? geminiConfigFile,
+    String? managedBackendsDir,
+    this._watchSettings = true,
     File? quotaCacheFile,
     DateTime Function()? quotaNow,
     Duration? quotaRefreshInterval,
+    DateTime Function()? interactionNow,
+    Duration? interactionAnswerTimeout,
     AppUpdateController? appUpdater,
-  }) : _backend = backend ?? AgyCoreFfi.loadOrMock(),
-       _quotaNow = quotaNow ?? DateTime.now,
+    this._readAlphaGateState,
+    this._readLocalBackends,
+  }) : _quotaNow = quotaNow ?? DateTime.now,
        _quotaRefreshInterval = quotaRefreshInterval ?? quotaAutoRefreshInterval,
+       _interactionNow = interactionNow ?? DateTime.now,
+       _interactionAnswerTimeout =
+           interactionAnswerTimeout ?? const Duration(seconds: 30),
        _geminiConfigOverride = geminiConfigFile,
+       _managedBackendsDir = managedBackendsDir == null
+           ? null
+           : Directory(managedBackendsDir),
        _quotaCacheOverride = quotaCacheFile,
        _ownsAppUpdater = appUpdater == null {
     _appUpdater =
@@ -93,8 +110,14 @@ class AgyController extends ControllerNotifications
   late final DiagLogSink _diagSink = logDiag;
   final DateTime Function() _quotaNow;
   final Duration _quotaRefreshInterval;
-  final File? _geminiConfigOverride;
+  final DateTime Function() _interactionNow;
+  final Duration _interactionAnswerTimeout;
+  final String? _geminiConfigOverride;
+  final Directory? _managedBackendsDir;
+  final bool _watchSettings;
   final File? _quotaCacheOverride;
+  final Future<Map<String, dynamic>> Function()? _readAlphaGateState;
+  final LocalBackendsReader? _readLocalBackends;
   late final AppUpdateController _appUpdater;
   final bool _ownsAppUpdater;
   String? _initializedDataDir;
@@ -117,11 +140,15 @@ class AgyController extends ControllerNotifications
 
   late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(
     this,
+    isSwitchingProfile: () => _session.switchingProfile,
   );
 
   final List<String> _logs = [];
 
   late final _tray = TrayLifecycle(_backend, _session, _reportCaught);
+
+  Future<void>? _exitFuture;
+  bool _coreShutdownCalled = false;
 
   Future<void> initialize({String? dataDir}) async {
     if (_session.disposed) return;
@@ -129,14 +156,18 @@ class AgyController extends ControllerNotifications
     _tray.attach(
       setInTray,
       onOpenWorkspace: (uri) => unawaited(openWorkspace(uri)),
+      onQuitRequested: prepareForExit,
     );
+    var initSucceeded = false;
+    var wakeupAttempted = false;
     try {
       _session.settings = _backend.init(dataDir: dataDir);
+      initSucceeded = true;
       quotaService.loadPersistedQuotas();
+      settingsController.loadUiPreferences(dataDir);
       _tray.markReady();
-      if (_backend.supportsEventWakeup) {
-        _backend.setEventWakeup(_events.onBackendEventWakeup);
-      }
+      wakeupAttempted = true;
+      _events.registerWakeup();
       _session.discoveredBinaryPath = _backend.discoverBinary();
       _session.serverStatus = _backend.getServerStatus();
       if (_session.serverStatus.isRunning) {
@@ -147,11 +178,15 @@ class AgyController extends ControllerNotifications
       }
       _logs.clear();
       _backend.getServerLogs().forEach(_appendLog);
-      backendUpdates.refreshLocalBackendsState();
+      final localBackends = backendUpdates.refreshLocalBackendsState();
+      await Future.wait([localBackends, refreshAlphaGateState()]);
     } catch (e, stack) {
+      initSucceeded = false;
       _session.lastError = e.toString();
       reportCaughtError('CORE_INIT', e, stack, 'ERROR');
     }
+    if (_session.disposed) return;
+    if (!wakeupAttempted) _events.registerWakeup();
     registerDiagLogSink(_diagSink);
 
     unawaited(loadGeminiUserSettings());
@@ -161,11 +196,14 @@ class AgyController extends ControllerNotifications
     quotaService.scheduleQuotaRefreshTimer();
     if (_backend.isNativeLoaded) {
       _tray.startHeartbeat();
-      settingsController.startWatching(dataDir, loadGeminiUserSettings);
+      if (_watchSettings) {
+        settingsController.startWatching(dataDir, loadGeminiUserSettings);
+      }
     }
     _notify({ChangeSlice.server, ChangeSlice.settings});
 
-    if (_backend.isNativeLoaded &&
+    if (initSucceeded &&
+        _backend.isNativeLoaded &&
         _session.settings.autoStartServer &&
         !_session.serverStatus.isRunning) {
       final binary = activeBackendBinaryPath;
@@ -176,11 +214,53 @@ class AgyController extends ControllerNotifications
       unawaited(_server.bootstrapAfterConnect());
     }
 
-    if (_backend.isNativeLoaded) {
-      unawaited(checkBackendUpdates(silent: true));
-    }
     if (_shouldRunAppAutoChecks && !_session.disposed) {
+      unawaited(
+        sweepStaleBackendLeftovers(managedRoot: managedBackendsOverrideDir),
+      );
+      unawaited(checkBackendUpdates(silent: true));
       _appUpdater.startAutoChecks(checkImmediately: true);
+    }
+  }
+
+  /// Flushes debounced quota cache and pending settings writes (bounded by
+  /// [flushTimeout]) and shuts the native core down without disposing UI
+  /// listenables while the widget tree may still be mounted.
+  Future<void> prepareForExit({
+    Duration flushTimeout = const Duration(seconds: 2),
+  }) {
+    if (_session.disposed) return Future.value();
+    return _exitFuture ??= _runExitSequence(flushTimeout);
+  }
+
+  Future<void> _runExitSequence(Duration flushTimeout) async {
+    _events.cancelPoll();
+    _tray.stopHeartbeat();
+    _streams.clearWatches();
+    _trajectory.cancelCloudSync();
+    settingsController.stopWatching();
+    quotaService.cancelQuotaRefreshTimer();
+    quotaService.flushPersistedQuotasSync();
+    _appUpdater.pauseAutoChecks();
+    desktopService.cancelNotice();
+    try {
+      await settingsController.flushPendingWrites().timeout(flushTimeout);
+    } on TimeoutException catch (e, st) {
+      _reportCaught('EXIT_FLUSH_TIMEOUT', e, st);
+    } catch (e, st) {
+      _reportCaught('EXIT_FLUSH', e, st);
+    }
+    quotaService.flushPersistedQuotasSync();
+    _shutdownBackendOnce('EXIT_SHUTDOWN');
+  }
+
+  void _shutdownBackendOnce([String scope = 'CORE_SHUTDOWN']) {
+    if (_coreShutdownCalled) return;
+    _coreShutdownCalled = true;
+    try {
+      _backend.shutdown();
+    } catch (e, st) {
+      _reportCaught(scope, e, st);
     }
   }
 
@@ -189,7 +269,7 @@ class AgyController extends ControllerNotifications
     if (_session.disposed) return;
     _session.disposed = true;
     _tray.dispose();
-    if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
+    _events.unregisterWakeup();
     _streams.clearWatches();
     _events.cancelPoll();
     pluginController.access.cancelAuthPollTimers();
@@ -197,6 +277,7 @@ class AgyController extends ControllerNotifications
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _trajectory.cancelCloudSync();
+    conversationState.clearInteractions();
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
     if (_ownsAppUpdater) {
@@ -213,7 +294,7 @@ class AgyController extends ControllerNotifications
     harness.dispose();
     voiceController.dispose();
     unregisterDiagLogSink(_diagSink);
-    _backend.shutdown();
+    _shutdownBackendOnce('CORE_SHUTDOWN');
     super.dispose();
   }
 
@@ -230,11 +311,7 @@ class AgyController extends ControllerNotifications
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
     _appUpdater.pauseAutoChecks();
-    try {
-      _backend.shutdown();
-    } catch (e, st) {
-      _reportCaught('APP_UPDATER_SHUTDOWN', e, st);
-    }
+    _shutdownBackendOnce('APP_UPDATER_SHUTDOWN');
   }
 
   Future<void> _exitForAppRestart() async {
@@ -299,7 +376,9 @@ class AgyController extends ControllerNotifications
 
   bool get isNativeLoaded => _backend.isNativeLoaded;
   String? get nativeLoadError => _backend.loadError;
+  bool get wakeupRegistered => _events.wakeupRegistered;
   ServerStatus get serverStatus => _session.serverStatus;
+  int get serverContext => _session.serverContext;
 
   @override
   ClientSettings get settings => _session.settings;
@@ -356,6 +435,9 @@ class AgyController extends ControllerNotifications
   ]) => _rpc.poolRpc(profileId, method, body, service, timeout);
 
   @override
+  void Function() pinPoolRoute(String profileId) => _rpc.pinPoolRoute(profileId);
+
+  @override
   void startPoolStream(
     String streamId,
     String profileId,
@@ -379,6 +461,11 @@ class AgyController extends ControllerNotifications
 
   Future<void> _refreshOnConnect() {
     unawaited(refreshPluginUpdates());
+    unawaited(
+      Future.sync(refreshRemotes).catchError((Object e, StackTrace st) {
+        _reportCaught('REMOTES', e, st);
+      }),
+    );
     return Future.wait([
       refreshAuthAndProfile(),
       refreshModels(),
@@ -390,7 +477,6 @@ class AgyController extends ControllerNotifications
       refreshTerminals(),
       refreshTriggersAndSidecars(),
       refreshServerSettings(),
-      refreshRemotes(),
     ]);
   }
 
@@ -406,10 +492,17 @@ class AgyController extends ControllerNotifications
 
   void _advanceServerContext() {
     _session.serverContext++;
+    conversationState.clearTrajectoryIdCache();
+    _streams.closeCustomStreamsForProfile(null, 'Server restarted');
     pluginController.clearPluginSession();
   }
 
   void _resetProfileState(String previousActiveId) {
+    if (voiceController.isRecording ||
+        voiceController.isTranscribing ||
+        voiceController.isStartingRecording) {
+      voiceController.cancelVoiceInput();
+    }
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _streams.stopProfileWatches();
@@ -484,8 +577,16 @@ class AgyController extends ControllerNotifications
     StackTrace? stack,
     String level = 'WARN',
   ]) {
-    logDiag(level, scope, stack != null ? '$error\n$stack' : '$error');
+    reportCaughtError(scope, error, stack, level);
   }
+
+  @visibleForTesting
+  void reportCaughtForTest(
+    String scope,
+    Object error, [
+    StackTrace? stack,
+    String level = 'WARN',
+  ]) => _reportCaught(scope, error, stack, level);
 
   void _reportUserError(
     String scope,
@@ -571,6 +672,7 @@ class AgyController extends ControllerNotifications
     clearTransientRunState: _clearTransientRunState,
     clearPendingRpcs: _rpc.clearPendingRpcs,
     terminal: terminalController,
+    remote: remoteController,
     scheduleNextPoll: _events.scheduleNextPoll,
     notify: _notify,
     logDiag: logDiag,
@@ -622,6 +724,7 @@ class AgyController extends ControllerNotifications
     appendLog: _appendLog,
     state: conversationState,
     trajectory: _trajectory,
+    isPoolRoutePrimary: _rpc.isPoolRoutePrimary,
   );
 
   late final RpcDispatcher _rpc = RpcDispatcher(
@@ -630,6 +733,7 @@ class AgyController extends ControllerNotifications
     backend: _backend,
     scheduleNextPoll: _scheduleNextPoll,
     reportCaught: _reportCaught,
+    readWakeupRegistered: () => _events.wakeupRegistered,
     onQuotaConsumingRpc: _markAccountQuotaDirtyById,
   );
 
@@ -687,6 +791,9 @@ class AgyController extends ControllerNotifications
     closeSplitConversation: closeSplitConversation,
     callForkConversation: forkConversation,
     callExportConversationMarkdown: exportConversationMarkdown,
+    refreshSlashCommands: refreshSlashCommands,
+    interactionNow: _interactionNow,
+    interactionAnswerTimeout: _interactionAnswerTimeout,
   );
 
   late final TrajectoryController _trajectory = TrajectoryController(
@@ -782,6 +889,7 @@ class AgyController extends ControllerNotifications
     refreshServerSettings: refreshServerSettings,
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
+    readSelectedModelOption: () => selectedModelOption,
   );
 
   @override
@@ -834,6 +942,8 @@ class AgyController extends ControllerNotifications
     backend: _backend,
     reportCaught: _reportCaught,
     harness: harness,
+    closeCustomStreamsForProfile: (profileId, reason) =>
+        _streams.closeCustomStreamsForProfile(profileId, reason),
   );
 
   @override
@@ -894,6 +1004,10 @@ class AgyController extends ControllerNotifications
     callRefreshModels: refreshModels,
     refreshSlashCommands: refreshSlashCommands,
     launchExternalUrl: _launchExternalUrl,
+    refreshOnConnect: _refreshOnConnect,
+    removeProfileDir: _removeProfileDir,
+    isClusterRunActive: () =>
+        harness.isRunning || harness.phase == HarnessPhase.awaitingPlanApproval,
   );
 
   @override
@@ -901,9 +1015,11 @@ class AgyController extends ControllerNotifications
   late final BackendUpdates backendUpdates = BackendUpdates(
     session: _session,
     notify: _notify,
-    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
+    readManagedBackendsOverrideDir: () =>
+        managedBackendsOverrideDir ?? _managedBackendsDir,
     readActiveBackendBinaryPath: () => activeBackendBinaryPath,
-    callRefreshAlphaGateState: refreshAlphaGateState,
+    readAlphaGateState: _readAlphaGateState,
+    readLocalBackends: _readLocalBackends,
     backend: _backend,
     setInAppNotice: _setInAppNotice,
     updateClientSettings: updateClientSettings,
@@ -921,11 +1037,12 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     notify: _notify,
     backend: _backend,
-    readManagedBackendsOverrideDir: () => managedBackendsOverrideDir,
+    readManagedBackendsOverrideDir: () =>
+        managedBackendsOverrideDir ?? _managedBackendsDir,
     updates: backendUpdates,
     readActiveAccount: () => activeAccount,
-    refreshAlphaGateState: refreshAlphaGateState,
     quota: quotaService,
+    refreshSlashCommands: refreshSlashCommands,
   );
 
   @override
@@ -937,7 +1054,13 @@ class AgyController extends ControllerNotifications
     settings: settingsController,
     reportCaught: _reportCaught,
     reportUserError: _reportUserError,
+    readInTray: () => _tray.inTray,
+    showTrayNotification: _tray.showNotification,
   );
+
+  @protected
+  String? get sshConfigHome =>
+      Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
 
   @override
   @protected
@@ -947,6 +1070,7 @@ class AgyController extends ControllerNotifications
     startPoolStream: startPoolStream,
     stopPoolStream: stopPoolStream,
     readPrimaryProfileId: () => _rpc.primaryProfileId,
+    readSshConfigHome: () => sshConfigHome,
     notify: _notify,
     reportCaught: _reportCaught,
     onRemoteChanged: _onRemoteHostChanged,
@@ -955,17 +1079,32 @@ class AgyController extends ControllerNotifications
 
   Future<void> _onRemoteHostChanged() async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    if (voiceController.isRecording ||
+        voiceController.isTranscribing ||
+        voiceController.isStartingRecording) {
+      voiceController.cancelVoiceInput();
+    }
+    _advanceServerContext();
+    _rpc.clearPendingRpcs('Remote host changed');
+    _clearTransientRunState();
     _streams.stopProfileWatches();
     workspaceController.resetWorkspaceWatch();
     chatController.resetConversationState();
+    terminalController.resetTerminals();
     _streams.restoreSubscriptions(
       activeIsCloud: () => activeIsCloud,
       watchPlugins: pluginController.watchPlugins,
     );
+    if (!accountController.authChecked) unawaited(refreshAuthAndProfile());
+    if (accountController.models.isEmpty) unawaited(refreshModels());
+    unawaited(refreshQuota(forceRefresh: false));
     await Future.wait([
       refreshConversations(),
       refreshWorkspaces(),
       refreshTerminals(),
+      refreshSlashCommands(),
+      refreshPlugins(),
+      refreshMcpServers(),
     ]);
   }
 
@@ -982,6 +1121,9 @@ class AgyController extends ControllerNotifications
     refreshActiveDiffs: refreshActiveDiffs,
   );
 
+  @protected
+  Map<String, String>? get gitEnvironment => null;
+
   @override
   @protected
   late final GitService gitService = GitService(
@@ -994,7 +1136,7 @@ class AgyController extends ControllerNotifications
     rpc: rpc,
     reportCaught: _reportCaught,
     refreshActiveDiffs: refreshActiveDiffs,
-    callGitShowHeadBytes: gitShowHeadBytes,
+    environment: gitEnvironment,
   );
 
   @override
@@ -1014,6 +1156,9 @@ class AgyController extends ControllerNotifications
     updateClientSettings: updateClientSettings,
     watchPlugins: pluginController.watchPlugins,
     refreshPlugins: refreshPlugins,
+    refreshCustomizations: refreshCustomizations,
+    refreshTriggersAndSidecars: refreshTriggersAndSidecars,
+    refreshMcpServers: refreshMcpServers,
     callLoadDirectory: loadDirectory,
     watch: _streams.watch,
     recordBreadcrumb: _tray.recordBreadcrumb,
@@ -1041,6 +1186,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     readSplitCascadeId: () => splitCascadeId,
     scheduleNextPoll: _scheduleNextPoll,
+    setInAppNotice: _setInAppNotice,
   );
 
   // These callbacks defer access to features that depend on each other.
@@ -1055,6 +1201,17 @@ class AgyController extends ControllerNotifications
 
   Future<bool> _saveClientSettings(ClientSettings next, {bool notify = true}) =>
       settingsController.saveClientSettings(next, notify: notify);
+
+  Future<bool> _removeProfileDir(String profileId) async {
+    if (_backend is AgyCoreFfi) {
+      return Isolate.run(() {
+        final backend = AgyCoreFfi.loadOrMock();
+        if (backend is! AgyCoreFfi) return false;
+        return backend.removeProfileDir(profileId);
+      });
+    }
+    return _backend.removeProfileDir(profileId);
+  }
 
   void _setInAppNotice(String message) =>
       desktopService.setInAppNotice(message);

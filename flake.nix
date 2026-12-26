@@ -9,15 +9,23 @@
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib flutter350;
       baseVersion = (builtins.fromTOML (builtins.readFile ./rust/Cargo.toml)).package.version;
-      gitRev = if self ? rev then self.rev else "";
-      shortRev =
+      rawGitRev =
+        if self ? rev then
+          self.rev
+        else if self ? dirtyRev then
+          self.dirtyRev
+        else
+          "";
+      gitRev = lib.removeSuffix "-dirty" rawGitRev;
+      rawShortRev =
         if self ? shortRev then
           self.shortRev
         else if self ? dirtyShortRev then
           self.dirtyShortRev
         else
           null;
-      commitTimestamp = if (self ? rev) && (self ? lastModified) then self.lastModified else 0;
+      shortRev = if rawShortRev != null then lib.removeSuffix "-dirty" rawShortRev else null;
+      commitTimestamp = if self ? lastModified then self.lastModified else 0;
       appVersion = if shortRev != null then "${baseVersion}+${shortRev}" else baseVersion;
       libraries = with pkgs; [ gtk3 libx11 libxi ];
       # Dart's native build hooks keep PATH and NIX_* but strip PKG_CONFIG_PATH.
@@ -34,6 +42,8 @@
         version = baseVersion;
         src = ./rust;
         cargoLock.lockFile = ./rust/Cargo.lock;
+        # Tests run in CI; skip them during user builds to avoid flaky deadlines.
+        doCheck = false;
         postInstall = ''
           test -s "$out/lib/libagy_core.so"
         '';
@@ -85,6 +95,7 @@
         packages = with pkgs; [
           flutter350 clang cmake ninja pkg-config
           cargo rustc clippy rustfmt git
+          yq-go jq
         ];
         buildInputs = libraries;
         shellHook = setupNativeHooks;

@@ -24,6 +24,353 @@ impl ClipboardMedia {
     }
 }
 
+// Keep aligned with kMaxAttachmentBytes (15 MiB) in lib/ui/pages/chat/attachments.dart.
+pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+#[cfg(any(target_os = "windows", test))]
+const MAX_SCANLINE_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(any(target_os = "windows", test))]
+const OPEN_CLIPBOARD_MAX_ATTEMPTS: usize = 5;
+#[cfg(any(target_os = "windows", test))]
+const OPEN_CLIPBOARD_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipFormat {
+    Files,
+    Png,
+    Image,
+    Dib,
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipKind {
+    None,
+    Files,
+    Image,
+    Dib,
+}
+
+/// Selects the clipboard payload kind to consume.
+/// Explicit file lists and image formats (e.g. PNG) always win; when plain text
+/// is present alongside only a synthesized CF_DIB, return `None` so text pastes.
+pub fn choose_clipboard_kind(formats: &[ClipFormat]) -> ClipKind {
+    if formats.contains(&ClipFormat::Files) {
+        return ClipKind::Files;
+    }
+    if formats.contains(&ClipFormat::Png) || formats.contains(&ClipFormat::Image) {
+        return ClipKind::Image;
+    }
+    if formats.contains(&ClipFormat::Text) {
+        return ClipKind::None;
+    }
+    if formats.contains(&ClipFormat::Dib) {
+        return ClipKind::Dib;
+    }
+    ClipKind::None
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn open_clipboard_retries<F, S>(max_attempts: usize, mut try_open: F, mut sleep: S) -> bool
+where
+    F: FnMut() -> bool,
+    S: FnMut(std::time::Duration),
+{
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        if try_open() {
+            return true;
+        }
+        if attempt + 1 < attempts {
+            sleep(OPEN_CLIPBOARD_RETRY_DELAY);
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DibError {
+    InvalidHeader,
+    UnsupportedFormat,
+    Truncated,
+    TooLarge,
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy)]
+struct ChannelMask {
+    mask: u32,
+    shift: u32,
+    max: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl ChannelMask {
+    fn from_mask(mask: u32) -> Option<Self> {
+        if mask == 0 {
+            return None;
+        }
+        let shift = mask.trailing_zeros();
+        let max = mask >> shift;
+        if max == 0 || !max.checked_add(1).is_some_and(u32::is_power_of_two) {
+            return None;
+        }
+        Some(Self { mask, shift, max })
+    }
+
+    fn extract(self, pixel: u32) -> u8 {
+        let raw = (pixel & self.mask) >> self.shift;
+        if self.max == 255 {
+            raw as u8
+        } else {
+            ((u64::from(raw) * 255 + u64::from(self.max) / 2) / u64::from(self.max)) as u8
+        }
+    }
+}
+
+/// Converts a Windows CF_DIB (24-bit BI_RGB or 32-bit BI_RGB / BI_BITFIELDS) to a
+/// zlib-compressed PNG capped at `MAX_CLIPBOARD_IMAGE_BYTES`.
+#[cfg(any(target_os = "windows", test))]
+pub fn dib_to_png(dib: &[u8]) -> Result<Vec<u8>, DibError> {
+    let header = dib.get(..40).ok_or(DibError::Truncated)?;
+    let header_size = usize::try_from(u32::from_le_bytes(
+        header[0..4].try_into().map_err(|_| DibError::InvalidHeader)?,
+    ))
+    .map_err(|_| DibError::InvalidHeader)?;
+    let width = u32::try_from(i32::from_le_bytes(
+        header[4..8].try_into().map_err(|_| DibError::InvalidHeader)?,
+    ))
+    .map_err(|_| DibError::InvalidHeader)?;
+    let signed_height = i32::from_le_bytes(
+        header[8..12].try_into().map_err(|_| DibError::InvalidHeader)?,
+    );
+    let height = signed_height.unsigned_abs();
+    let planes = u16::from_le_bytes(
+        header[12..14].try_into().map_err(|_| DibError::InvalidHeader)?,
+    );
+    let bpp = u16::from_le_bytes(
+        header[14..16].try_into().map_err(|_| DibError::InvalidHeader)?,
+    );
+    let compression = u32::from_le_bytes(
+        header[16..20].try_into().map_err(|_| DibError::InvalidHeader)?,
+    );
+    let clr_used = usize::try_from(u32::from_le_bytes(
+        header[32..36].try_into().map_err(|_| DibError::InvalidHeader)?,
+    ))
+    .map_err(|_| DibError::InvalidHeader)?;
+
+    if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) || planes != 1 {
+        return Err(DibError::InvalidHeader);
+    }
+    if bpp != 24 && bpp != 32 {
+        return Err(DibError::UnsupportedFormat);
+    }
+    // 0 = BI_RGB, 3 = BI_BITFIELDS
+    if header_size < 40 || (compression != 0 && compression != 3) {
+        return Err(DibError::UnsupportedFormat);
+    }
+    if compression == 3 && bpp != 32 {
+        return Err(DibError::UnsupportedFormat);
+    }
+
+    let extra_masks = match (compression, header_size) {
+        (3, 40) => 12,
+        (3, 41..=51) => return Err(DibError::InvalidHeader),
+        _ => 0,
+    };
+    let pixel_offset = header_size
+        .checked_add(extra_masks)
+        .and_then(|v| v.checked_add(clr_used.checked_mul(4)?))
+        .ok_or(DibError::InvalidHeader)?;
+    let bytes_per_pixel = usize::from(bpp) / 8;
+    let width_usize = usize::try_from(width).map_err(|_| DibError::InvalidHeader)?;
+    let height_usize = usize::try_from(height).map_err(|_| DibError::InvalidHeader)?;
+    let row_bytes = width_usize
+        .checked_mul(bytes_per_pixel)
+        .ok_or(DibError::TooLarge)?;
+    let row_stride = row_bytes
+        .checked_add(3)
+        .map(|v| v & !3)
+        .ok_or(DibError::TooLarge)?;
+    let scanline = width_usize
+        .checked_mul(4)
+        .and_then(|v| v.checked_add(1))
+        .ok_or(DibError::TooLarge)?;
+    let total_raw = scanline
+        .checked_mul(height_usize)
+        .ok_or(DibError::TooLarge)?;
+    if total_raw > MAX_SCANLINE_BYTES {
+        return Err(DibError::TooLarge);
+    }
+
+    let masks = if compression == 3 {
+        let m = dib.get(40..52).ok_or(DibError::Truncated)?;
+        let r_mask = ChannelMask::from_mask(u32::from_le_bytes(
+            m[0..4].try_into().map_err(|_| DibError::InvalidHeader)?,
+        ))
+        .ok_or(DibError::InvalidHeader)?;
+        let g_mask = ChannelMask::from_mask(u32::from_le_bytes(
+            m[4..8].try_into().map_err(|_| DibError::InvalidHeader)?,
+        ))
+        .ok_or(DibError::InvalidHeader)?;
+        let b_mask = ChannelMask::from_mask(u32::from_le_bytes(
+            m[8..12].try_into().map_err(|_| DibError::InvalidHeader)?,
+        ))
+        .ok_or(DibError::InvalidHeader)?;
+        let a_mask = if header_size >= 56 {
+            let am_bytes = dib.get(52..56).ok_or(DibError::Truncated)?;
+            let raw_a = u32::from_le_bytes(
+                am_bytes.try_into().map_err(|_| DibError::InvalidHeader)?,
+            );
+            if raw_a == 0 {
+                None
+            } else {
+                Some(ChannelMask::from_mask(raw_a).ok_or(DibError::InvalidHeader)?)
+            }
+        } else {
+            None
+        };
+        let rgb_overlap = (r_mask.mask & g_mask.mask) != 0
+            || (r_mask.mask & b_mask.mask) != 0
+            || (g_mask.mask & b_mask.mask) != 0;
+        let alpha_overlap =
+            a_mask.is_some_and(|a| (a.mask & (r_mask.mask | g_mask.mask | b_mask.mask)) != 0);
+        if rgb_overlap || alpha_overlap {
+            return Err(DibError::InvalidHeader);
+        }
+        Some((r_mask, g_mask, b_mask, a_mask))
+    } else if bpp == 32 {
+        Some((
+            ChannelMask::from_mask(0x00FF_0000).ok_or(DibError::InvalidHeader)?,
+            ChannelMask::from_mask(0x0000_FF00).ok_or(DibError::InvalidHeader)?,
+            ChannelMask::from_mask(0x0000_00FF).ok_or(DibError::InvalidHeader)?,
+            Some(ChannelMask::from_mask(0xFF00_0000).ok_or(DibError::InvalidHeader)?),
+        ))
+    } else {
+        None
+    };
+
+    let pixel_end = row_stride
+        .checked_mul(height_usize)
+        .and_then(|v| pixel_offset.checked_add(v))
+        .ok_or(DibError::TooLarge)?;
+    let mut rows = dib
+        .get(pixel_offset..pixel_end)
+        .ok_or(DibError::Truncated)?
+        .chunks_exact(row_stride);
+
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(total_raw)
+        .map_err(|_| DibError::TooLarge)?;
+    let mut has_nonzero_alpha = false;
+    let has_alpha_channel = masks.is_some_and(|(_, _, _, a)| a.is_some());
+
+    for _ in 0..height {
+        let row = if signed_height < 0 {
+            rows.next()
+        } else {
+            rows.next_back()
+        }
+        .ok_or(DibError::Truncated)?;
+        raw.extend_from_slice(&[0]); // PNG filter type: None
+        let pixels = row.get(..row_bytes).ok_or(DibError::Truncated)?;
+        if let Some((r_mask, g_mask, b_mask, a_mask)) = masks {
+            for pixel in pixels.as_chunks::<4>().0 {
+                let word = u32::from_le_bytes(*pixel);
+                let red = r_mask.extract(word);
+                let green = g_mask.extract(word);
+                let blue = b_mask.extract(word);
+                let alpha = match a_mask {
+                    Some(mask) => {
+                        let a = mask.extract(word);
+                        if a != 0 {
+                            has_nonzero_alpha = true;
+                        }
+                        a
+                    }
+                    None => 255,
+                };
+                raw.extend_from_slice(&[red, green, blue, alpha]);
+            }
+        } else {
+            for pixel in pixels.as_chunks::<3>().0 {
+                raw.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+            }
+        }
+    }
+
+    // If a 32-bit DIB has an alpha channel mask but every single pixel is 0,
+    // treat alpha as unused (opaque) instead of making the whole image invisible.
+    if has_alpha_channel && !has_nonzero_alpha {
+        for row_idx in 0..height_usize {
+            let row_start = row_idx * scanline + 1;
+            for x in 0..width_usize {
+                raw[row_start + x * 4 + 3] = 255;
+            }
+        }
+    }
+
+    let zlib = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+    drop(raw);
+
+    let total_png = 8usize
+        .checked_add(25)
+        .and_then(|v| v.checked_add(12))
+        .and_then(|v| v.checked_add(zlib.len()))
+        .and_then(|v| v.checked_add(12))
+        .ok_or(DibError::TooLarge)?;
+    if total_png > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err(DibError::TooLarge);
+    }
+
+    let mut out = Vec::new();
+    out.try_reserve_exact(total_png)
+        .map_err(|_| DibError::TooLarge)?;
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+
+    let ihdr = start_chunk(&mut out, 13, b"IHDR");
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[8, 6, 0, 0, 0]);
+    finish_chunk(&mut out, ihdr);
+
+    let idat_len = u32::try_from(zlib.len()).map_err(|_| DibError::TooLarge)?;
+    let idat = start_chunk(&mut out, idat_len, b"IDAT");
+    out.extend_from_slice(&zlib);
+    finish_chunk(&mut out, idat);
+
+    let iend = start_chunk(&mut out, 0, b"IEND");
+    finish_chunk(&mut out, iend);
+    Ok(out)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn start_chunk(out: &mut Vec<u8>, len: u32, tag: &[u8; 4]) -> usize {
+    out.extend_from_slice(&len.to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(tag);
+    start
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn finish_chunk(out: &mut Vec<u8>, start: usize) {
+    let crc = crc32(&out[start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
 pub fn read_clipboard_media() -> ClipboardMedia {
     #[cfg(target_os = "windows")]
     {
@@ -46,12 +393,15 @@ mod win32 {
 
     use base64::Engine;
 
-    use super::ClipboardMedia;
+    use super::{
+        choose_clipboard_kind, dib_to_png, open_clipboard_retries, ClipFormat, ClipKind,
+        ClipboardMedia, MAX_CLIPBOARD_IMAGE_BYTES, OPEN_CLIPBOARD_MAX_ATTEMPTS,
+    };
 
     const CF_DIB: u32 = 8;
+    const CF_UNICODETEXT: u32 = 13;
     const CF_HDROP: u32 = 15;
-    const MAX_CLIPBOARD_BYTES: usize = 40 * 1024 * 1024;
-    const MAX_SCANLINE_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_RAW_DIB_BYTES: usize = 40 * 1024 * 1024;
 
     #[link(name = "user32")]
     extern "system" {
@@ -92,64 +442,87 @@ mod win32 {
 
     pub fn read_clipboard_media_win() -> ClipboardMedia {
         let (bytes, is_dib) = unsafe {
-            if OpenClipboard(ptr::null_mut()) == 0 {
+            if !open_clipboard_retries(
+                OPEN_CLIPBOARD_MAX_ATTEMPTS,
+                || OpenClipboard(ptr::null_mut()) != 0,
+                std::thread::sleep,
+            ) {
                 return ClipboardMedia::none();
             }
             let _guard = ClipboardGuard;
 
-            // 1. Explorer-copied files (CF_HDROP)
-            if IsClipboardFormatAvailable(CF_HDROP) != 0 {
-                let handle = GetClipboardData(CF_HDROP);
-                if !handle.is_null() {
-                    let count = DragQueryFileW(handle, 0xFFFF_FFFF, ptr::null_mut(), 0);
-                    let mut paths = Vec::new();
-                    for i in 0..count.min(12) {
-                        let len = DragQueryFileW(handle, i, ptr::null_mut(), 0);
-                        if !(1..32_768).contains(&len) {
-                            continue;
-                        }
-                        let capacity = len + 1;
-                        let mut buf = vec![0u16; capacity as usize];
-                        let written = DragQueryFileW(handle, i, buf.as_mut_ptr(), capacity);
-                        if let Some(path) = buf.get(..written as usize) {
-                            let s = String::from_utf16_lossy(path);
-                            if !s.is_empty() {
-                                paths.push(s);
-                            }
-                        }
-                    }
-                    if !paths.is_empty() {
-                        return ClipboardMedia {
-                            kind: "files".to_string(),
-                            mime_type: None,
-                            base64_data: None,
-                            paths,
-                        };
-                    }
-                }
-            }
-
-            // 2. Direct PNG clipboard format (browsers, screenshot tools, Electron apps)
             let png_name: Vec<u16> = "PNG\0".encode_utf16().collect();
             let cf_png = RegisterClipboardFormatW(png_name.as_ptr());
-            let png = (cf_png != 0 && IsClipboardFormatAvailable(cf_png) != 0)
-                .then(|| read_global_bytes(cf_png))
-                .flatten()
-                .filter(|bytes| bytes.len() > 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-            if let Some(png) = png {
-                (png, false)
-            } else if let Some(dib) = (IsClipboardFormatAvailable(CF_DIB) != 0)
-                .then(|| read_global_bytes(CF_DIB))
-                .flatten()
-            {
-                (dib, true)
-            } else {
-                return ClipboardMedia::none();
+
+            let mut formats = Vec::with_capacity(4);
+            if IsClipboardFormatAvailable(CF_HDROP) != 0 {
+                formats.push(ClipFormat::Files);
+            }
+            if cf_png != 0 && IsClipboardFormatAvailable(cf_png) != 0 {
+                formats.push(ClipFormat::Png);
+            }
+            if IsClipboardFormatAvailable(CF_DIB) != 0 {
+                formats.push(ClipFormat::Dib);
+            }
+            if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+                formats.push(ClipFormat::Text);
+            }
+
+            loop {
+                match choose_clipboard_kind(&formats) {
+                    ClipKind::Files => {
+                        let handle = GetClipboardData(CF_HDROP);
+                        if !handle.is_null() {
+                            let count = DragQueryFileW(handle, 0xFFFF_FFFF, ptr::null_mut(), 0);
+                            let mut paths = Vec::new();
+                            for i in 0..count.min(12) {
+                                let len = DragQueryFileW(handle, i, ptr::null_mut(), 0);
+                                if !(1..32_768).contains(&len) {
+                                    continue;
+                                }
+                                let capacity = len + 1;
+                                let mut buf = vec![0u16; capacity as usize];
+                                let written =
+                                    DragQueryFileW(handle, i, buf.as_mut_ptr(), capacity);
+                                if let Some(path) = buf.get(..written as usize) {
+                                    let s = String::from_utf16_lossy(path);
+                                    if !s.is_empty() {
+                                        paths.push(s);
+                                    }
+                                }
+                            }
+                            if !paths.is_empty() {
+                                return ClipboardMedia {
+                                    kind: "files".to_string(),
+                                    mime_type: None,
+                                    base64_data: None,
+                                    paths,
+                                };
+                            }
+                        }
+                        formats.retain(|f| *f != ClipFormat::Files);
+                    }
+                    ClipKind::Image => {
+                        let png = read_global_bytes(cf_png, MAX_CLIPBOARD_IMAGE_BYTES)
+                            .filter(|b| b.len() > 8 && b.starts_with(b"\x89PNG\r\n\x1a\n"));
+                        if let Some(png) = png {
+                            break (png, false);
+                        }
+                        return ClipboardMedia::none();
+                    }
+                    ClipKind::Dib => {
+                        if let Some(dib) = read_global_bytes(CF_DIB, MAX_RAW_DIB_BYTES) {
+                            break (dib, true);
+                        }
+                        return ClipboardMedia::none();
+                    }
+                    ClipKind::None => return ClipboardMedia::none(),
+                }
             }
         };
 
         let png = if is_dib {
-            let Some(png) = dib_to_png(&bytes) else {
+            let Ok(png) = dib_to_png(&bytes) else {
                 return ClipboardMedia::none();
             };
             drop(bytes);
@@ -157,6 +530,9 @@ mod win32 {
         } else {
             bytes
         };
+        if png.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            return ClipboardMedia::none();
+        }
         ClipboardMedia {
             kind: "image".to_string(),
             mime_type: Some("image/png".to_string()),
@@ -165,13 +541,13 @@ mod win32 {
         }
     }
 
-    unsafe fn read_global_bytes(format: u32) -> Option<Vec<u8>> {
+    unsafe fn read_global_bytes(format: u32, max_bytes: usize) -> Option<Vec<u8>> {
         let handle = GetClipboardData(format);
         if handle.is_null() {
             return None;
         }
         let size = GlobalSize(handle);
-        if size == 0 || size > MAX_CLIPBOARD_BYTES {
+        if size == 0 || size > max_bytes {
             return None;
         }
         let mut out = Vec::new();
@@ -183,129 +559,6 @@ mod win32 {
         let _guard = GlobalGuard(handle);
         out.extend_from_slice(std::slice::from_raw_parts(ptr, size));
         Some(out)
-    }
-
-    /// Converts a Windows CF_DIB (24-bit or 32-bit BI_RGB / BI_BITFIELDS) to a valid PNG.
-    fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
-        let header = dib.get(..40)?;
-        let header_size =
-            usize::try_from(u32::from_le_bytes(header[0..4].try_into().ok()?)).ok()?;
-        let width = u32::try_from(i32::from_le_bytes(header[4..8].try_into().ok()?)).ok()?;
-        let signed_height = i32::from_le_bytes(header[8..12].try_into().ok()?);
-        let height = signed_height.unsigned_abs();
-        let planes = u16::from_le_bytes(header[12..14].try_into().ok()?);
-        let bpp = u16::from_le_bytes(header[14..16].try_into().ok()?);
-        let compression = u32::from_le_bytes(header[16..20].try_into().ok()?);
-        let clr_used = usize::try_from(u32::from_le_bytes(header[32..36].try_into().ok()?)).ok()?;
-
-        if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) || planes != 1 {
-            return None;
-        }
-        if bpp != 24 && bpp != 32 {
-            return None;
-        }
-        // 0 = BI_RGB, 3 = BI_BITFIELDS
-        if header_size < 40 || (compression != 0 && compression != 3) {
-            return None;
-        }
-
-        let extra_masks = match (compression, header_size) {
-            (3, 40) => 12,
-            (3, 41..=51) => return None,
-            _ => 0,
-        };
-        let pixel_offset = header_size
-            .checked_add(extra_masks)?
-            .checked_add(clr_used.checked_mul(4)?)?;
-        let bytes_per_pixel = usize::from(bpp) / 8;
-        let width_usize = usize::try_from(width).ok()?;
-        let height_usize = usize::try_from(height).ok()?;
-        let row_bytes = width_usize.checked_mul(bytes_per_pixel)?;
-        let row_stride = row_bytes.checked_add(3)? & !3;
-        let scanline = width_usize.checked_mul(4)?.checked_add(1)?;
-        if scanline.checked_mul(height_usize)? > MAX_SCANLINE_BYTES {
-            return None;
-        }
-        let pixel_end = pixel_offset.checked_add(row_stride.checked_mul(height_usize)?)?;
-        let mut rows = dib.get(pixel_offset..pixel_end)?.chunks_exact(row_stride);
-
-        // Store each scanline in its own Deflate block directly in the PNG buffer.
-        let block_len = u16::try_from(scanline).ok()?;
-        let zlib_len = scanline
-            .checked_add(5)?
-            .checked_mul(height_usize)?
-            .checked_add(6)?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(zlib_len.checked_add(57)?).ok()?;
-        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-
-        let ihdr = start_chunk(&mut out, 13, b"IHDR");
-        out.extend_from_slice(&width.to_be_bytes());
-        out.extend_from_slice(&height.to_be_bytes());
-        out.extend_from_slice(&[8, 6, 0, 0, 0]);
-        finish_chunk(&mut out, ihdr);
-
-        let idat = start_chunk(&mut out, u32::try_from(zlib_len).ok()?, b"IDAT");
-        out.extend_from_slice(&[0x78, 0x01]);
-        const MOD: u32 = 65521;
-        let mut a: u32 = 1;
-        let mut b: u32 = 0;
-        for remaining in (0..height).rev() {
-            let row = if signed_height < 0 {
-                rows.next()
-            } else {
-                rows.next_back()
-            }?;
-            out.push(u8::from(remaining == 0));
-            out.extend_from_slice(&block_len.to_le_bytes());
-            out.extend_from_slice(&(!block_len).to_le_bytes());
-            let start = out.len();
-            out.push(0);
-            for pixel in row.get(..row_bytes)?.chunks_exact(bytes_per_pixel) {
-                let [blue, green, red, ..] = *pixel else {
-                    return None;
-                };
-                let alpha = pixel
-                    .get(3)
-                    .copied()
-                    .filter(|value| *value != 0)
-                    .unwrap_or(255);
-                out.extend_from_slice(&[red, green, blue, alpha]);
-            }
-            for &byte in out.get(start..)? {
-                a = (a + u32::from(byte)) % MOD;
-                b = (b + a) % MOD;
-            }
-        }
-        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
-        finish_chunk(&mut out, idat);
-        let iend = start_chunk(&mut out, 0, b"IEND");
-        finish_chunk(&mut out, iend);
-        Some(out)
-    }
-
-    fn start_chunk(out: &mut Vec<u8>, len: u32, tag: &[u8; 4]) -> usize {
-        out.extend_from_slice(&len.to_be_bytes());
-        let start = out.len();
-        out.extend_from_slice(tag);
-        start
-    }
-
-    fn finish_chunk(out: &mut Vec<u8>, start: usize) {
-        let crc = crc32(&out[start..]);
-        out.extend_from_slice(&crc.to_be_bytes());
-    }
-
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc: u32 = 0xFFFF_FFFF;
-        for &byte in data {
-            crc ^= byte as u32;
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            }
-        }
-        !crc
     }
 
     #[cfg(test)]
@@ -324,18 +577,18 @@ mod win32 {
 
         #[test]
         fn rejects_truncated_and_oversized_dibs() {
-            assert!(dib_to_png(&[0; 39]).is_none());
-            assert!(dib_to_png(&dib_header(i32::MAX, 1, 32)).is_none());
-            assert!(dib_to_png(&dib_header(1, i32::MIN, 32)).is_none());
-            assert!(dib_to_png(&dib_header(2, 1, 24)).is_none());
+            assert!(dib_to_png(&[0; 39]).is_err());
+            assert!(dib_to_png(&dib_header(i32::MAX, 1, 32)).is_err());
+            assert!(dib_to_png(&dib_header(1, i32::MIN, 32)).is_err());
+            assert!(dib_to_png(&dib_header(2, 1, 24)).is_err());
 
             let mut invalid_header = dib_header(1, 1, 32);
             invalid_header[0..4].copy_from_slice(&0u32.to_le_bytes());
-            assert!(dib_to_png(&invalid_header).is_none());
+            assert!(dib_to_png(&invalid_header).is_err());
 
             let mut over_budget = dib_header(8192, 2049, 24);
             over_budget.resize(40 + 8192 * 2049 * 3, 0);
-            assert!(dib_to_png(&over_budget).is_none());
+            assert!(dib_to_png(&over_budget).is_err());
         }
 
         #[test]
@@ -344,13 +597,11 @@ mod win32 {
             dib.extend_from_slice(&[1, 2, 3, 0xFF, 4, 5, 6, 0xFF]);
             let png = dib_to_png(&dib).unwrap();
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
-            assert_eq!(
-                &png[33..71],
-                b"\x00\x00\x00\x1aIDAT\x78\x01\
-                  \x00\x05\x00\xfa\xff\x00\x06\x05\x04\xff\
-                  \x01\x05\x00\xfa\xff\x00\x03\x02\x01\xff\
-                  \x07\x91\x02\x14\x2c\x1d\x57\x13"
-            );
+            let idat_len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+            assert_eq!(&png[37..41], b"IDAT");
+            let idat_data = &png[41..41 + idat_len];
+            let raw = miniz_oxide::inflate::decompress_to_vec_zlib(idat_data).unwrap();
+            assert_eq!(raw, vec![0, 6, 5, 4, 0xFF, 0, 3, 2, 1, 0xFF]);
         }
     }
 }
@@ -366,10 +617,10 @@ mod linux {
     use base64::Engine;
     use url::Url;
 
-    use super::ClipboardMedia;
+    use super::{
+        choose_clipboard_kind, ClipFormat, ClipKind, ClipboardMedia, MAX_CLIPBOARD_IMAGE_BYTES,
+    };
 
-    // Keep aligned with kMaxAttachmentBytes (15 MiB) in lib/ui/pages/chat/attachments.dart.
-    const MAX_CLIPBOARD_BYTES: usize = 15 * 1024 * 1024;
     const MAX_TARGETS_BYTES: usize = 64 * 1024;
     const MAX_FILES_LIST_BYTES: usize = 256 * 1024;
     const MAX_CLIPBOARD_FILES: usize = 12;
@@ -421,6 +672,15 @@ mod linux {
         ClipboardMedia::none()
     }
 
+    fn parse_target_lines(raw_targets: &[u8]) -> Vec<&str> {
+        raw_targets
+            .split(|&b| b == b'\n')
+            .filter_map(|line| std::str::from_utf8(line).ok())
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
     /// Returns `Some(media)` when the backend responded with a valid target list
     /// (even if no image/file targets matched, so we avoid stalling on XWayland xclip),
     /// or `None` when the backend was unavailable/errored/timed out.
@@ -428,52 +688,76 @@ mod linux {
         let program = tool.program();
         let raw_targets =
             run_cmd_bounded(program, tool.list_args(), CMD_TIMEOUT, MAX_TARGETS_BYTES)?;
-        let targets_text = std::str::from_utf8(&raw_targets).ok()?;
-        let targets: Vec<&str> = targets_text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
+        let targets = parse_target_lines(&raw_targets);
 
-        // 1. Copied files from file managers (Nautilus, Dolphin, Thunar, etc.).
-        for file_target in matching_file_list_targets(&targets) {
-            let args = tool.read_args(file_target);
-            if let Some(bytes) =
-                run_cmd_bounded(program, &args, CMD_TIMEOUT, MAX_FILES_LIST_BYTES)
-            {
-                let text = String::from_utf8_lossy(&bytes);
-                let paths = parse_clipboard_file_uris(&text);
-                if !paths.is_empty() {
-                    return Some(ClipboardMedia {
-                        kind: "files".to_string(),
-                        mime_type: None,
-                        base64_data: None,
-                        paths,
-                    });
-                }
-            }
+        let file_targets = matching_file_list_targets(&targets);
+        let image_targets = matching_image_mimes(&targets);
+        let mut formats = Vec::with_capacity(3);
+        if !file_targets.is_empty() {
+            formats.push(ClipFormat::Files);
+        }
+        if !image_targets.is_empty() {
+            formats.push(ClipFormat::Image);
+        }
+        if has_text_target(&targets) {
+            formats.push(ClipFormat::Text);
         }
 
-        // 2. Copied images / screenshots.
-        for (target_token, canonical_mime) in matching_image_mimes(&targets) {
-            let args = tool.read_args(target_token);
-            if let Some(bytes) =
-                run_cmd_bounded(program, &args, CMD_TIMEOUT, MAX_CLIPBOARD_BYTES)
-            {
-                if matches_image_magic(canonical_mime, &bytes) {
-                    return Some(ClipboardMedia {
-                        kind: "image".to_string(),
-                        mime_type: Some(canonical_mime.to_string()),
-                        base64_data: Some(
-                            base64::engine::general_purpose::STANDARD.encode(bytes),
-                        ),
-                        paths: Vec::new(),
-                    });
+        loop {
+            match choose_clipboard_kind(&formats) {
+                ClipKind::Files => {
+                    for file_target in &file_targets {
+                        let args = tool.read_args(file_target);
+                        if let Some(bytes) =
+                            run_cmd_bounded(program, &args, CMD_TIMEOUT, MAX_FILES_LIST_BYTES)
+                        {
+                            let text = String::from_utf8_lossy(&bytes);
+                            let paths = parse_clipboard_file_uris(&text);
+                            if !paths.is_empty() {
+                                return Some(ClipboardMedia {
+                                    kind: "files".to_string(),
+                                    mime_type: None,
+                                    base64_data: None,
+                                    paths,
+                                });
+                            }
+                        }
+                    }
+                    formats.retain(|f| *f != ClipFormat::Files);
                 }
+                ClipKind::Image => {
+                    for (target_token, canonical_mime) in &image_targets {
+                        let args = tool.read_args(target_token);
+                        if let Some(bytes) =
+                            run_cmd_bounded(program, &args, CMD_TIMEOUT, MAX_CLIPBOARD_IMAGE_BYTES)
+                        {
+                            if matches_image_magic(canonical_mime, &bytes) {
+                                return Some(ClipboardMedia {
+                                    kind: "image".to_string(),
+                                    mime_type: Some((*canonical_mime).to_string()),
+                                    base64_data: Some(
+                                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                                    ),
+                                    paths: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                    return Some(ClipboardMedia::none());
+                }
+                ClipKind::Dib | ClipKind::None => return Some(ClipboardMedia::none()),
             }
         }
+    }
 
-        Some(ClipboardMedia::none())
+    fn has_text_target(targets: &[&str]) -> bool {
+        targets.iter().any(|target| {
+            let mime = base_mime(target);
+            mime.eq_ignore_ascii_case("text/plain")
+                || mime.eq_ignore_ascii_case("UTF8_STRING")
+                || mime.eq_ignore_ascii_case("STRING")
+                || mime.eq_ignore_ascii_case("TEXT")
+        })
     }
 
     fn kill_process_group_and_child(child: &mut std::process::Child) {
@@ -659,6 +943,15 @@ mod linux {
         }
 
         #[test]
+        fn parses_target_lines_skips_invalid_utf8() {
+            let raw = b"TARGETS\n\xff\xfe\n  image/png\r\n\ntext/plain;charset=utf-8\n\x80bad\n";
+            assert_eq!(
+                parse_target_lines(raw),
+                vec!["TARGETS", "image/png", "text/plain;charset=utf-8"]
+            );
+        }
+
+        #[test]
         fn ignores_non_file_urls() {
             let paths = parse_clipboard_file_uris("https://example.com\nftp://host/a\nnot a uri");
             assert!(paths.is_empty());
@@ -733,3 +1026,181 @@ mod linux {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dib_header(width: i32, height: i32, bpp: u16, header_size: u32, compression: u32) -> Vec<u8> {
+        let mut dib = vec![0; header_size as usize];
+        dib[0..4].copy_from_slice(&header_size.to_le_bytes());
+        dib[4..8].copy_from_slice(&width.to_le_bytes());
+        dib[8..12].copy_from_slice(&height.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&bpp.to_le_bytes());
+        dib[16..20].copy_from_slice(&compression.to_le_bytes());
+        dib
+    }
+
+    fn extract_idat_payload(png: &[u8]) -> Vec<u8> {
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let mut offset = 8;
+        let mut idat = Vec::new();
+        while offset + 8 <= png.len() {
+            let len = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;
+            let tag = &png[offset + 4..offset + 8];
+            let data = &png[offset + 8..offset + 8 + len];
+            if tag == b"IDAT" {
+                idat.extend_from_slice(data);
+            }
+            if tag == b"IEND" {
+                break;
+            }
+            offset += 12 + len;
+        }
+        idat
+    }
+
+    #[test]
+    fn dib_to_png_is_compressed_and_capped() {
+        let width = 1920;
+        let height = 1080;
+        let mut dib = dib_header(width, -height, 32, 40, 0);
+        dib.reserve(dib.len() + (width as usize) * (height as usize) * 4);
+        for _ in 0..(width as usize * height as usize) {
+            dib.extend_from_slice(&[0x40, 0x80, 0xC0, 0xFF]);
+        }
+        let png = dib_to_png(&dib).expect("1080p solid DIB should encode");
+        assert!(
+            png.len() < 1024 * 1024,
+            "expected compressed PNG < 1 MiB, got {} bytes",
+            png.len()
+        );
+
+        let dib_8k = dib_header(7680, -4320, 32, 40, 0);
+        assert_eq!(dib_to_png(&dib_8k), Err(DibError::TooLarge));
+    }
+
+    #[test]
+    fn text_with_synthesized_dib_prefers_text() {
+        assert_eq!(
+            choose_clipboard_kind(&[ClipFormat::Text, ClipFormat::Dib]),
+            ClipKind::None
+        );
+        assert_eq!(
+            choose_clipboard_kind(&[ClipFormat::Text, ClipFormat::Dib, ClipFormat::Png]),
+            ClipKind::Image
+        );
+        assert_eq!(
+            choose_clipboard_kind(&[ClipFormat::Text, ClipFormat::Dib, ClipFormat::Files]),
+            ClipKind::Files
+        );
+        assert_eq!(choose_clipboard_kind(&[ClipFormat::Dib]), ClipKind::Dib);
+        assert_eq!(choose_clipboard_kind(&[ClipFormat::Text]), ClipKind::None);
+    }
+
+    #[test]
+    fn bitfields_masks_and_real_alpha_are_respected() {
+        // 32-bit BI_BITFIELDS (header size 56 with R/G/B/A masks) where pixel 0 has
+        // real alpha 0 (transparent) and pixel 1 has non-zero alpha 128.
+        // Swap R and B masks relative to BGRA to ensure masks are actually applied.
+        let mut dib = dib_header(2, -1, 32, 56, 3);
+        // R = low byte (0x000000FF), G = 0x0000FF00, B = 0x00FF0000, A = 0xFF000000.
+        dib[40..44].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
+        dib[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        dib[48..52].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        dib[52..56].copy_from_slice(&0xFF00_0000u32.to_le_bytes());
+        dib.extend_from_slice(&[10, 20, 30, 0, 40, 50, 60, 128]);
+
+        let png = dib_to_png(&dib).expect("valid BI_BITFIELDS DIB should encode");
+        let idat = extract_idat_payload(&png);
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat).unwrap();
+        assert_eq!(raw, vec![0, 10, 20, 30, 0, 40, 50, 60, 128]);
+
+        // All-zero alpha channel in 32-bit BI_RGB means alpha was not populated -> force 255.
+        let mut all_zero_alpha = dib_header(2, -1, 32, 40, 0);
+        all_zero_alpha.extend_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]);
+        let png_opaque = dib_to_png(&all_zero_alpha).expect("all-zero alpha DIB should encode");
+        let raw_opaque =
+            miniz_oxide::inflate::decompress_to_vec_zlib(&extract_idat_payload(&png_opaque))
+                .unwrap();
+        assert_eq!(raw_opaque, vec![0, 3, 2, 1, 255, 6, 5, 4, 255]);
+
+        // Zero R mask in BI_BITFIELDS is invalid and must not panic or divide by zero.
+        let mut zero_mask = dib_header(1, -1, 32, 40, 3);
+        zero_mask.extend_from_slice(&0u32.to_le_bytes());
+        zero_mask.extend_from_slice(&0x0000_FF00u32.to_le_bytes());
+        zero_mask.extend_from_slice(&0x0000_00FFu32.to_le_bytes());
+        zero_mask.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(dib_to_png(&zero_mask).is_err());
+
+        // 10-10-10-2 BI_BITFIELDS mask scales channels to 0..255 cleanly.
+        let mut ten_bit = dib_header(1, -1, 32, 56, 3);
+        ten_bit[40..44].copy_from_slice(&0x3FF0_0000u32.to_le_bytes());
+        ten_bit[44..48].copy_from_slice(&0x000F_FC00u32.to_le_bytes());
+        ten_bit[48..52].copy_from_slice(&0x0000_03FFu32.to_le_bytes());
+        ten_bit[52..56].copy_from_slice(&0xC000_0000u32.to_le_bytes());
+        let word: u32 = (1023 << 20) | (512 << 10) | (2 << 30);
+        ten_bit.extend_from_slice(&word.to_le_bytes());
+        let png_10bit = dib_to_png(&ten_bit).expect("10-10-10-2 DIB should encode");
+        let raw_10bit =
+            miniz_oxide::inflate::decompress_to_vec_zlib(&extract_idat_payload(&png_10bit))
+                .unwrap();
+        assert_eq!(raw_10bit, vec![0, 255, 128, 0, 170]);
+
+        // Overlapping RGB masks are invalid.
+        let mut overlap_rgb = dib_header(1, -1, 32, 40, 3);
+        overlap_rgb.extend_from_slice(&0x00FF_0000u32.to_le_bytes());
+        overlap_rgb.extend_from_slice(&0x000F_F000u32.to_le_bytes());
+        overlap_rgb.extend_from_slice(&0x0000_00FFu32.to_le_bytes());
+        overlap_rgb.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(dib_to_png(&overlap_rgb), Err(DibError::InvalidHeader));
+
+        // Overlapping alpha and color masks are invalid.
+        let mut overlap_alpha = dib_header(1, -1, 32, 56, 3);
+        overlap_alpha[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        overlap_alpha[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        overlap_alpha[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
+        overlap_alpha[52..56].copy_from_slice(&0xFF80_0000u32.to_le_bytes());
+        overlap_alpha.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(dib_to_png(&overlap_alpha), Err(DibError::InvalidHeader));
+    }
+
+    #[test]
+    fn open_clipboard_retries_succeeds_and_gives_up() {
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let ok = open_clipboard_retries(
+            OPEN_CLIPBOARD_MAX_ATTEMPTS,
+            || {
+                calls += 1;
+                calls == 3
+            },
+            |d| sleeps.push(d),
+        );
+        assert!(ok);
+        assert_eq!(calls, 3);
+        assert_eq!(
+            sleeps,
+            vec![
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(10),
+            ]
+        );
+
+        let mut fail_calls = 0;
+        let mut fail_sleeps = Vec::new();
+        let failed = open_clipboard_retries(
+            OPEN_CLIPBOARD_MAX_ATTEMPTS,
+            || {
+                fail_calls += 1;
+                false
+            },
+            |d| fail_sleeps.push(d),
+        );
+        assert!(!failed);
+        assert_eq!(fail_calls, OPEN_CLIPBOARD_MAX_ATTEMPTS);
+        assert_eq!(fail_sleeps.len(), OPEN_CLIPBOARD_MAX_ATTEMPTS - 1);
+    }
+}
+

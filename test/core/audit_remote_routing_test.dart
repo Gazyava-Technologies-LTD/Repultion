@@ -1,0 +1,221 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:agy_client/core/agy_ffi.dart';
+import 'package:agy_client/core/models.dart';
+import 'package:agy_client/core/session.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
+
+const _firstRemoteService = 'remote/rem-1/$kLanguageServerService';
+const _secondRemoteService = 'remote/rem-2/$kLanguageServerService';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'auth, login and model RPCs stay local while a remote host is active',
+    () {
+      final session = ServerSession()..activeRemoteId = 'rem-1';
+      for (final method in [
+        'GetAuthStatus',
+        'GetUserStatus',
+        'RetrieveUserQuotaSummary',
+        'Login',
+        'AuthLogout',
+        'CancelLogin',
+        'GetLoginSession',
+        'SubmitLoginAuthCode',
+        'GetCascadeModelConfigData',
+        'GetCascadeModelConfigs',
+        'GetRemoteControlInfo',
+      ]) {
+        expect(
+          session.resolveServiceForRpc(kLanguageServerService, method),
+          kLanguageServerService,
+          reason: method,
+        );
+      }
+      expect(
+        session.resolveServiceForRpc(kLanguageServerService, 'ListTerminals'),
+        startsWith('remote/rem-1/'),
+      );
+    },
+  );
+
+  test('permission and environment RPCs keep their remote routing', () async {
+    final backend = _RoutingBackend();
+    final controller = await _initializeController(backend);
+    await controller.selectRemoteHost('rem-1');
+
+    backend.rpcCalls.clear();
+    // Saving a global preset also fetches the permission settings again.
+    await controller.setPermissionPreset(
+      'AGENT_PERMISSION_PRESET_AUTO',
+      saveAsGlobal: true,
+    );
+    await controller.refreshCloudEnvironments();
+
+    for (final method in [
+      'GetPermissionSettings',
+      'UpdatePermissionSettings',
+      'ListEnvironments',
+    ]) {
+      expect(backend.rpcCalls, contains((method, _firstRemoteService)));
+      expect(
+        backend.rpcCalls.where((call) => call.$1 == method),
+        everyElement((method, _firstRemoteService)),
+        reason: method,
+      );
+    }
+  });
+
+  test('terminal output stream follows the active remote host', () async {
+    final backend = _RoutingBackend();
+    final controller = await _initializeController(backend);
+    await controller.selectRemoteHost('rem-1');
+
+    expect(backend.rpcCalls, contains(('ListTerminals', _firstRemoteService)));
+    expect(backend.streams.single.service, startsWith('remote/rem-1/'));
+    expect(backend.streams.single.terminalId, 'tr');
+  });
+
+  test(
+    'switching remote hosts replaces the stream for the same terminal ID',
+    () async {
+      final backend = _RoutingBackend();
+      final controller = await _initializeController(backend);
+      await controller.selectRemoteHost('rem-1');
+      expect(controller.activeTerminalId, 'tr');
+      controller.setTerminalDraft('tr', 'first host draft');
+
+      final outputReceived = Completer<void>();
+      void onOutput() {
+        if (controller.activeTerminal?.output == 'first host output') {
+          outputReceived.complete();
+        }
+      }
+
+      controller.terminalChanges.addListener(onOutput);
+      backend.emitTerminalOutput(
+        backend.streams.single.streamId,
+        'first host output',
+      );
+      await outputReceived.future;
+      controller.terminalChanges.removeListener(onOutput);
+      backend.terminalActivity.clear();
+
+      await controller.selectRemoteHost('rem-2');
+
+      expect(backend.terminalActivity, [
+        ('stop', backend.streams.first.streamId),
+        ('list', _secondRemoteService),
+        ('start', _secondRemoteService),
+      ]);
+      expect(backend.streams.last.terminalId, 'tr');
+      expect(controller.activeTerminalId, 'tr');
+      expect(controller.activeTerminal?.output, isEmpty);
+      expect(controller.terminalDraft('tr'), isEmpty);
+    },
+  );
+}
+
+Future<_RoutingController> _initializeController(
+  _RoutingBackend backend,
+) async {
+  final controller = _RoutingController(backend);
+  addTearDown(controller.dispose);
+  await controller.initialize();
+  return controller;
+}
+
+class _RoutingController extends HermeticTestController {
+  _RoutingController(_RoutingBackend backend) : super(backend: backend);
+
+  // Host selection uses synthetic IDs and does not need ~/.ssh/config.
+  @override
+  Future<void> refreshRemotes() async {}
+
+  @override
+  Future<void> refreshWslDistros() async {}
+
+  @override
+  Future<void> checkBackendUpdates({bool silent = false}) async {}
+}
+
+class _RoutingBackend extends FakeNativeBackend {
+  _RoutingBackend()
+    : super(
+        nativeLoaded: false,
+        serverState: 'running',
+        supportsEventWakeup: true,
+      );
+
+  final rpcCalls = <(String method, String service)>[];
+  final streams = <({String streamId, String service, String terminalId})>[];
+  final terminalActivity = <(String action, String target)>[];
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    rpcCalls.add((method, service));
+    if (method == 'ListTerminals') terminalActivity.add(('list', service));
+    enqueueEvent(
+      CoreEvent(
+        type: 'rpcResult',
+        raw: {
+          'type': 'rpcResult',
+          'requestId': requestId,
+          'ok': true,
+          'data': <String, dynamic>{
+            if (method == 'ListTerminals')
+              'terminals': [
+                if (service == _firstRemoteService ||
+                    service == _secondRemoteService)
+                  {'terminalId': 'tr'},
+              ],
+          },
+        },
+      ),
+    );
+  }
+
+  @override
+  void startStream(
+    String streamId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    if (method != 'StreamTerminalOutput') return;
+    streams.add((
+      streamId: streamId,
+      service: service,
+      terminalId: body['terminalId'] as String,
+    ));
+    terminalActivity.add(('start', service));
+  }
+
+  @override
+  void stopStream(String streamId) {
+    if (streamId.startsWith('term_')) terminalActivity.add(('stop', streamId));
+  }
+
+  void emitTerminalOutput(String streamId, String text) {
+    enqueueEvent(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': streamId,
+          'payload': {'output': base64Encode(utf8.encode(text))},
+        },
+      ),
+    );
+  }
+}

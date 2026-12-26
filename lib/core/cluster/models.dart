@@ -28,6 +28,7 @@ enum HarnessNodeRunStatus {
   failed,
   cancelled,
   timedOut,
+  skipped,
 }
 
 enum HarnessRunOutcome { success, partial, failed, timedOut, cancelled }
@@ -74,6 +75,7 @@ class HarnessSlice {
     this.reassignedFrom,
     this.executedByProfileId,
     this.error,
+    this.interactionError,
     this.startedAt,
     this.finishedAt,
   });
@@ -100,6 +102,7 @@ class HarnessSlice {
   final String? reassignedFrom;
   final String? executedByProfileId;
   final String? error;
+  final String? interactionError;
   final DateTime? startedAt;
   final DateTime? finishedAt;
 
@@ -109,7 +112,8 @@ class HarnessSlice {
     final start = startedAt;
     if (start == null) return null;
     final end = finishedAt ?? DateTime.now();
-    return end.difference(start);
+    final diff = end.difference(start);
+    return diff.isNegative ? Duration.zero : diff;
   }
 
   Map<String, dynamic> toHistoryJson() => {
@@ -126,6 +130,7 @@ class HarnessSlice {
     'stepCount': stepCount,
     'worktreeBranch': worktreeBranch,
     'worktreeDiffStat': worktreeDiffStat,
+    'worktreeMerged': worktreeMerged,
     'reassignedFrom': reassignedFrom,
     'executedByProfileId': executedByProfileId,
     'error': error,
@@ -153,6 +158,7 @@ class HarnessSlice {
       stepCount: (json['stepCount'] as num?)?.toInt() ?? 0,
       worktreeBranch: json['worktreeBranch']?.toString(),
       worktreeDiffStat: json['worktreeDiffStat']?.toString(),
+      worktreeMerged: json['worktreeMerged'] == true,
       reassignedFrom: json['reassignedFrom']?.toString(),
       executedByProfileId: json['executedByProfileId']?.toString(),
       error: json['error']?.toString(),
@@ -168,6 +174,7 @@ class HarnessSlice {
     bool clearModelOverride = false,
     HarnessNodeRunStatus? status,
     String? cascadeId,
+    bool clearCascadeId = false,
     String? trajectoryId,
     bool clearTrajectoryId = false,
     String? outputText,
@@ -181,13 +188,18 @@ class HarnessSlice {
     String? worktreeDiffStat,
     bool clearWorktreePath = false,
     bool clearWorktreeBranch = false,
+    bool clearWorktreeDiffStat = false,
     bool? worktreeMerged,
     String? reassignedFrom,
+    bool clearReassignedFrom = false,
     String? executedByProfileId,
     String? error,
     bool clearError = false,
+    String? interactionError,
+    bool clearInteractionError = false,
     DateTime? startedAt,
     DateTime? finishedAt,
+    bool clearFinishedAt = false,
   }) {
     return HarnessSlice(
       profileId: profileId,
@@ -200,7 +212,7 @@ class HarnessSlice {
           ? null
           : (modelOverride ?? this.modelOverride),
       status: status ?? this.status,
-      cascadeId: cascadeId ?? this.cascadeId,
+      cascadeId: clearCascadeId ? null : (cascadeId ?? this.cascadeId),
       trajectoryId: clearTrajectoryId
           ? null
           : (trajectoryId ?? this.trajectoryId),
@@ -217,13 +229,20 @@ class HarnessSlice {
       worktreeBranch: clearWorktreeBranch
           ? null
           : worktreeBranch ?? this.worktreeBranch,
-      worktreeDiffStat: worktreeDiffStat ?? this.worktreeDiffStat,
+      worktreeDiffStat: clearWorktreeDiffStat
+          ? null
+          : (worktreeDiffStat ?? this.worktreeDiffStat),
       worktreeMerged: worktreeMerged ?? this.worktreeMerged,
-      reassignedFrom: reassignedFrom ?? this.reassignedFrom,
+      reassignedFrom: clearReassignedFrom
+          ? null
+          : (reassignedFrom ?? this.reassignedFrom),
       executedByProfileId: executedByProfileId ?? this.executedByProfileId,
       error: clearError ? null : (error ?? this.error),
+      interactionError: clearInteractionError
+          ? null
+          : (interactionError ?? this.interactionError),
       startedAt: startedAt ?? this.startedAt,
-      finishedAt: finishedAt ?? this.finishedAt,
+      finishedAt: clearFinishedAt ? null : (finishedAt ?? this.finishedAt),
     );
   }
 }
@@ -232,6 +251,7 @@ class HarnessRunRecord {
   const HarnessRunRecord({
     required this.id,
     required this.timestamp,
+    this.finishedAt,
     required this.mode,
     required this.workspaceMode,
     required this.prompt,
@@ -244,6 +264,7 @@ class HarnessRunRecord {
 
   final String id;
   final DateTime timestamp;
+  final DateTime? finishedAt;
   final HarnessMode mode;
   final HarnessWorkspaceMode workspaceMode;
   final String prompt;
@@ -256,6 +277,7 @@ class HarnessRunRecord {
   Map<String, dynamic> toJson() => {
     'id': id,
     'timestamp': timestamp.toIso8601String(),
+    if (finishedAt != null) 'finishedAt': finishedAt!.toIso8601String(),
     'mode': mode.name,
     'workspaceMode': workspaceMode.name,
     'prompt': prompt,
@@ -275,6 +297,7 @@ class HarnessRunRecord {
       timestamp:
           DateTime.tryParse(json['timestamp']?.toString() ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0),
+      finishedAt: DateTime.tryParse(json['finishedAt']?.toString() ?? ''),
       mode: HarnessMode.values.firstWhere(
         (m) => m.name == modeName,
         orElse: () => HarnessMode.autoSplit,

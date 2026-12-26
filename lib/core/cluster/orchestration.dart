@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
+import '../chat/interaction_decision.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
+import '../session.dart' show jsonEquals;
 import 'history.dart';
 import 'host.dart';
 import 'models.dart';
@@ -16,6 +18,79 @@ import 'run_worktrees.dart';
 import 'turns.dart';
 import 'worktrees.dart';
 
+bool _toolActivityEquals(HarnessToolActivity a, HarnessToolActivity b) =>
+    a.stepIndex == b.stepIndex &&
+    a.kind == b.kind &&
+    a.title == b.title &&
+    a.subtitle == b.subtitle &&
+    a.isRunning == b.isRunning &&
+    a.waitingForInteraction == b.waitingForInteraction;
+
+bool _toolsEquals(List<HarnessToolActivity> a, List<HarnessToolActivity> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!_toolActivityEquals(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool _chatStepEquals(ChatStep? a, ChatStep? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  return a.index == b.index &&
+      a.kind == b.kind &&
+      a.rawType == b.rawType &&
+      a.status == b.status &&
+      a.text == b.text &&
+      a.title == b.title &&
+      a.subtitle == b.subtitle &&
+      a.waitingForInteraction == b.waitingForInteraction &&
+      jsonEquals(a.requestedInteraction, b.requestedInteraction) &&
+      jsonEquals(a.raw, b.raw);
+}
+
+bool _sliceEquals(HarnessSlice a, HarnessSlice b) =>
+    identical(a, b) ||
+    (a.profileId == b.profileId &&
+        a.accountLabel == b.accountLabel &&
+        a.email == b.email &&
+        a.planTier == b.planTier &&
+        a.title == b.title &&
+        a.prompt == b.prompt &&
+        a.modelOverride == b.modelOverride &&
+        a.status == b.status &&
+        a.cascadeId == b.cascadeId &&
+        a.trajectoryId == b.trajectoryId &&
+        a.outputText == b.outputText &&
+        a.thinkingText == b.thinkingText &&
+        a.stepCount == b.stepCount &&
+        _toolsEquals(a.recentTools, b.recentTools) &&
+        _chatStepEquals(a.pendingInteractionStep, b.pendingInteractionStep) &&
+        a.worktreePath == b.worktreePath &&
+        a.worktreeBranch == b.worktreeBranch &&
+        a.worktreeDiffStat == b.worktreeDiffStat &&
+        a.worktreeMerged == b.worktreeMerged &&
+        a.reassignedFrom == b.reassignedFrom &&
+        a.executedByProfileId == b.executedByProfileId &&
+        a.error == b.error &&
+        a.interactionError == b.interactionError &&
+        a.startedAt == b.startedAt &&
+        a.finishedAt == b.finishedAt);
+
+/// Returns true when a waiting step represents a code edit or command whose
+/// Allow button must be disabled/hidden in Read-Only mode.
+bool isReadOnlyBlockedInteraction(ChatStep step) {
+  if (step.kind == ChatStepKind.codeAction ||
+      step.kind == ChatStepKind.runCommand) {
+    return true;
+  }
+  final interaction = step.requestedInteraction;
+  return interaction != null &&
+      (interaction.containsKey('codeAction') ||
+          interaction.containsKey('runCommand'));
+}
+
 /// Orchestrates multiple signed-in Repultion account profiles as one unified
 /// parallel compute block (one isolated `language_server` worker per profile).
 class AccountHarnessOrchestrator extends ChangeNotifier {
@@ -23,15 +98,36 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     this._controller, {
     this.historyFileOverride,
     GitCommandRunner? gitRunner,
+    this.turnInactivityTimeout = const Duration(minutes: 10),
+    this.cleanupRetryDelays = const [
+      Duration(milliseconds: 200),
+      Duration(milliseconds: 500),
+      Duration(milliseconds: 1000),
+    ],
+    this._isSwitchingProfile,
   }) : _gitRunner = gitRunner ?? defaultGitRunner {
     _history.load();
+    _worktrees.loadRegistry();
+    if (_worktrees.hasRegistryFile) {
+      unawaited(
+        _worktrees.reconcile(
+          workspaceUri: _controller.settings.activeWorkspaceUri,
+        ),
+      );
+    }
   }
 
   static const int maxHistoryEntries = ClusterHistory.maxHistoryEntries;
+  static const Duration progressNotifyInterval = Duration(milliseconds: 150);
 
   final ClusterHost _controller;
   final File? historyFileOverride;
   final GitCommandRunner _gitRunner;
+  final bool Function()? _isSwitchingProfile;
+  final Duration turnInactivityTimeout;
+  final List<Duration> cleanupRetryDelays;
+  Timer? _progressNotifyTimer;
+  bool _hasPendingProgressNotify = false;
 
   final Set<String> _selectedProfileIds = <String>{};
   bool _selectionInitialized = false;
@@ -42,32 +138,46 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   HarnessWorkspaceMode _workspaceMode = HarnessWorkspaceMode.readOnly;
   bool _reviewPlanBeforeRun = false;
   bool _includeWorkspaceContext = true;
+  bool _attachWorkspaceToWorkers = true;
   bool _autoFailover = true;
 
   HarnessPhase _phase = HarnessPhase.idle;
   HarnessRunOutcome? _outcome;
   HarnessWorkspaceMode _runWorkspaceMode = HarnessWorkspaceMode.readOnly;
   String? _runWorkspaceUri;
+  bool _runIncludeWorkspaceContext = true;
+  bool _runAttachWorkspaceToWorkers = true;
+  bool _runAutoFailover = true;
   String _currentPrompt = '';
   List<HarnessSlice> _slices = const [];
   List<String> _preflightNotes = const [];
   String _synthesizedOutput = '';
   String? _runError;
+  String? _dirtyWorktreeWarning;
+  bool _checkingDirtyWorktree = false;
   DateTime? _runStartedAt;
   DateTime? _runFinishedAt;
   int _runSeq = 0;
+  String? _currentHistoryId;
+  int _historyIdSeq = 0;
+  bool _isViewingHistory = false;
   bool _cancelRequested = false;
   bool _disposed = false;
-  final Set<String> _inFlightNodeInteractions = <String>{};
+  final Map<String, int> _inFlightNodeInteractions = <String, int>{};
+  int _nodeInteractionTokenSeq = 0;
   bool isNodeInteractionPending(String profileId) =>
-      _inFlightNodeInteractions.contains(profileId);
+      _inFlightNodeInteractions.containsKey(profileId);
 
   ({String profileId, String cascadeId})? _coordinator;
   String? _decompositionError;
-  late final _turns = ClusterTurns(_controller);
+  late final _turns = ClusterTurns(
+    _controller,
+    inactivityTimeout: turnInactivityTimeout,
+  );
   late final _nodes = ClusterNodes(
     _controller,
     isRunning: () => isRunning,
+    isAwaitingPlanApproval: () => _phase == HarnessPhase.awaitingPlanApproval,
     notify: notifyListeners,
     readSelectedAccounts: () => selectedAccounts,
   );
@@ -77,28 +187,65 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     isDisposed: () => _disposed,
     notify: notifyListeners,
     refreshActiveDiffs: _controller.refreshActiveDiffs,
+    logFilePath: () => _controller.logFilePath,
+    releaseWorker: _releaseWorkerForCleanup,
+    cleanupRetryDelays: cleanupRetryDelays,
+    onRunIdRestored: (restoredId) {
+      if (restoredId > _runSeq) _runSeq = restoredId;
+    },
   );
   late final _history = ClusterHistory(
     historyFileOverride,
     () => _controller.logFilePath,
   );
 
+  bool _releaseWorkerForCleanup(String profileId) {
+    if (_disposed ||
+        isRunning ||
+        _phase == HarnessPhase.awaitingPlanApproval ||
+        profileId == _controller.activeAccount.id) {
+      return false;
+    }
+    final status = _controller.poolWorkerStatusFor(profileId);
+    if (!status.isRunning && !status.isStarting) return false;
+    _nodes.powerOffNode(profileId);
+    return true;
+  }
+
   HarnessMode get mode => _mode;
   HarnessWorkspaceMode get workspaceMode => _workspaceMode;
+  HarnessWorkspaceMode get runWorkspaceMode => _runWorkspaceMode;
   bool get reviewPlanBeforeRun => _reviewPlanBeforeRun;
   bool get includeWorkspaceContext => _includeWorkspaceContext;
+  bool get attachWorkspaceToWorkers => _attachWorkspaceToWorkers;
   bool get autoFailover => _autoFailover;
   int get autoSleepMinutes => _nodes.autoSleepMinutes;
   HarnessPhase get phase => _phase;
   HarnessRunOutcome? get outcome => _outcome;
   String get currentPrompt => _currentPrompt;
   List<HarnessSlice> get slices => List.unmodifiable(_slices);
+  int get runnableSliceCount => _slices
+      .where(
+        (s) =>
+            s.status == HarnessNodeRunStatus.queued &&
+            s.prompt.trim().isNotEmpty,
+      )
+      .length;
   List<String> get preflightNotes => List.unmodifiable(_preflightNotes);
   String get synthesizedOutput => _synthesizedOutput;
   String? get runError => _runError;
+  String? get dirtyWorktreeWarning => _dirtyWorktreeWarning;
   DateTime? get runStartedAt => _runStartedAt;
   DateTime? get runFinishedAt => _runFinishedAt;
   List<HarnessRunRecord> get runHistory => List.unmodifiable(_history.records);
+  bool get isViewingHistory => _isViewingHistory;
+  List<TrackedWorktree> get knownWorktrees => _worktrees.knownWorktrees;
+  List<TrackedWorktree> get unmergedWorktrees => _worktrees.unmergedWorktrees;
+  bool get currentRunHasUnmergedWorktrees =>
+      _worktrees.hasUnmergedForRun(_worktrees.currentRunId);
+  int? get currentWorktreeRunId => _worktrees.currentRunId;
+  HarnessWorktree? worktreeFor(String profileId, {int? runId}) =>
+      _worktrees.worktreeFor(profileId, runId: runId);
 
   bool get isRunning =>
       _phase == HarnessPhase.booting ||
@@ -109,6 +256,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       _phase == HarnessPhase.synthesizing;
 
   bool get hasActiveWorktrees => _worktrees.hasActiveWorktrees;
+
+  void clearDirtyWorktreeWarning() {
+    if (_dirtyWorktreeWarning == null) return;
+    _dirtyWorktreeWarning = null;
+    notifyListeners();
+  }
 
   List<AccountProfile> get availableAccounts => _controller.accounts;
 
@@ -153,6 +306,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   void setWorkspaceMode(HarnessWorkspaceMode next) {
     if (_workspaceMode == next) return;
     _workspaceMode = next;
+    _dirtyWorktreeWarning = null;
     notifyListeners();
   }
 
@@ -165,6 +319,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   void setIncludeWorkspaceContext(bool value) {
     if (_includeWorkspaceContext == value) return;
     _includeWorkspaceContext = value;
+    notifyListeners();
+  }
+
+  void setAttachWorkspaceToWorkers(bool value) {
+    if (_attachWorkspaceToWorkers == value) return;
+    _attachWorkspaceToWorkers = value;
     notifyListeners();
   }
 
@@ -208,7 +368,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   }
 
   void updatePlannedSlice(int index, {String? title, String? prompt}) {
+    if (_disposed || _phase != HarnessPhase.awaitingPlanApproval) return;
     if (index < 0 || index >= _slices.length) return;
+    if (_slices[index].status != HarnessNodeRunStatus.queued) return;
     final next = List<HarnessSlice>.of(_slices);
     next[index] = next[index].copyWith(title: title, prompt: prompt);
     _slices = next;
@@ -222,8 +384,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   /// Builds a concise repository/workspace summary injected into the
   /// Auto-Split decomposition prompt so the lead assigns real, disjoint modules.
-  String buildWorkspaceContextSummary() {
-    if (!_includeWorkspaceContext) return '';
+  String buildWorkspaceContextSummary({bool? includeContext}) {
+    if (!(includeContext ?? _includeWorkspaceContext)) return '';
     final wsUri = _controller.settings.activeWorkspaceUri;
     if (wsUri == null || wsUri.isEmpty) return '';
     final fsPath = fileUriToPath(wsUri);
@@ -260,19 +422,40 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     return buf.toString().trim();
   }
 
-  Future<({bool ok, String message})> mergeWorktreeSlice(String profileId) =>
-      _worktrees.mergeWorktreeSlice(
-        profileId,
-        _slices.where((s) => s.profileId == profileId).firstOrNull,
-        isRunning: isRunning,
-      );
+  Future<({bool ok, String message})> mergeWorktreeSlice(
+    String profileId, {
+    int? runId,
+  }) => _worktrees.mergeWorktreeSlice(
+    profileId,
+    runId == null || runId == _worktrees.currentRunId
+        ? _slices.where((s) => s.profileId == profileId).firstOrNull
+        : null,
+    runId: runId,
+    isRunning: isRunning,
+  );
 
-  Future<void> cleanupWorktrees({bool force = false}) =>
+  Future<WorktreeCleanupResult> cleanupWorktrees({bool force = false}) =>
       _worktrees.cleanupWorktrees(
         force: force,
         protectActiveRun:
             isRunning || _phase == HarnessPhase.awaitingPlanApproval,
       );
+
+  Future<WorktreeCleanupResult> discardWorktree(
+    String profileId, {
+    int? runId,
+    bool force = true,
+  }) => _worktrees.discardWorktree(
+    runId ?? _worktrees.currentRunId ?? -1,
+    profileId,
+    force: force,
+    protectActiveRun:
+        isRunning || _phase == HarnessPhase.awaitingPlanApproval,
+  );
+
+  Future<void> reconcileWorktrees() => _worktrees.reconcile(
+    workspaceUri: _controller.settings.activeWorkspaceUri,
+  );
 
   AccountProfile _leadAccount(List<AccountProfile> targets) {
     final activeId = _controller.activeAccount.id;
@@ -282,37 +465,117 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     );
   }
 
-  Future<void> startRun(String prompt) async {
-    if (_disposed ||
-        isRunning ||
-        _phase == HarnessPhase.awaitingPlanApproval ||
-        _worktrees.merging) {
+  Future<void> startRun(
+    String prompt, {
+    bool allowDirtyWorktree = false,
+  }) async {
+    if (_disposed) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _runError = 'Cannot start a cluster run while switching accounts.';
+      notifyListeners();
+      return;
+    }
+    if (_checkingDirtyWorktree) {
+      _runError = 'Already checking repository status before starting a run.';
+      notifyListeners();
+      return;
+    }
+    if (_worktrees.merging) {
+      _runError =
+          'Cannot start a cluster run while a worktree merge is in progress.';
+      notifyListeners();
+      return;
+    }
+    if (isRunning) {
+      _runError = 'A cluster run is already in progress.';
+      notifyListeners();
+      return;
+    }
+    if (_phase == HarnessPhase.awaitingPlanApproval) {
+      _runError =
+          'Review or cancel the pending plan before starting a new cluster run.';
+      notifyListeners();
       return;
     }
     _nodes.cancelAutoSleep();
     final trimmedPrompt = prompt.trim();
     final targets = selectedAccounts;
+    final isCustomMode = _mode == HarnessMode.customSlices;
+    final customPrompts = isCustomMode
+        ? {
+            for (final acc in targets)
+              acc.id: _customPrompts[acc.id]?.trim() ?? '',
+          }
+        : const <String, String>{};
+    final activeTargets = isCustomMode
+        ? targets.where((acc) => customPrompts[acc.id]!.isNotEmpty).toList()
+        : targets;
+
     if (targets.isEmpty) {
       _runError = 'Select at least one account node for the cluster.';
-      _phase = HarnessPhase.error;
-      _outcome = HarnessRunOutcome.failed;
       notifyListeners();
       return;
     }
-    if (_mode != HarnessMode.customSlices && trimmedPrompt.isEmpty) {
+    if (!isCustomMode && trimmedPrompt.isEmpty) {
       _runError = 'Enter a request for the cluster.';
-      _phase = HarnessPhase.error;
-      _outcome = HarnessRunOutcome.failed;
       notifyListeners();
       return;
     }
+    if (isCustomMode && activeTargets.isEmpty) {
+      _runError = 'Enter at least one custom task for a selected node.';
+      notifyListeners();
+      return;
+    }
+    final effectiveRunPrompt = isCustomMode
+        ? (activeTargets.length == 1
+              ? customPrompts[activeTargets.single.id]!
+              : [
+                  for (final acc in activeTargets)
+                    '${acc.displayTitle}: ${customPrompts[acc.id]!}',
+                ].join('\n'))
+        : trimmedPrompt;
+    if (_workspaceMode == HarnessWorkspaceMode.gitWorktree &&
+        !allowDirtyWorktree) {
+      final seqBefore = _runSeq;
+      final workspaceUriBefore = _controller.settings.activeWorkspaceUri;
+      _checkingDirtyWorktree = true;
+      String? warning;
+      try {
+        warning = await _worktrees.dirtyMainRepoWarning(workspaceUriBefore);
+      } finally {
+        _checkingDirtyWorktree = false;
+      }
+      if (_disposed ||
+          seqBefore != _runSeq ||
+          _workspaceMode != HarnessWorkspaceMode.gitWorktree ||
+          _controller.settings.activeWorkspaceUri != workspaceUriBefore) {
+        return;
+      }
+      if (_isSwitchingProfile?.call() == true) {
+        _runError = 'Cannot start a cluster run while switching accounts.';
+        notifyListeners();
+        return;
+      }
+      if (warning != null) {
+        _dirtyWorktreeWarning = warning;
+        notifyListeners();
+        return;
+      }
+    }
+    _dirtyWorktreeWarning = null;
 
     final runId = ++_runSeq;
     _worktrees.currentRunId = runId;
+    _isViewingHistory = false;
+    _currentHistoryId =
+        'run_${DateTime.now().millisecondsSinceEpoch}_${++_historyIdSeq}';
     _runWorkspaceMode = _workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
+    _runIncludeWorkspaceContext = _includeWorkspaceContext;
+    _runAttachWorkspaceToWorkers = _attachWorkspaceToWorkers;
+    _runAutoFailover = _autoFailover;
     _cancelRequested = false;
-    _currentPrompt = trimmedPrompt;
+    _currentPrompt = effectiveRunPrompt;
     _synthesizedOutput = '';
     _preflightNotes = const [];
     _runError = null;
@@ -325,39 +588,40 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
 
     _phase = HarnessPhase.booting;
-    _slices = targets
-        .map(
-          (acc) => HarnessSlice(
-            profileId: acc.id,
-            accountLabel: acc.displayTitle,
-            email: acc.email,
-            planTier: acc.planName,
-            title: _mode == HarnessMode.broadcast
-                ? 'Parallel Run'
-                : 'Preparing…',
-            prompt: _mode == HarnessMode.customSlices
-                ? (_customPrompts[acc.id]?.trim().isNotEmpty == true
-                      ? _customPrompts[acc.id]!.trim()
-                      : trimmedPrompt)
-                : trimmedPrompt,
-            modelOverride: _nodeModelOverrides[acc.id],
-            status: HarnessNodeRunStatus.booting,
-          ),
-        )
-        .toList();
+    _slices = targets.map((acc) {
+      final customPrompt = customPrompts[acc.id] ?? '';
+      final skippedCustom = isCustomMode && customPrompt.isEmpty;
+      return HarnessSlice(
+        profileId: acc.id,
+        accountLabel: acc.displayTitle,
+        email: acc.email,
+        planTier: acc.planName,
+        title: skippedCustom
+            ? 'No task assigned'
+            : _mode == HarnessMode.broadcast
+            ? 'Parallel Run'
+            : 'Preparing…',
+        prompt: isCustomMode ? customPrompt : trimmedPrompt,
+        modelOverride: _nodeModelOverrides[acc.id],
+        status: skippedCustom
+            ? HarnessNodeRunStatus.skipped
+            : HarnessNodeRunStatus.booting,
+        error: skippedCustom ? 'Skipped: no custom task assigned' : null,
+      );
+    }).toList();
     notifyListeners();
 
     final bootResults = await Future.wait([
-      for (final acc in targets)
+      for (final acc in activeTargets)
         _nodes.ensureNodeRunning(acc.id, isCancelled: stale),
     ]);
     if (stale()) return;
 
     final bootedAccounts = <AccountProfile>[];
     final notes = <String>[];
-    for (var i = 0; i < targets.length; i++) {
+    for (var i = 0; i < activeTargets.length; i++) {
       if (stale()) return;
-      final acc = targets[i];
+      final acc = activeTargets[i];
       if (bootResults[i]) {
         bootedAccounts.add(acc);
       } else {
@@ -367,7 +631,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         notes.add('${acc.displayTitle}: $err');
         _updateSliceByProfile(
           acc.id,
-          (s) => s.copyWith(status: HarnessNodeRunStatus.failed, error: err),
+          (s) => s.copyWith(
+            title: s.title == 'Preparing…' ? 'Failed to start' : s.title,
+            status: HarnessNodeRunStatus.failed,
+            error: err,
+            finishedAt: DateTime.now(),
+          ),
         );
       }
     }
@@ -377,6 +646,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         HarnessRunOutcome.failed,
         'None of the selected account workers could start.',
       );
+      await _history.flush();
       return;
     }
 
@@ -387,13 +657,30 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     final defaultModel =
         _controller.selectedModelOption?.id ??
         _controller.settings.selectedModel;
+    ModelOption? resolveModelOption(String? modelId) {
+      final id = modelId?.trim() ?? '';
+      if (id.isNotEmpty) {
+        for (final model in _controller.models) {
+          if (model.id == id) return model;
+        }
+        if (_controller.selectedModelOption?.id == id) {
+          return _controller.selectedModelOption;
+        }
+        return null;
+      }
+      return _controller.selectedModelOption;
+    }
     final preflightErrors = await Future.wait([
       for (final acc in bootedAccounts)
-        _nodes.preflightCheckNode(
-          acc.id,
-          modelId: _nodeModelOverrides[acc.id] ?? defaultModel,
-          isCancelled: stale,
-        ),
+        () {
+          final targetModelId = _nodeModelOverrides[acc.id] ?? defaultModel;
+          return _nodes.preflightCheckNode(
+            acc.id,
+            modelId: targetModelId,
+            modelOption: resolveModelOption(targetModelId),
+            isCancelled: stale,
+          );
+        }(),
     ]);
     if (stale()) return;
 
@@ -408,7 +695,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         notes.add('${acc.displayTitle}: skipped ($err)');
         _updateSliceByProfile(
           acc.id,
-          (s) => s.copyWith(status: HarnessNodeRunStatus.failed, error: err),
+          (s) => s.copyWith(
+            title: s.title == 'Preparing…' ? 'Skipped in pre-flight' : s.title,
+            status: HarnessNodeRunStatus.failed,
+            error: err,
+            finishedAt: DateTime.now(),
+          ),
         );
       }
     }
@@ -419,10 +711,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         HarnessRunOutcome.failed,
         'No selected account passed pre-flight auth/quota checks.',
       );
+      await _history.flush();
       return;
     }
 
-    final wsContext = buildWorkspaceContextSummary();
+    final wsContext = buildWorkspaceContextSummary(
+      includeContext: _runIncludeWorkspaceContext,
+    );
     if (_mode == HarnessMode.autoSplit && readyAccounts.length > 1) {
       _phase = HarnessPhase.decomposing;
       notifyListeners();
@@ -444,6 +739,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           modelId: _nodeModelOverrides[lead.id] ?? defaultModel,
           workspaceUriOverride: null,
           includeWorkspace: false,
+          isCoordinator: true,
           onCascadeStarted: (cid) =>
               _coordinator = (profileId: lead.id, cascadeId: cid),
           onProgress: (_, _, _, _, _) {},
@@ -456,6 +752,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         final outcome = _turnFailure(e);
         if (outcome != HarnessRunOutcome.failed) {
           _finishRun(outcome, 'Decomposition failed: $e');
+          await _history.flush();
           return;
         }
         _decompositionError = 'Decomposition failed: $e';
@@ -463,11 +760,27 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (stale()) return;
       _coordinator = null;
 
-      final parts = parseDecomposedSlices(
+      final decomposed = parseDecomposedSlicesDetailed(
         decomposedRaw,
         readyAccounts.length,
         trimmedPrompt,
       );
+      if (decomposed.warnings.isNotEmpty) {
+        _preflightNotes = [..._preflightNotes, ...decomposed.warnings];
+      }
+      final needsSafetyReview =
+          (_decompositionError != null || decomposed.wasPadded) &&
+          (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree ||
+              _runWorkspaceMode == HarnessWorkspaceMode.sharedWorkspace);
+      if (needsSafetyReview) {
+        final reason =
+            _decompositionError ??
+            'Decomposition returned ${decomposed.parsedCount} of ${readyAccounts.length} unique slices; review the plan before editing files.';
+        if (!_preflightNotes.contains(reason)) {
+          _preflightNotes = [..._preflightNotes, reason];
+        }
+      }
+      final parts = decomposed.slices;
       for (var i = 0; i < readyAccounts.length; i++) {
         if (stale()) return;
         final acc = readyAccounts[i];
@@ -481,7 +794,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           ),
         );
       }
-      if (_reviewPlanBeforeRun) {
+      if (_reviewPlanBeforeRun || needsSafetyReview) {
         _phase = HarnessPhase.awaitingPlanApproval;
         notifyListeners();
         return;
@@ -490,11 +803,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       for (var i = 0; i < readyAccounts.length; i++) {
         if (stale()) return;
         final acc = readyAccounts[i];
-        final custom = _customPrompts[acc.id]?.trim() ?? '';
-        final slicePrompt =
-            _mode == HarnessMode.customSlices && custom.isNotEmpty
-            ? custom
-            : trimmedPrompt;
+        final custom = customPrompts[acc.id] ?? '';
+        final slicePrompt = isCustomMode ? custom : trimmedPrompt;
         _updateSliceByProfile(
           acc.id,
           (s) => s.copyWith(
@@ -511,21 +821,111 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     await _executeCurrentSlices(runId);
   }
 
+  void _markEmptyQueuedSlicesSkipped() {
+    final now = DateTime.now();
+    _slices = [
+      for (final slice in _slices)
+        if (slice.status == HarnessNodeRunStatus.queued &&
+            slice.prompt.trim().isEmpty)
+          slice.copyWith(
+            status: HarnessNodeRunStatus.skipped,
+            error: 'Skipped: empty slice prompt',
+            finishedAt: now,
+          )
+        else
+          slice,
+    ];
+  }
+
   Future<void> approvePlanAndExecute() async {
     if (_disposed || _phase != HarnessPhase.awaitingPlanApproval) return;
-    await _executeCurrentSlices(_runSeq);
+    if (_isSwitchingProfile?.call() == true) {
+      _runError = 'Cannot start a cluster run while switching accounts.';
+      notifyListeners();
+      return;
+    }
+    final runId = _runSeq;
+    bool stale() => _disposed || _cancelRequested || runId != _runSeq;
+    _cancelRequested = false;
+    _markEmptyQueuedSlicesSkipped();
+    final runnable = _slices
+        .where(
+          (s) =>
+              s.status == HarnessNodeRunStatus.queued &&
+              s.prompt.trim().isNotEmpty,
+        )
+        .toList();
+    if (runnable.isEmpty) {
+      _finishRun(
+        HarnessRunOutcome.failed,
+        'No runnable slices remain in the plan.',
+      );
+      await _history.flush();
+      return;
+    }
+
+    _phase = HarnessPhase.booting;
+    notifyListeners();
+
+    final bootResults = await Future.wait([
+      for (final slice in runnable)
+        _nodes.ensureNodeRunning(slice.profileId, isCancelled: stale),
+    ]);
+    if (stale()) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _finishRun(
+        HarnessRunOutcome.cancelled,
+        'Cannot start a cluster run while switching accounts.',
+      );
+      await _history.flush();
+      return;
+    }
+
+    var bootedCount = 0;
+    final notes = List<String>.of(_preflightNotes);
+    for (var i = 0; i < runnable.length; i++) {
+      final slice = runnable[i];
+      if (bootResults[i]) {
+        bootedCount++;
+      } else {
+        final err =
+            _controller.poolWorkerStatusFor(slice.profileId).lastError ??
+            'Worker failed to start';
+        notes.add('${slice.accountLabel}: $err');
+        _updateSliceByProfile(
+          slice.profileId,
+          (s) => s.copyWith(
+            status: HarnessNodeRunStatus.failed,
+            error: err,
+            finishedAt: DateTime.now(),
+          ),
+        );
+      }
+    }
+    _preflightNotes = notes;
+    if (bootedCount == 0) {
+      _finishRun(
+        HarnessRunOutcome.failed,
+        'None of the selected account workers could start.',
+      );
+      await _history.flush();
+      return;
+    }
+
+    await _executeCurrentSlices(runId);
   }
 
   Future<void> _executeCurrentSlices(int runId) async {
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
     if (stale()) return;
+    _markEmptyQueuedSlicesSkipped();
     _phase = HarnessPhase.running;
     notifyListeners();
 
     final runnable = _slices
         .where(
           (s) =>
-              s.status != HarnessNodeRunStatus.failed &&
+              s.status == HarnessNodeRunStatus.queued &&
               s.prompt.trim().isNotEmpty,
         )
         .toList();
@@ -540,6 +940,20 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             _preflightNotes = [..._preflightNotes, message],
       );
       if (stale()) return;
+    } else if (_runWorkspaceMode == HarnessWorkspaceMode.readOnly &&
+        _runAttachWorkspaceToWorkers &&
+        _runWorkspaceUri != null &&
+        _runWorkspaceUri!.isNotEmpty) {
+      await _worktrees.prepare(
+        runId,
+        runnable,
+        stale,
+        workspaceUri: _runWorkspaceUri,
+        detached: true,
+        reportFailure: (message) =>
+            reportCaughtError('HARNESS_READONLY_WORKTREE', message),
+      );
+      if (stale()) return;
     }
 
     await Future.wait([
@@ -552,15 +966,16 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
     // Automatic failover: reassign transient 429/quota/timeout execution failures
     // (never pre-flight excluded nodes where executedByProfileId is null).
-    if (_autoFailover) {
+    if (_runAutoFailover) {
       final failedRetryable = _slices
           .where(
             (s) =>
-                s.status == HarnessNodeRunStatus.failed &&
+                (s.status == HarnessNodeRunStatus.failed ||
+                    s.status == HarnessNodeRunStatus.timedOut) &&
                 s.executedByProfileId != null &&
                 s.reassignedFrom == null &&
                 s.error != null &&
-                isFailoverEligibleError(s.error!),
+                isFailoverEligibleError(s.error!, cascadeId: s.cascadeId),
           )
           .toList();
       final healthyPool = _slices
@@ -594,6 +1009,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     String sliceProfileId, {
     String? overrideExecutorProfileId,
     String? reassignedFromLabel,
+    bool clearReassignedFrom = false,
   }) async {
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
     if (stale()) return;
@@ -603,7 +1019,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (slice == null) return;
     final wtPath = slice.worktreePath;
     if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
-        (wtPath == null || _worktrees.cleaning)) {
+        (wtPath == null || _worktrees.isCleaningRun(runId))) {
       _updateSliceByProfile(
         sliceProfileId,
         (s) => s.copyWith(
@@ -626,12 +1042,17 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         thinkingText: '',
         stepCount: 0,
         recentTools: const [],
+        clearCascadeId: true,
         clearTrajectoryId: true,
         clearPendingInteraction: true,
-        reassignedFrom: reassignedFromLabel ?? s.reassignedFrom,
+        clearWorktreeDiffStat: true,
+        reassignedFrom: reassignedFromLabel,
+        clearReassignedFrom: clearReassignedFrom && reassignedFromLabel == null,
         executedByProfileId: execProfileId,
         clearError: true,
+        clearInteractionError: true,
         startedAt: DateTime.now(),
+        clearFinishedAt: true,
       ),
     );
 
@@ -641,6 +1062,15 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         : slice.prompt;
 
     final wtUri = wtPath == null ? null : pathToFileUri(wtPath);
+    final includeWorkerWorkspace = switch (_runWorkspaceMode) {
+      HarnessWorkspaceMode.sharedWorkspace => true,
+      HarnessWorkspaceMode.gitWorktree => wtUri != null,
+      HarnessWorkspaceMode.readOnly => false,
+    };
+    final effectiveWorkspaceUriOverride =
+        _runWorkspaceMode == HarnessWorkspaceMode.readOnly
+        ? (_runAttachWorkspaceToWorkers ? wtUri : null)
+        : wtUri;
 
     try {
       final finalOutput = await _turns.run(
@@ -656,8 +1086,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             slice.modelOverride ??
             _controller.selectedModelOption?.id ??
             _controller.settings.selectedModel,
-        workspaceUriOverride: wtUri,
-        includeWorkspace: _includeWorkspaceContext,
+        workspaceUriOverride: effectiveWorkspaceUriOverride,
+        includeWorkspace: includeWorkerWorkspace,
         onCascadeStarted: (cid) => _updateSliceByProfile(
           sliceProfileId,
           (s) => s.copyWith(cascadeId: cid),
@@ -676,12 +1106,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
                 recentTools: tools,
                 pendingInteractionStep: waitingStep,
                 clearPendingInteraction: waitingStep == null,
+                clearInteractionError:
+                    waitingStep == null ||
+                    waitingStep.index != s.pendingInteractionStep?.index,
                 status: waitingStep != null
                     ? HarnessNodeRunStatus.waiting
-                    : (s.status == HarnessNodeRunStatus.waiting
-                          ? HarnessNodeRunStatus.running
-                          : s.status),
+                    : s.status,
               ),
+              throttle: true,
             ),
         onWaitingChanged: (waiting, step) => _updateSliceByProfile(
           sliceProfileId,
@@ -691,6 +1123,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
                 : HarnessNodeRunStatus.running,
             pendingInteractionStep: step,
             clearPendingInteraction: !waiting,
+            clearInteractionError:
+                !waiting || step?.index != s.pendingInteractionStep?.index,
           ),
         ),
         isCancelled: stale,
@@ -698,8 +1132,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (stale()) return;
 
       String? diffStat;
-      if (slice.worktreePath != null && slice.worktreePath!.isNotEmpty) {
-        diffStat = await _worktrees.collectDiffStat(slice.worktreePath!);
+      if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
+          slice.worktreePath != null &&
+          slice.worktreePath!.isNotEmpty) {
+        diffStat = await _worktrees.collectDiffStat(
+          slice.worktreePath!,
+          runId: runId,
+          profileId: sliceProfileId,
+        );
       }
       if (stale()) return;
       _updateSliceByProfile(
@@ -709,6 +1149,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           outputText: finalOutput.isNotEmpty ? finalOutput : s.outputText,
           worktreeDiffStat: diffStat,
           clearPendingInteraction: true,
+          clearError: true,
+          clearInteractionError: true,
           finishedAt: DateTime.now(),
         ),
       );
@@ -724,6 +1166,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             _ => HarnessNodeRunStatus.failed,
           },
           clearPendingInteraction: true,
+          clearInteractionError: true,
           error: e.toString(),
           finishedAt: DateTime.now(),
         ),
@@ -754,7 +1197,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       final resp = await _controller.poolRpc(
         slice.effectiveProfileId,
         'GetAllCascadeTrajectories',
-        const <String, dynamic>{},
+        const {'excludeSubtrajectories': true},
         kLanguageServerService,
         const Duration(seconds: 10),
       );
@@ -774,45 +1217,150 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     String sliceProfileId, {
     required bool allow,
   }) async {
-    if (_disposed) return;
+    if (_disposed || _cancelRequested) return;
+    final slice = _slices
+        .where((s) => s.profileId == sliceProfileId)
+        .firstOrNull;
+    final cascadeId = slice?.cascadeId;
+    final step = slice?.pendingInteractionStep;
+    if (slice == null ||
+        cascadeId == null ||
+        cascadeId.isEmpty ||
+        step == null) {
+      return;
+    }
+    if (allow &&
+        _runWorkspaceMode == HarnessWorkspaceMode.readOnly &&
+        isReadOnlyBlockedInteraction(step)) {
+      _controller.logDiag(
+        'WARN',
+        'HARNESS_INTERACTION',
+        'Refusing Allow for ${step.kind.name} on step ${step.index} in Read-Only mode '
+            '(profile=$sliceProfileId)',
+      );
+      return;
+    }
+    final interactionPayload = interactionDecision(
+      step,
+      allow: allow,
+      logDiag: _controller.logDiag,
+    );
+    if (interactionPayload == null) {
+      if (isAskQuestionInteraction(step)) {
+        _controller.logDiag(
+          'WARN',
+          'HARNESS_INTERACTION',
+          'Refusing binary Allow/Deny for askQuestion on step ${step.index} '
+              '(profile=$sliceProfileId)',
+        );
+      }
+      return;
+    }
+    await _sendNodeInteraction(
+      sliceProfileId,
+      interactionPayload: interactionPayload,
+      expectedStepIndex: step.index,
+    );
+  }
+
+  /// Sends an `askQuestion` answer directly to the executing worker node's
+  /// `language_server` via `poolRpc`.
+  Future<void> submitNodeAskQuestion(
+    String sliceProfileId,
+    List<Map<String, dynamic>> responses, {
+    bool cancelled = false,
+    int? expectedStepIndex,
+  }) async {
+    if (_disposed || _cancelRequested) return;
+    final slice = _slices
+        .where((s) => s.profileId == sliceProfileId)
+        .firstOrNull;
+    final cascadeId = slice?.cascadeId;
+    final step = slice?.pendingInteractionStep;
+    if (slice == null ||
+        cascadeId == null ||
+        cascadeId.isEmpty ||
+        step == null) {
+      return;
+    }
+    if (expectedStepIndex != null && step.index != expectedStepIndex) {
+      _controller.logDiag(
+        'WARN',
+        'HARNESS_INTERACTION',
+        'Refusing stale askQuestion response for step $expectedStepIndex; '
+            'current step is ${step.index} (profile=$sliceProfileId)',
+      );
+      return;
+    }
+    if (!isAskQuestionInteraction(step)) {
+      _controller.logDiag(
+        'WARN',
+        'HARNESS_INTERACTION',
+        'Refusing askQuestion response for non-askQuestion step ${step.index} '
+            '(profile=$sliceProfileId, '
+            'keys=${step.requestedInteraction?.keys.toList()})',
+      );
+      return;
+    }
+    await _sendNodeInteraction(
+      sliceProfileId,
+      interactionPayload: askQuestionDecision(responses, cancelled: cancelled),
+      expectedStepIndex: expectedStepIndex ?? step.index,
+    );
+  }
+
+  Future<void> _sendNodeInteraction(
+    String sliceProfileId, {
+    required Map<String, dynamic> interactionPayload,
+    int? expectedStepIndex,
+  }) async {
+    if (_disposed || _cancelRequested) return;
     final runId = _runSeq;
     final slice = _slices
         .where((s) => s.profileId == sliceProfileId)
         .firstOrNull;
     final cascadeId = slice?.cascadeId;
     final step = slice?.pendingInteractionStep;
-    if (slice == null || cascadeId == null || step == null) return;
-    if (!_inFlightNodeInteractions.add(sliceProfileId)) return;
+    if (slice == null ||
+        cascadeId == null ||
+        cascadeId.isEmpty ||
+        step == null) {
+      return;
+    }
+    if (expectedStepIndex != null && step.index != expectedStepIndex) return;
+    if (_inFlightNodeInteractions.containsKey(sliceProfileId)) return;
+    final token = ++_nodeInteractionTokenSeq;
+    _inFlightNodeInteractions[sliceProfileId] = token;
     notifyListeners();
 
-    final interactionPayload = switch (step.kind) {
-      ChatStepKind.runCommand => {
-        'runCommand': {'confirm': allow},
-      },
-      ChatStepKind.mcpTool => {
-        'mcp': {'confirm': allow},
-      },
-      _ => {
-        'permission': {'allow': allow},
-      },
-    };
     try {
       final trajectoryId = await _resolveNodeTrajectoryId(slice, cascadeId);
       if (_disposed || _cancelRequested || runId != _runSeq) return;
-      if (trajectoryId != cascadeId && slice.trajectoryId != trajectoryId) {
+      final currentSlice = _slices
+          .where((s) => s.profileId == sliceProfileId)
+          .firstOrNull;
+      final currentStep = currentSlice?.pendingInteractionStep;
+      if (currentSlice == null ||
+          currentSlice.cascadeId != cascadeId ||
+          currentStep == null ||
+          currentStep.index != step.index) {
+        return;
+      }
+      if (trajectoryId != cascadeId &&
+          currentSlice.trajectoryId != trajectoryId) {
         _updateSliceByProfile(
           sliceProfileId,
           (s) => s.copyWith(trajectoryId: trajectoryId),
         );
       }
       await _controller.poolRpc(
-        slice.effectiveProfileId,
+        currentSlice.effectiveProfileId,
         'HandleCascadeUserInteraction',
         {
           'cascadeId': cascadeId,
           'interaction': {
             'trajectoryId': trajectoryId,
-            'stepIndex': step.index,
+            'stepIndex': currentStep.index,
             ...interactionPayload,
           },
         },
@@ -820,25 +1368,44 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (_disposed || _cancelRequested || runId != _runSeq) return;
       _updateSliceByProfile(
         sliceProfileId,
-        (s) => s.status == HarnessNodeRunStatus.waiting
-            ? s.copyWith(
-                status: HarnessNodeRunStatus.running,
-                clearPendingInteraction: true,
-              )
-            : s.copyWith(clearPendingInteraction: true),
+        (s) => s.cascadeId == cascadeId &&
+                s.pendingInteractionStep?.index == step.index
+            ? (s.status == HarnessNodeRunStatus.waiting
+                  ? s.copyWith(
+                      status: HarnessNodeRunStatus.running,
+                      clearPendingInteraction: true,
+                      clearInteractionError: true,
+                    )
+                  : s.copyWith(
+                      clearPendingInteraction: true,
+                      clearInteractionError: true,
+                    ))
+            : s,
       );
     } catch (e) {
       reportCaughtError('HARNESS_INTERACTION', e);
       if (_disposed || _cancelRequested || runId != _runSeq) return;
       _updateSliceByProfile(
         sliceProfileId,
-        (s) => s.copyWith(error: 'Failed to respond: $e'),
+        (s) => s.cascadeId == cascadeId &&
+                s.status != HarnessNodeRunStatus.completed &&
+                s.pendingInteractionStep?.index == step.index
+            ? s.copyWith(interactionError: 'Failed to respond: $e')
+            : s,
       );
     } finally {
-      _inFlightNodeInteractions.remove(sliceProfileId);
-      if (!_disposed) notifyListeners();
+      final removed = _inFlightNodeInteractions[sliceProfileId] == token;
+      if (removed) {
+        _inFlightNodeInteractions.remove(sliceProfileId);
+      }
+      if (!_disposed && removed && runId == _runSeq) {
+        notifyListeners();
+      }
     }
   }
+
+  @visibleForTesting
+  void debugSetPhase(HarnessPhase phase) => _phase = phase;
 
   Future<void> retryNode(String profileId) async {
     if (_disposed ||
@@ -849,13 +1416,21 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         _worktrees.merging) {
       return;
     }
+    if (_isSwitchingProfile?.call() == true) {
+      _runError = 'Cannot start a cluster run while switching accounts.';
+      notifyListeners();
+      return;
+    }
     _nodes.cancelAutoSleep();
     final slice = _slices.where((s) => s.profileId == profileId).firstOrNull;
     if (slice == null) return;
     final runId = ++_runSeq;
+    _worktrees.adoptRun(runId);
     _cancelRequested = false;
     _outcome = null;
     _runError = null;
+    _runStartedAt = DateTime.now();
+    _runFinishedAt = null;
     _phase = HarnessPhase.running;
     notifyListeners();
     final ok = await _nodes.ensureNodeRunning(
@@ -863,20 +1438,31 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       isCancelled: () => _cancelRequested || runId != _runSeq,
     );
     if (_disposed || _cancelRequested || runId != _runSeq) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _finishRun(
+        HarnessRunOutcome.cancelled,
+        'Cannot start a cluster run while switching accounts.',
+      );
+      await _history.flush();
+      return;
+    }
     if (!ok) {
       _updateSliceByProfile(
         profileId,
         (s) => s.copyWith(
           status: HarnessNodeRunStatus.failed,
+          clearReassignedFrom: true,
           error:
               _controller.poolWorkerStatusFor(profileId).lastError ??
               'Worker failed to start',
+          finishedAt: DateTime.now(),
         ),
       );
       _finishRun(HarnessRunOutcome.failed, 'Worker failed to start.');
+      await _history.flush();
       return;
     }
-    await _runNodeSlice(runId, profileId);
+    await _runNodeSlice(runId, profileId, clearReassignedFrom: true);
     if (_disposed || _cancelRequested || runId != _runSeq) return;
     await synthesizeNow(runId: runId);
   }
@@ -911,6 +1497,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       HarnessRunOutcome.cancelled => HarnessNodeRunStatus.cancelled,
       _ => null,
     };
+    final unfinishedTitle = switch (outcome) {
+      HarnessRunOutcome.failed => 'Failed',
+      HarnessRunOutcome.timedOut => 'Timed out',
+      HarnessRunOutcome.cancelled => 'Cancelled',
+      _ => null,
+    };
     if (unfinished != null) {
       _slices = [
         for (final slice in _slices)
@@ -919,17 +1511,21 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             HarnessNodeRunStatus.queued ||
             HarnessNodeRunStatus.running ||
             HarnessNodeRunStatus.waiting => slice.copyWith(
+              title: slice.title == 'Preparing…'
+                  ? unfinishedTitle
+                  : slice.title,
               status: unfinished,
               error: error,
               finishedAt: _runFinishedAt,
               clearPendingInteraction: true,
+              clearInteractionError: true,
             ),
             _ => slice,
           },
       ];
     }
     _persistCurrentRunToHistory();
-    _nodes.scheduleAutoSleepIfNeeded();
+    _nodes.scheduleAutoSleepIfNeeded(afterRun: true);
     notifyListeners();
   }
 
@@ -942,7 +1538,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     bool stale() => _disposed || _cancelRequested || activeRunId != _runSeq;
     if (stale()) return;
 
-    final completed = _slices
+    final activeSlices = _slices
+        .where((s) => s.status != HarnessNodeRunStatus.skipped)
+        .toList();
+    final completed = activeSlices
         .where(
           (s) =>
               s.status == HarnessNodeRunStatus.completed &&
@@ -952,32 +1551,36 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
     if (completed.isEmpty) {
       final outcome =
-          _slices.any((s) => s.status == HarnessNodeRunStatus.timedOut)
+          activeSlices.any((s) => s.status == HarnessNodeRunStatus.timedOut)
           ? HarnessRunOutcome.timedOut
-          : _slices.isNotEmpty &&
-                _slices.every((s) => s.status == HarnessNodeRunStatus.cancelled)
+          : activeSlices.isNotEmpty &&
+                activeSlices.every(
+                  (s) => s.status == HarnessNodeRunStatus.cancelled,
+                )
           ? HarnessRunOutcome.cancelled
           : HarnessRunOutcome.failed;
-      final detail = _slices
+      final detail = activeSlices
           .map((s) => s.error)
           .whereType<String>()
           .firstOrNull;
       _synthesizedOutput = '';
       _finishRun(outcome, detail ?? 'No worker nodes completed with output.');
+      await _history.flush();
       return;
     }
 
     final partialError =
         _decompositionError ??
-        (completed.length == _slices.length
+        (completed.length == activeSlices.length
             ? null
-            : '${completed.length} of ${_slices.length} worker slices completed with output.');
+            : '${completed.length} of ${activeSlices.length} worker slices completed with output.');
     final outcome = partialError == null
         ? HarnessRunOutcome.success
         : HarnessRunOutcome.partial;
-    if (completed.length == 1 && _slices.length == 1) {
+    if (completed.length == 1) {
       _synthesizedOutput = completed.single.outputText;
       _finishRun(outcome, partialError);
+      await _history.flush();
       return;
     }
 
@@ -993,25 +1596,34 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         : completed.first.effectiveProfileId;
 
     try {
+      final leadReady = await _nodes.ensureNodeRunning(
+        leadProfileId,
+        isCancelled: stale,
+      );
+      if (stale()) return;
+      if (!leadReady) {
+        throw StateError('Coordinator worker failed to start for synthesis.');
+      }
       final merged = await _turns.run(
         workspaceMode: _runWorkspaceMode,
         workspaceUri: _runWorkspaceUri,
         runId: activeRunId,
         streamTag: 'synthesize',
         profileId: leadProfileId,
-        prompt: buildSynthesisPrompt(_currentPrompt, _slices),
+        prompt: buildSynthesisPrompt(_currentPrompt, activeSlices),
         modelId:
             _nodeModelOverrides[leadProfileId] ??
             _controller.selectedModelOption?.id ??
             _controller.settings.selectedModel,
         workspaceUriOverride: null,
         includeWorkspace: false,
+        isCoordinator: true,
         onCascadeStarted: (cid) =>
             _coordinator = (profileId: leadProfileId, cascadeId: cid),
         onProgress: (text, _, _, _, _) {
-          if (text.isNotEmpty) {
+          if (text.isNotEmpty && text != _synthesizedOutput) {
             _synthesizedOutput = text;
-            notifyListeners();
+            _scheduleProgressNotify();
           }
         },
         onWaitingChanged: (_, _) {},
@@ -1023,14 +1635,16 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       }
       _synthesizedOutput = merged;
       _finishRun(outcome, partialError);
+      await _history.flush();
     } catch (e) {
       if (stale()) return;
       reportCaughtError('HARNESS_SYNTHESIZE', e);
       _synthesizedOutput = _fallbackConcatenation(completed);
       _finishRun(
-        _turnFailure(e),
+        HarnessRunOutcome.partial,
         'Synthesis failed ($e); showing combined worker outputs.',
       );
+      await _history.flush();
     }
   }
 
@@ -1082,8 +1696,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
                   s.status == HarnessNodeRunStatus.queued ||
                   s.status == HarnessNodeRunStatus.booting
               ? s.copyWith(
+                  title: s.title == 'Preparing…' ? 'Cancelled' : s.title,
                   status: HarnessNodeRunStatus.cancelled,
                   clearPendingInteraction: true,
+                  clearInteractionError: true,
                   finishedAt: DateTime.now(),
                 )
               : s,
@@ -1097,12 +1713,15 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (cancellations.isNotEmpty) {
       await Future.wait(cancellations);
     }
-    if (runId == _runSeq) _nodes.scheduleAutoSleepIfNeeded();
+    await _history.flush();
+    if (runId == _runSeq) _nodes.scheduleAutoSleepIfNeeded(afterRun: true);
   }
 
   void resetRun() {
     if (_disposed || isRunning) return;
     _worktrees.reset();
+    _isViewingHistory = false;
+    _currentHistoryId = null;
     _phase = HarnessPhase.idle;
     _outcome = null;
     _runSeq++;
@@ -1111,8 +1730,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _preflightNotes = const [];
     _synthesizedOutput = '';
     _runError = null;
+    _dirtyWorktreeWarning = null;
     _runStartedAt = null;
     _runFinishedAt = null;
+    _nodes.scheduleAutoSleepIfNeeded();
     notifyListeners();
   }
 
@@ -1121,12 +1742,18 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _runSeq++;
     _cancelRequested = false;
     _worktrees.currentRunId = null;
+    _isViewingHistory = true;
+    _currentHistoryId = record.id.isNotEmpty ? record.id : null;
     _decompositionError = null;
+    _dirtyWorktreeWarning = null;
     _currentPrompt = record.prompt;
     _mode = record.mode;
     _workspaceMode = record.workspaceMode;
     _runWorkspaceMode = record.workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
+    _runIncludeWorkspaceContext = _includeWorkspaceContext;
+    _runAttachWorkspaceToWorkers = _attachWorkspaceToWorkers;
+    _runAutoFailover = _autoFailover;
     _phase = record.phase;
     _outcome = record.outcome;
     _slices = List<HarnessSlice>.of(record.slices);
@@ -1134,21 +1761,24 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _runError = record.error;
     _preflightNotes = const [];
     _runStartedAt = record.timestamp;
-    _runFinishedAt = record.timestamp;
+    _runFinishedAt = record.finishedAt;
     notifyListeners();
   }
 
   void clearRunHistory() {
     _history.records = const [];
-    _history.save();
+    unawaited(_history.save());
     notifyListeners();
   }
 
   void _persistCurrentRunToHistory() {
     if (_slices.isEmpty && _synthesizedOutput.isEmpty) return;
+    final id = _currentHistoryId ??=
+        'run_${DateTime.now().millisecondsSinceEpoch}_${++_historyIdSeq}';
     final rec = HarnessRunRecord(
-      id: 'run_${DateTime.now().millisecondsSinceEpoch}',
+      id: id,
       timestamp: _runStartedAt ?? DateTime.now(),
+      finishedAt: _runFinishedAt,
       mode: _mode,
       workspaceMode: _runWorkspaceMode,
       prompt: _currentPrompt,
@@ -1158,11 +1788,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       error: _runError,
       outcome: _outcome,
     );
-    _history.records = [
-      rec,
-      ..._history.records,
-    ].take(maxHistoryEntries).toList();
-    _history.save();
+    _history.upsert(rec);
+    unawaited(_history.save());
   }
 
   void onWorkerStatusChanged() {
@@ -1170,17 +1797,73 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _onProgressNotifyTimer() {
+    if (_disposed) {
+      _progressNotifyTimer = null;
+      _hasPendingProgressNotify = false;
+      return;
+    }
+    if (_hasPendingProgressNotify) {
+      _hasPendingProgressNotify = false;
+      _progressNotifyTimer = Timer(
+        progressNotifyInterval,
+        _onProgressNotifyTimer,
+      );
+      super.notifyListeners();
+    } else {
+      _progressNotifyTimer = null;
+    }
+  }
+
+  void _scheduleProgressNotify() {
+    if (_disposed) return;
+    if (_progressNotifyTimer != null) {
+      _hasPendingProgressNotify = true;
+      return;
+    }
+    _hasPendingProgressNotify = false;
+    _progressNotifyTimer = Timer(
+      progressNotifyInterval,
+      _onProgressNotifyTimer,
+    );
+    super.notifyListeners();
+  }
+
+  @override
+  void notifyListeners() {
+    _progressNotifyTimer?.cancel();
+    _progressNotifyTimer = null;
+    _hasPendingProgressNotify = false;
+    super.notifyListeners();
+  }
+
   void _updateSliceByProfile(
     String profileId,
-    HarnessSlice Function(HarnessSlice) transform,
-  ) {
+    HarnessSlice Function(HarnessSlice) transform, {
+    bool throttle = false,
+  }) {
     if (_disposed) return;
     final idx = _slices.indexWhere((s) => s.profileId == profileId);
     if (idx == -1) return;
+    final prev = _slices[idx];
+    final updated = transform(prev);
+    if (_sliceEquals(prev, updated)) return;
     final next = List<HarnessSlice>.of(_slices);
-    next[idx] = transform(next[idx]);
+    next[idx] = updated;
     _slices = next;
-    notifyListeners();
+    final isUrgent =
+        !throttle ||
+        prev.status != updated.status ||
+        prev.error != updated.error ||
+        !_chatStepEquals(
+          prev.pendingInteractionStep,
+          updated.pendingInteractionStep,
+        );
+    if (isUrgent) {
+      notifyListeners();
+    } else {
+      _scheduleProgressNotify();
+    }
   }
 
   @override
@@ -1188,6 +1871,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _cancelRequested = true;
+    _progressNotifyTimer?.cancel();
+    _progressNotifyTimer = null;
+    _hasPendingProgressNotify = false;
     _inFlightNodeInteractions.clear();
     _nodes.dispose();
     _turns.stopAll();

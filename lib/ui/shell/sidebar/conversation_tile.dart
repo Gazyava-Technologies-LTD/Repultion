@@ -1,13 +1,24 @@
+import 'package:flutter/services.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
 import '../layout.dart';
 
+class _RenameConversationIntent extends Intent {
+  const _RenameConversationIntent();
+}
+
+class _OpenConversationMenuIntent extends Intent {
+  const _OpenConversationMenuIntent();
+}
+
 class SidebarConversationTile extends StatefulWidget {
   const SidebarConversationTile({
     super.key,
+    required this.controller,
     required this.item,
     required this.selected,
     required this.onTap,
@@ -19,6 +30,7 @@ class SidebarConversationTile extends StatefulWidget {
     required this.onDelete,
   });
 
+  final AgyController controller;
   final ConversationSummary item;
   final bool selected;
   final VoidCallback onTap;
@@ -27,7 +39,7 @@ class SidebarConversationTile extends StatefulWidget {
   final VoidCallback onRename;
   final VoidCallback onFork;
   final VoidCallback onCopyMarkdown;
-  final VoidCallback onDelete;
+  final void Function(bool Function() isCurrent) onDelete;
 
   @override
   State<SidebarConversationTile> createState() =>
@@ -36,8 +48,21 @@ class SidebarConversationTile extends StatefulWidget {
 
 class _SidebarConversationTileState extends State<SidebarConversationTile> {
   bool hovered = false;
+  bool focused = false;
+
+  void _openMenuFromKeyboard() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    openContextMenu(box.localToGlobal(Offset(box.size.width - 26, box.size.height)));
+  }
 
   Future<void> openContextMenu(Offset globalPos) async {
+    final target = widget;
+    final isCurrentContext = target.controller.captureConversationContext();
+    bool isCurrent() =>
+        mounted &&
+        identical(widget.controller, target.controller) &&
+        isCurrentContext();
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
@@ -59,7 +84,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             ],
           ),
         ),
-        if (widget.onOpenInSplit != null)
+        if (target.onOpenInSplit != null)
           const PopupMenuItem(
             value: 'split',
             child: Row(
@@ -75,13 +100,13 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           child: Row(
             children: [
               Icon(
-                widget.item.pinned
+                target.item.pinned
                     ? Icons.push_pin_outlined
                     : Icons.push_pin_rounded,
                 size: 15,
               ),
               const SizedBox(width: 8),
-              Flexible(child: Text(widget.item.pinned ? 'Unpin' : 'Pin')),
+              Flexible(child: Text(target.item.pinned ? 'Unpin' : 'Pin')),
             ],
           ),
         ),
@@ -127,13 +152,14 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
         ),
       ],
     );
-    if (selected == 'open') widget.onTap();
-    if (selected == 'split') widget.onOpenInSplit?.call();
-    if (selected == 'pin') widget.onTogglePin();
-    if (selected == 'rename') widget.onRename();
-    if (selected == 'fork') widget.onFork();
-    if (selected == 'markdown') widget.onCopyMarkdown();
-    if (selected == 'delete') widget.onDelete();
+    if (!isCurrent()) return;
+    if (selected == 'open') target.onTap();
+    if (selected == 'split') target.onOpenInSplit?.call();
+    if (selected == 'pin') target.onTogglePin();
+    if (selected == 'rename') target.onRename();
+    if (selected == 'fork') target.onFork();
+    if (selected == 'markdown') target.onCopyMarkdown();
+    if (selected == 'delete') target.onDelete(isCurrent);
   }
 
   @override
@@ -142,10 +168,44 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
     final secondary = widget.selected
         ? scheme.onSecondaryContainer
         : scheme.onSurfaceVariant;
-    return MouseRegion(
-      onEnter: (_) => setState(() => hovered = true),
-      onExit: (_) => setState(() => hovered = false),
-      child: GestureDetector(
+    final showActions = hovered || focused;
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.f2): _RenameConversationIntent(),
+        SingleActivator(LogicalKeyboardKey.contextMenu):
+            _OpenConversationMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            _OpenConversationMenuIntent(),
+      },
+      child: Actions(
+        actions: {
+          _RenameConversationIntent: CallbackAction<_RenameConversationIntent>(
+            onInvoke: (_) {
+              widget.onRename();
+              return null;
+            },
+          ),
+          _OpenConversationMenuIntent:
+              CallbackAction<_OpenConversationMenuIntent>(
+                onInvoke: (_) {
+                  _openMenuFromKeyboard();
+                  return null;
+                },
+              ),
+        },
+        child: Focus(
+          canRequestFocus: false,
+          onFocusChange: (v) {
+            if (focused != v) setState(() => focused = v);
+          },
+          child: MouseRegion(
+            onEnter: (_) {
+              if (!hovered) setState(() => hovered = true);
+            },
+            onExit: (_) {
+              if (hovered) setState(() => hovered = false);
+            },
+            child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
         child: Padding(
@@ -159,7 +219,6 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: widget.onTap,
-              onDoubleTap: widget.onRename,
               child: Container(
                 constraints: const BoxConstraints(minHeight: 32),
                 padding: const EdgeInsets.symmetric(
@@ -207,7 +266,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    if (hovered)
+                    if (showActions)
                       Builder(
                         builder: (btnCtx) => Tooltip(
                           message: 'Conversation actions',
@@ -265,6 +324,9 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
               ),
             ),
           ),
+        ),
+      ),
+        ),
         ),
       ),
     );

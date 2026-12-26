@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn rpc_slots_remain_reserved_for_undelivered_results() {
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let enqueue =
         |id: usize| service.rpc_async(id.to_string(), String::new(), String::new(), String::new());
     for id in 0..MAX_PENDING_RPCS {
@@ -23,7 +23,7 @@ fn rpc_slots_remain_reserved_for_undelivered_results() {
 fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let listener = service
         .rt
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -40,7 +40,7 @@ fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
         )
         .unwrap();
     service.rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(TEST_TIMEOUT, async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0; 1024];
             assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
@@ -70,7 +70,7 @@ fn rpc_rejects_response_chunks_when_the_global_budget_is_full() {
 fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
     use tokio::io::AsyncReadExt;
 
-    let service = AgyService::new().unwrap();
+    let (_data_dir, service) = test_service();
     let listener = service
         .rt
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -87,7 +87,7 @@ fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
     };
     enqueue("cancel").unwrap();
     let mut socket = service.rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(TEST_TIMEOUT, async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0; 1024];
             assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
@@ -101,7 +101,7 @@ fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
     assert!(!service.cancel_rpc("cancel"));
     service.rt.block_on(async {
         let mut remainder = Vec::new();
-        tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut remainder))
+        tokio::time::timeout(TEST_TIMEOUT, socket.read_to_end(&mut remainder))
             .await
             .unwrap()
             .unwrap();
@@ -123,3 +123,39 @@ fn cancel_rpc_aborts_network_work_and_releases_slot_and_bytes() {
         .to_string()
         .contains("shutting down"));
 }
+
+#[test]
+fn init_after_shutdown_accepts_rpcs_again() {
+    let (_data_dir, service) = test_service();
+    service.shutdown();
+    assert!(service
+        .rpc_async(
+            "while-stopped".to_owned(),
+            "svc".to_owned(),
+            "Unary".to_owned(),
+            "{}".to_owned(),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("shutting down"));
+
+    service
+        .init(crate::service::InitOptions::default())
+        .unwrap();
+    let result = service.rpc_async(
+        "after-reopen".to_owned(),
+        "svc".to_owned(),
+        "Unary".to_owned(),
+        "{}".to_owned(),
+    );
+    assert!(
+        result.is_ok(),
+        "expected rpc_async after shutdown+init not to fail with shutting down, got: {result:?}"
+    );
+    assert!(service.poll_events().iter().any(|event| matches!(
+        event,
+        CoreEvent::RpcResult { request_id, error: Some(error), .. }
+            if request_id == "after-reopen" && !error.contains("shutting down")
+    )));
+}
+

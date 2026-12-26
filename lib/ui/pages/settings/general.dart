@@ -41,6 +41,20 @@ class GeneralSettings extends StatelessWidget {
             ..._buildCommandPermissions(context),
           ],
         ),
+        const SettingsHeading('Privacy'),
+        SettingsGroup(
+          children: [
+            switchTile(
+              context,
+              title: 'Automatically load remote Markdown images',
+              subtitle: 'Image hosts can see your IP address when images load.',
+              value: ctrl.settings.loadRemoteImages,
+              onChanged: (value) => ctrl.updateClientSettings(
+                ctrl.settings.copyWith(loadRemoteImages: value),
+              ),
+            ),
+          ],
+        ),
         ..._buildInputBox(context),
         _VoiceSettingsSection(ctrl),
       ],
@@ -165,18 +179,22 @@ class GeneralSettings extends StatelessWidget {
         title: 'Command allowlist',
         subtitle: 'Commands always permitted without confirmation.',
         items: gus.commandAllowlist,
+        readItems: () => ctrl.geminiUserSettings.commandAllowlist,
         hintText: 'e.g. git status, cargo test',
-        onChanged: (next) =>
-            ctrl.updateGeminiUserSettings(gus.copyWith(commandAllowlist: next)),
+        onChanged: (next) => ctrl.updateGeminiUserSettings(
+          ctrl.geminiUserSettings.copyWith(commandAllowlist: next),
+        ),
       ),
       _buildCommandListTile(
         context,
         title: 'Command denylist',
         subtitle: 'Commands always blocked from execution.',
         items: gus.commandDenylist,
+        readItems: () => ctrl.geminiUserSettings.commandDenylist,
         hintText: 'e.g. rm -rf, format',
-        onChanged: (next) =>
-            ctrl.updateGeminiUserSettings(gus.copyWith(commandDenylist: next)),
+        onChanged: (next) => ctrl.updateGeminiUserSettings(
+          ctrl.geminiUserSettings.copyWith(commandDenylist: next),
+        ),
       ),
       settingTile(
         context,
@@ -384,41 +402,48 @@ class GeneralSettings extends StatelessWidget {
     required String title,
     required String subtitle,
     required List<String> items,
+    required List<String> Function() readItems,
     required String hintText,
     required ValueChanged<List<String>> onChanged,
   }) {
     final textTheme = Theme.of(context).textTheme;
 
     Future<void> promptAdd() async {
-      final ctrl = TextEditingController();
-      final added = await showManagedDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Add to $title'),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: agyFieldDecoration(ctx, hintText: hintText),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+      if (ModalRoute.of(context)?.isCurrent != true) return;
+      final textCtrl = TextEditingController();
+      String? added;
+      try {
+        added = await showManagedDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Add to $title'),
+            content: TextField(
+              controller: textCtrl,
+              autofocus: true,
+              decoration: agyFieldDecoration(ctx, hintText: hintText),
+              onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => popRouteOnce(ctx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
+                child: const Text('Add'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-              child: const Text('Add'),
-            ),
-          ],
-        ),
-      );
-      ctrl.dispose();
+        );
+      } finally {
+        textCtrl.dispose();
+      }
+      final currentItems = readItems();
       if (context.mounted &&
           added != null &&
           added.isNotEmpty &&
-          !items.contains(added)) {
-        onChanged([...items, added]);
+          !currentItems.contains(added)) {
+        onChanged([...currentItems, added]);
       }
     }
 
@@ -448,8 +473,9 @@ class GeneralSettings extends StatelessWidget {
                         fontFamily: kCodeFontFamily,
                       ),
                     ),
-                    onDeleted: () =>
-                        onChanged(items.where((x) => x != item).toList()),
+                    onDeleted: () => onChanged(
+                      readItems().where((x) => x != item).toList(),
+                    ),
                   ),
               ],
             ),
@@ -492,7 +518,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     ),
     (
       'OpenAI',
-      'https://api.openai.com/openai/v1/audio/transcriptions',
+      'https://api.openai.com/v1/audio/transcriptions',
       'whisper-1',
     ),
     (
@@ -560,7 +586,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                     selected: isLocal ? 'local' : 'openai_compatible',
                     onSelected: (v) {
                       ctrl.updateClientSettings(
-                        settings.copyWith(voiceEngine: v),
+                        ctrl.settings.copyWith(voiceEngine: v),
                       );
                       if (v == 'local') {
                         unawaited(ctrl.refreshVoiceStatus());
@@ -661,8 +687,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             initialValue: currentId,
             onSelected: (v) => ctrl.updateClientSettings(
               v.isEmpty
-                  ? settings.copyWith(clearVoiceInputDevice: true)
-                  : settings.copyWith(voiceInputDevice: v),
+                  ? ctrl.settings.copyWith(clearVoiceInputDevice: true)
+                  : ctrl.settings.copyWith(voiceInputDevice: v),
             ),
             items: [
               const PopupMenuItem<String>(
@@ -709,8 +735,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         context,
         label: label,
         initialValue: current,
-        onSelected: (v) =>
-            ctrl.updateClientSettings(settings.copyWith(voiceLanguage: v)),
+        onSelected: (v) => ctrl.updateClientSettings(
+          ctrl.settings.copyWith(voiceLanguage: v),
+        ),
         items: [
           for (final entry in _languages)
             PopupMenuItem<String>(value: entry.$1, child: Text(entry.$2)),
@@ -756,7 +783,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         label: label,
         initialValue: settings.voiceModelId,
         onSelected: (v) {
-          ctrl.updateClientSettings(settings.copyWith(voiceModelId: v));
+          ctrl.updateClientSettings(ctrl.settings.copyWith(voiceModelId: v));
           unawaited(ctrl.refreshVoiceStatus());
         },
         items: [
@@ -790,9 +817,10 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     final modelInstalled = modelInfo?.installed ?? status.activeModelInstalled;
     final ready = status.runtimeInstalled && modelInstalled;
 
-    if (state.isInstalling) {
+    if (state.isInstalling || state.isCancelling) {
       final reduceMotion = MediaQuery.disableAnimationsOf(context);
-      final progress = state.progress > 0 && state.progress <= 1.0
+      final isCancelling = state.isCancelling;
+      final progress = !isCancelling && state.progress > 0 && state.progress <= 1.0
           ? state.progress
           : null;
       final pct = progress != null ? ' ${(progress * 100).round()}%' : '';
@@ -806,21 +834,33 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               label: settingLabel(
                 context,
                 'Offline engine',
-                '${state.statusMessage ?? 'Downloading local voice engine…'}$pct',
+                isCancelling
+                    ? (state.statusMessage ?? 'Cancelling…')
+                    : '${state.statusMessage ?? 'Downloading local voice engine…'}$pct',
               ),
               action: TextButton(
-                onPressed: ctrl.cancelVoiceInput,
-                child: const Text('Cancel'),
+                onPressed: isCancelling ? null : ctrl.cancelVoiceInput,
+                child: Text(isCancelling ? 'Cancelling…' : 'Cancel'),
               ),
             ),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: progress ?? (reduceMotion ? 0.35 : null),
-                minHeight: 5,
-                backgroundColor: scheme.surfaceContainerHighest,
+            if (progress == null && reduceMotion)
+              Text(
+                isCancelling
+                    ? 'Cancellation in progress…'
+                    : 'Progress unavailable while reduced motion is enabled.',
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              )
+            else
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 5,
+                  backgroundColor: scheme.surfaceContainerHighest,
+                ),
               ),
-            ),
           ],
         ),
       );
@@ -857,7 +897,22 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               ),
             if (modelInstalled && state.isIdle)
               TextButton(
-                onPressed: () => unawaited(ctrl.deleteLocalVoiceModel(modelId)),
+                onPressed: () => showDestructiveActionDialog(
+                  context: context,
+                  title: 'Delete model?',
+                  target: modelInfo?.displayName ?? modelId,
+                  actionLabel: 'Delete',
+                  onConfirm: () async {
+                    if (!mounted ||
+                        !identical(widget.ctrl, ctrl) ||
+                        ctrl.settings.voiceEngine == 'openai_compatible' ||
+                        ctrl.settings.voiceModelId != modelId ||
+                        !ctrl.voiceState.isIdle) {
+                      return false;
+                    }
+                    return ctrl.deleteLocalVoiceModel(modelId);
+                  },
+                ),
                 style: TextButton.styleFrom(
                   foregroundColor: scheme.error,
                   textStyle: textTheme.labelLarge,
@@ -897,8 +952,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               onSave: (val) {
                 ctrl.updateClientSettings(
                   val.isEmpty
-                      ? settings.copyWith(clearVoiceRuntimePath: true)
-                      : settings.copyWith(voiceRuntimePath: val),
+                      ? ctrl.settings.copyWith(clearVoiceRuntimePath: true)
+                      : ctrl.settings.copyWith(voiceRuntimePath: val),
                 );
                 unawaited(ctrl.refreshVoiceStatus());
               },
@@ -909,7 +964,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             TextButton(
               onPressed: () {
                 ctrl.updateClientSettings(
-                  settings.copyWith(clearVoiceRuntimePath: true),
+                  ctrl.settings.copyWith(clearVoiceRuntimePath: true),
                 );
                 unawaited(ctrl.refreshVoiceStatus());
               },
@@ -940,7 +995,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               ActionChip(
                 label: Text(preset.$1),
                 onPressed: () => ctrl.updateClientSettings(
-                  settings.copyWith(
+                  ctrl.settings.copyWith(
                     voiceApiUrl: preset.$2,
                     voiceApiModel: preset.$3,
                   ),
@@ -969,8 +1024,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           title: 'Transcription endpoint URL',
           hintText: 'https://api.groq.com/openai/v1/audio/transcriptions',
           initialValue: settings.voiceApiUrl,
-          onSave: (val) =>
-              ctrl.updateClientSettings(settings.copyWith(voiceApiUrl: val)),
+          onSave: (val) => ctrl.updateClientSettings(
+            ctrl.settings.copyWith(voiceApiUrl: val),
+          ),
         ),
         child: const Text('Edit'),
       ),
@@ -994,8 +1050,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           title: 'Transcription model',
           hintText: 'whisper-large-v3-turbo',
           initialValue: settings.voiceApiModel,
-          onSave: (val) =>
-              ctrl.updateClientSettings(settings.copyWith(voiceApiModel: val)),
+          onSave: (val) => ctrl.updateClientSettings(
+            ctrl.settings.copyWith(voiceApiModel: val),
+          ),
         ),
         child: const Text('Edit'),
       ),
@@ -1025,15 +1082,16 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               initialValue: '',
               obscureText: true,
               onSave: (val) => ctrl.updateClientSettings(
-                settings.copyWith(voiceApiKey: val),
+                ctrl.settings.copyWith(voiceApiKey: val),
               ),
             ),
             child: const Text('Set key'),
           ),
           if (configured)
             TextButton(
-              onPressed: () =>
-                  ctrl.updateClientSettings(settings.copyWith(voiceApiKey: '')),
+              onPressed: () => ctrl.updateClientSettings(
+                ctrl.settings.copyWith(voiceApiKey: ''),
+              ),
               child: const Text('Clear'),
             ),
         ],
@@ -1106,15 +1164,15 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           autofocus: true,
           obscureText: obscureText,
           decoration: agyFieldDecoration(ctx, hintText: hintText),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(textCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
             child: const Text('Save'),
           ),
         ],

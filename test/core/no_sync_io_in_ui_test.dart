@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
@@ -12,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 final _syncIoCall = RegExp(
   r'\b(existsSync|readAsBytesSync|readAsStringSync|listSync|statSync|typeSync|'
@@ -147,7 +147,7 @@ file.readAsStringSync /* explanation */ ();
   });
 }
 
-class _ReviewController extends AgyController {
+class _ReviewController extends HermeticTestController {
   _ReviewController(this.activeDiffs) : super(backend: FakeNativeBackend());
 
   @override

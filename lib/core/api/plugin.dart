@@ -13,6 +13,8 @@ mixin PluginApi {
 
   List<McpServerItem> get mcpServers => pluginController.mcp.mcpServers;
 
+  bool get mcpLoading => pluginController.mcp.mcpLoading;
+
   List<McpServerItem> get userMcpServers => pluginController.mcp.userMcpServers;
 
   List<McpServerItem> get pluginMcpServers =>
@@ -23,6 +25,43 @@ mixin PluginApi {
 
   bool isMcpServerToggling(String serverName) =>
       pluginController.mcp.isMcpServerToggling(serverName);
+
+  bool isMcpServerReloading(String serverName) =>
+      pluginController.mcp.isMcpServerReloading(serverName);
+
+  bool get isReloadingAllMcpServers =>
+      pluginController.mcp.isReloadingAllMcpServers;
+
+  bool isMcpServerSigningIn(String serverName) =>
+      pluginController.mcp.isMcpServerSigningIn(serverName);
+
+  bool isPluginToggling(PluginItem plugin) =>
+      pluginController.isPluginToggling(plugin);
+
+  bool isPluginUninstalling(PluginItem plugin) =>
+      pluginController.isPluginUninstalling(plugin);
+
+  bool isSidecarBusy(String sidecarId) =>
+      pluginController.isSidecarBusy(sidecarId);
+
+  bool isPluginAuthSigningIn(String plugin, String provider) =>
+      pluginController.access.isPluginAuthSigningIn(plugin, provider);
+
+  bool isPluginAuthAccountBusy(
+    String plugin,
+    String provider,
+    String accountId,
+  ) => pluginController.access.isPluginAuthAccountBusy(
+    plugin,
+    provider,
+    accountId,
+  );
+
+  bool isPluginPermissionGrantRevoking(PluginPermissionGrantInfo grant) =>
+      pluginController.access.isPluginPermissionGrantRevoking(grant);
+
+  bool get isUpdatingAllPlugins =>
+      pluginController.marketplace.isUpdatingAllPlugins;
 
   List<McpServerItem> get mcpServersNeedingAuth =>
       pluginController.mcp.mcpServersNeedingAuth;
@@ -38,11 +77,16 @@ mixin PluginApi {
 
   List<PluginItem> get plugins => pluginController.plugins;
 
+  bool get pluginsLoading => pluginController.pluginsLoading;
+
   List<Map<String, dynamic>> get triggers => pluginController.triggers;
 
   List<Map<String, dynamic>> get sidecars => pluginController.sidecars;
 
   List<SidecarStatusItem> get sidecarItems => pluginController.sidecarItems;
+
+  String? sidecarLogsErrorFor(String sidecarId) =>
+      pluginController.sidecarLogsErrorFor(sidecarId);
 
   List<MarketplaceFeaturedCard> get marketplaceFeaturedCards =>
       pluginController.marketplace.marketplaceFeaturedCards;
@@ -77,12 +121,18 @@ mixin PluginApi {
     String pluginName,
   ) => pluginController.access.pluginPermissionGrantsFor(pluginName);
 
-  Future<void> refreshSlashCommands() =>
-      pluginController.refreshSlashCommands();
+  Future<void> refreshSlashCommands({
+    bool force = false,
+    bool clearOnError = false,
+  }) => pluginController.refreshSlashCommands(
+    force: force,
+    clearOnError: clearOnError,
+  );
 
   Future<void> refreshMcpServers() => pluginController.mcp.refreshMcpServers();
 
-  Future<void> reloadMcpServers() => pluginController.mcp.reloadMcpServers();
+  Future<void> reloadMcpServers({String? serverName}) =>
+      pluginController.mcp.reloadMcpServers(serverName: serverName);
 
   Future<void> startMcpOAuthSignIn(McpServerItem server) =>
       pluginController.mcp.startMcpOAuthSignIn(server);
@@ -155,6 +205,14 @@ mixin PluginApi {
     bundleId: bundleId,
     isUpgrade: isUpgrade,
   );
+
+  Future<int> updateAllPlugins({bool? serverRunning}) =>
+      pluginController.marketplace.updateAllPlugins(
+        pluginUpdates,
+        serverRunning: serverRunning,
+        installOne: (cid) =>
+            installMarketplaceCustomization(cid, isUpgrade: true),
+      );
 
   Future<List<PluginAuthProviderInfo>> refreshPluginAuthProviders(
     String pluginName,
@@ -267,11 +325,24 @@ mixin PluginApi {
   PluginItem? installedPluginForCatalogId(String catalogId) =>
       pluginController.installedPluginForCatalogId(catalogId);
 
+  PluginItem? installedPluginForMarketplace(
+    String catalogId, {
+    String marketplace = '',
+  }) => pluginController.installedPluginForMarketplace(
+    catalogId,
+    marketplace: marketplace,
+  );
+
   MarketplacePluginUpdateInfo? pluginUpdateFor(PluginItem plugin) =>
       pluginController.marketplace.pluginUpdateFor(plugin);
 
-  PluginItem? findPluginForMcpServer(String serverName) =>
-      pluginController.findPluginForMcpServer(serverName);
+  PluginItem? findPluginForMcpServer(McpServerItem server) =>
+      pluginController.findPluginForMcpServer(server);
+
+  McpServerItem? findLiveMcpServerForPlugin(
+    PluginItem plugin,
+    PluginMcpServerInfo server,
+  ) => pluginController.findLiveMcpServerForPlugin(plugin, server);
 
   PluginThemeInfo? get activePluginTheme => pluginController.activePluginTheme;
 

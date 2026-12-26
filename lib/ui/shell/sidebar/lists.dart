@@ -19,10 +19,28 @@ class SidebarLists extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final query = shell.searchQuery.toLowerCase();
     final convById = {for (final c in ctrl.conversations) c.cascadeId: c};
+    final internalProjectConvIds = <String>{};
+    for (final p in ctrl.projects) {
+      if (p.isInternalProject &&
+          p.id != 'outside-of-project' &&
+          p.name.toLowerCase() != 'outside of project') {
+        internalProjectConvIds.addAll(p.conversationIds);
+      }
+    }
+    bool isVisibleConversation(ConversationSummary c) =>
+        !c.archived &&
+        !c.isHiddenFromSidebar &&
+        !internalProjectConvIds.contains(c.cascadeId);
+
     var visibleProjects = List<ProjectItem>.from(ctrl.visibleProjects);
     if (shell.hideEmptyProjects) {
       visibleProjects = visibleProjects
-          .where((p) => p.conversationIds.isNotEmpty)
+          .where(
+            (p) => p.conversationIds.any((id) {
+              final c = convById[id];
+              return c != null && isVisibleConversation(c);
+            }),
+          )
           .toList();
     }
     if (shell.sortProjectsAlpha) {
@@ -35,17 +53,8 @@ class SidebarLists extends StatelessWidget {
     for (final p in ctrl.visibleProjects) {
       assignedIds.addAll(p.conversationIds);
     }
-    final internalProjectConvIds = <String>{};
-    for (final p in ctrl.projects) {
-      if (p.isInternalProject &&
-          p.id != 'outside-of-project' &&
-          p.name.toLowerCase() != 'outside of project') {
-        internalProjectConvIds.addAll(p.conversationIds);
-      }
-    }
     bool matchesFilter(ConversationSummary c) {
-      if (c.isHiddenFromSidebar ||
-          internalProjectConvIds.contains(c.cascadeId)) {
+      if (!isVisibleConversation(c)) {
         return false;
       }
       if (query.isNotEmpty && !c.title.toLowerCase().contains(query)) {
@@ -81,7 +90,8 @@ class SidebarLists extends StatelessWidget {
             ),
           ),
         ),
-        for (final c in pinnedConvs) SidebarChatTile(shell, ctrl, c),
+        for (final c in pinnedConvs)
+          SidebarChatTile(shell, ctrl, c, key: ValueKey(c.cascadeId)),
         const SizedBox(height: ExpressiveSpacing.small),
       ],
       SidebarProjects(shell, ctrl, visibleProjects, convById, query),

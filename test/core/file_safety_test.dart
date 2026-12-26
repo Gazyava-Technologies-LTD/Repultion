@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -12,19 +11,66 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _Controller extends AgyController {
-  _Controller(Directory root)
+class _SafetyBackend extends FakeNativeBackend {
+  _SafetyBackend(Directory root)
     : super(
-        backend: FakeNativeBackend(
-          serverState: 'running',
-          initialSettings: ClientSettings(
-            autoStartServer: false,
-            activeWorkspaceUri: root.uri.toString(),
-          ),
+        serverState: 'running',
+        initialSettings: ClientSettings(
+          autoStartServer: false,
+          activeWorkspaceUri: root.uri.toString(),
         ),
       );
 
+  final watches = <String>[];
+  final events = <CoreEvent>[];
+
+  @override
+  List<CoreEvent> pollEvents() {
+    final queued = [...super.pollEvents(), ...events];
+    events.clear();
+    return queued;
+  }
+
+  @override
+  void startStream(
+    String id,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    if (method == 'WatchVersionControlState') {
+      watches.add(id);
+    }
+  }
+
+  void publishWorkingChange(String id, Directory repo, String relPath) {
+    events.add(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': id,
+          'payload': {
+            'state': {
+              'repoPath': repo.path,
+              'workingDirectoryChanges': [
+                {'path': relPath},
+              ],
+            },
+          },
+        },
+      ),
+    );
+  }
+}
+
+class _Controller extends HermeticTestController {
+  _Controller(Directory root) : this._(_SafetyBackend(root));
+
+  _Controller._(this.safetyBackend) : super(backend: safetyBackend);
+
+  final _SafetyBackend safetyBackend;
   final writes = <String>[];
   final writing = Completer<void>();
   final responses = <String, Completer<Map<String, dynamic>>>{};
@@ -66,7 +112,12 @@ void main() {
   late _Controller ctrl;
   File file(String name) => File(p.join(root.path, name));
   Future<void> git(List<String> args) async {
-    final res = await Process.run('git', args, workingDirectory: root.path);
+    final res = await Process.run(
+      'git',
+      args,
+      workingDirectory: root.path,
+      environment: hermeticGitEnvironment,
+    );
     expect(res.exitCode, 0, reason: res.stderr.toString());
   }
 
@@ -93,6 +144,8 @@ void main() {
         'user.name=Test',
         '-c',
         'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
         'commit',
         '-qm',
         'base',
@@ -121,10 +174,14 @@ void main() {
     );
 
     test('discard refuses non-regular index entries even with a regular file on disk', () async {
-      final oid = (await Process.run('git', [
-        'rev-parse',
-        'HEAD:doc1.txt',
-      ], workingDirectory: root.path)).stdout.toString().trim();
+      final revParse = await Process.run(
+        'git',
+        ['rev-parse', 'HEAD:doc1.txt'],
+        workingDirectory: root.path,
+        environment: hermeticGitEnvironment,
+      );
+      expect(revParse.exitCode, 0, reason: revParse.stderr.toString());
+      final oid = revParse.stdout.toString().trim();
       await git([
         'update-index',
         '--add',
@@ -248,7 +305,31 @@ void main() {
     });
 
     test('discard is literal and HEAD retains whitespace', () async {
-      expect(await ctrl.gitShowHeadFile('doc[1].txt'), '  original\n');
+      final head = await Process.run(
+        'git',
+        ['show', 'HEAD:doc[1].txt'],
+        workingDirectory: root.path,
+        environment: hermeticGitEnvironment,
+      );
+      expect(head.exitCode, 0, reason: head.stderr.toString());
+      expect(head.stdout, '  original\n');
+      await ctrl.openWorkspace(root.path);
+      await pumpUntil(() => ctrl.safetyBackend.watches.isNotEmpty);
+      ctrl.safetyBackend.publishWorkingChange(
+        ctrl.safetyBackend.watches.last,
+        root,
+        'doc[1].txt',
+      );
+      await pumpUntil(
+        () => ctrl.vcsState.workingChanges.any((c) => c.path == 'doc[1].txt'),
+      );
+      final diff = await ctrl.gitChangeDiff(
+        ctrl.vcsState,
+        const VcsChangeItem(path: 'doc[1].txt', status: 'M'),
+      );
+      expect(diff, isNotNull);
+      expect(utf8.decode(diff!.original!), '  original\n');
+      expect(utf8.decode(diff.modified!), 'first');
       final result = await ctrl.gitDiscardFile('doc[1].txt');
       expect(result.ok, isTrue, reason: result.output);
       expect(file('doc[1].txt').readAsStringSync(), '  original\n');
@@ -322,8 +403,8 @@ void main() {
 
       await gitOp;
       expect(ctrl.gitWorkingTreeBusy, isFalse);
-      expect(await ctrl.revertFileDiff(diff), isFalse);
-      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.single), isTrue);
+      expect(identical(diff, ctrl.activeDiffs.single), isFalse);
+      expect(await ctrl.revertFileDiff(diff), isTrue);
       expect(f.readAsStringSync(), '  original\n');
     });
   });
@@ -617,13 +698,23 @@ void main() {
         find.byType(VirtualizedReviewDiffList),
       );
       list.onRevertHunk!(created.uri.toString(), 0);
-      await tester.pump();
-      for (var i = 0; i < 200 && created.existsSync() && ctrl.lastError == null; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
-      }
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(created.existsSync(), isTrue);
+
+      list.onRevertHunk!(created.uri.toString(), 0);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Revert'));
+      await tester.pumpAndSettle();
+      await pumpWidgetUntil(
+        tester,
+        () => !created.existsSync() || ctrl.lastError != null,
+        step: const Duration(milliseconds: 20),
+      );
 
       expect(created.existsSync(), isFalse, reason: 'lastError=${ctrl.lastError}');
       await tester.pumpWidget(const SizedBox.shrink());

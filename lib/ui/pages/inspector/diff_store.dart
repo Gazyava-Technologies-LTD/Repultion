@@ -52,7 +52,7 @@ class ReviewDiffStore {
       <String, ({ReviewDiffSnapshot snapshot, int added, int removed})>{};
   final _diffStatsJobs = <String, ReviewDiffSnapshot>{};
   final _runningDiffStatsUris = <String>{};
-  final _oversizedStatsUris = <String>{};
+  final _oversizedStatsSnapshots = <String, ReviewDiffSnapshot>{};
 
   final _addedLinesCache =
       <String, ({ReviewDiffSnapshot snapshot, Set<int> lines})>{};
@@ -186,7 +186,7 @@ class ReviewDiffStore {
       if (snapshotOf(diff) == snapshots[diff.uri]) continue;
       _reviewDiffRequests.remove(diff.uri);
       _oversizedDiffUris.remove(diff.uri);
-      _oversizedStatsUris.remove(diff.uri);
+      _oversizedStatsSnapshots.remove(diff.uri);
     }
     acceptedDiffsByUri.removeWhere((uri, snapshot) {
       if (snapshot == snapshots[uri]) return false;
@@ -214,7 +214,7 @@ class ReviewDiffStore {
     _diffCache.clear();
     _diffStatsCache.clear();
     _diffStatsJobs.clear();
-    _oversizedStatsUris.clear();
+    _oversizedStatsSnapshots.clear();
     lastStableOverviewTotals = null;
     _addedLinesCache.clear();
     _clearVisibleDiffs();
@@ -383,10 +383,12 @@ class ReviewDiffStore {
     final snapshot = snapshotOf(d);
     final statsHit = _diffStatsCache[d.uri];
     if (statsHit != null && statsHit.snapshot == snapshot) {
+      _oversizedStatsSnapshots.remove(d.uri);
       return (added: statsHit.added, removed: statsHit.removed);
     }
     final cached = _diffCache[d.uri];
     if (cached != null && cached.snapshot == snapshot && cached.diff != null) {
+      _oversizedStatsSnapshots.remove(d.uri);
       _recordDiffStats(
         d.uri,
         snapshot,
@@ -402,6 +404,7 @@ class ReviewDiffStore {
     if (visible != null &&
         visible.snapshot == snapshot &&
         visible.diff != null) {
+      _oversizedStatsSnapshots.remove(d.uri);
       _recordDiffStats(
         d.uri,
         snapshot,
@@ -417,17 +420,19 @@ class ReviewDiffStore {
         snapshot.original.length + snapshot.modified.length >=
         asyncInspectorDiffThreshold;
     if (!isLarge) {
+      _oversizedStatsSnapshots.remove(d.uri);
       final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
       _recordDiffStats(d.uri, snapshot, diff.addedCount, diff.removedCount);
       return (added: diff.addedCount, removed: diff.removedCount);
     }
-    if (_oversizedStatsUris.contains(d.uri)) {
-      return (added: 0, removed: 0);
+    if (_oversizedStatsSnapshots[d.uri] == snapshot) {
+      return null;
     }
     if (estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes * 2) {
-      _oversizedStatsUris.add(d.uri);
-      return (added: 0, removed: 0);
+      _oversizedStatsSnapshots[d.uri] = snapshot;
+      return null;
     }
+    _oversizedStatsSnapshots.remove(d.uri);
     if (_diffStatsJobs[d.uri] != snapshot &&
         !_runningDiffStatsUris.contains(d.uri)) {
       _diffStatsJobs[d.uri] = snapshot;
@@ -435,6 +440,9 @@ class ReviewDiffStore {
     }
     return null;
   }
+
+  bool isStatsOversized(String uri) =>
+      _oversizedStatsSnapshots.containsKey(uri);
 
   void _pumpDiffStatsQueue() {
     if (!isMounted() || readController().isInTray || !showsOverview()) {
@@ -490,12 +498,17 @@ class ReviewDiffStore {
   bool diffFailed(String uri) =>
       (_visibleDiffs[uri] ?? _diffCache[uri])?.failed ?? false;
 
-  Set<int> addedLinesForUri(AgyController ctrl, String uri) {
+  Set<int> addedLinesForUri(
+    AgyController ctrl,
+    String uri, {
+    String? content,
+  }) {
     final norm = reviewPathKey(fileUriToPath(uri));
     final match = ctrl.activeDiffs
         .where((d) => reviewPathKey(fileUriToPath(d.uri)) == norm)
         .firstOrNull;
     if (match == null) return const {};
+    if (content != null && content != match.modifiedContent) return const {};
     final snapshot = snapshotOf(match);
     final hit = _addedLinesCache[match.uri];
     if (hit != null && hit.snapshot == snapshot) return hit.lines;

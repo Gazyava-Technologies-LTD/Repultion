@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 
 import 'package:path/path.dart' as p;
@@ -77,34 +76,42 @@ class ReviewService {
     }
 
     String? matchedRoot;
+    String? matchedFilePath;
     for (final rawRoot in roots) {
       final normRoot = p.normalize(p.absolute(rawRoot));
-      final rootType = FileSystemEntity.typeSync(normRoot, followLinks: false);
-      if (rootType == FileSystemEntityType.link ||
-          FileSystemEntity.isLinkSync(normRoot)) {
-        continue;
-      }
-      if (p.isWithin(normRoot, filePath)) {
-        matchedRoot = normRoot;
-        break;
-      }
+      final String resolvedRoot;
       try {
-        final resolvedRoot = p.normalize(
+        resolvedRoot = p.normalize(
           Directory(normRoot).resolveSymbolicLinksSync(),
         );
-        if (p.isWithin(resolvedRoot, filePath)) {
-          matchedRoot = resolvedRoot;
-          break;
-        }
       } on FileSystemException {
         continue;
       }
+      if (FileSystemEntity.typeSync(resolvedRoot, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        continue;
+      }
+      if (p.isWithin(resolvedRoot, filePath)) {
+        matchedRoot = resolvedRoot;
+        matchedFilePath = filePath;
+        break;
+      }
+      if (p.isWithin(normRoot, filePath)) {
+        final candidate = p.normalize(
+          p.join(resolvedRoot, p.relative(filePath, from: normRoot)),
+        );
+        if (p.isWithin(resolvedRoot, candidate)) {
+          matchedRoot = resolvedRoot;
+          matchedFilePath = candidate;
+          break;
+        }
+      }
     }
-    if (matchedRoot == null) {
+    if (matchedRoot == null || matchedFilePath == null) {
       throw StateError('Refusing to revert outside the active workspace');
     }
 
-    var dir = p.dirname(filePath);
+    var dir = p.dirname(matchedFilePath);
     while (!p.equals(dir, matchedRoot)) {
       if (!p.isWithin(matchedRoot, dir)) {
         throw StateError('Refusing to revert outside the active workspace');
@@ -121,19 +128,32 @@ class ReviewService {
       dir = p.dirname(dir);
     }
 
-    final targetType = FileSystemEntity.typeSync(filePath, followLinks: false);
+    final targetType = FileSystemEntity.typeSync(
+      matchedFilePath,
+      followLinks: false,
+    );
     if (targetType == FileSystemEntityType.link ||
-        FileSystemEntity.isLinkSync(filePath)) {
-      throw StateError('Refusing to follow symlink target: $filePath');
+        FileSystemEntity.isLinkSync(matchedFilePath)) {
+      throw StateError('Refusing to follow symlink target: $matchedFilePath');
     }
     if (targetType != FileSystemEntityType.file &&
         targetType != FileSystemEntityType.notFound) {
       throw StateError('Only regular files can be reverted');
     }
-    return File(filePath);
+    return File(matchedFilePath);
   }
 
-  static void _checkReviewBase(File file, File? pin, List<int> expected) {
+  static bool _matchesPin(File file, File pin, bool pinnedByHardLink) =>
+      pinnedByHardLink
+      ? FileSystemEntity.identicalSync(file.path, pin.path)
+      : filesHaveIdenticalBytesSync(file, pin);
+
+  static void _checkReviewBase(
+    File file,
+    File? pin,
+    List<int> expected, {
+    bool pinnedByHardLink = true,
+  }) {
     final type = FileSystemEntity.typeSync(file.path, followLinks: false);
     if (pin == null &&
         type == FileSystemEntityType.notFound &&
@@ -142,7 +162,8 @@ class ReviewService {
     }
     if (pin != null &&
         type == FileSystemEntityType.file &&
-        FileSystemEntity.identicalSync(file.path, pin.path)) {
+        _matchesPin(file, pin, pinnedByHardLink)) {
+      final beforeRead = pinnedByHardLink ? null : stampDiscardFile(file.path);
       final input = file.openSync();
       try {
         if (input.lengthSync() == expected.length) {
@@ -161,7 +182,9 @@ class ReviewService {
           }
           if (offset == expected.length &&
               input.readByteSync() == -1 &&
-              FileSystemEntity.identicalSync(file.path, pin.path)) {
+              (beforeRead == null ||
+                  stampDiscardFile(file.path) == beforeRead) &&
+              _matchesPin(file, pin, pinnedByHardLink)) {
             return;
           }
         }
@@ -184,12 +207,13 @@ class ReviewService {
     }
   }
 
-  static Future<({File? pin, File? staged})> _prepareReviewChange(
+  static Future<({File? pin, File? staged, bool pinnedByHardLink})>
+  _prepareReviewChange(
     String uri,
     List<String> roots,
     List<int> expected,
     List<int>? replacement,
-  ) => Isolate.run(() async {
+  ) => runDiscardFileOp(() async {
     final file = _validateReviewTargetFile(uri, roots);
     final exists =
         FileSystemEntity.typeSync(file.path, followLinks: false) ==
@@ -198,31 +222,30 @@ class ReviewService {
     final prefix = p.join(file.parent.path, '.agy-review-$pid-$id');
     File? pin;
     File? staged;
+    var pinnedByHardLink = true;
     try {
       if (exists) {
         final original = File('$prefix.original');
-        linkFileExclusive(file, original);
+        pinnedByHardLink = pinFileExclusiveSync(file, original);
         pin = original;
       }
-      _checkReviewBase(file, pin, expected);
+      _checkReviewBase(
+        file,
+        pin,
+        expected,
+        pinnedByHardLink: pinnedByHardLink,
+      );
       if (replacement != null) {
         file.parent.createSync(recursive: true);
         _validateReviewTargetFile(uri, roots);
         staged = File('$prefix.tmp')..createSync(exclusive: true);
         final output = staged.openSync(mode: FileMode.write);
         try {
-          if (exists && !Platform.isWindows) {
-            final mode = file.statSync().mode & 0x1ff;
-            final permissions = await Process.run('chmod', [
-              mode.toRadixString(8),
-              staged.path,
-            ]);
-            if (permissions.exitCode != 0) {
-              throw FileSystemException(
-                'Cannot preserve file permissions',
-                file.path,
-              );
-            }
+          if (exists &&
+              !Platform.isWindows &&
+              FileSystemEntity.typeSync(file.path, followLinks: false) ==
+                  FileSystemEntityType.file) {
+            tryPreserveFileModeSync(file.statSync().mode, staged.path);
           }
           output.writeFromSync(replacement);
           output.flushSync();
@@ -230,7 +253,7 @@ class ReviewService {
           output.closeSync();
         }
       }
-      return (pin: pin, staged: staged);
+      return (pin: pin, staged: staged, pinnedByHardLink: pinnedByHardLink);
     } catch (_) {
       await _cleanReviewFiles([staged, pin]);
       rethrow;
@@ -241,26 +264,35 @@ class ReviewService {
     String uri,
     List<String> roots,
     List<int> expected,
-    ({File? pin, File? staged}) change,
-  ) => Isolate.run(() => commitReviewChangeSync(uri, roots, expected, change));
+    ({File? pin, File? staged, bool pinnedByHardLink}) change,
+  ) => runDiscardFileOp(
+    () => commitReviewChangeSync(
+      uri,
+      roots,
+      expected,
+      (pin: change.pin, staged: change.staged),
+      pinnedByHardLink: change.pinnedByHardLink,
+    ),
+  );
 
   static void commitReviewChangeSync(
     String uri,
     List<String> roots,
     List<int> expected,
-    ({File? pin, File? staged}) change,
-  ) {
+    ({File? pin, File? staged}) change, {
+    bool pinnedByHardLink = true,
+  }) {
     final file = _validateReviewTargetFile(uri, roots);
     final (:pin, :staged) = change;
     final before = stampDiscardFile(file.path);
-    _checkReviewBase(file, pin, expected);
+    _checkReviewBase(file, pin, expected, pinnedByHardLink: pinnedByHardLink);
     _validateReviewTargetFile(uri, roots);
     if (stampDiscardFile(file.path) != before ||
-        (pin != null && !FileSystemEntity.identicalSync(file.path, pin.path))) {
+        (pin != null && !_matchesPin(file, pin, pinnedByHardLink))) {
       throw StateError('File was changed during review revert');
     }
     if (pin == null) {
-      if (staged != null) linkFileExclusive(staged, file);
+      if (staged != null) publishFileExclusiveSync(staged, file);
       return;
     }
 
@@ -272,10 +304,15 @@ class ReviewService {
       rethrow;
     }
     try {
-      _checkReviewBase(backup, pin, expected);
+      _checkReviewBase(
+        backup,
+        pin,
+        expected,
+        pinnedByHardLink: pinnedByHardLink,
+      );
       _validateReviewTargetFile(uri, roots);
       if (staged != null) {
-        linkFileExclusive(staged, file);
+        publishFileExclusiveSync(staged, file);
       } else if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
           FileSystemEntityType.notFound) {
         throw StateError('A file appeared during review revert');
@@ -287,7 +324,7 @@ class ReviewService {
             FileSystemEntityType.file) {
           throw StateError('Backup is not a regular file');
         }
-        linkFileExclusive(backup, file);
+        publishFileExclusiveSync(backup, file);
         backup.deleteSync();
       } catch (_) {
         throw StateError(
@@ -299,26 +336,34 @@ class ReviewService {
     backup.deleteSync();
   }
 
+  static bool _sameFileDiff(FileDiffItem a, FileDiffItem b) =>
+      identical(a, b) ||
+      (a.uri == b.uri &&
+          a.originalContent == b.originalContent &&
+          a.modifiedContent == b.modifiedContent &&
+          a.isArtifactFile == b.isArtifactFile &&
+          a.isNewFile == b.isNewFile &&
+          a.isNoop == b.isNoop &&
+          a.hasModelEdited == b.hasModelEdited);
+
   Future<bool> _applyReviewChange(
     FileDiffItem diff, {
     required List<int> expected,
     required List<int>? replacement,
-    String? text,
+    required String text,
   }) async {
     final uri = diff.uri;
     final target = WorkspaceController.fileKey(uri);
     final generation = _workspace.workspaceGeneration;
     final serverContext = _session.serverContext;
-    ({File? pin, File? staged})? prepared;
+    ({File? pin, File? staged, bool pinnedByHardLink})? prepared;
     var reserved = false;
     void checkReview() {
       if (_session.disposed ||
           generation != _workspace.workspaceGeneration ||
           serverContext != _session.serverContext ||
           _workspace.gitWorkingTreeBusy ||
-          !_state.activeDiffs.contains(diff) ||
-          WorkspaceController.classifyFilePreviewKind(uri) ==
-              FilePreviewKind.image ||
+          !_state.activeDiffs.any((item) => _sameFileDiff(item, diff)) ||
           _isFileDirty(uri) ||
           _workspace.savingFiles.contains(target) ||
           (!reserved && _workspace.savingTargets.contains(target)) ||
@@ -330,6 +375,17 @@ class ReviewService {
     }
 
     try {
+      final kind = WorkspaceController.classifyFilePreviewKind(
+        fileUriToPath(uri),
+      );
+      if (kind == FilePreviewKind.binary ||
+          kind == FilePreviewKind.image ||
+          diff.originalContent.contains('\uFFFD') ||
+          text.contains('\uFFFD') ||
+          (replacement != null &&
+              WorkspaceController.isLikelyBinaryBytes(replacement))) {
+        throw StateError('Review cannot restore this file as UTF-8 text.');
+      }
       if (_session.disposed || _workspace.gitWorkingTreeBusy) {
         throw StateError(
           _workspace.gitWorkingTreeBusy
@@ -361,6 +417,7 @@ class ReviewService {
       if (_workspace.openedFileUri != null &&
           WorkspaceController.fileKey(_workspace.openedFileUri!) == target &&
           !_workspace.fileEdits.containsKey(target)) {
+        _workspace.openedFileReadOnlyEncoding = false;
         if (replacement == null) {
           _workspace.openedFileUri = null;
           _workspace.openedFileContent = '';
@@ -368,8 +425,8 @@ class ReviewService {
           _workspace.openedFileTarget = null;
           _workspace.openedFileRemote = false;
           _workspace.openedFileSizeBytes = null;
-        } else if (text != null) {
-          _workspace.openedFileContent = text;
+        } else {
+          _workspace.openedFileContent = utf8.decode(replacement);
           _workspace.openedFileBase = replacement;
           _workspace.openedFileTarget = target;
           _workspace.openedFileRemote = false;

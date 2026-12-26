@@ -61,6 +61,27 @@ class EventPoller {
   Timer? _pollTimer;
   bool _pollInFlight = false;
   bool _pollQueued = false;
+  bool _wakeupRegistered = false;
+
+  bool get wakeupRegistered => _wakeupRegistered;
+
+  void registerWakeup() {
+    if (_session.disposed || _wakeupRegistered || !_backend.supportsEventWakeup) {
+      return;
+    }
+    try {
+      _backend.setEventWakeup(onBackendEventWakeup);
+      _wakeupRegistered = true;
+    } catch (e, stack) {
+      _wakeupRegistered = false;
+      _reportCaught('EVENT_WAKEUP', e, stack);
+    }
+  }
+
+  void unregisterWakeup() {
+    _wakeupRegistered = false;
+    if (_backend.supportsEventWakeup) _backend.setEventWakeup(null);
+  }
 
   /// Computes the adaptive FFI event-poll interval (slowed down dramatically
   /// when hidden in the Windows system tray to keep idle CPU near 0%).
@@ -96,8 +117,8 @@ class EventPoller {
 
   void scheduleNextPoll({bool onlyIfFaster = false}) {
     if (_session.disposed || _pollInFlight || _pollQueued) return;
-    final supportsEventWakeup = _backend.supportsEventWakeup;
-    if (supportsEventWakeup && _pollTimer?.isActive == true) return;
+    final useWakeup = _wakeupRegistered;
+    if (useWakeup && _pollTimer?.isActive == true) return;
     final interval = computePollInterval(
       inTray: _readInTray(),
       activeIsRunning: _readActiveIsRunning() || harness.isRunning,
@@ -109,7 +130,7 @@ class EventPoller {
       hasTerminals: _terminal.sessionsById.isNotEmpty,
       hasTerminalOutput: _session.receivedTerminalOutput,
       hasActiveVoice: _readHasActiveVoice?.call() ?? false,
-      supportsEventWakeup: supportsEventWakeup,
+      supportsEventWakeup: useWakeup,
     );
     if (onlyIfFaster &&
         _pollTimer?.isActive == true &&
@@ -150,12 +171,17 @@ class EventPoller {
                 event.type == 'rpcResult' ||
                 event.type == 'poolWorkerStatus' ||
                 event.type == 'voiceState' ||
-                event.type == 'voiceTranscript',
+                event.type == 'voiceTranscript' ||
+                ((event.type == 'streamMessage' ||
+                        event.type == 'streamClosed') &&
+                    _streams.isPoolStream(
+                      event.raw['streamId']?.toString() ?? '',
+                    )),
           );
           _applyPolledEvents(ownerEvents.toList(), streamGenerations);
         }
         if (_session.disposed ||
-            !_backend.supportsEventWakeup ||
+            !_wakeupRegistered ||
             !_backend.hasPendingEvents()) {
           break;
         }
@@ -185,57 +211,76 @@ class EventPoller {
     _recordBatch(events.length);
 
     final slices = <ChangeSlice>{};
-    for (final ev in events) {
-      switch (ev.type) {
-        case 'serverStatus':
-          final rawStatus =
-              ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
-          harness.onWorkerStatusChanged();
+    try {
+      for (final ev in events) {
+        try {
+          switch (ev.type) {
+            case 'serverStatus':
+              final rawStatus =
+                  ev.raw['status'] as Map<String, dynamic>? ?? const {};
+              _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
+              harness.onWorkerStatusChanged();
 
-        case 'poolWorkerStatus':
-          final profileId = ev.raw['profileId']?.toString() ?? '';
-          final rawStatus =
-              ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          if (profileId != _rpc.primaryProfileId &&
-              _readAccounts().any((account) => account.id == profileId)) {
-            final next = ServerStatus.fromJson(rawStatus);
-            _workers.updatePoolWorker(profileId, next);
-            harness.onWorkerStatusChanged();
+            case 'poolWorkerStatus':
+              final profileId = ev.raw['profileId']?.toString() ?? '';
+              final rawStatus =
+                  ev.raw['status'] as Map<String, dynamic>? ?? const {};
+              if (profileId != _rpc.primaryProfileId &&
+                  _readAccounts().any((account) => account.id == profileId)) {
+                final next = ServerStatus.fromJson(rawStatus);
+                final previous = _workers.poolWorkers[profileId]?.status;
+                _workers.updatePoolWorker(profileId, next);
+                final workerChanged =
+                    previous != null &&
+                    previous.isRunning &&
+                    !previous.sameRunningProcess(next);
+                if (next.state == 'stopped' || next.isError || workerChanged) {
+                  _streams.closeCustomStreamsForProfile(
+                    profileId,
+                    next.state == 'stopped'
+                        ? 'Server stopped'
+                        : 'Server restarted',
+                  );
+                }
+                harness.onWorkerStatusChanged();
+              }
+
+            case 'rpcResult':
+              _rpc.completeRpc(ev);
+
+            case 'streamMessage':
+            case 'streamClosed':
+              _streams.handleEvent(
+                ev,
+                streamGenerations,
+                slices,
+                onMessage: _handleStreamMessage,
+                onTerminalClosed: _terminal.onTerminalClosed,
+              );
+
+            case 'openExternalUrl':
+              _handleLoginUrl(ev.raw['url']?.toString() ?? '', slices);
+
+            case 'voiceState':
+              _handleVoiceState?.call(ev.raw);
+
+            case 'voiceTranscript':
+              _handleVoiceTranscript?.call(ev.raw);
+
+            case 'logLine':
+              final line = ev.raw['line']?.toString() ?? '';
+              if (line.isNotEmpty) _appendLog(line);
           }
-
-        case 'rpcResult':
-          _rpc.completeRpc(ev);
-
-        case 'streamMessage':
-        case 'streamClosed':
-          _streams.handleEvent(
-            ev,
-            streamGenerations,
-            slices,
-            onMessage: _handleStreamMessage,
-            onTerminalClosed: _terminal.onTerminalClosed,
-          );
-
-        case 'openExternalUrl':
-          _handleLoginUrl(ev.raw['url']?.toString() ?? '', slices);
-
-        case 'voiceState':
-          _handleVoiceState?.call(ev.raw);
-
-        case 'voiceTranscript':
-          _handleVoiceTranscript?.call(ev.raw);
-
-        case 'logLine':
-          final line = ev.raw['line']?.toString() ?? '';
-          if (line.isNotEmpty) _appendLog(line);
+        } catch (e, stack) {
+          _reportCaught('APPLY_EVENT', e, stack);
+        }
       }
-    }
-
-    if (_readInTray()) {
-      _dirtyWhileInTray.addAll(slices);
-    } else if (slices.isNotEmpty) {
-      _notify(slices);
+    } finally {
+      if (_readInTray()) {
+        _dirtyWhileInTray.addAll(slices);
+      } else if (slices.isNotEmpty) {
+        _notify(slices);
+      }
     }
   }
 

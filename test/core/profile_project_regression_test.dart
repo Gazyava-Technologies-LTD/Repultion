@@ -1,11 +1,11 @@
 import 'dart:async';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _ProfileBackend extends FakeNativeBackend {
   _ProfileBackend({super.initialSettings, super.nativeLoaded})
@@ -44,12 +44,6 @@ class _ProfileBackend extends FakeNativeBackend {
   }
 
   @override
-  ServerStatus stopServer() {
-    serverState = 'stopped';
-    return const ServerStatus(state: 'stopped');
-  }
-
-  @override
   List<CoreEvent> pollEvents() {
     pollCalls++;
     final results = [...super.pollEvents(), ...events];
@@ -58,7 +52,7 @@ class _ProfileBackend extends FakeNativeBackend {
   }
 }
 
-class _Controller extends AgyController {
+class _Controller extends HermeticTestController {
   _Controller(_ProfileBackend backend) : super(backend: backend);
 
   List<Map<String, dynamic>> projectRows = [];
@@ -388,7 +382,7 @@ void main() {
     'server crash and pid restart in _applyServerStatus reject stranded RPCs and reset run state',
     (tester) async {
       final backend = _ProfileBackend(nativeLoaded: false);
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await tester.pump(const Duration(milliseconds: 250));

@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../diag_reporter.dart';
 import '../models.dart';
 
+import 'transfer.dart' show createUpdateHttpClient;
 import 'version.dart';
 
 /// Official machine-readable Antigravity releases feed documented in
@@ -86,6 +87,24 @@ String normalizedCpuArch() => switch (Abi.current()) {
 
 String languageServerBinaryName() =>
     Platform.isWindows ? 'language_server.exe' : 'language_server';
+
+bool hasOriginalLanguageServerName(String path) {
+  final name = p.basename(path);
+  return (Platform.isWindows ? name.toLowerCase() : name) ==
+      languageServerBinaryName();
+}
+
+String? managedBackendBinaryPath(Directory root, String version) {
+  final absoluteRoot = p.normalize(p.absolute(root.path));
+  if (p.equals(absoluteRoot, p.rootPrefix(absoluteRoot)) ||
+      !_releaseVersion.hasMatch(version)) {
+    return null;
+  }
+  return p.join(absoluteRoot, version, languageServerBinaryName());
+}
+
+bool sameBackendPath(String first, String second) =>
+    p.equals(p.normalize(p.absolute(first)), p.normalize(p.absolute(second)));
 
 /// Root directory where AgyClient stores standalone extracted `language_server`
 /// binaries by version (`<root>/<version>/language_server(.exe)`).
@@ -239,17 +258,30 @@ List<InstalledBackendVersion> scanInstalledBackends({
 
   void addCandidate(String? pathStr, String source) {
     final trimmed = pathStr?.trim() ?? '';
-    if (trimmed.isEmpty) return;
-    final file = File(trimmed);
+    if (trimmed.isEmpty || !hasOriginalLanguageServerName(trimmed)) return;
+    final norm = p.normalize(p.absolute(trimmed));
+    final file = File(norm);
     try {
-      if (!file.existsSync() || file.lengthSync() == 0) return;
+      if (FileSystemEntity.typeSync(norm, followLinks: false) !=
+              FileSystemEntityType.file ||
+          file.lengthSync() == 0) {
+        return;
+      }
     } on FileSystemException {
       return;
     }
-    final norm = p.normalize(file.path);
-    if (p.isWithin(p.absolute(managedRoot.path), p.absolute(norm)) &&
-        !isManagedBackendReady(Directory(p.dirname(norm)))) {
-      return;
+    final rootPath = p.normalize(p.absolute(managedRoot.path));
+    if (p.isWithin(rootPath, norm)) {
+      final dir = Directory(p.dirname(norm));
+      final expected = managedBackendBinaryPath(managedRoot, p.basename(dir.path));
+      if (expected == null ||
+          !sameBackendPath(expected, norm) ||
+          FileSystemEntity.typeSync(rootPath, followLinks: false) !=
+              FileSystemEntityType.directory ||
+          !isManagedBackendReady(dir)) {
+        return;
+      }
+      source = 'managed';
     }
     final key = Platform.isWindows ? norm.toLowerCase() : norm;
     if (byPath.containsKey(key)) return;
@@ -261,17 +293,18 @@ List<InstalledBackendVersion> scanInstalledBackends({
     );
   }
 
-  if (managedRoot.existsSync()) {
-    try {
+  try {
+    if (FileSystemEntity.typeSync(managedRoot.path, followLinks: false) ==
+        FileSystemEntityType.directory) {
       final binName = languageServerBinaryName();
       for (final entity in managedRoot.listSync(followLinks: false)) {
-        if (entity is Directory && isManagedBackendReady(entity)) {
+        if (entity is Directory) {
           addCandidate(p.join(entity.path, binName), 'managed');
         }
       }
-    } catch (e) {
-      reportCaughtError('SCAN_BACKENDS', e, null, 'DEBUG');
     }
+  } catch (e) {
+    reportCaughtError('SCAN_BACKENDS', e, null, 'DEBUG');
   }
 
   addCandidate(discoveredBinaryPath, 'system');
@@ -488,14 +521,60 @@ List<HubReleaseInfo> changelogBetweenVersions(
   return filtered;
 }
 
+typedef HubPackageIntegrity = ({String sha256, int? size});
+
+HubPackageIntegrity _extractPackageIntegrity(Map<String, dynamic> item) {
+  final primaryHash = item['sha256']?.toString().trim() ?? '';
+  final rawHash = primaryHash.isNotEmpty
+      ? primaryHash
+      : (item['sha_256']?.toString().trim() ?? '');
+  final String sha256;
+  if (rawHash.isEmpty) {
+    sha256 = '';
+  } else if (isValidSha256Hex(rawHash)) {
+    sha256 = rawHash.toLowerCase();
+  } else {
+    reportCaughtError(
+      'UPDATE_EXEC_IDS',
+      FormatException(
+        'Ignoring invalid package SHA-256 for v${item['version'] ?? ''}',
+      ),
+      null,
+      'WARN',
+    );
+    sha256 = '';
+  }
+  final rawSize = item['size'];
+  final int? parsedSize;
+  if (rawSize is int) {
+    parsedSize = rawSize > 0 ? rawSize : null;
+  } else if (rawSize is num) {
+    parsedSize =
+        rawSize.isFinite &&
+            rawSize == rawSize.truncateToDouble() &&
+            rawSize > 0 &&
+            rawSize <= 9007199254740991
+        ? rawSize.toInt()
+        : null;
+  } else if (rawSize is String) {
+    final v = int.tryParse(rawSize.trim());
+    parsedSize = v != null && v > 0 ? v : null;
+  } else {
+    parsedSize = null;
+  }
+  return (sha256: sha256, size: parsedSize);
+}
+
 /// Parses `https://antigravity.google/api/releases.json` (`latest.hub` + `releases`)
-/// merged with optional [executionIds] and [changelogNotes], and compares against
-/// [currentVersion].
+/// merged with optional [executionIds], [packageMetadata], [executionIdsError],
+/// and [changelogNotes], and compares against [currentVersion].
 BackendUpdateStatus parseHubReleaseFromApi(
   Map<String, dynamic> json, {
   String currentVersion = '',
   String? downloadUrl,
   Map<String, String> executionIds = const {},
+  Map<String, HubPackageIntegrity> packageMetadata = const {},
+  String? executionIdsError,
   Map<String, ParsedReleaseNotes> changelogNotes = const {},
   List<InstalledBackendVersion> installedBackends = const [],
 }) {
@@ -540,6 +619,8 @@ BackendUpdateStatus parseHubReleaseFromApi(
           ? item['changes'] as Map<String, dynamic>
           : const <String, dynamic>{};
       final notes = changelogNotes[ver];
+      final itemIntegrity = _extractPackageIntegrity(item);
+      final feedIntegrity = packageMetadata[ver];
       releases.add(
         HubReleaseInfo(
           version: ver,
@@ -554,6 +635,10 @@ BackendUpdateStatus parseHubReleaseFromApi(
           improvements: notes?.improvements ?? const [],
           fixes: notes?.fixes ?? const [],
           patches: notes?.patches ?? const [],
+          packageSha256: feedIntegrity != null && feedIntegrity.sha256.isNotEmpty
+              ? feedIntegrity.sha256
+              : itemIntegrity.sha256,
+          packageSize: feedIntegrity?.size ?? itemIntegrity.size,
         ),
       );
     }
@@ -565,6 +650,7 @@ BackendUpdateStatus parseHubReleaseFromApi(
     final ver = entry.key.trim();
     if (ver.isEmpty || !seenVersions.add(ver)) continue;
     final notes = changelogNotes[ver];
+    final feedIntegrity = packageMetadata[ver];
     releases.add(
       HubReleaseInfo(
         version: ver,
@@ -573,12 +659,22 @@ BackendUpdateStatus parseHubReleaseFromApi(
         improvements: notes?.improvements ?? const [],
         fixes: notes?.fixes ?? const [],
         patches: notes?.patches ?? const [],
+        packageSha256: feedIntegrity?.sha256 ?? '',
+        packageSize: feedIntegrity?.size,
       ),
     );
   }
   releases.sort((a, b) => compareSemver(b.version, a.version));
 
+  final trimmedExecErr = executionIdsError?.trim() ?? '';
+  final unavailableNote = trimmedExecErr.isNotEmpty
+      ? 'Package index unavailable ($trimmedExecErr); direct installs are unavailable.'
+      : '';
+
   if (currentVersion.isEmpty) {
+    final baseMessage =
+        'Local version could not be detected. Latest Antigravity release is $latestVersion'
+        '${releaseDate.isNotEmpty ? ' ($releaseDate)' : ''}.';
     return BackendUpdateStatus(
       currentVersion: '',
       latestVersion: latestVersion,
@@ -587,8 +683,9 @@ BackendUpdateStatus parseHubReleaseFromApi(
       downloadUrl: effectiveDownloadUrl,
       updateAvailable: false,
       checked: true,
-      message: 'Local version could not be detected. Latest Antigravity release is $latestVersion'
-          '${releaseDate.isNotEmpty ? ' ($releaseDate)' : ''}.',
+      message: unavailableNote.isNotEmpty
+          ? '$baseMessage $unavailableNote'
+          : baseMessage,
       releases: releases,
       installedBackends: installedBackends,
     );
@@ -603,6 +700,7 @@ BackendUpdateStatus parseHubReleaseFromApi(
     downloadUrl: effectiveDownloadUrl,
     updateAvailable: updateAvailable,
     checked: true,
+    message: unavailableNote,
     releases: releases,
     installedBackends: installedBackends,
   );
@@ -615,7 +713,7 @@ String _resolveSiteUrl(String raw) {
 }
 
 Future<String> _httpGetText(String url, {Duration timeout = const Duration(seconds: 12)}) async {
-  final client = HttpClient()..connectionTimeout = timeout;
+  final client = createUpdateHttpClient()..connectionTimeout = timeout;
   final elapsed = Stopwatch()..start();
   final uri = Uri.parse(url);
   try {
@@ -694,26 +792,42 @@ Future<BackendUpdateStatus> checkAntigravityBackendUpdates({
   final executionIdsFuture = _httpGetText(kAntigravityHubUpdaterReleasesUrl, timeout: timeout)
       .then((raw) {
         final decoded = jsonDecode(raw);
-        final list = decoded is List
-            ? decoded
-            : (decoded is Map<String, dynamic> && decoded['versions'] is List
-                ? decoded['versions'] as List
-                : const []);
+        final List<dynamic> list;
+        if (decoded is List) {
+          list = decoded;
+        } else if (decoded is Map<String, dynamic> &&
+            decoded['versions'] is List) {
+          list = decoded['versions'] as List;
+        } else {
+          throw const FormatException('Unexpected updater release index format');
+        }
         final map = <String, String>{};
+        final metadata = <String, HubPackageIntegrity>{};
         for (final item in list) {
           if (item is Map<String, dynamic>) {
             final v = item['version']?.toString().trim() ?? '';
             final id = item['execution_id']?.toString().trim() ?? '';
             if (v.isNotEmpty && id.isNotEmpty) {
               map[v] = id;
+              final integrity = _extractPackageIntegrity(item);
+              if (integrity.sha256.isNotEmpty || integrity.size != null) {
+                metadata[v] = integrity;
+              }
             }
           }
         }
-        return map;
+        return (ids: map, metadata: metadata, error: null as String?);
       })
-      .catchError((Object e) {
-        reportCaughtError('UPDATE_SHA256', e, null, 'DEBUG');
-        return <String, String>{};
+      .catchError((Object e, StackTrace st) {
+        reportCaughtError('UPDATE_EXEC_IDS', e, st, 'WARN');
+        final reason = e is HttpException
+            ? e.message
+            : (e is FormatException ? e.message : e.toString());
+        return (
+          ids: const <String, String>{},
+          metadata: const <String, HubPackageIntegrity>{},
+          error: reason,
+        );
       });
 
   final changelogFuture = _httpGetText(kAntigravityChangelogMdUrl, timeout: timeout)
@@ -729,13 +843,15 @@ Future<BackendUpdateStatus> checkAntigravityBackendUpdates({
     throw const FormatException('Unexpected JSON root in releases API');
   }
 
-  final executionIds = await executionIdsFuture;
+  final executionResult = await executionIdsFuture;
   final changelogNotes = await changelogFuture;
 
   return parseHubReleaseFromApi(
     decoded,
     currentVersion: currentVersion,
-    executionIds: executionIds,
+    executionIds: executionResult.ids,
+    packageMetadata: executionResult.metadata,
+    executionIdsError: executionResult.error,
     changelogNotes: changelogNotes,
     installedBackends: installedBackends,
   );

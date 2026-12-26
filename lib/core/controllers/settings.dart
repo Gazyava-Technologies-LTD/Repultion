@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
@@ -12,6 +13,20 @@ import '../services/quota.dart';
 import '../session.dart';
 import '../update_checker.dart';
 import '../updates/backend.dart';
+
+typedef NativeBackends = ({
+  String? discovered,
+  String version,
+  List<InstalledBackendVersion> installed,
+  Map<String, dynamic> alpha,
+});
+
+typedef NativeBackendsReader = Future<NativeBackends> Function(
+  String? runningPath,
+  String? configuredPath,
+  bool serverError,
+  Directory? managedRoot,
+);
 
 class SettingsController {
   SettingsController({
@@ -23,11 +38,11 @@ class SettingsController {
     required this._readManagedBackendsOverrideDir,
     required this._updates,
     required this._readActiveAccount,
-    required this._refreshAlphaGateState,
     required this._quota,
+    this._refreshSlashCommands,
   });
 
-  final File? _geminiConfigOverride;
+  final String? _geminiConfigOverride;
   final ServerSession _session;
   final ReportCaught _reportCaught;
   final NotifyChanges _notify;
@@ -35,8 +50,8 @@ class SettingsController {
   final Directory? Function() _readManagedBackendsOverrideDir;
   final BackendUpdates _updates;
   final AccountProfile Function() _readActiveAccount;
-  final void Function() _refreshAlphaGateState;
   final QuotaService _quota;
+  final Future<void> Function()? _refreshSlashCommands;
   static Future<void> geminiSettingsWrite = Future.value();
 
   ({Map<String, dynamic> after, Set<String> edited, Completer<void> done})?
@@ -46,6 +61,9 @@ class SettingsController {
   _queuedClientSettings;
 
   bool _writingClientSettings = false;
+  Future<void>? _clientSettingsWrite;
+  bool _reloadPending = false;
+  int _geminiSettingsEpoch = 0;
   final _stopSettingsWatches = <void Function()>[];
 
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
@@ -53,13 +71,29 @@ class SettingsController {
   Future<ClientSettings> Function(ClientSettings, ClientSettings)?
   debugPersistClientSettings;
 
+  NativeBackendsReader? debugReadNativeBackends;
+
   GeminiUserSettings geminiUserSettings = const GeminiUserSettings();
 
-  File? geminiConfigFile() {
-    if (_geminiConfigOverride != null) return _geminiConfigOverride;
+  static String? _resolveHomeDir() {
     final home =
         Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
-    if (home == null || home.isEmpty) return null;
+    return home == null || home.isEmpty ? null : home;
+  }
+
+  /// Returns the allowed root directory for Gemini config symlink checks:
+  /// the override's parent directory in tests, or HOME/USERPROFILE in production.
+  String? geminiConfigHomeDir() {
+    final override = _geminiConfigOverride;
+    if (override != null) return File(override).parent.path;
+    return _resolveHomeDir();
+  }
+
+  File? geminiConfigFile() {
+    final override = _geminiConfigOverride;
+    if (override != null) return File(override);
+    final home = _resolveHomeDir();
+    if (home == null) return null;
     final sep = Platform.pathSeparator;
     return File('$home$sep.gemini${sep}config${sep}config.json');
   }
@@ -93,11 +127,12 @@ class SettingsController {
   }
 
   Future<void> loadGeminiUserSettings() async {
+    final epoch = _geminiSettingsEpoch;
     try {
       final file = geminiConfigFile();
       if (file == null) return;
       final config = await _loadGeminiConfig(file);
-      if (_session.disposed) return;
+      if (_session.disposed || epoch != _geminiSettingsEpoch) return;
       _adoptGeminiUserSettings(
         GeminiUserSettings.fromJson(
           config['userSettings'] as Map<String, dynamic>? ?? const {},
@@ -112,6 +147,7 @@ class SettingsController {
       Isolate.run(() => _readGeminiConfig(file));
 
   void _adoptGeminiUserSettings(GeminiUserSettings settings) {
+    if (_session.disposed) return;
     if (jsonEquals(settings.toJsonPatch(), geminiUserSettings.toJsonPatch())) {
       return;
     }
@@ -128,6 +164,7 @@ class SettingsController {
       ...after.keys,
     }.where((key) => !jsonEquals(previous[key], after[key])).toList();
     if (edited.isEmpty) return Future.value();
+    _geminiSettingsEpoch++;
     final queued =
         _queuedGeminiSettings ??
         (
@@ -165,8 +202,16 @@ class SettingsController {
     try {
       final file = geminiConfigFile();
       if (file == null) throw StateError('Gemini config path is unavailable');
-      final saved = await _persistGeminiConfig(file, after, edited);
-      if (!_session.disposed) _adoptGeminiUserSettings(saved);
+      final saved = await _persistGeminiConfig(
+        file,
+        after,
+        edited,
+        homeDir: geminiConfigHomeDir(),
+      );
+      if (!_session.disposed) {
+        _geminiSettingsEpoch++;
+        _adoptGeminiUserSettings(saved);
+      }
     } catch (e) {
       final error = sanitizeConfigError(e);
       _reportCaught('GEMINI_CONFIG', error);
@@ -180,35 +225,49 @@ class SettingsController {
   static Future<GeminiUserSettings> _persistGeminiConfig(
     File file,
     Map<String, dynamic> after,
-    List<String> edited,
-  ) => Isolate.run(() => _saveGeminiConfig(file, after, edited));
+    List<String> edited, {
+    String? homeDir,
+  }) => Isolate.run(
+    () => _saveGeminiConfig(file, after, edited, homeDir: homeDir),
+  );
 
   static GeminiUserSettings _saveGeminiConfig(
     File file,
     Map<String, dynamic> after,
-    List<String> edited,
-  ) => editGeminiConfig(file, (root) {
-    final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
-    GeminiUserSettings.fromJson(userSettings);
-    for (final key in edited) {
-      if (after.containsKey(key)) {
-        userSettings[key] = after[key];
-      } else {
-        userSettings.remove(key);
+    List<String> edited, {
+    String? homeDir,
+  }) => editGeminiConfig(
+    file,
+    (root) {
+      final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
+      GeminiUserSettings.fromJson(userSettings);
+      for (final key in edited) {
+        if (after.containsKey(key)) {
+          userSettings[key] = after[key];
+        } else {
+          userSettings.remove(key);
+        }
       }
-    }
-    final saved = GeminiUserSettings.fromJson(userSettings);
-    root['userSettings'] = userSettings;
-    return saved;
-  });
+      final saved = GeminiUserSettings.fromJson(userSettings);
+      root['userSettings'] = userSettings;
+      return saved;
+    },
+    homeDir: homeDir,
+  );
 
   static T editGeminiConfig<T>(
     File file,
-    T Function(Map<String, dynamic>) edit,
-  ) {
-    _assertNoSymlinkPath(file);
+    T Function(Map<String, dynamic>) edit, {
+    String? homeDir,
+  }) {
+    final root = homeDir ?? _resolveHomeDir();
+    if (root == null || root.isEmpty) {
+      throw StateError('Gemini config path is unavailable');
+    }
+    final canonicalHome = _canonicalDirectoryPath(Directory(root));
+    _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
     file.parent.createSync(recursive: true);
-    _assertNoSymlinkPath(file);
+    _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
     final temporary = file.parent.createTempSync('.agy-gemini-');
     try {
       final staged = File(p.join(temporary.path, 'config.json'))..createSync();
@@ -220,18 +279,18 @@ class SettingsController {
           staged.path,
         );
       }
-      _assertNoSymlinkPath(file);
+      _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
       final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
       try {
         lock.lockSync(FileLock.blockingExclusive);
-        _assertNoSymlinkPath(file);
+        _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
         final root = _readGeminiConfig(file);
         final saved = edit(root);
         staged.writeAsStringSync(
           const JsonEncoder.withIndent('  ').convert(root),
           flush: true,
         );
-        _assertNoSymlinkPath(file);
+        _assertNoSymlinkPath(file, canonicalHome: canonicalHome);
         staged.renameSync(file.path);
         return saved;
       } finally {
@@ -242,8 +301,33 @@ class SettingsController {
     }
   }
 
-  static void _assertNoSymlinkPath(File file) {
-    void check(String path) {
+  static String _canonicalDirectoryPath(Directory directory) {
+    var current = directory.absolute;
+    final tail = <String>[];
+    while (true) {
+      final type = FileSystemEntity.typeSync(current.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        final resolved = current.resolveSymbolicLinksSync();
+        return tail.isEmpty
+            ? resolved
+            : p.normalize(p.joinAll([resolved, ...tail.reversed]));
+      }
+      final parent = current.parent;
+      if (parent.path == current.path) {
+        return tail.isEmpty
+            ? current.path
+            : p.normalize(p.joinAll([current.path, ...tail.reversed]));
+      }
+      tail.add(p.basename(current.path));
+      current = parent;
+    }
+  }
+
+  static void _assertNoSymlinkPath(
+    File file, {
+    required String canonicalHome,
+  }) {
+    void checkLink(String path) {
       if (FileSystemEntity.typeSync(path, followLinks: false) ==
           FileSystemEntityType.link) {
         throw FileSystemException(
@@ -253,15 +337,16 @@ class SettingsController {
       }
     }
 
-    for (
-      var dir = file.parent.absolute;
-      dir.path != dir.parent.path;
-      dir = dir.parent
-    ) {
-      check(dir.path);
+    final canonicalParent = _canonicalDirectoryPath(file.parent);
+    if (!p.equals(canonicalParent, canonicalHome) &&
+        !p.isWithin(canonicalHome, canonicalParent)) {
+      throw FileSystemException(
+        'Refusing to operate outside home directory',
+        file.parent.path,
+      );
     }
-    check(file.path);
-    check('${file.path}.lock');
+    checkLink(file.path);
+    checkLink('${file.path}.lock');
   }
 
   void updateClientSettings(ClientSettings next) {
@@ -290,7 +375,15 @@ class SettingsController {
         notify: notify,
         refreshBackends: false,
       );
-      if (startWriter) unawaited(_drainClientSettingsWrites(previous, persist));
+      if (startWriter) {
+        late final Future<void> drain;
+        drain = _drainClientSettingsWrites(previous, persist).whenComplete(() {
+          if (identical(_clientSettingsWrite, drain)) {
+            _clientSettingsWrite = null;
+          }
+        });
+        _clientSettingsWrite = drain;
+      }
       return done.future;
     }
     try {
@@ -346,6 +439,7 @@ class SettingsController {
               persisted,
               localContext: previous,
               refreshBackends: false,
+              refreshSlashOnModelChange: true,
             );
           }
           _notify({});
@@ -375,17 +469,13 @@ class SettingsController {
     for (final done in failedWrites) {
       done.complete(false);
     }
+    if (_reloadPending) {
+      _reloadPending = false;
+      _reloadClientSettings();
+    }
   }
 
-  static Future<
-    ({
-      String? discovered,
-      String version,
-      List<InstalledBackendVersion> installed,
-      Map<String, dynamic> alpha,
-    })
-  >
-  _readNativeBackends(
+  static Future<NativeBackends> _readNativeBackends(
     String? runningPath,
     String? configuredPath,
     bool serverError,
@@ -411,20 +501,22 @@ class SettingsController {
 
   Future<void> _refreshBackendsAfterSettingsWrite(bool notify) async {
     final status = _session.serverStatus;
-    final local = await _readNativeBackends(
+    final alphaRead = _updates.captureAlphaGateRead();
+    final readNativeBackends = debugReadNativeBackends ?? _readNativeBackends;
+    final local = await readNativeBackends(
       status.binaryPath,
       _session.settings.languageServerPath,
       status.isError,
       _readManagedBackendsOverrideDir(),
     );
     if (_session.disposed || _queuedClientSettings != null) return;
-    _session.discoveredBinaryPath = local.discovered;
-    if (status.binaryPath == _session.serverStatus.binaryPath &&
-        status.isError == _session.serverStatus.isError) {
-      _updates.applyLocalBackends(local.version, local.installed);
-      _updates.applyAlphaGateState(local.alpha);
-    }
-    if (notify) _notify({ChangeSlice.settings, ChangeSlice.server});
+    _updates.applySettingsBackendSnapshot(
+      alphaRead,
+      discoveredPath: local.discovered,
+      backends: (version: local.version, installed: local.installed),
+      alpha: local.alpha,
+      notifySettings: notify,
+    );
   }
 
   File clientSettingsFile(String? dataDir) {
@@ -467,10 +559,13 @@ class SettingsController {
     var stopped = false;
 
     void fallback() {
-      if (stopped || polling != null) return;
+      if (stopped || _session.disposed || polling != null) return;
       unawaited(subscription?.cancel());
       debounce?.cancel();
-      polling = Timer.periodic(const Duration(seconds: 5), (_) => reload());
+      polling = Timer.periodic(const Duration(seconds: 5), (_) {
+        if (stopped || _session.disposed) return;
+        reload();
+      });
     }
 
     _stopSettingsWatches.add(() {
@@ -483,7 +578,7 @@ class SettingsController {
       final stream = debugSettingsWatcher?.call(parent) ?? parent.watch();
       subscription = stream.listen(
         (event) {
-          if (stopped || polling != null) return;
+          if (stopped || _session.disposed || polling != null) return;
           if (p.equals(event.path, parent.path) &&
               (event is FileSystemDeleteEvent ||
                   event is FileSystemMoveEvent)) {
@@ -497,7 +592,10 @@ class SettingsController {
             return;
           }
           debounce?.cancel();
-          debounce = Timer(const Duration(milliseconds: 250), reload);
+          debounce = Timer(const Duration(milliseconds: 250), () {
+            if (stopped || _session.disposed) return;
+            reload();
+          });
         },
         onError: (Object _) => fallback(),
         onDone: fallback,
@@ -508,11 +606,16 @@ class SettingsController {
   }
 
   void _reloadClientSettings() {
-    if (_session.disposed || _writingClientSettings) return;
+    if (_session.disposed) return;
+    if (_writingClientSettings) {
+      _reloadPending = true;
+      return;
+    }
     try {
       _adoptClientSettings(
         _backend.getClientSettings(),
         localContext: _session.settings,
+        refreshSlashOnModelChange: true,
       );
     } catch (e) {
       final error = 'Could not load client settings: $e';
@@ -527,7 +630,9 @@ class SettingsController {
     required ClientSettings localContext,
     bool notify = true,
     bool refreshBackends = true,
+    bool refreshSlashOnModelChange = false,
   }) {
+    if (_session.disposed) return;
     final selectedId = localContext.activeAccountId;
     final knownSelected = localContext.accounts
         .where((profile) => profile.id == selectedId)
@@ -549,18 +654,26 @@ class SettingsController {
     final backendPathsChanged =
         merged.managedBackendsDir != _session.settings.managedBackendsDir ||
         merged.languageServerPath != _session.settings.languageServerPath;
+    final selectedModelChanged =
+        merged.selectedModel != _session.settings.selectedModel;
     final previous = _readActiveAccount();
     _session.settings = merged;
     _quota.syncQuotaProfiles(previous);
     if (backendPathsChanged) {
       _updates.invalidateBackendUpdateCheck();
     }
+    if (refreshSlashOnModelChange &&
+        selectedModelChanged &&
+        _session.serverStatus.isRunning) {
+      final refresh = _refreshSlashCommands;
+      if (refresh != null) unawaited(refresh());
+    }
     if (refreshBackends) {
       _session.discoveredBinaryPath = _backend.discoverBinary();
       if (backendPathsChanged) {
-        _updates.refreshLocalBackendsState();
+        unawaited(_updates.refreshLocalBackendsState());
       } else {
-        _refreshAlphaGateState();
+        unawaited(_updates.refreshAlphaGateState());
       }
     }
     if (notify) {
@@ -584,6 +697,215 @@ class SettingsController {
         () => unawaited(loadGeminiUserSettings()),
       );
     }
+  }
+
+  double? _inspectorWidth;
+  File? _uiPreferencesFile;
+  String? _uiPreferencesTrustedRoot;
+  Future<void>? _uiPreferencesWrite;
+  int _uiPreferencesEpoch = 0;
+
+  double? get inspectorWidth => _inspectorWidth;
+
+  @visibleForTesting
+  Future<void> flushUiPreferences() => _uiPreferencesWrite ?? Future.value();
+
+  Future<void> flushPendingWrites() => Future.wait([
+    _uiPreferencesWrite ?? Future.value(),
+    geminiSettingsWrite,
+    _clientSettingsWrite ?? Future.value(),
+  ]);
+
+  File uiPreferencesFile(String? dataDir) => File(
+    p.join(clientSettingsFile(dataDir).parent.path, 'ui_preferences.json'),
+  );
+
+  static String? _resolveUiPrefsTrustedRoot(File file, {String? homeDir}) {
+    final normalizedFile = p.normalize(file.absolute.path);
+    if (homeDir != null && homeDir.isNotEmpty) {
+      return p.normalize(Directory(homeDir).absolute.path);
+    }
+    final envHome = _resolveHomeDir();
+    if (envHome != null) {
+      final normalizedHome = p.normalize(Directory(envHome).absolute.path);
+      if (p.isWithin(normalizedHome, normalizedFile)) {
+        return normalizedHome;
+      }
+    }
+    final normalizedTemp = p.normalize(
+      Directory.systemTemp.absolute.path,
+    );
+    if (p.isWithin(normalizedTemp, normalizedFile)) {
+      return normalizedTemp;
+    }
+    return null;
+  }
+
+  static void _assertUiPrefsSafe(File file, {String? trustedRoot}) {
+    final normalizedRoot = trustedRoot != null && trustedRoot.isNotEmpty
+        ? p.normalize(Directory(trustedRoot).absolute.path)
+        : null;
+    var current = Directory(p.normalize(file.parent.absolute.path));
+    while (true) {
+      if (normalizedRoot != null && p.equals(current.path, normalizedRoot)) {
+        break;
+      }
+      final skipMacSystemLink =
+          Platform.isMacOS &&
+          (current.path == '/var' ||
+              current.path == '/tmp' ||
+              current.path == '/etc');
+      final type = FileSystemEntity.typeSync(current.path, followLinks: false);
+      if (!skipMacSystemLink && type == FileSystemEntityType.link) {
+        throw FileSystemException(
+          'Refusing to operate through a symbolic link or junction',
+          current.path,
+        );
+      }
+      if (type != FileSystemEntityType.notFound &&
+          type != FileSystemEntityType.directory &&
+          !skipMacSystemLink) {
+        throw FileSystemException(
+          'UI preferences ancestor path is not a directory',
+          current.path,
+        );
+      }
+      final parent = current.parent;
+      if (parent.path == current.path) break;
+      current = parent;
+    }
+    final canonicalRoot = normalizedRoot != null
+        ? _canonicalDirectoryPath(Directory(normalizedRoot))
+        : _canonicalDirectoryPath(file.parent);
+    _assertNoSymlinkPath(file, canonicalHome: canonicalRoot);
+    final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
+    if (fileType != FileSystemEntityType.notFound &&
+        fileType != FileSystemEntityType.file) {
+      throw FileSystemException(
+        'UI preferences path is not a regular file',
+        file.path,
+      );
+    }
+  }
+
+  void loadUiPreferences(String? dataDir, {String? homeDir}) {
+    if (_session.disposed) return;
+    final file = File(p.normalize(uiPreferencesFile(dataDir).absolute.path));
+    final sameFile =
+        _uiPreferencesFile != null &&
+        p.equals(
+          p.normalize(_uiPreferencesFile!.absolute.path),
+          file.path,
+        );
+    if (sameFile && _uiPreferencesWrite != null) {
+      return;
+    }
+    if (!sameFile) {
+      _uiPreferencesEpoch++;
+    }
+    final trustedRoot = _resolveUiPrefsTrustedRoot(file, homeDir: homeDir);
+    _uiPreferencesFile = file;
+    _uiPreferencesTrustedRoot = trustedRoot;
+    double? parsed;
+    try {
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
+      final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
+      if (fileType == FileSystemEntityType.file && file.lengthSync() <= 16384) {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map<String, dynamic>) {
+          final raw = decoded['inspectorWidth'];
+          if (raw is num && raw.isFinite && raw > 0) {
+            parsed = raw.toDouble();
+          }
+        }
+      }
+    } catch (e, stack) {
+      _reportCaught('UI_PREFS', e, stack, 'DEBUG');
+      parsed = null;
+    }
+    if (_session.disposed || _inspectorWidth == parsed) return;
+    _inspectorWidth = parsed;
+    _notify({ChangeSlice.settings});
+  }
+
+  static void _writeUiPreferencesSync(
+    String filePath,
+    double? normalized,
+    String? trustedRoot,
+  ) {
+    final file = File(filePath);
+    Directory? temporary;
+    try {
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
+      file.parent.createSync(recursive: true);
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
+      temporary = file.parent.createTempSync('.agy-ui-prefs-');
+      final staged = File(p.join(temporary.path, 'ui_preferences.json'))
+        ..createSync();
+      if (!Platform.isWindows &&
+          Process.runSync('chmod', ['600', staged.path]).exitCode != 0) {
+        throw FileSystemException(
+          'Could not set UI preferences permissions',
+          staged.path,
+        );
+      }
+      final payload = jsonEncode({'inspectorWidth': ?normalized});
+      staged.writeAsStringSync(payload, flush: true);
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
+      staged.renameSync(file.path);
+    } finally {
+      if (temporary != null) {
+        try {
+          if (temporary.existsSync()) {
+            temporary.deleteSync(recursive: true);
+          }
+        } catch (_) {
+          // ignore-silent-catch: avoid masking write failure during temp cleanup inside isolate.
+        }
+      }
+    }
+  }
+
+  static Future<void> _writeUiPreferences(
+    String filePath,
+    double? normalized,
+    String? trustedRoot,
+  ) => Isolate.run(
+    () => _writeUiPreferencesSync(filePath, normalized, trustedRoot),
+  );
+
+  void setInspectorWidth(double? width) {
+    if (_session.disposed) return;
+    final normalized =
+        width != null && width.isFinite && width > 0 ? width : null;
+    if (_inspectorWidth == normalized) return;
+    _inspectorWidth = normalized;
+    _notify({ChangeSlice.settings});
+    final file = _uiPreferencesFile;
+    if (file == null) return;
+    final filePath = file.path;
+    final trustedRoot = _uiPreferencesTrustedRoot;
+    final epoch = _uiPreferencesEpoch;
+    final previous = _uiPreferencesWrite;
+    Future<void> runWrite() async {
+      if (_session.disposed || epoch != _uiPreferencesEpoch) return;
+      try {
+        await _writeUiPreferences(filePath, normalized, trustedRoot);
+      } catch (e, stack) {
+        _reportCaught('UI_PREFS', e, stack, 'DEBUG');
+      }
+    }
+
+    late final Future<void> current;
+    current = (previous == null
+            ? runWrite()
+            : previous.then((_) => runWrite()))
+        .whenComplete(() {
+          if (identical(_uiPreferencesWrite, current)) {
+            _uiPreferencesWrite = null;
+          }
+        });
+    _uiPreferencesWrite = current;
   }
 
   void stopWatching() {

@@ -50,6 +50,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
   final FocusNode _hostFocus = FocusNode();
   final FocusNode _promptFocus = FocusNode();
   String? _localError;
+  bool _showConnectError = true;
   bool _submittingPrompt = false;
 
   @override
@@ -86,7 +87,10 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
       });
       return;
     }
-    setState(() => _localError = null);
+    setState(() {
+      _localError = null;
+      _showConnectError = true;
+    });
     final res = await widget.controller.connectRemote(
       trimmed,
       name: name,
@@ -94,7 +98,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
     );
     if (!mounted) return;
     if (res.ok && res.remoteId != null) {
-      Navigator.of(context).pop(res.remoteId);
+      popRouteOnce(context, res.remoteId);
     } else if (res.error != null) {
       setState(() => _localError = res.error);
     }
@@ -130,9 +134,10 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
         }).toList();
         final connecting = ctrl.isConnectingRemote;
         final prompt = ctrl.pendingRemotePrompt;
-        final error = _localError ?? ctrl.remoteConnectError;
+        final error =
+            _localError ?? (_showConnectError ? ctrl.remoteConnectError : null);
 
-        return Dialog(
+        final dialog = Dialog(
           insetPadding: const EdgeInsets.all(16),
           constraints: const BoxConstraints(maxWidth: 480),
           backgroundColor: scheme.surfaceContainerHigh,
@@ -173,10 +178,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                     IconButton(
                       tooltip: 'Close',
                       visualDensity: VisualDensity.compact,
-                      onPressed: () {
-                        if (connecting) ctrl.cancelRemoteConnect();
-                        Navigator.of(context).pop();
-                      },
+                      onPressed: () => Navigator.of(context).pop(),
                       icon: const Icon(Icons.close_rounded, size: 18),
                     ),
                   ],
@@ -197,7 +199,10 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                         focusNode: _hostFocus,
                         autofocus: !widget.autoConnect,
                         enabled: !connecting,
-                        onChanged: (_) => setState(() => _localError = null),
+                        onChanged: (_) => setState(() {
+                          _localError = null;
+                          _showConnectError = false;
+                        }),
                         onSubmitted: (v) => unawaited(_connectTarget(v)),
                         decoration: agyFieldDecoration(
                           context,
@@ -433,6 +438,12 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
               ],
             ),
           ),
+        );
+        return PopScope<String?>(
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop && ctrl.isConnectingRemote) ctrl.cancelRemoteConnect();
+          },
+          child: dialog,
         );
       },
     );

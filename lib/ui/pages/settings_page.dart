@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../shell/layout.dart' show openFolderLabel;
+import '../widgets/dialog_lifecycle.dart';
 
 import 'settings/controls.dart';
 import 'settings/categories.dart';
@@ -18,7 +19,7 @@ import 'settings/conversations.dart';
 import 'settings/account.dart';
 
 export 'settings/diagnostics.dart' show redactSupportLogLine, formatSupportDiagnostics, exportSupportDiagnostics;
-export 'settings/ssh.dart' show isValidSshDestination, parseSshConfigHosts, escapeAppleScriptString, buildSshLaunchCommand;
+export 'settings/ssh.dart' show isValidSshDestination, parseSshConfigHosts, escapeAppleScriptString, buildSshLaunchCandidates, buildSshLaunchCommand, kMissingLinuxTerminalMessage;
 
 /// Navigation stays visible while individual settings pages scroll.
 class SettingsPage extends StatefulWidget {
@@ -68,12 +69,12 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _openInExplorer(String fsPath) async {
-    final cmd = buildExternalFileOpenCommand(fsPath);
+    final cmd = buildRevealInFileManagerCommand(fsPath, isDirectory: true);
     if (cmd == null) return;
     try {
-      await Process.start(cmd.executable, cmd.arguments);
+      await startDetachedProcess(cmd.executable, cmd.arguments);
     } catch (e) {
-      reportCaughtError('OPEN_EXTERNAL', e);
+      reportCaughtError('REVEAL_FILE', e);
     }
   }
 
@@ -218,6 +219,37 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _confirmProjectDeletion(
+    BuildContext context,
+    AgyController ctrl,
+    ProjectItem project,
+  ) async {
+    final isCurrentContext = ctrl.captureConversationContext();
+    bool isCurrentProject() =>
+        mounted &&
+        identical(widget.controller, ctrl) &&
+        isCurrentContext() &&
+        _activePage == SettingsPageId.project &&
+        _selectedProjectId == project.id;
+
+    final confirmed = await showDestructiveActionDialog(
+      context: context,
+      title: 'Delete project?',
+      target: project.name,
+      actionLabel: 'Delete',
+      onConfirm: () async {
+        if (!isCurrentProject() ||
+            !ctrl.visibleProjects.any((p) => p.id == project.id)) {
+          return false;
+        }
+        return ctrl.deleteProject(project.id);
+      },
+    );
+    if (confirmed && isCurrentProject()) {
+      _selectPage(SettingsPageId.general);
+    }
+  }
+
   Widget _buildProjectPage(
     BuildContext context,
     AgyController ctrl,
@@ -272,7 +304,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   children: [
                     const Icon(Icons.folder_open_rounded, size: 18),
                     const SizedBox(width: 12),
-                    const Expanded(child: Text('Open Folder in Explorer')),
+                    Expanded(child: Text(openFolderLabel())),
                     Icon(
                       Icons.open_in_new_rounded,
                       size: 16,
@@ -282,15 +314,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             SettingsTile(
-              onTap: () async {
-                await ctrl.deleteProject(proj.id);
-                if (mounted) {
-                  setState(() {
-                    _activePage = SettingsPageId.general;
-                    _selectedProjectId = null;
-                  });
-                }
-              },
+              onTap: () => _confirmProjectDeletion(context, ctrl, proj),
               child: Row(
                 children: [
                   Icon(Icons.delete_outline_rounded, size: 18, color: scheme.error),

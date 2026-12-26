@@ -40,9 +40,9 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   VoidCallback? eventWakeup;
   ClientSettings _storedSettings;
   int startServerCalls = 0;
-  int stopServerCalls = 0;
   int stopServerAsyncCalls = 0;
   String? lastStartedBinaryPath;
+  String? initializedDataDir;
 
   @override
   bool get isNativeLoaded => nativeLoaded;
@@ -72,7 +72,10 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   }
 
   @override
-  ClientSettings init({String? dataDir}) => _storedSettings;
+  ClientSettings init({String? dataDir}) {
+    initializedDataDir = dataDir;
+    return _storedSettings;
+  }
 
   @override
   ClientSettings getClientSettings() => _storedSettings;
@@ -84,6 +87,189 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   }
 
   @override
+  ClientSettings saveClientSettingsChanges(
+    ClientSettings previous,
+    ClientSettings next,
+  ) {
+    final document = Map<String, dynamic>.from(_storedSettings.toJson());
+    final beforeMap = previous.toJson();
+    final afterMap = next.toJson();
+    var hasChanges = false;
+    var accountsChanged = false;
+    for (final entry in afterMap.entries) {
+      if (_jsonEquals(beforeMap[entry.key], entry.value)) continue;
+      hasChanges = true;
+      if (entry.key == 'accounts') accountsChanged = true;
+      document[entry.key] = switch (entry.key) {
+        'accounts' => _mergeAccounts(
+          document['accounts'] as List<dynamic>?,
+          beforeMap['accounts'] as List<dynamic>,
+          entry.value as List<dynamic>,
+        ),
+        'recentWorkspaces' => _mergeRecentWorkspaces(
+          _storedSettings.recentWorkspaces,
+          previous.recentWorkspaces,
+          next.recentWorkspaces,
+        ),
+        _ => entry.value,
+      };
+    }
+    if (!hasChanges) return _storedSettings;
+    var merged = ClientSettings.fromJson(document);
+    if (!accountsChanged) {
+      merged = merged.copyWith(accounts: _storedSettings.accounts);
+    }
+    if (merged.activeAccountId != 'default' &&
+        !merged.accounts.any((a) => a.id == merged.activeAccountId)) {
+      merged = merged.copyWith(activeAccountId: 'default');
+    }
+    _storedSettings = merged;
+    return _storedSettings;
+  }
+
+  static const int _maxRecentWorkspaces = 12;
+
+  static List<String> _mergeRecentWorkspaces(
+    List<String> disk,
+    List<String> before,
+    List<String> after,
+  ) {
+    final keptAfter = <String>[];
+    for (final uri in after) {
+      if ((!before.contains(uri) || disk.contains(uri)) &&
+          !keptAfter.contains(uri)) {
+        keptAfter.add(uri);
+      }
+    }
+
+    final firstSharedDiskIdx = disk.indexWhere(keptAfter.contains);
+    final frontFromDisk = <String>[];
+    final trailingFromDisk = <String>[];
+    for (var idx = 0; idx < disk.length; idx++) {
+      final uri = disk[idx];
+      if (before.contains(uri) ||
+          keptAfter.contains(uri) ||
+          frontFromDisk.contains(uri) ||
+          trailingFromDisk.contains(uri)) {
+        continue;
+      }
+      if (firstSharedDiskIdx != -1 && idx < firstSharedDiskIdx) {
+        frontFromDisk.add(uri);
+      } else {
+        trailingFromDisk.add(uri);
+      }
+    }
+
+    final firstBeforeIdx = keptAfter.indexWhere(before.contains);
+    final insertAt = firstBeforeIdx == -1 ? keptAfter.length : firstBeforeIdx;
+
+    final merged = <String>[
+      ...keptAfter.sublist(0, insertAt),
+      ...frontFromDisk,
+      ...keptAfter.sublist(insertAt),
+      ...trailingFromDisk,
+    ];
+
+    while (merged.length > _maxRecentWorkspaces) {
+      final evictIdx = merged.lastIndexWhere(before.contains);
+      if (evictIdx != -1) {
+        merged.removeAt(evictIdx);
+      } else {
+        merged.removeLast();
+      }
+    }
+    return merged;
+  }
+
+  static List<Map<String, dynamic>> _mergeAccounts(
+    List<dynamic>? current,
+    List<dynamic> before,
+    List<dynamic> after,
+  ) {
+    final accounts = <Map<String, dynamic>>[
+      for (final entry in current ?? const [])
+        Map<String, dynamic>.from(entry as Map<String, dynamic>),
+    ];
+    final beforeMaps = [
+      for (final entry in before) entry as Map<String, dynamic>,
+    ];
+    final afterMaps = [
+      for (final entry in after) entry as Map<String, dynamic>,
+    ];
+
+    accounts.removeWhere(
+      (entry) =>
+          beforeMaps.any((old) => old['id'] == entry['id']) &&
+          !afterMaps.any((next) => next['id'] == entry['id']),
+    );
+
+    for (final next in afterMaps) {
+      final oldIdx = beforeMaps.indexWhere((old) => old['id'] == next['id']);
+      final old = oldIdx == -1 ? null : beforeMaps[oldIdx];
+      if (old != null && _jsonEquals(old, next)) continue;
+
+      final savedIdx = accounts.indexWhere((saved) => saved['id'] == next['id']);
+      if (savedIdx != -1) {
+        final saved = accounts[savedIdx];
+        for (final entry in next.entries) {
+          if (old == null || !_jsonEquals(old[entry.key], entry.value)) {
+            saved[entry.key] = entry.value;
+          }
+        }
+      } else if (old == null) {
+        accounts.add(Map<String, dynamic>.from(next));
+      }
+    }
+
+    final beforeCommonIds = [
+      for (final entry in beforeMaps)
+        if (afterMaps.any((next) => next['id'] == entry['id'])) entry['id'],
+    ];
+    final afterCommonIds = [
+      for (final entry in afterMaps)
+        if (beforeMaps.any((old) => old['id'] == entry['id'])) entry['id'],
+    ];
+    if (!_jsonEquals(beforeCommonIds, afterCommonIds)) {
+      final reordered = <Map<String, dynamic>>[];
+      for (final next in afterMaps) {
+        final pos = accounts.indexWhere((entry) => entry['id'] == next['id']);
+        if (pos != -1) {
+          reordered.add(accounts.removeAt(pos));
+        }
+      }
+      reordered.addAll(accounts);
+      return reordered;
+    }
+    return accounts;
+  }
+
+  static bool _jsonEquals(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_jsonEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final entry in a.entries) {
+        if (!b.containsKey(entry.key) ||
+            !_jsonEquals(entry.value, b[entry.key])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return a == b;
+  }
+
+  int _startGeneration = 0;
+  bool autoCompleteServerStart = true;
+  final Map<CoreEvent, int> _pendingStartGens = Map<CoreEvent, int>.identity();
+
+  @override
   ServerStatus getServerStatus() => ServerStatus(
         state: serverState,
         port: serverState == 'running' ? 7671 : 0,
@@ -91,15 +277,9 @@ class FakeNativeBackend extends MockAgyCoreBackend {
       );
 
   @override
-  ServerStatus stopServer() {
-    stopServerCalls++;
-    serverState = 'stopped';
-    return getServerStatus();
-  }
-
-  @override
   ServerStatus stopServerAsync() {
     stopServerAsyncCalls++;
+    _startGeneration++;
     serverState = 'stopped';
     return getServerStatus();
   }
@@ -112,8 +292,38 @@ class FakeNativeBackend extends MockAgyCoreBackend {
     bool isolated = false,
   }) {
     startServerCalls++;
+    final gen = ++_startGeneration;
     lastStartedBinaryPath = binaryPath;
-    serverState = 'running';
+    serverState = 'starting';
+    if (autoCompleteServerStart) {
+      final event = CoreEvent(
+        type: 'serverStatus',
+        raw: const {
+          'type': 'serverStatus',
+          'status': {'state': 'running', 'port': 7671, 'pid': 4242},
+        },
+      );
+      _pendingStartGens[event] = gen;
+      enqueueEvent(event);
+    }
+  }
+
+  @override
+  List<CoreEvent> pollEvents() {
+    final events = super.pollEvents();
+    if (_pendingStartGens.isEmpty) return events;
+    final out = <CoreEvent>[];
+    for (final event in events) {
+      final gen = _pendingStartGens.remove(event);
+      if (gen == null) {
+        out.add(event);
+        continue;
+      }
+      if (gen != _startGeneration) continue;
+      serverState = 'running';
+      out.add(event);
+    }
+    return out;
   }
 
   @override

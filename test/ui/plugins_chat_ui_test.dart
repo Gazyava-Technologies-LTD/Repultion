@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
@@ -15,8 +14,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _ChatPluginTestController extends AgyController {
+class _ChatPluginTestController extends HermeticTestController {
   _ChatPluginTestController({
     List<PluginItem> plugins = const [],
     List<MarketplacePluginUpdateInfo> updates = const [],
@@ -61,8 +61,19 @@ class _ChatPluginTestController extends AgyController {
       _updatesOverride.where((u) => u.pluginId == plugin.effectiveDirName).firstOrNull;
 
   @override
-  PluginItem? findPluginForMcpServer(String serverName) =>
-      _pluginsOverride.where((p) => p.mcpServers.any((m) => m.effectiveName == serverName) || serverName.startsWith('${p.name}_')).firstOrNull;
+  PluginItem? findPluginForMcpServer(McpServerItem server) => _pluginsOverride
+      .where(
+        (p) =>
+            (server.pluginName.isNotEmpty &&
+                (p.id == server.pluginName ||
+                    p.effectiveDirName == server.pluginName ||
+                    p.name == server.pluginName)) ||
+            (server.pluginName.isEmpty &&
+                p.mcpServers.any(
+                  (m) => m.serverName.isNotEmpty && m.serverName == server.name,
+                )),
+      )
+      .firstOrNull;
 
   @override
   Future<({MarketplaceItem? item, PluginItem? previewPlugin})>
@@ -224,13 +235,16 @@ void main() {
 
         await tester.tap(find.text('Add'));
         await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+        await tester.pumpAndSettle();
         expect(find.text('Installed'), findsOneWidget);
         expect(find.text('Manage'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         await tester.tap(find.text('Manage'));
         await tester.pump();
-        expect(managedDir, 'tasks-cat');
+        expect(managedDir, 'workspace:tasks-cat');
       });
     }
   }
@@ -279,6 +293,9 @@ void main() {
     expect(find.text('Installed'), findsOneWidget);
 
     await tester.tap(find.text('Update to v1.2.0'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Update'));
     await tester.pumpAndSettle();
     expect(find.text('Update to v1.2.0'), findsNothing);
     expect(tester.takeException(), isNull);

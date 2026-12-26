@@ -10,7 +10,7 @@ Chat with your agent, review changes and run tests in one window. Use Repultion 
 
 [![Flutter](https://img.shields.io/badge/Flutter-3.50-02569B?logo=flutter&logoColor=white)](pubspec.lock)
 [![Dart](https://img.shields.io/badge/Dart-3.14-0175C2?logo=dart&logoColor=white)](pubspec.lock)
-[![Rust](https://img.shields.io/badge/Rust-stable-b65c30?logo=rust&logoColor=white)](rust/Cargo.toml)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-b65c30?logo=rust&logoColor=white)](rust/Cargo.toml)
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](lib/ui/design/design.dart)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
@@ -28,17 +28,21 @@ Repultion runs the official Antigravity `language_server` on your computer. You 
 
 ### Download a release
 
-Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) and extract the entire archive. Keep the executable, libraries and data directory together. The server is installed separately.
+Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest). On Windows, run the installer, or extract the entire portable archive and keep the executable, libraries and data directory together. The server is installed separately.
 
-| Platform | Archive | Start |
+| Platform | Download | Start |
 | --- | --- | --- |
-| Windows x64 | `Repultion-windows-x64.zip` | `repultion.exe` |
+| Windows x64 (installer) | `Repultion-windows-x64-setup.exe` | Start menu / desktop shortcut |
+| Windows x64 (portable) | `Repultion-windows-x64.zip` | `repultion.exe` |
 | Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./repultion` |
 
 - **Windows** — Install [Git for Windows](https://git-scm.com/downloads/win) for Git operations. If the app reports a missing MSVC runtime, install the [Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-- **Ubuntu 24.04** — Install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
+- **Ubuntu 24.04** — Install the base runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git` (in the [Nix package](flake.nix), `git` is included via `extraWrapProgramArgs` and `libglvnd` for OpenGL via `runtimeDependencies`).
+  - **Optional for features**:
+    - **Bundled in the [Nix package](flake.nix):** `extraWrapProgramArgs` — `xdg-utils` (`xdg-open`, opening links and files), `wl-clipboard` (`wl-paste` on Wayland) and `xclip` (on X11, pasting images and files with `Ctrl+V`), `gnutar` (`tar`) and `bzip2` (extracting `sherpa-onnx` voice models and runtime); `runtimeDependencies` — `libpulseaudio` (`libpulse-simple.so.0`) and `alsa-lib` (`libasound.so.2`) for microphone capture.
+    - **System CLI fallbacks (not bundled in `flake.nix`):** `pw-record` (`pipewire-bin`), `parec` / `pactl` (`pulseaudio-utils`), and `arecord` (`alsa-utils`).
 
-Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
+Each release includes `SHA256SUMS`. Check the downloaded file with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
 
 ### Nix and NixOS
 
@@ -107,21 +111,21 @@ flutter build windows --release --no-pub
 Build Rust first so [CMake](windows/CMakeLists.txt) can copy `agy_core.dll` next to the executable. If you move the app, keep the entire `Release` directory together.
 
 <details>
-<summary>Linux and macOS development builds</summary>
+<summary>Linux development builds (macOS not supported)</summary>
 
-macOS is not built or tested in CI.
+**macOS is not supported.** CI builds and tests only Windows and Linux. The macOS runner is kept only as an unmaintained experimental scaffold: `libagy_core.dylib` is not bundled into the `.app`, and App Sandbox entitlements and microphone permissions are not configured.
 
-Install the Flutter desktop toolchain for [Linux](https://docs.flutter.dev/platform-integration/linux/setup) or [macOS](https://docs.flutter.dev/platform-integration/macos/setup), plus stable Rust. On Debian and Ubuntu, the native window library also needs the GTK 3, X11 and Xi development packages (`libgtk-3-dev`, `libx11-dev`, `libxi-dev`).
+Install the Flutter desktop toolchain for [Linux](https://docs.flutter.dev/platform-integration/linux/setup), plus stable Rust. On Debian and Ubuntu, the native window library also needs the GTK 3, X11 and Xi development packages (`libgtk-3-dev`, `libx11-dev`, `libxi-dev`).
 
-From the repository root, run the following commands. On macOS, replace `linux` with `macos`.
+From the repository root, run the following commands.
 
 ```sh
 cargo build --release --locked --manifest-path rust/Cargo.toml
 flutter pub get --enforce-lockfile
-flutter run -d linux
+flutter run -d linux --no-pub
 ```
 
-The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` or `libagy_core.dylib` in `rust/target/release` when you launch from the repository root.
+The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` in `rust/target/release` when you launch from the repository root.
 
 </details>
 
@@ -134,7 +138,7 @@ The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` or `libagy_co
 3. Open the account card in Settings and select **Sign in**. Under **General → Permissions**, choose which actions require your approval.
 4. Choose **Create New Project** beside **Projects**, select a folder and start a conversation.
 
-**Check updates** manages the Antigravity server. To update Repultion itself, download the [latest desktop release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) or [update your Nix installation](#nix-and-nixos).
+**Check updates** manages the Antigravity server. To update Repultion itself, open **Settings → Application → Version & Updates** and click **Check for updates** (then **Update** for Windows installer, Windows portable, or Linux portable installs). For Nix or read-only/package installs, update through your package manager (for example, [Nix](#nix-and-nixos)) or download the [latest desktop release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest).
 
 Try a first request that you can check against the code.
 
@@ -201,6 +205,10 @@ You can also open a workspace directly from the release directory.
 .\repultion.exe --workspace "file:///C:/Projects/atlas"
 ```
 
+Pass `--new-window` to open a second window instead of focusing the running instance. Each account profile can be active in only one window at a time; starting a server for an account already open elsewhere shows `Account is open in another Repultion window`.
+
+On Windows, closing the window hides Repultion to the system tray instead of exiting so active sessions keep running. Click the tray icon to restore the window, or right-click it and choose **Quit Repultion** to flush pending state and exit.
+
 ## Architecture
 
 ```text
@@ -219,7 +227,7 @@ The connection to the server is local. Signing in and using hosted models still 
 
 ## Development
 
-The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives and their SHA-256 checksums. The current release series starts at `v0.2`. Subsequent tags increment the latest published `v0.2.x` tag by one. Reruns leave published releases intact.
+The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`) and their SHA-256 checksums. The current release series starts at `v0.3`. Subsequent tags increment the latest published `v0.3.x` tag by one. Do not rerun older workflow runs on `main`: reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.3.x` tag already covers the commit.
 
 After a change to `pubspec.lock`, regenerate the Nix dependency snapshot with [yq v4](https://github.com/mikefarah/yq):
 
@@ -232,8 +240,8 @@ Run the checks from the repository root after installing the dependencies.
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml
 cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
-flutter analyze
-flutter test
+flutter analyze --no-pub
+flutter test --no-pub
 ```
 
 ## Documentation

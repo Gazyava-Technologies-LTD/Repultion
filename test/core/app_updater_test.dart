@@ -17,6 +17,9 @@ class _FakeHeaders implements HttpHeaders {
   }
 
   @override
+  String? value(String name) => values[name.toLowerCase()];
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -25,13 +28,17 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
     required this.statusCode,
     required this._stream,
     this.contentLength = -1,
-  });
+    Map<String, String> responseHeaders = const {},
+  }) : headers = _FakeHeaders()..values.addAll(responseHeaders);
 
   @override
   final int statusCode;
 
   @override
   final int contentLength;
+
+  @override
+  final _FakeHeaders headers;
 
   final Stream<List<int>> _stream;
 
@@ -57,6 +64,9 @@ class _FakeRequest implements HttpClientRequest {
 
   @override
   final _FakeHeaders headers = _FakeHeaders();
+
+  @override
+  bool followRedirects = true;
 
   final Future<HttpClientResponse> Function(_FakeHeaders headers) _closeHandler;
 
@@ -255,38 +265,9 @@ void main() {
       expect(portable, AppInstallKind.windowsPortable);
     });
 
-    test('detectLinuxInstallKind classifies AppImage, deb, rpm, pacman, portable, read-only', () async {
+    test('detectLinuxInstallKind classifies pacman, Nix read-only, and portable', () async {
       expect(
         await detectLinuxInstallKind(
-          appImageEnv: '/home/u/Repultion.AppImage',
-          executablePath: '/tmp/.mount/repultion',
-          fileExists: (path) async => path == '/home/u/Repultion.AppImage',
-          ownsPackage: (_, _) async => false,
-          isWritableDir: (_) async => false,
-        ),
-        AppInstallKind.linuxAppImage,
-      );
-      expect(
-        await detectLinuxInstallKind(
-          appImageEnv: '',
-          executablePath: '/opt/repultion/repultion',
-          ownsPackage: (tool, _) async => tool == 'dpkg-query',
-          isWritableDir: (_) async => false,
-        ),
-        AppInstallKind.linuxDeb,
-      );
-      expect(
-        await detectLinuxInstallKind(
-          appImageEnv: '',
-          executablePath: '/opt/repultion/repultion',
-          ownsPackage: (tool, _) async => tool == 'rpm',
-          isWritableDir: (_) async => false,
-        ),
-        AppInstallKind.linuxRpm,
-      );
-      expect(
-        await detectLinuxInstallKind(
-          appImageEnv: '',
           executablePath: '/opt/repultion/repultion',
           ownsPackage: (tool, _) async => tool == 'pacman',
           isWritableDir: (_) async => false,
@@ -295,7 +276,6 @@ void main() {
       );
       expect(
         await detectLinuxInstallKind(
-          appImageEnv: '',
           executablePath: '/nix/store/abc123-repultion/bin/repultion',
           ownsPackage: (_, _) async => false,
           isWritableDir: (_) async => true,
@@ -304,7 +284,6 @@ void main() {
       );
       expect(
         await detectLinuxInstallKind(
-          appImageEnv: '',
           executablePath: '/home/u/apps/repultion/repultion',
           ownsPackage: (_, _) async => false,
           isWritableDir: (_) async => true,
@@ -451,6 +430,7 @@ void main() {
           }
           return _FakeResponse(
             statusCode: 403,
+            responseHeaders: const {'x-ratelimit-remaining': '0'},
             stream: const Stream<List<int>>.empty(),
           );
         }),
@@ -467,10 +447,41 @@ void main() {
       expect(ctrl.state.errorMessage, contains('rate limit'));
     });
 
-    test('persists skippedVersion and lastAutoPromptAt across controller instances', () async {
+    test('silent check failure hides error banner while forced failure shows it', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_ota_bg_err_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final ctrl = AppUpdateController(
+        currentVersion: '0.2.0',
+        operatingSystem: 'linux',
+        installKindDetector: () async => AppInstallKind.linuxPortable,
+        dataDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          return _FakeResponse(
+            statusCode: 503,
+            stream: const Stream<List<int>>.empty(),
+          );
+        }),
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.checkForUpdates(force: false);
+      expect(ctrl.state.phase, AppUpdatePhase.error);
+      expect(ctrl.state.errorMessage, isNotNull);
+      expect(ctrl.state.bannerDismissed, isTrue);
+      expect(ctrl.state.showErrorBanner, isFalse);
+
+      await ctrl.checkForUpdates(force: true);
+      expect(ctrl.state.phase, AppUpdatePhase.error);
+      expect(ctrl.state.errorMessage, isNotNull);
+      expect(ctrl.state.bannerDismissed, isFalse);
+      expect(ctrl.state.showErrorBanner, isTrue);
+    });
+
+    test('persists skippedVersion across controller instances', () async {
       final tmp = await Directory.systemTemp.createTemp('repultion_ota_persist_');
       addTearDown(() => tmp.delete(recursive: true));
-      var clock = DateTime.utc(2026, 12, 20, 12, 0);
+      final clock = DateTime.utc(2026, 12, 20, 12, 0);
 
       AppUpdateController makeCtrl() => AppUpdateController(
         currentVersion: '0.2.0',
@@ -490,15 +501,8 @@ void main() {
 
       final c1 = makeCtrl();
       await c1.checkForUpdates(force: true);
-      expect(c1.shouldAutoPrompt(), isTrue);
-      await c1.markAutoPrompted();
-      expect(c1.shouldAutoPrompt(), isFalse);
-      clock = clock.add(const Duration(days: 3));
-      expect(c1.shouldAutoPrompt(), isTrue);
-
       await c1.skipCurrentVersion();
       expect(c1.state.isSkipped, isTrue);
-      expect(c1.shouldAutoPrompt(), isFalse);
       c1.dispose();
 
       final c2 = makeCtrl();
@@ -563,6 +567,58 @@ void main() {
           .where((e) => p.basename(e.path).startsWith(kRepultionOtaTempPrefix))
           .toList();
       expect(leftovers, isEmpty);
+    });
+
+    test('downloadAndInstall error resets dismissed banner so error surfaces', () async {
+      final tmp = await Directory.systemTemp.createTemp('repultion_ota_err_unhide_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final payloadBytes = utf8.encode('fake-installer-binary');
+      final wrongSha = '0' * 64;
+      final sumsBytes = utf8.encode(
+        '$wrongSha  Repultion-windows-x64-setup.exe\n',
+      );
+
+      final ctrl = AppUpdateController(
+        currentVersion: '0.2.0',
+        operatingSystem: 'windows',
+        installKindDetector: () async => AppInstallKind.windowsInstaller,
+        dataDirResolver: () async => tmp,
+        tempDirResolver: () async => tmp,
+        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
+          if (uri.host == 'api.github.com') {
+            final body = utf8.encode(jsonEncode([_releaseJson(tag: 'v0.2.2')]));
+            return _FakeResponse(
+              statusCode: 200,
+              contentLength: body.length,
+              stream: Stream.value(body),
+            );
+          }
+          if (uri.path.endsWith('SHA256SUMS')) {
+            return _FakeResponse(
+              statusCode: 200,
+              contentLength: sumsBytes.length,
+              stream: Stream.value(sumsBytes),
+            );
+          }
+          return _FakeResponse(
+            statusCode: 200,
+            contentLength: payloadBytes.length,
+            stream: Stream.value(payloadBytes),
+          );
+        }),
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.checkForUpdates(force: true);
+      ctrl.dismissBanner();
+      expect(ctrl.state.bannerDismissed, isTrue);
+      expect(ctrl.state.showBanner, isFalse);
+
+      expect(await ctrl.downloadAndInstall(), isFalse);
+      expect(ctrl.state.phase, AppUpdatePhase.error);
+      expect(ctrl.state.bannerDismissed, isFalse);
+      expect(ctrl.state.showErrorBanner, isTrue);
     });
 
     test('fails closed when SHA256SUMS asset is missing from release', () async {
@@ -707,6 +763,8 @@ void main() {
           launchedExe = exe;
           launchedArgs = args;
           launchedMode = mode;
+          final scriptPath = args[args.indexOf('-File') + 1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
           return _FakeProcess();
         },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
@@ -738,7 +796,14 @@ void main() {
       expect(await ctrl.downloadAndInstall(), isTrue);
       expect(beforeRestartCalled, isTrue);
       expect(exited, isTrue);
-      expect(launchedExe, 'powershell.exe');
+      final rawSystemRoot = Platform.environment['SystemRoot']?.trim();
+      final expectedPowerShell = p.windows.join(
+        (rawSystemRoot == null || rawSystemRoot.isEmpty)
+            ? r'C:\Windows'
+            : rawSystemRoot,
+        r'System32\WindowsPowerShell\v1.0\powershell.exe',
+      );
+      expect(launchedExe, expectedPowerShell);
       expect(launchedMode, ProcessStartMode.normal);
       expect(launchedArgs, contains('-WindowStyle'));
       expect(launchedArgs, contains('Hidden'));
@@ -793,6 +858,8 @@ void main() {
           startedExe = exe;
           startedArgs = args;
           startedMode = mode;
+          final scriptPath = args[1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
           return _FakeProcess();
         },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
@@ -829,7 +896,7 @@ void main() {
       expect(startedArgs!.first, 'sh');
       final scriptBody = await File(startedArgs![1]).readAsString();
       expect(scriptBody, contains('cp -a --remove-destination'));
-    });
+    }, tags: const ['system']);
 
     test('read-only Linux (Nix) opens release page in browser instead of downloading', () async {
       final tmp = await Directory.systemTemp.createTemp('repultion_ota_nix_');
@@ -1029,7 +1096,7 @@ void main() {
       expect(ctrl.state.result?.latestVersion, '0.2.5');
     });
 
-    test('sanitizeUpdateFilename blocks path traversal and _saveToLinuxDownloads confines output to Downloads', () async {
+    test('sanitizeUpdateFilename blocks path traversal', () {
       expect(
         AppUpdateController.sanitizeUpdateFilename('../../../etc/passwd'),
         'passwd',
@@ -1039,86 +1106,11 @@ void main() {
         'evil.exe',
       );
       expect(
-        AppUpdateController.sanitizeUpdateFilename('/abs/path/Repultion.AppImage'),
-        'Repultion.AppImage',
+        AppUpdateController.sanitizeUpdateFilename('/abs/path/Repultion.tar.gz'),
+        'Repultion.tar.gz',
       );
       expect(AppUpdateController.sanitizeUpdateFilename('..'), 'repultion-update');
       expect(AppUpdateController.sanitizeUpdateFilename(''), 'repultion-update');
-
-      final tmp = await Directory.systemTemp.createTemp('repultion_ota_trav_');
-      addTearDown(() => tmp.delete(recursive: true));
-      final downloadsDir = await Directory(p.join(tmp.path, 'Downloads')).create();
-
-      const maliciousName = '../../escaped.AppImage';
-      final payloadBytes = utf8.encode('fake-appimage-bytes');
-      final payloadSha = sha256Bytes(payloadBytes);
-      final sumsBytes = utf8.encode('$payloadSha  $maliciousName\n');
-
-      final ctrl = AppUpdateController(
-        currentVersion: '0.2.0',
-        operatingSystem: 'linux',
-        environment: {'HOME': tmp.path, 'APPIMAGE': ''},
-        installKindDetector: () async => AppInstallKind.linuxAppImage,
-        dataDirResolver: () async => tmp,
-        tempDirResolver: () async => tmp,
-        processRunner: (exe, args, {stdoutEncoding}) async {
-          if (exe == 'xdg-user-dir') {
-            return ProcessResult(0, 0, '${downloadsDir.path}\n', '');
-          }
-          return ProcessResult(0, 0, '', '');
-        },
-        httpClientFactory: () => _FakeHttpClient((uri, headers) async {
-          if (uri.host == 'api.github.com') {
-            final body = utf8.encode(
-              jsonEncode([
-                _releaseJson(
-                  tag: 'v0.2.2',
-                  assets: [
-                    {
-                      'name': maliciousName,
-                      'browser_download_url':
-                          'https://github.com/$kRepultionReleasesRepo/releases/download/v0.2.2/app.AppImage',
-                      'size': payloadBytes.length,
-                    },
-                    {
-                      'name': 'SHA256SUMS',
-                      'browser_download_url':
-                          'https://github.com/$kRepultionReleasesRepo/releases/download/v0.2.2/SHA256SUMS',
-                      'size': sumsBytes.length,
-                    },
-                  ],
-                ),
-              ]),
-            );
-            return _FakeResponse(
-              statusCode: 200,
-              contentLength: body.length,
-              stream: Stream.value(body),
-            );
-          }
-          if (uri.path.endsWith('SHA256SUMS')) {
-            return _FakeResponse(
-              statusCode: 200,
-              contentLength: sumsBytes.length,
-              stream: Stream.value(sumsBytes),
-            );
-          }
-          return _FakeResponse(
-            statusCode: 200,
-            contentLength: payloadBytes.length,
-            stream: Stream.value(payloadBytes),
-          );
-        }),
-      );
-      addTearDown(ctrl.dispose);
-
-      await ctrl.checkForUpdates(force: true);
-      expect(await ctrl.downloadAndInstall(), isFalse);
-      expect(
-        await File(p.join(downloadsDir.path, 'escaped.AppImage')).exists(),
-        isTrue,
-      );
-      expect(await File(p.join(tmp.path, 'escaped.AppImage')).exists(), isFalse);
     });
 
     test('Windows portable ZIP extraction uses BOM -File script (no -Command) inside private createTemp dir', () async {
@@ -1136,6 +1128,14 @@ void main() {
       List<String>? extractArgs;
       List<String>? applyArgs;
 
+      final rawSystemRoot = Platform.environment['SystemRoot']?.trim();
+      final expectedPowerShell = p.windows.join(
+        (rawSystemRoot == null || rawSystemRoot.isEmpty)
+            ? r'C:\Windows'
+            : rawSystemRoot,
+        r'System32\WindowsPowerShell\v1.0\powershell.exe',
+      );
+
       final ctrl = AppUpdateController(
         currentVersion: '0.2.0',
         operatingSystem: 'windows',
@@ -1146,7 +1146,8 @@ void main() {
         beforeRestart: () async {},
         exitProcess: () async {},
         processRunner: (exe, args, {stdoutEncoding}) async {
-          if (exe == 'powershell.exe') {
+          if (p.windows.basename(exe).toLowerCase() == 'powershell.exe') {
+            expect(exe, expectedPowerShell);
             extractArgs = args;
             final destIdx = args.indexOf('-DestinationPath');
             final dest = args[destIdx + 1];
@@ -1155,7 +1156,10 @@ void main() {
           return ProcessResult(0, 0, '', '');
         },
         processStarter: (exe, args, {mode = ProcessStartMode.normal}) async {
+          expect(exe, expectedPowerShell);
           applyArgs = args;
+          final scriptPath = args[args.indexOf('-File') + 1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
           return _FakeProcess();
         },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
@@ -1221,7 +1225,6 @@ void main() {
     test('Linux handoff writes apply.sh BEFORE calling beforeRestart and POSIX scripts support setsid/nohup fallback', () async {
       for (final script in [
         buildLinuxPortableUpdaterScript(),
-        buildLinuxAppImageUpdaterScript(),
         buildLinuxRelaunchScript(),
       ]) {
         expect(script, contains('command -v setsid'));
@@ -1263,8 +1266,11 @@ void main() {
           scriptExistedDuringBeforeRestart = scripts.isNotEmpty;
         },
         exitProcess: () async {},
-        processStarter: (exe, args, {mode = ProcessStartMode.normal}) async =>
-            _FakeProcess(),
+        processStarter: (exe, args, {mode = ProcessStartMode.normal}) async {
+          final scriptPath = args[1];
+          await File(p.join(p.dirname(scriptPath), 'started')).writeAsString('');
+          return _FakeProcess();
+        },
         httpClientFactory: () => _FakeHttpClient((uri, headers) async {
           if (uri.host == 'api.github.com') {
             final body = utf8.encode(jsonEncode([_releaseJson(tag: 'v0.2.2')]));
@@ -1293,7 +1299,7 @@ void main() {
       await ctrl.checkForUpdates(force: true);
       expect(await ctrl.downloadAndInstall(), isTrue);
       expect(scriptExistedDuringBeforeRestart, isTrue);
-    });
+    }, tags: const ['system']);
 
     test('sanitizeAppReleaseNotes safely handles crafted NUL code token injection', () {
       const crafted =

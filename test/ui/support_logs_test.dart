@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:file_picker/file_picker.dart';
@@ -9,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _SupportLogBackend extends FakeNativeBackend {
   _SupportLogBackend(this.lines)
@@ -80,7 +80,7 @@ void main() {
     );
     expect(
       redacted[7],
-      'GET /cb?access_token=[REDACTED]&refresh_token=[REDACTED]&api_key=[REDACTED_API_KEY]&token=[REDACTED]&authorization=[REDACTED]&state=ok#done',
+      'GET /cb?access_token=[REDACTED]&refresh_token=[REDACTED]&api_key=[REDACTED_API_KEY]&token=[REDACTED]&authorization=[REDACTED]&state=[REDACTED]#done',
     );
     expect(
       redacted[8],
@@ -107,7 +107,7 @@ void main() {
 
     final targetFile = File('${tempDir.path}${Platform.pathSeparator}diagnostics.txt')
       ..writeAsStringSync('OLD_STALE_DIAGNOSTICS_DATA\n' * 150);
-    final ctrl = AgyController(
+    final ctrl = createHermeticController(
       backend: _SupportLogBackend(const [
         'Authorization: bearer header+base64/token==',
         'token ya29.a0AfB_byC+123/456= refreshed',
@@ -189,7 +189,7 @@ void main() {
     final targetFile = File('${tempDir.path}${Platform.pathSeparator}existing_support_logs.txt')
       ..writeAsStringSync('STALE_EXISTING_LINE\n' * 120);
 
-    final ctrl = AgyController(
+    final ctrl = createHermeticController(
       backend: _SupportLogBackend(const [
         'GET /api?access_token=ya29.uiToken+abc/def==&refresh_token=1//ref+1/2=',
         'header: bearer uiJwt.body+123/456==',
@@ -230,12 +230,10 @@ void main() {
       await tester.pump();
 
       final snackFinder = find.textContaining('Saved diagnostics to');
-      for (var i = 0; i < 200 && snackFinder.evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
+      await pumpWidgetUntil(
+        tester,
+        () => snackFinder.evaluate().isNotEmpty,
+      );
       await tester.pump(const Duration(milliseconds: 250));
 
       expect(picker.calls, 1);

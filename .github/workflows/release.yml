@@ -14,6 +14,9 @@ concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  DESKTOP_SERIES: '0.3'
+
 jobs:
   desktop:
     name: Build ${{ matrix.platform }} x64
@@ -37,58 +40,10 @@ jobs:
       - name: Determine desktop version
         id: version
         shell: bash
-        run: |
-          series="0.2"
-          tag=""
-          patch=0
-
-          pointed_tags=$(git tag --points-at HEAD "v${series}" "v${series}.*")
-          while IFS= read -r t; do
-            t=${t%$'\r'}
-            if [[ "$t" == "v${series}" ]]; then
-              if [[ -z "$tag" ]]; then
-                tag="$t"
-                patch=0
-              fi
-            elif [[ "$t" =~ ^v0\.2\.([0-9]+)$ ]]; then
-              p=$((10#${BASH_REMATCH[1]}))
-              if [[ -z "$tag" ]] || (( p > patch )); then
-                tag="$t"
-                patch="$p"
-              fi
-            fi
-          done <<< "$pointed_tags"
-
-          if [[ -z "$tag" ]]; then
-            has_series_tag=false
-            max_patch=0
-            all_tags=$(git tag -l "v${series}" "v${series}.*")
-            while IFS= read -r t; do
-              t=${t%$'\r'}
-              if [[ "$t" == "v${series}" ]]; then
-                has_series_tag=true
-              elif [[ "$t" =~ ^v0\.2\.([0-9]+)$ ]]; then
-                has_series_tag=true
-                p=$((10#${BASH_REMATCH[1]}))
-                if (( p > max_patch )); then
-                  max_patch="$p"
-                fi
-              fi
-            done <<< "$all_tags"
-
-            if [[ "$has_series_tag" == true ]]; then
-              patch=$((max_patch + 1))
-              tag="v${series}.${patch}"
-            else
-              patch=0
-              tag="v${series}"
-            fi
-          fi
-
-          echo "Resolved desktop version: tag=$tag name=${series}.${patch} number=$((patch + 1))"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "name=${series}.${patch}" >> "$GITHUB_OUTPUT"
-          echo "number=$((patch + 1))" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash tool/compute_version.sh "$DESKTOP_SERIES" "$EVENT_NAME" "$PR_NUMBER"
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -108,12 +63,37 @@ jobs:
       - name: Run Rust Clippy
         shell: bash
         run: cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+      - name: Run shell tests and doc link checks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash tool/compute_version_test.sh
+          bash tool/check_doc_links.sh
+      - name: Test Windows portable handoff script
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -File tool/test_windows_handoff.ps1
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml
-      - run: >-
-          flutter build ${{ matrix.platform }} --release --no-pub
-          --build-name=${{ steps.version.outputs.name }}
-          --build-number=${{ steps.version.outputs.number }}
-          --dart-define=APP_VERSION=${{ steps.version.outputs.name }}
+      - name: Build desktop app
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_NUMBER: ${{ steps.version.outputs.number }}
+        run: |
+          build_name="$VERSION_NAME"
+          args=(build "$PLATFORM" --release --no-pub "--dart-define=APP_VERSION=$VERSION_NAME")
+          if [[ "$VERSION_NAME" == *+* ]]; then
+            build_meta="${VERSION_NAME#*+}"
+            if [[ "$build_meta" =~ ^[0-9]+$ ]]; then
+              args+=("--build-name=$build_name")
+            else
+              args+=("--build-name=${build_name%%+*}" "--build-number=$VERSION_NUMBER")
+            fi
+          else
+            args+=("--build-name=$build_name" "--build-number=$VERSION_NUMBER")
+          fi
+          flutter "${args[@]}"
       - name: Pack Linux bundle
         if: runner.os == 'Linux'
         run: |
@@ -153,6 +133,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  darwin-clippy:
+    name: Darwin Clippy (x86_64-apple-darwin)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Add x86_64-apple-darwin target
+        run: rustup target add x86_64-apple-darwin
+      - name: Run Rust Clippy (x86_64-apple-darwin)
+        run: cargo clippy --locked --manifest-path rust/Cargo.toml --target x86_64-apple-darwin --lib -- -D warnings
+
   nix:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -167,7 +160,7 @@ jobs:
       - run: nix build --print-build-logs
 
   publish:
-    needs: [desktop, nix]
+    needs: [desktop, nix, darwin-clippy]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -186,6 +179,8 @@ jobs:
       - name: Publish the tested main commit
         env:
           GH_TOKEN: ${{ github.token }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           if [[ "$head" != "$GITHUB_SHA" ]]; then
@@ -193,6 +188,25 @@ jobs:
             exit 0
           fi
           tag="${{ needs.desktop.outputs.tag }}"
+          series="${DESKTOP_SERIES:?}"
+          series_re="${series//./\\.}"
+          latest_tag=$(git tag -l "v${series}" "v${series}.*" --sort=-v:refname | SERIES_RE="^v${series_re}(\\.[0-9]+)?$" awk '$0 ~ ENVIRON["SERIES_RE"] && !seen { print; seen=1 }')
+          if [[ -n "$latest_tag" && "$latest_tag" != "$tag" ]]; then
+            latest_commit=$(git rev-list -1 "$latest_tag")
+            if [[ "$latest_commit" == "$head" ]]; then
+              echo "Latest tag $latest_tag already points to main HEAD. Skipping publication."
+              exit 0
+            fi
+            if git merge-base --is-ancestor "$GITHUB_SHA" "$latest_commit"; then
+              echo "A newer tag $latest_tag already includes this commit. Skipping publication."
+              exit 0
+            fi
+            highest=$(printf '%s\n%s\n' "$latest_tag" "$tag" | sort -V | tail -n1)
+            if [[ "$highest" == "$latest_tag" ]]; then
+              echo "Tag $tag is behind latest tag $latest_tag. Skipping publication."
+              exit 0
+            fi
+          fi
           if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
             test "$(git rev-list -1 "$tag")" = "$GITHUB_SHA"
             if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
@@ -207,5 +221,23 @@ jobs:
             test -s "$asset"
           done
           LC_ALL=C sha256sum "${assets[@]}" > SHA256SUMS
+          release_files=("${assets[@]}" SHA256SUMS)
+          minisign_key="${MINISIGN_SECRET_KEY:-}"
+          if [[ -n "${minisign_key//[[:space:]]/}" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y minisign
+            old_umask=$(umask)
+            umask 077
+            key_file=$(mktemp)
+            trap 'rm -f "$key_file"' EXIT
+            printf '%s\n' "$minisign_key" > "$key_file"
+            umask "$old_umask"
+            minisign -S -s "$key_file" -m SHA256SUMS -x SHA256SUMS.minisig \
+              -t "Repultion $tag SHA256SUMS" < <(printf '%s\n' "${MINISIGN_PASSWORD:-}")
+            test -s SHA256SUMS.minisig
+            release_files+=(SHA256SUMS.minisig)
+          else
+            echo "::warning::MINISIGN_SECRET_KEY is not configured; publishing without SHA256SUMS.minisig."
+          fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "Repultion $tag" \
-            --generate-notes --latest "${assets[@]}" SHA256SUMS
+            --generate-notes --latest "${release_files[@]}"

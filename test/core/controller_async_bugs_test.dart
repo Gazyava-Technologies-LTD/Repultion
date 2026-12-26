@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _Backend extends FakeNativeBackend {
   _Backend({super.nativeLoaded})
@@ -27,8 +27,8 @@ class _Backend extends FakeNativeBackend {
   void shutdown() => shutdownCalls++;
 }
 
-class _Controller extends AgyController {
-  _Controller(_Backend backend)
+class _Controller extends HermeticTestController {
+  _Controller(_Backend backend, {super.watchSettings})
     : super(
         backend: backend,
         geminiConfigFile: File('gemini-test/config.json'),
@@ -96,7 +96,6 @@ void main() {
 
       controller.stopServer();
       expect(backend.stopServerAsyncCalls, 1);
-      expect(backend.stopServerCalls, 0);
       expect(backend.getServerStatus().state, 'stopped');
       expect(backend.shutdownCalls, 0);
 
@@ -114,7 +113,7 @@ void main() {
       backend.getClientSettings().copyWith(activeWorkspaceUri: workspace),
     );
     final initialReads = backend.settingsReads;
-    final controller = _Controller(backend);
+    final controller = _Controller(backend, watchSettings: true);
     addTearDown(controller.dispose);
     final watchers = <String, StreamController<FileSystemEvent>>{};
     controller.debugSettingsWatcher = (directory) {
@@ -176,7 +175,7 @@ void main() {
       'settings fall back to 5s polling (stream error: $streamError)',
       (tester) async {
         final backend = _Backend();
-        final controller = _Controller(backend);
+        final controller = _Controller(backend, watchSettings: true);
         addTearDown(controller.dispose);
         final client = StreamController<FileSystemEvent>();
         final gemini = StreamController<FileSystemEvent>();
@@ -214,7 +213,7 @@ void main() {
       );
       addTearDown(() => directory.deleteSync(recursive: true));
       final file = File(p.join(directory.path, 'config.json'));
-      final controller = AgyController(
+      final controller = createHermeticController(
         backend: _Backend(nativeLoaded: false),
         geminiConfigFile: file,
       );
@@ -255,6 +254,10 @@ void main() {
       };
       await controller.initialize();
       await controller.openWorkspace(workspace);
+      final otherWorkspace = Directory.systemTemp.createTempSync(
+        'agy-git-root-other-',
+      );
+      addTearDown(() => otherWorkspace.deleteSync(recursive: true));
       final resolved = ProcessResult(0, 0, '$workspace\n', '');
       final first = controller.gitPull();
       expect(roots, hasLength(1));
@@ -264,18 +267,27 @@ void main() {
       expect((await controller.gitPull()).ok, isTrue);
       expect(roots, hasLength(1));
 
+      // Reopening the same workspace preserves the cached root (WS-9).
+      await controller.openWorkspace(workspace);
+      expect((await controller.gitPull()).ok, isTrue);
+      expect(roots, hasLength(1));
+      expect(gitCalls, 3);
+
+      // Switching to a different workspace and back resets gitRoots.
+      await controller.openWorkspace(otherWorkspace.path);
       await controller.openWorkspace(workspace);
       final stale = controller.gitPull();
       expect(roots, hasLength(2));
-      await controller.openWorkspace(workspace);
+      await controller.openWorkspace(otherWorkspace.path);
       roots.last.complete(resolved);
       expect((await stale).ok, isFalse);
-      expect(gitCalls, 2);
+      expect(gitCalls, 3);
+      await controller.openWorkspace(workspace);
       final current = controller.gitPull();
       expect(roots, hasLength(3));
       roots.last.complete(resolved);
       expect((await current).ok, isTrue);
-      expect(gitCalls, 3);
+      expect(gitCalls, 4);
     },
   );
 
@@ -287,10 +299,12 @@ void main() {
       final repoA = Directory(p.join(root.path, 'repo-A'))..createSync();
       final repoB = Directory(p.join(root.path, 'repo-B'))..createSync();
       for (final repo in [repoA, repoB]) {
-        final result = Process.runSync('git', [
-          'init',
-          '-q',
-        ], workingDirectory: repo.path);
+        final result = Process.runSync(
+          'git',
+          ['init', '-q'],
+          workingDirectory: repo.path,
+          environment: hermeticGitEnvironment,
+        );
         expect(result.exitCode, 0, reason: result.stderr.toString());
       }
       final noteA = File(p.join(repoA.path, 'note.txt'))

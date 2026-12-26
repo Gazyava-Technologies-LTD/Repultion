@@ -74,26 +74,41 @@ class AppearanceSettings extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Use system dynamic color',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
+                MergeSemantics(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => ctrl.updateClientSettings(
+                      settings.copyWith(
+                        useDynamicColor: !settings.useDynamicColor,
+                        clearActivePluginThemeId: true,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Use system dynamic color',
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
                             ),
+                          ),
+                          ExcludeFocus(
+                            child: Switch(
+                              value: settings.useDynamicColor,
+                              onChanged: (v) => ctrl.updateClientSettings(
+                                settings.copyWith(
+                                  useDynamicColor: v,
+                                  clearActivePluginThemeId: true,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    Switch(
-                      value: settings.useDynamicColor,
-                      onChanged: (v) => ctrl.updateClientSettings(
-                        settings.copyWith(
-                          useDynamicColor: v,
-                          clearActivePluginThemeId: true,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Wrap(

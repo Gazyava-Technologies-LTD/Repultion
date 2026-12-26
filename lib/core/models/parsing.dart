@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'dart:io';
 
 DateTime? parseTimestamp(Object? value) {
   if (value == null) return null;
@@ -37,24 +37,97 @@ String shortFileName(String uri) {
   return parts.isEmpty ? uri : parts.last;
 }
 
-String decodeBase64Utf8(String b64) {
-  try {
-    return utf8.decode(base64Decode(b64), allowMalformed: true);
-  } catch (_) {
-    return b64;
-  }
-}
+final _fileUriScheme = RegExp(r'^file://', caseSensitive: false);
 
 String pathToFileUri(String fsPath) {
-  if (fsPath.startsWith('file://')) return fsPath;
+  if (_fileUriScheme.hasMatch(fsPath)) return fsPath;
   return Uri.file(fsPath).toString();
 }
 
-String fileUriToPath(String uri) {
-  if (!uri.startsWith('file://')) return uri;
-  try {
-    return Uri.parse(uri).toFilePath();
-  } catch (_) {
+final _fileScheme = RegExp(r'^file:', caseSensitive: false);
+final _rootedFileScheme = RegExp(
+  r'^file:(?:///|//localhost/|/(?!/))',
+  caseSensitive: false,
+);
+final _networkPathPrefix = RegExp(r'^[/\\]{2}');
+final _windowsDeviceName = RegExp(
+  r'^(?:aux|con|conin\$|conout\$|nul|prn|(?:com|lpt)[1-9¹²³])$',
+  caseSensitive: false,
+);
+
+bool _hasNetworkPathPrefix(String path) =>
+    _networkPathPrefix.hasMatch(path.trimLeft());
+
+bool _hasUnsafePath(String path) =>
+    _hasNetworkPathPrefix(path) || path.contains('\u0000');
+
+bool _isWindowsDevicePath(String path) {
+  for (final segment in path.split(RegExp(r'[/\\]'))) {
+    if (segment.isEmpty) continue;
+    final stem = segment.split(RegExp(r'[.:]')).first.trimRight();
+    if (_windowsDeviceName.hasMatch(stem)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Strips a Windows extended-length (`\\?\` or `\\?\UNC\`) prefix from [path].
+String stripWindowsVerbatimPrefix(String path) {
+  if (path.startsWith(r'\\?\') && path.length > 4) {
+    if (path.length >= 8 && path.substring(4, 8).toLowerCase() == r'unc\') {
+      return r'\\' + path.substring(8);
+    }
+    return path.substring(4);
+  }
+  return path;
+}
+
+/// Returns true when [uri] is a local `file:` URI using a POSIX root path
+/// rather than a Windows drive-letter path (for example remote SSH hosts).
+bool isPosixFileUri(String uri) {
+  final parsed = Uri.tryParse(uri);
+  if (parsed == null || parsed.scheme.toLowerCase() != 'file') return false;
+  if (parsed.authority.isNotEmpty && parsed.authority != 'localhost') {
+    return false;
+  }
+  final decodedPath = safeDecodeUri(parsed.path);
+  return decodedPath.startsWith('/') &&
+      !RegExp(r'^/[a-zA-Z]:(?:$|/)').hasMatch(decodedPath);
+}
+
+/// Returns an empty string when the URI cannot be used as a local file path.
+String fileUriToPath(String uri, {bool? windows}) {
+  final useWindows = windows ?? Platform.isWindows;
+  if (_hasUnsafePath(uri)) return '';
+  if (!_fileScheme.hasMatch(uri)) {
+    // A native path can contain literal escapes such as `%00`. Inspect a
+    // decoded copy only for a network prefix and keep the original file name.
+    if (_hasNetworkPathPrefix(safeDecodeUri(uri)) ||
+        (useWindows && _isWindowsDevicePath(uri))) {
+      return '';
+    }
     return uri;
+  }
+  if (!_rootedFileScheme.hasMatch(uri)) {
+    return '';
+  }
+  final parsed = Uri.tryParse(uri);
+  if (parsed == null ||
+      (parsed.authority.isNotEmpty && parsed.authority != 'localhost') ||
+      !parsed.path.startsWith('/') ||
+      _hasUnsafePath(safeDecodeUri(parsed.path))) {
+    return '';
+  }
+  final localUri = parsed.host.isEmpty ? parsed : parsed.replace(host: '');
+  try {
+    final path = localUri.toFilePath(windows: useWindows);
+    return _hasUnsafePath(path) || (useWindows && _isWindowsDevicePath(path))
+        ? ''
+        : path;
+  } on UnsupportedError {
+    return '';
+  } on FormatException {
+    return '';
   }
 }

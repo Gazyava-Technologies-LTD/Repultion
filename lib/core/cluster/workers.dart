@@ -22,6 +22,7 @@ class WorkerPool {
     required this._backend,
     required this._reportCaught,
     required this.harness,
+    required this._closeCustomStreamsForProfile,
   });
 
   final String Function() _readPrimaryProfileId;
@@ -38,6 +39,8 @@ class WorkerPool {
   final AgyCoreBackend _backend;
   final ReportCaught _reportCaught;
   final AccountHarnessOrchestrator harness;
+  final void Function(String? profileId, String reason)
+  _closeCustomStreamsForProfile;
   final Set<String> quotaProbeWorkers = <String>{};
   final Map<String, Completer<ServerStatus>> poolWorkerReadyWaiters = {};
   final Map<String, ({ServerStatus status, String? email})> poolWorkers = {};
@@ -87,6 +90,9 @@ class WorkerPool {
         (previous.status.isStarting ||
             previous.status.sameRunningProcess(status));
     if (!sameSession && previous != null) {
+      if (id != _readPrimaryProfileId()) {
+        _closeCustomStreamsForProfile(id, 'Server restarted');
+      }
       removePoolWorker(id);
       if (isProbe) quotaProbeWorkers.add(id);
     }
@@ -162,14 +168,19 @@ class WorkerPool {
     }
     _backend.poolStopWorker(trimmed);
     removePoolWorker(trimmed);
+    _closeCustomStreamsForProfile(trimmed, 'Server stopped');
     harness.onWorkerStatusChanged();
   }
 
   void stopAllPoolWorkers() {
     if (_session.disposed) return;
     _backend.poolStopAll();
+    final primary = _readPrimaryProfileId();
     for (final id in poolWorkers.keys.toList()) {
       removePoolWorker(id);
+      if (id != primary) {
+        _closeCustomStreamsForProfile(id, 'Server stopped');
+      }
     }
     harness.onWorkerStatusChanged();
   }

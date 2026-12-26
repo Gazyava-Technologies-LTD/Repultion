@@ -62,9 +62,48 @@ impl AgyService {
         lock_or_recover(&self.rpcs).ensure_open()?;
 
         if *lock_or_recover(&self.active_profile_id) == profile_id {
-            let primary = lock_or_recover(&self.server);
-            if matches!(primary.status.state.as_str(), "running" | "starting") {
-                let status = primary.status.clone();
+            let (binary, requested_opts) = self.resolve_start_options(&opts, &profile_id, true);
+            let primary_active = {
+                let primary = lock_or_recover(&self.server);
+                if matches!(primary.status.state.as_str(), "running" | "starting") {
+                    if requested_opts.is_some() && primary.start_options == requested_opts {
+                        let status = primary.status.clone();
+                        let wakeup = lock_or_recover(&self.events).push_owned(
+                            primary.owner(),
+                            CoreEvent::PoolWorkerStatus {
+                                profile_id,
+                                status: status.clone(),
+                            },
+                        );
+                        drop(primary);
+                        EventQueue::notify_wakeup(&self.events, wakeup);
+                        return Ok(status);
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if primary_active {
+                let (binary_path, resolved) = match (binary, requested_opts) {
+                    (Ok(path), Some(resolved)) => (path, resolved),
+                    (Err(err), _) => return Err(err),
+                    (Ok(_), None) => {
+                        return Err(CoreError::InvalidInput(
+                            "failed to resolve server start options".to_string(),
+                        ))
+                    }
+                };
+                let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
+                let (status, _) = self.queue_start_resolved(
+                    Arc::clone(&self.server),
+                    profile_lock,
+                    &profile_id,
+                    opts,
+                    Ok(binary_path),
+                    Some(resolved),
+                );
+                let primary = lock_or_recover(&self.server);
                 let wakeup = lock_or_recover(&self.events).push_owned(
                     primary.owner(),
                     CoreEvent::PoolWorkerStatus {
@@ -102,19 +141,40 @@ impl AgyService {
                 }))
             }))
         };
-        {
+        let (binary, requested_opts) = self.resolve_start_options(&opts, &profile_id, false);
+        let worker_active = {
             let current = lock_or_recover(&worker);
             if matches!(current.status.state.as_str(), "running" | "starting") {
-                let status = current.status.clone();
-                let wakeup = lock_or_recover(&self.events)
-                    .push_owned(current.owner(), current.status_event(status.clone()));
-                drop(current);
-                EventQueue::notify_wakeup(&self.events, wakeup);
-                return Ok(status);
+                if requested_opts.is_some() && current.start_options == requested_opts {
+                    let status = current.status.clone();
+                    let wakeup = lock_or_recover(&self.events)
+                        .push_owned(current.owner(), current.status_event(status.clone()));
+                    drop(current);
+                    EventQueue::notify_wakeup(&self.events, wakeup);
+                    return Ok(status);
+                }
+                true
+            } else {
+                false
             }
-        }
+        };
+        let (binary, requested_opts) = if worker_active {
+            match (binary, requested_opts) {
+                (Ok(path), Some(resolved)) => (Ok(path), Some(resolved)),
+                (Err(err), _) => return Err(err),
+                (Ok(_), None) => {
+                    return Err(CoreError::InvalidInput(
+                        "failed to resolve worker start options".to_string(),
+                    ))
+                }
+            }
+        } else {
+            (binary, requested_opts)
+        };
         let profile_lock = Self::profile_lock(&mut lifecycle, &profile_id);
-        Ok(self.queue_start(worker, profile_lock, &profile_id, opts).0)
+        Ok(self
+            .queue_start_resolved(worker, profile_lock, &profile_id, opts, binary, requested_opts)
+            .0)
     }
 
     pub fn pool_stop_worker(&self, profile_id: &str) -> ServerStatus {
@@ -135,7 +195,7 @@ impl AgyService {
     pub(super) fn stop_pool(&self) -> Vec<watch::Receiver<bool>> {
         lock_or_recover(&self.pool)
             .values()
-            .filter_map(|worker| self.stop_state(worker).1)
+            .flat_map(|worker| self.stop_state(worker).1)
             .collect()
     }
 

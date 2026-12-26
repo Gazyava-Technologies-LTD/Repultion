@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 final _workspacePath = p.join(Directory.systemTemp.path, 'agy-files-test');
 final _workspaceUri = pathToFileUri(_workspacePath);
@@ -22,7 +23,7 @@ Map<String, dynamic> _entry(String path, {bool directory = false}) => {
   'fileType': directory ? 'DIRECTORY' : 'FILE',
 };
 
-class _FilesController extends AgyController {
+class _FilesController extends HermeticTestController {
   _FilesController() : super(backend: FakeNativeBackend());
 
   final searches = <String, Completer<Map<String, dynamic>>>{};
@@ -174,6 +175,7 @@ void main() {
       ClientSettings(activeWorkspaceUri: _workspaceUri),
     );
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await controller.loadDirectory(_workspaceUri);
     await _pumpFiles(tester, controller, width: 340);
     await tester.pumpAndSettle();
@@ -258,6 +260,7 @@ void main() {
       ClientSettings(activeWorkspaceUri: _workspaceUri),
     );
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await controller.loadDirectory(_workspaceUri);
     await _pumpFiles(tester, controller, width: 340, textScale: 2);
 
@@ -284,6 +287,7 @@ void main() {
       ClientSettings(activeWorkspaceUri: _workspaceUri),
     );
     controller.startServer();
+    await pumpUntilRunning(tester, controller);
     await controller.loadDirectory(_workspaceUri);
     await _pumpFiles(tester, controller);
     expect(find.text('visible.dart'), findsOneWidget);
@@ -340,6 +344,7 @@ void main() {
       final controller = _FilesController();
       addTearDown(controller.dispose);
       controller.startServer();
+      await pumpUntilRunning(tester, controller);
       await tester.runAsync(
         () => controller.openFile(
           pathToFileUri(p.join(_workspacePath, 'file.dart')),

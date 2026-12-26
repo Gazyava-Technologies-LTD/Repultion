@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/account_harness.dart';
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/account_harness_panel.dart';
@@ -10,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 class _ClusterBackend extends FakeNativeBackend {
   _ClusterBackend({
@@ -215,6 +215,9 @@ class _ClusterBackend extends FakeNativeBackend {
                         {
                           'status': 'CORTEX_STEP_STATUS_WAITING',
                           'runCommand': {'commandLine': 'git status'},
+                          'requestedInteraction': {
+                            'runCommand': <String, dynamic>{},
+                          },
                         },
                       ],
                     },
@@ -369,7 +372,7 @@ void main() {
 
   test('AccountHarnessOrchestrator decomposes with workspace context, runs 3 accounts in parallel, and synthesizes', () async {
     final backend = _ClusterBackend(settings: _threeAccountSettings());
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
       expect(ctrl.harness.selectedAccounts, hasLength(3));
@@ -394,13 +397,19 @@ void main() {
         'Unified Cluster Report: Security + Perf + UI verified.',
       );
 
-      // Verify effectivePermissionPreset was forwarded in SendUserCascadeMessage.
+      // Verify effectivePermissionPreset was forwarded to read-only workers.
       final sendCalls = backend.rpcLog
           .where((e) => e.method == 'SendUserCascadeMessage')
           .toList();
       expect(sendCalls, isNotEmpty);
+      final workerSend = sendCalls.firstWhere((e) {
+        final text = (((e.body['items'] as List).first) as Map)['text']
+            .toString();
+        return !text.contains('Split the following user request') &&
+            !text.contains('Synthesize them into one clear');
+      });
       final plannerCfg =
-          (sendCalls.first.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
+          (workerSend.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
       final permCfg = (plannerCfg['toolConfig'] as Map)['permissionConfig'] as Map;
       expect(
         permCfg['effectivePermissionPreset'],
@@ -423,7 +432,7 @@ void main() {
       unauthenticatedProfiles: {'acc_2'},
       exhaustedQuotaProfiles: {'acc_3'},
     );
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
       await ctrl.harness.startRun('Inspect architecture');
@@ -452,21 +461,21 @@ void main() {
       settings: _threeAccountSettings(),
       waitingProfiles: {'acc_2'},
     );
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
       ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
       final runFuture = ctrl.harness.startRun('Run checks across modules');
 
       // Wait for acc_2 to enter WAITING state.
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (DateTime.now().isBefore(deadline)) {
-        final slice2 = ctrl.harness.slices
-            .where((s) => s.profileId == 'acc_2')
-            .firstOrNull;
-        if (slice2?.status == HarnessNodeRunStatus.waiting) break;
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-      }
+      await pumpUntil(
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
 
       final waitingSlice = ctrl.harness.slices.firstWhere((s) => s.profileId == 'acc_2');
       expect(waitingSlice.status, HarnessNodeRunStatus.waiting);
@@ -502,20 +511,20 @@ void main() {
       waitingProfiles: {'acc_2'},
       omitStartCascadeTrajectoryId: true,
     );
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
       ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
       final runFuture = ctrl.harness.startRun('Verify cluster trajectory lookup');
 
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (DateTime.now().isBefore(deadline)) {
-        final slice2 = ctrl.harness.slices
-            .where((s) => s.profileId == 'acc_2')
-            .firstOrNull;
-        if (slice2?.status == HarnessNodeRunStatus.waiting) break;
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-      }
+      await pumpUntil(
+        () =>
+            ctrl.harness.slices
+                .where((s) => s.profileId == 'acc_2')
+                .firstOrNull
+                ?.status ==
+            HarnessNodeRunStatus.waiting,
+      );
 
       final waitingSlice = ctrl.harness.slices.firstWhere(
         (s) => s.profileId == 'acc_2',
@@ -559,7 +568,7 @@ void main() {
       settings: _threeAccountSettings(),
       rateLimitedProfiles: {'acc_2'},
     );
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
       await ctrl.harness.startRun('Parallel audit with failover');
@@ -578,7 +587,7 @@ void main() {
   test('Git worktree mode isolates per-node workspaces, merges branch, and cleans up', () async {
     final gitCalls = <List<String>>[];
     final backend = _ClusterBackend(settings: _threeAccountSettings());
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     final harness = AccountHarnessOrchestrator(
       ctrl,
@@ -586,6 +595,15 @@ void main() {
         gitCalls.add(args);
         if (args.contains('--show-toplevel')) {
           return (exitCode: 0, stdout: 'D:/Repo/Repultion\n', stderr: '');
+        }
+        if (args.contains('MERGE_HEAD')) {
+          return (exitCode: 1, stdout: '', stderr: '');
+        }
+        if (args.contains('symbolic-ref')) {
+          return (exitCode: 0, stdout: 'main\n', stderr: '');
+        }
+        if (args.contains('status') && args.contains('D:/Repo/Repultion')) {
+          return (exitCode: 0, stdout: '', stderr: '');
         }
         if (args.contains('--short') || args.contains('--porcelain')) {
           return (exitCode: 0, stdout: ' M lib/main.dart\n', stderr: '');
@@ -640,7 +658,7 @@ void main() {
     final histFile = File('${tmpDir.path}${Platform.pathSeparator}cluster_history.json');
 
     final backend = _ClusterBackend(settings: _threeAccountSettings());
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     final harness1 = AccountHarnessOrchestrator(ctrl, historyFileOverride: histFile);
     try {
@@ -677,7 +695,7 @@ void main() {
 
   testWidgets('AccountHarnessPanel renders isolation modes, auto-sleep, and chat controls cleanly', (tester) async {
     final backend = _ClusterBackend(settings: _threeAccountSettings());
-    final ctrl = AgyController(backend: backend);
+    final ctrl = createHermeticController(backend: backend);
     ctrl.updateClientSettings(_threeAccountSettings());
     try {
       await tester.pumpWidget(
@@ -725,9 +743,7 @@ void main() {
         probeSleeping: true,
       );
       // Wait for probe worker to start and reach held RetrieveUserQuotaSummary.
-      for (var i = 0; i < 30 && backend.heldQuota == null; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-      }
+      await pumpUntil(() => backend.heldQuota != null);
       expect(backend.heldQuota, isNotNull);
       expect(ctrl.isQuotaProbeWorker('acc_2'), isTrue);
       expect(ctrl.poolWorkerStatusFor('acc_2').isRunning, isTrue);
@@ -888,7 +904,7 @@ class _ProbeAwareClusterBackend extends _ClusterBackend {
   }
 }
 
-class _ProbeTestClusterController extends AgyController {
+class _ProbeTestClusterController extends HermeticTestController {
   _ProbeTestClusterController({required super.backend}) {
     debugSettingsWatcher = (_) => const Stream.empty();
   }

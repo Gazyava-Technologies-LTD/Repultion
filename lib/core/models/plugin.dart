@@ -41,12 +41,23 @@ class McpServerItem {
   final bool disabled;
   final String pluginName;
 
-  bool get needsAuth =>
-      !disabled &&
-      (needsPluginSignIn ||
-          authUrl.isNotEmpty ||
-          status.toUpperCase().contains('AUTH') ||
-          status.toUpperCase().contains('SIGN_IN'));
+  bool get needsAuth {
+    if (disabled) return false;
+    final normalizedStatus = status.trim().toUpperCase();
+    const needsAuthStatuses = {
+      'NEEDS_AUTH',
+      'MCP_SERVER_STATUS_NEEDS_AUTH',
+      'NEEDS_SIGN_IN',
+      'MCP_SERVER_STATUS_NEEDS_SIGN_IN',
+      'UNAUTHENTICATED',
+      'MCP_SERVER_STATUS_UNAUTHENTICATED',
+      'AUTH_REQUIRED',
+      'MCP_SERVER_STATUS_AUTH_REQUIRED',
+    };
+    return needsPluginSignIn ||
+        needsAuthStatuses.contains(normalizedStatus) ||
+        (!hasAuthToken && authUrl.isNotEmpty);
+  }
 
   factory McpServerItem.fromJson(Map<String, dynamic> json) {
     final spec = json['spec'] as Map<String, dynamic>? ?? const {};
@@ -274,7 +285,11 @@ int? parseHexColorArgb(String raw) {
   if (hex.length == 3) {
     hex = hex.split('').map((digit) => '$digit$digit').join();
   }
-  if (hex.length == 6) hex = 'FF$hex';
+  if (hex.length == 6) {
+    hex = 'FF$hex';
+  } else if (hex.length == 8) {
+    hex = '${hex.substring(6, 8)}${hex.substring(0, 6)}';
+  }
   return hex.length == 8 ? int.tryParse(hex, radix: 16) : null;
 }
 
@@ -670,6 +685,46 @@ class PluginAccountInfo {
       );
 }
 
+class PluginKey {
+  const PluginKey(this.scope, this.dirName);
+
+  final String scope;
+  final String dirName;
+
+  static const String globalScope = 'global';
+  static const String workspaceScope = 'workspace';
+  static const String builtinScope = 'builtin';
+
+  factory PluginKey.fromPlugin(PluginItem plugin) =>
+      PluginKey(plugin.effectiveScope, plugin.effectiveDirName);
+
+  String encode() => scope.isEmpty ? dirName : '$scope:$dirName';
+
+  static PluginKey parse(String raw) {
+    final trimmed = raw.trim();
+    final sep = trimmed.indexOf(':');
+    if (sep > 0) {
+      final prefix = trimmed.substring(0, sep).toLowerCase();
+      if (prefix == globalScope ||
+          prefix == workspaceScope ||
+          prefix == builtinScope) {
+        return PluginKey(prefix, trimmed.substring(sep + 1));
+      }
+    }
+    return PluginKey('', trimmed);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginKey && other.scope == scope && other.dirName == dirName;
+
+  @override
+  int get hashCode => Object.hash(scope, dirName);
+
+  @override
+  String toString() => encode();
+}
+
 class PluginItem {
   const PluginItem({
     this.id = '',
@@ -753,6 +808,25 @@ class PluginItem {
 
   String get effectiveDirName =>
       dirName.isNotEmpty ? dirName : (id.isNotEmpty ? id : name);
+  String get effectiveScope {
+    if (isBuiltin) return PluginKey.builtinScope;
+    final raw = customizationScope.trim().toLowerCase();
+    if (raw.contains('builtin')) return PluginKey.builtinScope;
+    if (raw.contains('workspace') || raw.contains('project') || raw == 'local') {
+      return PluginKey.workspaceScope;
+    }
+    if (raw.contains('global') || raw == 'user') {
+      return PluginKey.globalScope;
+    }
+    return isGlobal ? PluginKey.globalScope : PluginKey.workspaceScope;
+  }
+
+  PluginKey get pluginKey => PluginKey.fromPlugin(this);
+
+  bool sameIdentity(PluginItem other) =>
+      pluginKey == other.pluginKey &&
+      (path.isEmpty || other.path.isEmpty || path == other.path);
+
   String get effectiveDisplayName =>
       displayName.isNotEmpty ? displayName : name;
   String get effectiveVersion => version.isNotEmpty ? version : runtimeVersion;

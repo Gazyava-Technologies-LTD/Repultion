@@ -5,6 +5,7 @@ import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/chat/interaction_decision.dart';
 import '../../core/models.dart';
 import '../pages/chat/timeline_index.dart';
 import '../pages/chat/voice_controls.dart';
@@ -164,11 +165,10 @@ class _SplitHeader extends StatelessWidget {
               tooltip: 'Insert to main conversation',
               visualDensity: VisualDensity.compact,
               onPressed: () {
-                final mention = ctrl.splitIsSideQuestion
-                    ? '@[Side question (conversation $cid): $title] '
-                    : '@[$title](conversation://$cid) ';
-                ctrl.appendToChatDraft(mention);
-                if (context.mounted) {
+                final inserted = ctrl.appendToChatDraft(
+                  '@[$title](conversation://$cid) ',
+                );
+                if (inserted && context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                       content: Text('Inserted into main conversation'),
@@ -303,20 +303,20 @@ class _SplitHistoryState extends State<_SplitHistory> {
                     showThinking: ctrl.settings.showThinking,
                     codeFontSize: ctrl.settings.codeFontSize,
                     isActiveTurn: isActive(index, entry),
+                    conversationRunning: ctrl.splitIsRunning,
                     focusTitle: entry.focusTitle,
                     onOpenFile: widget.onOpenFile,
                   );
                 }
 
                 void respond(bool allow) {
+                  final payload = interactionDecision(step, allow: allow);
+                  if (payload == null) return;
                   unawaited(
                     ctrl.respondToInteraction(
                       cascadeId: cascadeId,
                       stepIndex: step.index,
-                      interactionPayload: chatInteractionDecision(
-                        step.kind,
-                        allow,
-                      ),
+                      interactionPayload: payload,
                     ),
                   );
                 }
@@ -325,6 +325,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
                   step: step,
                   showThinking: ctrl.settings.showThinking,
                   codeFontSize: ctrl.settings.codeFontSize,
+                  conversationRunning: ctrl.splitIsRunning,
                   showActionBar: isReply(entry),
                   controller: ctrl,
                   cascadeId: ctrl.splitCascadeId,
@@ -338,8 +339,8 @@ class _SplitHistoryState extends State<_SplitHistory> {
                         .split('\n')
                         .map((l) => '> $l')
                         .join('\n');
-                    ctrl.appendToChatDraft('$quoted\n\n');
-                    if (context.mounted) {
+                    final inserted = ctrl.appendToChatDraft('$quoted\n\n');
+                    if (inserted && context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text('Inserted into main conversation'),
@@ -351,6 +352,10 @@ class _SplitHistoryState extends State<_SplitHistory> {
                   onApproveInteraction: () => respond(true),
                   onRejectInteraction: () => respond(false),
                   interactionBusy: ctrl.isInteractionPending(
+                    cascadeId,
+                    step.index,
+                  ),
+                  interactionAnswered: ctrl.isInteractionAnswered(
                     cascadeId,
                     step.index,
                   ),
@@ -403,10 +408,10 @@ class _SplitInsertBanner extends StatelessWidget {
           alignment: AlignmentDirectional.centerStart,
           child: OutlinedButton.icon(
             onPressed: () {
-              ctrl.appendToChatDraft(
-                '@[Side question (conversation $cid): $title] ',
+              final inserted = ctrl.appendToChatDraft(
+                '@[$title](conversation://$cid) ',
               );
-              if (context.mounted) {
+              if (inserted && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
                     content: Text('Inserted into main conversation'),
@@ -583,7 +588,7 @@ class _SplitComposerState extends State<_SplitComposer> {
   bool _insertVoiceTranscript(String transcript) {
     if (!mounted) return false;
     insertTranscriptAtSelection(_inputCtrl, transcript);
-    _inputFocusNode.requestFocus();
+    focusComposerIfAppropriate(_inputFocusNode);
     return true;
   }
 
@@ -643,6 +648,13 @@ class _SplitComposerState extends State<_SplitComposer> {
         return KeyEventResult.handled;
       }
     }
+    if (isChatSendKeyRepeat(
+      event,
+      widget.controller.settings.sendKeyMode,
+      value: _inputCtrl.value,
+    )) {
+      return KeyEventResult.handled;
+    }
     if (!isChatSendKey(
       event,
       widget.controller.settings.sendKeyMode,
@@ -671,7 +683,8 @@ class _SplitComposerState extends State<_SplitComposer> {
     if (id == null ||
         id != ctrl.splitCascadeId ||
         text.isEmpty ||
-        !ctrl.serverStatus.isRunning) {
+        !ctrl.serverStatus.isRunning ||
+        isImeComposing(_inputCtrl.value)) {
       return;
     }
     ctrl.clearDraft(id, split: true);
@@ -733,7 +746,7 @@ class _SplitComposerState extends State<_SplitComposer> {
                 focusNode: _inputFocusNode,
                 minLines: 1,
                 maxLines: 5,
-                enabled: ctrl.serverStatus.isRunning,
+                enabled: true,
                 style: style,
                 decoration: InputDecoration(
                   hintText: ctrl.splitIsSideQuestion

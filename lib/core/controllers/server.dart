@@ -12,6 +12,7 @@ import '../services/stream.dart';
 import '../session.dart';
 import '../updates/backend.dart';
 import 'account.dart';
+import 'remote.dart';
 import 'terminal.dart';
 import 'workspace.dart';
 
@@ -28,6 +29,7 @@ class ServerController {
     required this._clearTransientRunState,
     required this._clearPendingRpcs,
     required this._terminal,
+    required this._remote,
     required this._scheduleNextPoll,
     required this._notify,
     required this._logDiag,
@@ -56,6 +58,7 @@ class ServerController {
   final void Function() _clearTransientRunState;
   final void Function(String, {String? workerId}) _clearPendingRpcs;
   final TerminalController _terminal;
+  final RemoteController _remote;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final NotifyChanges _notify;
   final void Function(String, String, String) _logDiag;
@@ -84,7 +87,6 @@ class ServerController {
     _state.busy = true;
     _notify({ChangeSlice.server});
     try {
-      await _refreshOnConnect();
       if (_session.disposed ||
           context != _session.serverContext ||
           !_session.serverStatus.isRunning) {
@@ -96,7 +98,6 @@ class ServerController {
         watchPlugins: _watchPlugins,
       );
 
-      if (_session.disposed) return;
       // Follow-up refresh after cold-start background hydration in language_server.
       _followupTimer?.cancel();
       _followupTimer = Timer(const Duration(seconds: 3), () {
@@ -107,7 +108,31 @@ class ServerController {
         }
       });
 
-      // Open active workspace if available.
+      final refreshFuture = _refreshOnConnect();
+
+      if (workspaceGeneration == _workspace.workspaceGeneration &&
+          !_workspace.hasVcsWatch &&
+          _workspace.currentDirUri != null &&
+          _workspace.currentDirUri!.isNotEmpty) {
+        final activeUri = _session.settings.activeWorkspaceUri;
+        final matchesActive =
+            activeUri == null ||
+            activeUri.isEmpty ||
+            WorkspaceController.fileKey(_workspace.currentDirUri!) ==
+                WorkspaceController.fileKey(pathToFileUri(activeUri));
+        if (matchesActive) {
+          _workspace.restoreWatch();
+        }
+      }
+
+      await refreshFuture;
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          !_session.serverStatus.isRunning) {
+        return;
+      }
+
+      // Open active workspace if available (or restore watch if still missing).
       final ws =
           _session.settings.activeWorkspaceUri ??
           (_workspace.trackedWorkspaces.isNotEmpty
@@ -115,11 +140,14 @@ class ServerController {
               : null);
       if (workspaceGeneration == _workspace.workspaceGeneration &&
           ws != null &&
-          ws.isNotEmpty &&
-          (_workspace.currentDirUri == null ||
-              WorkspaceController.fileKey(_workspace.currentDirUri!) !=
-                  WorkspaceController.fileKey(pathToFileUri(ws)))) {
-        unawaited(_openWorkspace(ws));
+          ws.isNotEmpty) {
+        if (_workspace.currentDirUri == null ||
+            WorkspaceController.fileKey(_workspace.currentDirUri!) !=
+                WorkspaceController.fileKey(pathToFileUri(ws))) {
+          unawaited(_openWorkspace(ws));
+        } else if (!_workspace.hasVcsWatch) {
+          _workspace.restoreWatch();
+        }
       }
     } catch (e) {
       _reportCaught('BOOTSTRAP', e);
@@ -152,7 +180,9 @@ class ServerController {
       );
       // The native service retires the worker when it becomes the primary.
       _workers.removePoolWorker(active.id);
+      _streams.closeCustomStreamsForProfile(active.id, 'Server restarted');
       _advanceServerContext();
+      _remote.resetState();
       _streams.clearWatches();
       _account.invalidateLogin();
       _updates.invalidateBackendUpdateCheck();
@@ -187,6 +217,7 @@ class ServerController {
     try {
       final status = _backend.stopServerAsync();
       _advanceServerContext();
+      _remote.resetState();
       _streams.clearWatches();
       _account.invalidateLogin();
       _updates.invalidateBackendUpdateCheck();
@@ -211,6 +242,25 @@ class ServerController {
     _notify(slices);
   }
 
+  Future<void> _announceBackendSwitch(ServerStatus status) async {
+    final context = _session.serverContext;
+    await _updates.localRefresh;
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        !status.sameRunningProcess(_session.serverStatus) ||
+        status.binaryPath != _session.serverStatus.binaryPath) {
+      return;
+    }
+    _updates.backendUpdateBannerDismissed =
+        !_updates.backendUpdateStatus.updateAvailable;
+    final version = _updates.backendUpdateStatus.currentVersion;
+    _desktop.setInAppNotice(
+      version.isEmpty
+          ? 'Switched language_server binary.'
+          : 'Switched language_server to v$version.',
+    );
+  }
+
   void applyServerStatus(ServerStatus status, Set<ChangeSlice> slices) {
     if (status.state != _session.serverStatus.state ||
         status.port != _session.serverStatus.port ||
@@ -228,10 +278,13 @@ class ServerController {
         previous.isRunning &&
         (!status.isRunning ||
             previous.pid != status.pid ||
-            previous.port != status.port);
-    final startupFailed = !status.isRunning && previous.isStarting;
+            previous.port != status.port ||
+            previous.binaryPath != status.binaryPath);
+    final startupFailed =
+        previous.isStarting && !status.isRunning && !status.isStarting;
     if (serverChanged || startupFailed) {
       _advanceServerContext();
+      _remote.resetState();
       _account.invalidateLogin();
       _streams.clearWatches();
       _terminal.resetTerminals();
@@ -263,8 +316,7 @@ class ServerController {
         status.isRunning &&
         (!previous.isRunning ||
             serverChanged ||
-            _session.serverProfileId == null ||
-            previous.binaryPath != status.binaryPath);
+            _session.serverProfileId == null);
     _session.serverStatus = status;
     if (status.isRunning) {
       _session.serverProfileId =
@@ -282,7 +334,10 @@ class ServerController {
             previous.binaryPath != status.binaryPath ||
             previous.state != status.state)) {
       _updates.invalidateBackendUpdateCheck();
-      _updates.refreshLocalBackendsState();
+      unawaited(_updates.refreshLocalBackendsState());
+    } else if (!status.isStarting &&
+        (previous.pid != status.pid || previous.port != status.port)) {
+      unawaited(_updates.refreshAlphaGateState());
     }
     if (!status.isStarting && _updates.switchingBackendPath != null) {
       final requested = _updates.switchingBackendPath!;
@@ -291,14 +346,7 @@ class ServerController {
       if (status.isRunning &&
           path != null &&
           p.equals(p.absolute(requested), p.absolute(path))) {
-        _updates.backendUpdateBannerDismissed =
-            !_updates.backendUpdateStatus.updateAvailable;
-        final version = _updates.backendUpdateStatus.currentVersion;
-        _desktop.setInAppNotice(
-          version.isEmpty
-              ? 'Switched language_server binary.'
-              : 'Switched language_server to v$version.',
-        );
+        unawaited(_announceBackendSwitch(status));
       }
     }
     if (serverChanged ||

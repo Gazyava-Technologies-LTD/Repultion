@@ -12,6 +12,7 @@ import '../controllers/workspace.dart';
 import '../git_discard.dart';
 import '../models.dart';
 import '../session.dart';
+import 'git_process.dart';
 
 class GitService {
   GitService({
@@ -24,7 +25,7 @@ class GitService {
     required this._rpc,
     required this._reportCaught,
     required this._refreshActiveDiffs,
-    required this._callGitShowHeadBytes,
+    this._environment,
   });
 
   final Future<({bool ok, String output})> Function(
@@ -44,12 +45,26 @@ class GitService {
   final RpcCall _rpc;
   final ReportCaught _reportCaught;
   final Future<void> Function() _refreshActiveDiffs;
-  final Future<Uint8List?> Function(String) _callGitShowHeadBytes;
+  final Map<String, String>? _environment;
 
   Future<({bool ok, String output})> Function(List<String> args, String repo)?
   debugGitRunner;
 
   Future<ProcessResult> Function(String workspace)? debugGitRootRunner;
+
+  static String _normalizeRepoKey(String key) =>
+      stripWindowsVerbatimPrefix(key);
+
+  static bool _repoKeysMatchOrOverlap(String candidate, String repoKey) {
+    final normCandidate = _normalizeRepoKey(candidate);
+    final normRepo = _normalizeRepoKey(repoKey);
+    return normCandidate == normRepo ||
+        p.isWithin(normRepo, normCandidate) ||
+        p.isWithin(normCandidate, normRepo);
+  }
+
+  static bool _isGitDirSegment(String part) =>
+      part.replaceFirst(RegExp(r'[. ]+$'), '').toLowerCase() == '.git';
 
   Future<bool> gitStage(String path, {VcsState? snapshot}) async =>
       (await _callGitStageResult(path, snapshot: snapshot)).ok;
@@ -104,23 +119,8 @@ class GitService {
         'paths': [path],
       });
       if (!current()) return fail('The Git workspace changed during $method.');
-      final output =
-          [
-                result['error'],
-                result['stderr'],
-                result['message'],
-                result['output'],
-              ].nonNulls
-              .map((value) => value.toString().trim())
-              .where((text) => text.isNotEmpty)
-              .toSet()
-              .join('\n');
-      final exitCode = result['exitCode'];
-      if (result['ok'] == false ||
-          result['success'] == false ||
-          result['value'] == false ||
-          (exitCode is num && exitCode != 0) ||
-          result['error']?.toString().trim().isNotEmpty == true) {
+      final (ok, output) = _gitRpcResult(result);
+      if (!ok) {
         return fail(output.isNotEmpty ? output : '$method failed for $path.');
       }
       _notify({});
@@ -128,6 +128,24 @@ class GitService {
     } catch (e) {
       return fail(e is StateError ? e.message.toString() : e.toString());
     }
+  }
+
+  static (bool, String) _gitRpcResult(Map<String, dynamic> result) {
+    final output =
+        [result['error'], result['stderr'], result['message'], result['output']]
+            .nonNulls
+            .map((value) => value.toString().trim())
+            .where((text) => text.isNotEmpty)
+            .toSet()
+            .join('\n');
+    final exitCode = result['exitCode'];
+    final ok =
+        result['ok'] != false &&
+        result['success'] != false &&
+        result['value'] != false &&
+        (exitCode is! num || exitCode == 0) &&
+        result['error']?.toString().trim().isNotEmpty != true;
+    return (ok, output);
   }
 
   Future<bool> gitCommit(String message) async {
@@ -138,15 +156,26 @@ class GitService {
     }
     final context = _session.serverContext;
     final generation = _workspace.workspaceGeneration;
+    bool current() =>
+        !_session.disposed &&
+        context == _session.serverContext &&
+        generation == _workspace.workspaceGeneration;
     _session.lastError = null;
     _notify({});
     try {
-      await _rpc('GitCommit', {'workspaceUri': ws, 'message': trimmed});
-      return !_session.disposed &&
-          context == _session.serverContext &&
-          generation == _workspace.workspaceGeneration;
+      final result = await _rpc('GitCommit', {
+        'workspaceUri': ws,
+        'message': trimmed,
+      });
+      if (!current()) return false;
+      final (ok, output) = _gitRpcResult(result);
+      if (!ok) {
+        _session.lastError = output.isEmpty ? 'GitCommit failed.' : output;
+        _notify({});
+      }
+      return ok;
     } catch (e) {
-      if (!_session.disposed && context == _session.serverContext) {
+      if (current()) {
         _session.lastError = e.toString();
         _notify({});
       }
@@ -192,19 +221,16 @@ class GitService {
     if (cached != null) return cached;
     final generation = _workspace.workspaceGeneration;
     try {
-      final result =
-          await (debugGitRootRunner?.call(resolvedWorkspace) ??
-              Process.run(
-                'git',
-                ['rev-parse', '--show-toplevel'],
-                workingDirectory: resolvedWorkspace,
-                stdoutEncoding: utf8,
-              ));
-      if (result.exitCode != 0) return null;
-      final root = (result.stdout as String).replaceFirst(
-        RegExp(r'\r?\n$'),
-        '',
-      );
+      final debugResult = await debugGitRootRunner?.call(resolvedWorkspace);
+      final result = debugResult == null
+          ? await runGitProcess(
+              ['rev-parse', '--show-toplevel'],
+              workingDirectory: resolvedWorkspace,
+              environment: _environment,
+            )
+          : GitResult(debugResult.exitCode, debugResult.stdout as String, '');
+      if (!result.ok) return null;
+      final root = result.stdout.replaceFirst(RegExp(r'\r?\n$'), '');
       final resolvedRoot = await Directory(root).resolveSymbolicLinks();
       final currentWorkspace = await Directory(workspace)
           .resolveSymbolicLinks();
@@ -226,6 +252,8 @@ class GitService {
     if (!_isCurrentVcsSnapshot(snapshot)) return null;
     final workspace = activeRepoFsPath;
     if (workspace == null) return null;
+    final declaredPath = fileUriToPath(snapshot.repoPath);
+    if (snapshot.repoPath.isNotEmpty && declaredPath.isEmpty) return null;
     final generation = _workspace.workspaceGeneration;
     try {
       final resolvedWorkspace =
@@ -239,9 +267,8 @@ class GitService {
         resolved: resolvedWorkspace,
       );
       if (root == null) return null;
-      if (snapshot.repoPath.isNotEmpty) {
-        final declared = await Directory(fileUriToPath(snapshot.repoPath))
-            .resolveSymbolicLinks();
+      if (declaredPath.isNotEmpty) {
+        final declared = await Directory(declaredPath).resolveSymbolicLinks();
         if (!p.equals(root, declared)) return null;
       }
       final currentWorkspace = await Directory(workspace)
@@ -256,61 +283,86 @@ class GitService {
     }
   }
 
-  Future<({bool ok, String output})> _runGit(
+  Future<GitResult> _runGit(
     List<String> args, {
     String? repo,
+    bool network = false,
   }) async {
     repo ??= activeRepoFsPath;
-    if (repo == null) return (ok: false, output: 'No active workspace');
+    if (repo == null) return const GitResult(-1, '', 'No active workspace');
     try {
-      final res = await Process.run('git', args, workingDirectory: repo);
-      final out = [
-        res.stdout.toString().trim(),
-        res.stderr.toString().trim(),
-      ].where((s) => s.isNotEmpty).join('\n');
-      return (ok: res.exitCode == 0, output: out);
+      return await runGitProcess(
+        args,
+        workingDirectory: repo,
+        network: network,
+        environment: _environment,
+      );
     } catch (e) {
-      return (ok: false, output: e.toString());
+      return GitResult(-1, '', e.toString());
     }
+  }
+
+  Future<({bool ok, String output})> _runGitAction(
+    List<String> args, {
+    String? repo,
+    bool network = false,
+  }) async {
+    final result = await _runGit(args, repo: repo, network: network);
+    final output = [
+      result.stdout.trim(),
+      result.stderr.trim(),
+    ].where((text) => text.isNotEmpty).join('\n');
+    return (ok: result.ok, output: output);
   }
 
   Future<({bool ok, String output})> gitFetch() =>
-      _runGit(['fetch', '--all', '--prune']);
+      _runGitAction(['fetch', '--all', '--prune'], network: true);
 
-  Future<({bool ok, String output})> gitPull() => _runWorkingTreeGit(['pull']);
+  Future<({bool ok, String output})> gitPull() =>
+      _runWorkingTreeGit(['pull'], network: true);
 
-  Future<({bool ok, String output})> gitPush() => _runGit(['push']);
+  Future<({bool ok, String output})> gitPush() =>
+      _runGitAction(['push'], network: true);
 
   Future<List<({String name, bool isCurrent})>> gitListBranches() async {
-    final res = await _runGit(['branch', '--format=%(HEAD)|%(refname:short)']);
+    final res = await _runGit([
+      'branch',
+      '--format=%(HEAD)|%(refname:lstrip=2)',
+    ]);
     if (!res.ok) return const [];
-    final out = <({String name, bool isCurrent})>[];
-    for (final line in res.output.split('\n')) {
-      final parts = line.split('|');
-      if (parts.length == 2 && parts[1].trim().isNotEmpty) {
-        out.add((name: parts[1].trim(), isCurrent: parts[0].trim() == '*'));
+    final branches = <({String name, bool isCurrent})>[];
+    for (final line in const LineSplitter().convert(res.stdout)) {
+      final separator = line.indexOf('|');
+      if (separator == -1) continue;
+      final name = line.substring(separator + 1);
+      if (name.isNotEmpty) {
+        branches.add((
+          name: name,
+          isCurrent: line.substring(0, separator) == '*',
+        ));
       }
     }
-    return out;
+    return branches;
   }
 
   Future<({bool ok, String output})> gitCheckoutBranch(String name) =>
-      _runWorkingTreeGit(['checkout', name]);
+      _runWorkingTreeGit(['switch', '--no-guess', '--', name]);
 
   Future<({bool ok, String output})> gitCreateBranch(String name) =>
-      _runWorkingTreeGit(['checkout', '-b', name.trim()]);
-
-  Future<({bool ok, String output})> gitDeleteBranch(String name) =>
-      _runGit(['branch', '-d', name]);
+      _runWorkingTreeGit(['switch', '-c', name.trim()]);
 
   Future<({bool ok, String output})> _runWorkingTreeGit(
-    List<String> args,
-  ) async {
+    List<String> args, {
+    bool network = false,
+  }) async {
     final workspace = activeRepoFsPath;
     if (_session.disposed || workspace == null) {
       return (ok: false, output: 'No active Git repository');
     }
-    if (_workspace.gitWorkingTreeBusy || _workspace.savingTargets.isNotEmpty) {
+    final wsKey = WorkspaceController.fileKey(workspace);
+    final resolvedWsKey = _workspace.resolvedWorkspaceKeys[wsKey] ?? wsKey;
+    if (_workspace.isGitWorkingTreeBusyFor(workspace) ||
+        _workspace.savingTargets.isNotEmpty) {
       return (
         ok: false,
         output: 'Wait for the current file or Git operation to finish',
@@ -325,7 +377,11 @@ class GitService {
         workspaceGeneration == _workspace.workspaceGeneration &&
         workspace == activeRepoFsPath &&
         op == _workspace.gitWorkingTreeOp;
-    _workspace.gitWorkingTreeBusy = true;
+    _workspace.activeWorkingTreeOps[op] = (
+      workspaceKey: resolvedWsKey,
+      repoKey: null,
+    );
+    _workspace.activeWorkingTreeAliases[op] = wsKey;
     _notify({ChangeSlice.workspace});
     try {
       final repo = await _resolveGitRoot(workspace);
@@ -333,27 +389,78 @@ class GitService {
         return (ok: false, output: 'The Git repository changed');
       }
       if (repo == null) return (ok: false, output: 'No active Git repository');
-      bool isCurrentRepo() => p.equals(
-        _workspace.gitRoots[_resolveWorkspacePath(workspace)] ?? '',
-        repo,
-      );
+      final resolvedWorkspace = _resolveWorkspacePath(workspace);
+      if (resolvedWorkspace != null) {
+        _workspace.resolvedWorkspaceKeys[wsKey] = WorkspaceController.fileKey(
+          resolvedWorkspace,
+        );
+      }
+      bool isCurrentRepo() =>
+          p.equals(_workspace.gitRoots[resolvedWorkspace] ?? '', repo);
       if (!isCurrentRepo()) {
         return (ok: false, output: 'The Git repository changed');
       }
+      final repoKey = WorkspaceController.fileKey(repo);
+      final normRepoKey = _normalizeRepoKey(repoKey);
+      final repoBusy = _workspace.activeWorkingTreeOps.entries.any((entry) {
+        if (entry.key == op) return false;
+        final otherRepoKey = entry.value.repoKey;
+        if (otherRepoKey != null) {
+          return _normalizeRepoKey(otherRepoKey) == normRepoKey;
+        }
+        final otherWsKey = entry.value.workspaceKey;
+        final otherAlias = _workspace.activeWorkingTreeAliases[entry.key];
+        final otherResolvedWs = _workspace.resolvedWorkspaceKeys[otherWsKey];
+        final candidates = <String>[
+          otherWsKey,
+          ?otherAlias,
+          ?otherResolvedWs,
+          if (otherAlias != null) ?_workspace.resolvedWorkspaceKeys[otherAlias],
+        ];
+        return candidates.any(
+          (candidate) => _repoKeysMatchOrOverlap(candidate, normRepoKey),
+        );
+      });
+      if (repoBusy) {
+        return (
+          ok: false,
+          output: 'Wait for the current file or Git operation to finish',
+        );
+      }
+      _workspace.activeWorkingTreeOps[op] = (
+        workspaceKey: resolvedWorkspace == null
+            ? resolvedWsKey
+            : WorkspaceController.fileKey(resolvedWorkspace),
+        repoKey: repoKey,
+      );
       final result = debugGitRunner != null
           ? await debugGitRunner!(args, repo)
-          : await _runGit(args, repo: repo);
-      if (!isCurrent() || !isCurrentRepo()) {
+          : await _runGitAction(args, repo: repo, network: network);
+      final current = isCurrent() && isCurrentRepo();
+      if (!_session.disposed) {
+        final lastOpen = _workspace.lastOpenKey;
+        var affectsLastOpen = false;
+        if (!current && lastOpen != null) {
+          affectsLastOpen =
+              p.isWithin(repoKey, lastOpen) ||
+              p.isWithin(
+                repoKey,
+                await WorkspaceController.fileTargetKey(lastOpen),
+              );
+        }
+        if (current || affectsLastOpen) {
+          _workspace.currentWorkingTreeRevision++;
+        }
+        await _refreshFileAfterGit(repo);
+      }
+      if (!current) {
         return (ok: false, output: 'The Git repository changed');
       }
-      _workspace.currentWorkingTreeRevision++;
-      await _refreshFileAfterGit(repo);
       await _refreshActiveDiffs();
       return result;
     } finally {
-      if (op == _workspace.gitWorkingTreeOp) {
-        _workspace.gitWorkingTreeBusy = false;
-      }
+      _workspace.activeWorkingTreeOps.remove(op);
+      _workspace.activeWorkingTreeAliases.remove(op);
       if (!_session.disposed) _notify({ChangeSlice.workspace});
     }
   }
@@ -419,18 +526,17 @@ class GitService {
           WorkspaceController.isLikelyBinaryBytes(bytes.take(4096).toList())) {
         kind = FilePreviewKind.binary;
       }
+      final decoded = WorkspaceController.decodeFileContent(
+        kind == FilePreviewKind.binary ? null : bytes,
+      );
       _workspace.openedFileUri = exists ? uri : null;
       _workspace.openedFileBase = kind == FilePreviewKind.binary ? null : bytes;
       _workspace.openedFileTarget = target;
       _workspace.openedFileRemote = false;
       _workspace.openedFileKind = kind;
       _workspace.openedFileSizeBytes = exists ? stat.size : null;
-      _workspace.openedFileContent =
-          bytes == null ||
-              kind == FilePreviewKind.image ||
-              kind == FilePreviewKind.binary
-          ? ''
-          : utf8.decode(bytes, allowMalformed: true);
+      _workspace.openedFileContent = decoded.text;
+      _workspace.openedFileReadOnlyEncoding = decoded.readOnlyEncoding;
     } catch (e) {
       if (isCurrent()) {
         _session.lastError = 'Could not refresh ${p.basename(path)}: $e';
@@ -442,6 +548,8 @@ class GitService {
     String relPath, {
     VcsState? snapshot,
     Future<bool> Function()? confirmDelete,
+    Future<bool> Function()? confirmDiscard,
+    bool Function()? isCurrent,
     FutureOr<void> Function()? debugBeforeIndexCheck,
   }) async {
     final workspace = activeRepoFsPath;
@@ -481,6 +589,7 @@ class GitService {
         final currentWorkspace = await Directory(workspace)
             .resolveSymbolicLinks();
         return !_session.disposed &&
+            (isCurrent?.call() ?? true) &&
             generation == _workspace.workspaceGeneration &&
             activeRepoFsPath == workspace &&
             !_workspace.gitWorkingTreeBusy &&
@@ -498,8 +607,10 @@ class GitService {
         relativePath: relPath,
         canCommit: canCommit,
         confirmDelete: confirmDelete,
+        confirmDiscard: confirmDiscard,
         initialStamp: before,
         beforeIndexCheck: debugBeforeIndexCheck,
+        gitEnvironment: _environment,
       );
       if (!_session.disposed) {
         // An in-flight ReadFile for the discarded file must read again.
@@ -545,7 +656,7 @@ class GitService {
     final path = p.normalize(p.join(candidateRoot, relPath));
     if (p.isAbsolute(relPath) ||
         parts.contains('..') ||
-        parts.any((part) => part.toLowerCase() == '.git') ||
+        parts.any((part) => _isGitDirSegment(part)) ||
         !p.isWithin(candidateRoot, path)) {
       throw StateError('Expected a file inside the active workspace');
     }
@@ -585,16 +696,8 @@ class GitService {
     }
   }
 
-  Future<String> gitShowHeadFile(String relPath) async {
-    final bytes = await _callGitShowHeadBytes(relPath);
-    return bytes == null ? '' : utf8.decode(bytes, allowMalformed: true);
-  }
-
-  Future<Uint8List?> gitShowHeadBytes(String relPath) async {
-    final repo = activeRepoFsPath;
-    if (repo == null) return null;
-    return _gitBlob(repo, 'HEAD', relPath);
-  }
+  @visibleForTesting
+  Duration gitBlobTimeout = const Duration(minutes: 2);
 
   Future<Uint8List?> _gitBlob(
     String repo,
@@ -606,32 +709,97 @@ class GitService {
             FilePreviewKind.image
         ? WorkspaceController.maxImagePreviewBytes
         : WorkspaceController.maxTextPreviewBytes;
+    var expired = false;
+    void Function()? stopProcess;
     try {
       final norm = p.posix.joinAll(p.split(relPath));
-      final process = await Process.start('git', [
-        'show',
-        '$revision:$norm',
-      ], workingDirectory: repo);
-      final stderr = process.stderr.drain<void>();
-      final bytes = BytesBuilder(copy: false);
-      try {
-        await for (final chunk in process.stdout) {
-          if (bytes.length + chunk.length > limit) {
-            throw FileSystemException(
-              'Git file exceeds the $limit byte limit',
-              relPath,
-            );
-          }
-          bytes.add(chunk);
+      // Note: --filters runs configured eol/smudge filters from .gitattributes
+      // and .git/config (just like checkout), so CRLF working copies match the
+      // index/HEAD in inline diffs (WS-5).
+      Future<Uint8List?> read() async {
+        if (expired) {
+          throw TimeoutException('git cat-file timed out', gitBlobTimeout);
         }
-        return await process.exitCode == 0 ? bytes.takeBytes() : null;
-      } catch (_) {
-        process.kill();
-        rethrow;
-      } finally {
-        await stderr;
-        await process.exitCode;
+        final process = await startGitProcess(
+          ['cat-file', '--filters', '$revision:$norm'],
+          workingDirectory: repo,
+          environment: _environment,
+        );
+        final stdout = StreamIterator(process.stdout);
+        final stderr = StreamIterator(process.stderr);
+        var stdoutStarted = false;
+        var stderrStarted = false;
+        var stopped = false;
+        void cancelPipe(
+          Stream<List<int>> raw,
+          StreamIterator<List<int>> iterator,
+          bool started,
+        ) {
+          if (started) {
+            iterator.cancel().ignore();
+          } else {
+            raw.listen(null).cancel().ignore();
+          }
+        }
+
+        void stop() {
+          if (stopped) return;
+          stopped = true;
+          process.kill(ProcessSignal.sigkill);
+          // A child process may still hold the pipes open after Git exits.
+          cancelPipe(process.stdout, stdout, stdoutStarted);
+          cancelPipe(process.stderr, stderr, stderrStarted);
+        }
+
+        stopProcess = stop;
+        // Process.start cannot be cancelled. Clean up if it resolves after timeout.
+        if (expired) {
+          stop();
+          throw TimeoutException('git cat-file timed out', gitBlobTimeout);
+        }
+        final stderrDone = () async {
+          stderrStarted = true;
+          while (await stderr.moveNext()) {}
+        }();
+        stderrDone.ignore();
+        final bytes = BytesBuilder(copy: false);
+        try {
+          stdoutStarted = true;
+          while (await stdout.moveNext()) {
+            final chunk = stdout.current;
+            if (bytes.length + chunk.length > limit) {
+              throw FileSystemException(
+                'Git file exceeds the $limit byte limit',
+                relPath,
+              );
+            }
+            bytes.add(chunk);
+          }
+          if (expired) {
+            throw TimeoutException('git cat-file timed out', gitBlobTimeout);
+          }
+          final (code, _) = await (process.exitCode, stderrDone).wait;
+          return code == 0 ? bytes.takeBytes() : null;
+        } catch (_) {
+          stop();
+          rethrow;
+        } finally {
+          stopProcess = null;
+          if (!stopped) {
+            cancelPipe(process.stdout, stdout, stdoutStarted);
+            cancelPipe(process.stderr, stderr, stderrStarted);
+          }
+        }
       }
+
+      return await read().timeout(
+        gitBlobTimeout,
+        onTimeout: () {
+          expired = true;
+          stopProcess?.call();
+          throw TimeoutException('git cat-file timed out', gitBlobTimeout);
+        },
+      );
     } on FileSystemException {
       rethrow;
     } catch (e) {
@@ -678,7 +846,7 @@ class GitService {
     if (p.isAbsolute(rel) ||
         p
             .split(rel)
-            .any((part) => part == '..' || part.toLowerCase() == '.git') ||
+            .any((part) => part == '..' || _isGitDirSegment(part)) ||
         !p.isWithin(repo, path) ||
         await _hasSymlinkedAncestorWithin(repo, path)) {
       return null;
@@ -725,9 +893,9 @@ class GitService {
       '$limit',
       '--pretty=format:%h%x1f%s%x1f%an%x1f%cr',
     ]);
-    if (!res.ok || res.output.isEmpty) return const [];
+    if (!res.ok || res.stdout.isEmpty) return const [];
     final out = <({String hash, String subject, String author, String when})>[];
-    for (final line in res.output.split('\n')) {
+    for (final line in const LineSplitter().convert(res.stdout)) {
       final p = line.split('\x1f');
       if (p.length >= 4) {
         out.add((hash: p[0], subject: p[1], author: p[2], when: p[3]));
@@ -745,10 +913,4 @@ class GitService {
 
   Future<({bool ok, String output})> gitStashPop() =>
       _runWorkingTreeGit(['stash', 'pop']);
-
-  Future<List<String>> gitStashList() async {
-    final res = await _runGit(['stash', 'list']);
-    if (!res.ok || res.output.isEmpty) return const [];
-    return res.output.split('\n').where((s) => s.trim().isNotEmpty).toList();
-  }
 }

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../../core/services/android_sidecar.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'dialog_lifecycle.dart';
 import 'plugin_chat_widgets.dart';
@@ -26,6 +27,8 @@ class NativeSidecarsPanel extends StatefulWidget {
     this.focusedViewPath,
     this.focusedMcpApp,
     this.onOpenPlugin,
+    this.processRunner,
+    this.previewScanner,
   });
 
   final AgyController controller;
@@ -33,6 +36,11 @@ class NativeSidecarsPanel extends StatefulWidget {
   final String? focusedViewPath;
   final FocusedMcpApp? focusedMcpApp;
   final ValueChanged<String>? onOpenPlugin;
+  final ProcessRunner? processRunner;
+  final Future<List<({String filePath, String fnName})>> Function(
+    String rootPath,
+  )?
+  previewScanner;
 
   @override
   State<NativeSidecarsPanel> createState() => _NativeSidecarsPanelState();
@@ -40,9 +48,14 @@ class NativeSidecarsPanel extends StatefulWidget {
 
 class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   int _mode = 0; // 0 = Device Hub, 1 = Compose Preview, 2 = Plugin Panels
+  late ProcessRunner _runner;
+  bool _devicesScanned = false;
+  bool _composeScanned = false;
   bool _loadingDevices = false;
   List<({String serial, String state, String model})> _adbDevices = const [];
   List<String> _avds = const [];
+  final Set<String> _launchingAvds = {};
+  final Map<String, int> _inFlightAvdLaunches = {};
   String? _selectedSerial;
   ({Uint8List png, Size size})? _screen;
   (AgyController, int, String?)? _workspaceScope;
@@ -60,6 +73,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   @override
   void initState() {
     super.initState();
+    _runner = widget.processRunner ?? ProcessRunner();
     if (widget.focusedSidecarId != null || widget.focusedMcpApp != null) {
       _mode = 2;
     }
@@ -71,6 +85,10 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   @override
   void didUpdateWidget(covariant NativeSidecarsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.processRunner != widget.processRunner) {
+      _runner.cancelActive();
+      _runner = widget.processRunner ?? ProcessRunner();
+    }
     if ((widget.focusedSidecarId != null &&
             widget.focusedSidecarId != oldWidget.focusedSidecarId) ||
         (widget.focusedMcpApp != null &&
@@ -87,6 +105,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
 
   @override
   void dispose() {
+    _runner.cancelActive();
     widget.controller.workspaceChanges.removeListener(_syncWorkspace);
     widget.controller.settingsChanges.removeListener(_syncWorkspace);
     super.dispose();
@@ -101,15 +120,20 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   void _syncWorkspace() {
     final workspace = _currentWorkspace;
     if (_workspaceScope == workspace) return;
+    _runner.cancelActive();
     setState(() {
       _workspaceScope = workspace;
+      _devicesRequest++;
       _screenRequest++;
       _scanRequest++;
       _renderRequest++;
+      _devicesScanned = false;
+      _composeScanned = false;
       _loadingDevices = false;
       _loadingPreviews = false;
       _adbDevices = const [];
       _avds = const [];
+      _launchingAvds.clear();
       _selectedSerial = null;
       _screen = null;
       _deviceError = null;
@@ -117,14 +141,31 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       _previewPng = null;
       _previewStatus = null;
     });
-    _refreshAndroidDevices();
-    _scanComposePreviews();
+    if (_mode == 1) {
+      unawaited(_scanComposePreviews());
+    }
   }
+
+  bool _isDeviceReady(String? serial) =>
+      serial != null &&
+      _adbDevices.any((d) => d.serial == serial && d.state == 'device');
+
+  String _unavailableDeviceReason(
+    ({String serial, String state, String model}) device,
+  ) => switch (device.state) {
+    'unauthorized' =>
+      '${device.model} (${device.serial}) is unauthorized. Unlock the device and accept the USB debugging prompt.',
+    'offline' =>
+      '${device.model} (${device.serial}) is offline. Reconnect the device or restart ADB.',
+    _ =>
+      '${device.model} (${device.serial}) is in "${device.state}" state and cannot capture screen.',
+  };
 
   Future<void> _refreshAndroidDevices() async {
     if (_loadingDevices) return;
     final workspace = _currentWorkspace;
     final request = ++_devicesRequest;
+    final launchingAtStart = Set<String>.of(_launchingAvds);
     bool isCurrent() =>
         mounted && workspace == _currentWorkspace && request == _devicesRequest;
     setState(() {
@@ -135,82 +176,118 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     final avds = <String>[];
     String? deviceError;
     try {
-      final res = await Process.run('adb', ['devices', '-l']);
-      if (res.exitCode == 0) {
-        final lines = res.stdout.toString().split('\n');
-        for (final line in lines.skip(1)) {
-          final trimmed = line.trim();
-          if (trimmed.isEmpty) continue;
-          final parts = trimmed.split(RegExp(r'\s+'));
-          if (parts.length >= 2) {
-            final serial = parts[0];
-            final state = parts[1];
-            final modelMatch = RegExp(r'model:(\S+)').firstMatch(trimmed);
-            devices.add((
-              serial: serial,
-              state: state,
-              model: modelMatch?.group(1) ?? serial,
-            ));
+      try {
+        final adbPath = await _runner.resolveTool(
+          'adb',
+          isCancelled: () => !isCurrent(),
+        );
+        if (!isCurrent()) return;
+        if (adbPath == null) {
+          deviceError =
+              'adb not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH. Install Android SDK Platform-Tools.';
+        } else {
+          final res = await _runner.run(
+            adbPath,
+            const ['devices', '-l'],
+            timeout: _runner.commandTimeout,
+            isCancelled: () => !isCurrent(),
+          );
+          if (!isCurrent()) return;
+          if (res.timedOut) {
+            deviceError = 'adb timed out while listing devices.';
+          } else if (res.exitCode == 0) {
+            devices.addAll(parseAdbDevices(res.stdout));
+          } else if (!res.cancelled) {
+            deviceError = 'adb exited with code ${res.exitCode}';
           }
         }
-      } else {
-        deviceError = 'adb exited with code ${res.exitCode}';
+      } catch (e) {
+        reportCaughtError('SIDECAR_ADB', e, null, 'DEBUG');
+        deviceError = 'adb failed to run: $e';
       }
-    } catch (_) {
-      deviceError =
-          'adb not found in PATH. Install Android SDK Platform-Tools.';
-    }
-    if (!isCurrent()) return;
-    try {
-      final res = await Process.run('emulator', ['-list-avds']);
-      if (res.exitCode == 0) {
-        for (final line in res.stdout.toString().split('\n')) {
-          final name = line.trim();
-          if (name.isNotEmpty) avds.add(name);
+      if (!isCurrent()) return;
+      try {
+        final emulatorPath = await _runner.resolveTool(
+          'emulator',
+          isCancelled: () => !isCurrent(),
+        );
+        if (!isCurrent()) return;
+        if (emulatorPath != null) {
+          final res = await _runner.run(
+            emulatorPath,
+            const ['-list-avds'],
+            timeout: _runner.commandTimeout,
+            isCancelled: () => !isCurrent(),
+          );
+          if (!isCurrent()) return;
+          if (res.exitCode == 0 && !res.timedOut && !res.cancelled) {
+            avds.addAll(parseAvdList(res.stdout));
+          }
         }
+      } catch (e) {
+        reportCaughtError('SIDECAR_AVD', e, null, 'DEBUG');
       }
-    } catch (e) {
-      reportCaughtError('SIDECAR_AVD', e, null, 'DEBUG');
-    }
 
-    if (!isCurrent()) return;
-    setState(() {
-      _deviceError = deviceError;
-      _adbDevices = devices;
-      _avds = avds;
-      if (!devices.any((device) => device.serial == _selectedSerial)) {
-        _selectedSerial = devices.firstOrNull?.serial;
-        _screen = null;
-        _screenRequest++;
+      if (!isCurrent()) return;
+      setState(() {
+        _devicesScanned = true;
+        _deviceError = deviceError;
+        _adbDevices = devices;
+        _avds = avds;
+        if (deviceError == null) {
+          _launchingAvds.removeAll(
+            launchingAtStart.difference(_inFlightAvdLaunches.keys.toSet()),
+          );
+        }
+        final keepSelected = devices.any(
+          (device) =>
+              device.serial == _selectedSerial && device.state == 'device',
+        );
+        if (!keepSelected) {
+          _selectedSerial = devices
+              .where((device) => device.state == 'device')
+              .firstOrNull
+              ?.serial;
+          _screen = null;
+          _screenRequest++;
+        }
+        _loadingDevices = false;
+      });
+      if (_isDeviceReady(_selectedSerial)) {
+        await _captureAdbScreen();
       }
-      _loadingDevices = false;
-    });
-    if (_selectedSerial != null) {
-      await _captureAdbScreen();
+    } finally {
+      if (isCurrent() && _loadingDevices) {
+        setState(() => _loadingDevices = false);
+      }
     }
   }
 
   Future<void> _captureAdbScreen() async {
     final serial = _selectedSerial;
-    if (serial == null) return;
+    if (!_isDeviceReady(serial)) return;
     final workspace = _currentWorkspace;
     final request = ++_screenRequest;
+    bool isCurrent() =>
+        mounted && workspace == _currentWorkspace && request == _screenRequest;
     try {
-      final res = await Process.run('adb', [
-        '-s',
-        serial,
-        'exec-out',
-        'screencap',
-        '-p',
-      ], stdoutEncoding: null);
-      if (!mounted ||
-          workspace != _currentWorkspace ||
-          request != _screenRequest ||
+      final adbPath = await _runner.resolveTool('adb', isCancelled: () => !isCurrent());
+      if (adbPath == null || !isCurrent()) return;
+      final res = await _runner.run(
+        adbPath,
+        ['-s', serial!, 'exec-out', 'screencap', '-p'],
+        binaryStdout: true,
+        timeout: _runner.commandTimeout,
+        isCancelled: () => !isCurrent(),
+      );
+      if (!isCurrent() ||
+          res.timedOut ||
+          res.cancelled ||
           res.exitCode != 0 ||
-          res.stdout is! List<int>) {
+          res.stdoutBytes == null) {
         return;
       }
-      final bytes = Uint8List.fromList(res.stdout as List<int>);
+      final bytes = res.stdoutBytes!;
       final size = parsePngFrameSize(bytes);
       if (size == null) return;
       setState(() => _screen = (png: bytes, size: size));
@@ -221,21 +298,21 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
 
   Future<void> _sendAdbKeyEvent(int keycode) async {
     final serial = _selectedSerial;
-    if (serial == null) return;
+    if (!_isDeviceReady(serial)) return;
     final workspace = _currentWorkspace;
+    bool isCurrent() =>
+        mounted && workspace == _currentWorkspace && serial == _selectedSerial;
     try {
-      await Process.run('adb', [
-        '-s',
-        serial,
-        'shell',
-        'input',
-        'keyevent',
-        '$keycode',
-      ]);
+      final adbPath = await _runner.resolveTool('adb', isCancelled: () => !isCurrent());
+      if (adbPath == null || !isCurrent()) return;
+      await _runner.run(
+        adbPath,
+        ['-s', serial!, 'shell', 'input', 'keyevent', '$keycode'],
+        timeout: _runner.commandTimeout,
+        isCancelled: () => !isCurrent(),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      if (mounted &&
-          workspace == _currentWorkspace &&
-          serial == _selectedSerial) {
+      if (isCurrent()) {
         await _captureAdbScreen();
       }
     } catch (e) {
@@ -244,22 +321,21 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   }
 
   Future<void> _sendAdbTap(String serial, int x, int y) async {
-    if (serial != _selectedSerial) return;
+    if (serial != _selectedSerial || !_isDeviceReady(serial)) return;
     final workspace = _currentWorkspace;
+    bool isCurrent() =>
+        mounted && workspace == _currentWorkspace && serial == _selectedSerial;
     try {
-      await Process.run('adb', [
-        '-s',
-        serial,
-        'shell',
-        'input',
-        'tap',
-        '$x',
-        '$y',
-      ]);
+      final adbPath = await _runner.resolveTool('adb', isCancelled: () => !isCurrent());
+      if (adbPath == null || !isCurrent()) return;
+      await _runner.run(
+        adbPath,
+        ['-s', serial, 'shell', 'input', 'tap', '$x', '$y'],
+        timeout: _runner.commandTimeout,
+        isCancelled: () => !isCurrent(),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      if (mounted &&
-          workspace == _currentWorkspace &&
-          serial == _selectedSerial) {
+      if (isCurrent()) {
         await _captureAdbScreen();
       }
     } catch (e) {
@@ -268,12 +344,30 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   }
 
   Future<void> _launchAvd(String avdName) async {
+    if (!_launchingAvds.add(avdName)) return;
+    _inFlightAvdLaunches[avdName] = (_inFlightAvdLaunches[avdName] ?? 0) + 1;
     final workspace = _currentWorkspace;
+    setState(() => _deviceError = null);
     try {
-      await Process.start('emulator', [
-        '-avd',
-        avdName,
-      ], mode: ProcessStartMode.detached);
+      final emulatorPath = await _runner.resolveTool(
+        'emulator',
+        isCancelled: () => !mounted || workspace != _currentWorkspace,
+      );
+      if (!mounted || workspace != _currentWorkspace) return;
+      if (emulatorPath == null) {
+        setState(() {
+          _launchingAvds.remove(avdName);
+          _deviceError =
+              'emulator not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH.';
+        });
+        return;
+      }
+      await _runner.start(
+        emulatorPath,
+        ['-avd', avdName],
+        mode: ProcessStartMode.detached,
+        runInShell: false,
+      );
       if (mounted && workspace == _currentWorkspace) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -284,62 +378,65 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       }
     } catch (e) {
       if (mounted && workspace == _currentWorkspace) {
-        setState(() => _deviceError = 'Could not start AVD: $e');
+        setState(() {
+          _launchingAvds.remove(avdName);
+          _deviceError = 'Could not start AVD: $e';
+        });
+      }
+    } finally {
+      final remaining = (_inFlightAvdLaunches[avdName] ?? 1) - 1;
+      if (remaining <= 0) {
+        _inFlightAvdLaunches.remove(avdName);
+      } else {
+        _inFlightAvdLaunches[avdName] = remaining;
       }
     }
   }
 
   Future<void> _scanComposePreviews() async {
+    if (_loadingPreviews) return;
     final workspace = _currentWorkspace;
     final wsUri = workspace.$3;
-    if (wsUri == null || wsUri.isEmpty) return;
+    if (wsUri == null || wsUri.isEmpty) {
+      setState(() => _composeScanned = true);
+      return;
+    }
+    final rootPath = fileUriToPath(wsUri);
+    if (rootPath.isEmpty) {
+      setState(() => _composeScanned = true);
+      return;
+    }
     final request = ++_scanRequest;
     bool isCurrent() =>
         mounted && workspace == _currentWorkspace && request == _scanRequest;
     setState(() => _loadingPreviews = true);
-    final rootPath = fileUriToPath(wsUri);
-    final found = <({String filePath, String fnName})>[];
-    final previewRe = RegExp(
-      r'@Preview[\s\S]{0,180}?fun\s+([A-Za-z_][A-Za-z0-9_]*)',
-    );
+    var found = const <({String filePath, String fnName})>[];
     try {
-      final dir = Directory(rootPath);
-      if (await dir.exists()) {
-        await for (final entity in dir.list(
-          recursive: true,
-          followLinks: false,
-        )) {
-          if (!isCurrent() || found.length >= 40) break;
-          if (entity is File && entity.path.toLowerCase().endsWith('.kt')) {
-            if (entity.path.contains(
-              '${Platform.pathSeparator}build${Platform.pathSeparator}',
-            )) {
-              continue;
-            }
-            try {
-              final text = await entity.readAsString();
-              if (!text.contains('@Preview')) continue;
-              for (final m in previewRe.allMatches(text)) {
-                found.add((filePath: entity.path, fnName: m.group(1)!));
-              }
-            } catch (e) {
-              reportCaughtError('COMPOSE_PREVIEW_SCAN', e, null, 'DEBUG');
-            }
-          }
-        }
-      }
+      found =
+          await (widget.previewScanner?.call(rootPath) ??
+              scanComposePreviewsInIsolate(
+                rootPath,
+                onError: (e) =>
+                    reportCaughtError('COMPOSE_PREVIEW_SCAN', e, null, 'DEBUG'),
+              ));
     } catch (e) {
       reportCaughtError('COMPOSE_PREVIEW_SCAN', e, null, 'DEBUG');
+    } finally {
+      if (isCurrent()) {
+        setState(() {
+          _composeScanned = true;
+          _composePreviews = found;
+          _loadingPreviews = false;
+        });
+      }
     }
-    if (!isCurrent()) return;
-    setState(() {
-      _composePreviews = found;
-      _loadingPreviews = false;
-    });
   }
 
   Future<void> _renderComposePreview(String filePath, String fnName) async {
     final workspace = _currentWorkspace;
+    final wsUri = workspace.$3;
+    final wsPath = wsUri == null ? p.dirname(filePath) : fileUriToPath(wsUri);
+    if (wsPath.isEmpty) return;
     final request = ++_renderRequest;
     bool isCurrent() =>
         mounted && workspace == _currentWorkspace && request == _renderRequest;
@@ -349,22 +446,42 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     });
     Directory? tempDir;
     try {
+      final androidPath = await _runner.resolveTool(
+        'android',
+        isCancelled: () => !isCurrent(),
+      );
+      if (!isCurrent()) return;
+      if (androidPath == null) {
+        setState(() {
+          _previewStatus =
+              'android CLI not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH. Install android-cli to render Compose @Preview.';
+        });
+        return;
+      }
       tempDir = await Directory.systemTemp.createTemp('agy_compose_');
       if (!isCurrent()) return;
       final tmpOut = p.join(tempDir.path, 'preview.png');
-      final wsUri = workspace.$3;
-      final wsPath = wsUri == null ? p.dirname(filePath) : fileUriToPath(wsUri);
-      final res = await Process.run('android', [
-        'preview',
-        'render',
-        '--file',
-        filePath,
-        '--function',
-        fnName,
-        '--output',
-        tmpOut,
-      ], workingDirectory: wsPath);
+      final res = await _runner.run(
+        androidPath,
+        [
+          'preview',
+          'render',
+          '--file',
+          filePath,
+          '--function',
+          fnName,
+          '--output',
+          tmpOut,
+        ],
+        workingDirectory: wsPath,
+        timeout: _runner.renderTimeout,
+        isCancelled: () => !isCurrent(),
+      );
       if (!isCurrent()) return;
+      if (res.timedOut) {
+        setState(() => _previewStatus = 'android preview render timed out.');
+        return;
+      }
       final outFile = File(tmpOut);
       if (res.exitCode == 0 && await outFile.exists()) {
         final bytes = await outFile.readAsBytes();
@@ -376,15 +493,17 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         }
       } else if (isCurrent()) {
         setState(() {
-          _previewStatus = res.stderr.toString().trim().isNotEmpty
-              ? res.stderr.toString().trim()
+          _previewStatus = res.stderr.trim().isNotEmpty
+              ? res.stderr.trim()
               : 'android CLI exited with code ${res.exitCode}';
         });
       }
-    } catch (_) {
+    } catch (e) {
+      reportCaughtError('COMPOSE_PREVIEW_RENDER', e, null, 'DEBUG');
       if (isCurrent()) {
         setState(() {
-          _previewStatus = 'android CLI not found in PATH. Install android-cli to render Compose @Preview.';
+          _previewStatus =
+              'android CLI failed to render Compose @Preview: $e';
         });
       }
     } finally {
@@ -450,7 +569,13 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                 ),
                 textStyle: textTheme.labelMedium,
               ),
-              onSelectionChanged: (s) => setState(() => _mode = s.first),
+              onSelectionChanged: (s) {
+                final next = s.first;
+                setState(() => _mode = next);
+                if (next == 1 && !_composeScanned && !_loadingPreviews) {
+                  unawaited(_scanComposePreviews());
+                }
+              },
             ),
           ),
           const SizedBox(height: 6),
@@ -468,6 +593,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
 
   Future<void> _showSidecarLogs(SidecarStatusItem sidecar) async {
     final logs = await widget.controller.fetchSidecarLogs(sidecar.sidecarId);
+    final error = widget.controller.sidecarLogsErrorFor(sidecar.sidecarId);
     if (!mounted) return;
     await showManagedDialog<void>(
       context: context,
@@ -476,7 +602,15 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         content: SizedBox(
           width: 600,
           height: 360,
-          child: logs.trim().isEmpty
+          child: error != null
+              ? Center(
+                  child: Text(
+                    error,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                )
+              : logs.trim().isEmpty
               ? const Center(child: Text('No logs available.'))
               : SingleChildScrollView(
                   child: SelectableText(
@@ -529,7 +663,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                 toolArgsJson: mcpApp.toolArgsJson,
                 cascadeId: mcpApp.cascadeId,
                 pluginName: ctrl
-                    .findPluginForMcpServer(mcpApp.serverName)
+                    .findPluginForMcpServer(
+                      ctrl.mcpServers
+                          .where((m) => m.name == mcpApp.serverName)
+                          .firstOrNull ??
+                      McpServerItem(name: mcpApp.serverName, status: ''),
+                    )
                     ?.effectiveDisplayName,
                 controller: ctrl,
               ),
@@ -663,12 +802,16 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                                   label: const Text('Open Web UI'),
                                 ),
                               OutlinedButton(
-                                onPressed: () => unawaited(
-                                  ctrl.manageSidecar(
-                                    sidecar.sidecarId,
-                                    'SIDECAR_ACTION_RESTART',
-                                  ),
-                                ),
+                                onPressed:
+                                    !ctrl.serverStatus.isRunning ||
+                                        ctrl.isSidecarBusy(sidecar.sidecarId)
+                                    ? null
+                                    : () => unawaited(
+                                        ctrl.manageSidecar(
+                                          sidecar.sidecarId,
+                                          'SIDECAR_ACTION_RESTART',
+                                        ),
+                                      ),
                                 child: const Text('Restart'),
                               ),
                               TextButton(
@@ -685,6 +828,29 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         );
       },
     );
+  }
+
+  String _devicePreviewMessage() {
+    final selected = _selectedSerial == null
+        ? null
+        : _adbDevices.where((d) => d.serial == _selectedSerial).firstOrNull;
+    if (selected != null && selected.state != 'device') {
+      return _unavailableDeviceReason(selected);
+    }
+    if (_adbDevices.isNotEmpty && selected == null) {
+      return _unavailableDeviceReason(_adbDevices.first);
+    }
+    if (!_devicesScanned &&
+        !_loadingDevices &&
+        _adbDevices.isEmpty &&
+        _avds.isEmpty &&
+        _deviceError == null) {
+      return 'Tap Refresh to detect Android devices and AVDs.';
+    }
+    if (_adbDevices.isEmpty) {
+      return 'No connected Android devices.';
+    }
+    return 'Tap Refresh to capture device screen.';
   }
 
   Widget _buildDeviceHub(ColorScheme scheme, TextTheme textTheme) {
@@ -730,9 +896,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                       setState(() {
                         _selectedSerial = d.serial;
                         _screen = null;
+                        _screenRequest++;
                       });
                     }
-                    _captureAdbScreen();
+                    if (d.state == 'device') {
+                      unawaited(_captureAdbScreen());
+                    }
                   },
                 ),
             ],
@@ -747,7 +916,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                 ActionChip(
                   avatar: const Icon(Icons.play_arrow_rounded, size: 15),
                   label: Text(avd),
-                  onPressed: () => _launchAvd(avd),
+                  onPressed: _launchingAvds.contains(avd)
+                      ? null
+                      : () => _launchAvd(avd),
                 ),
             ],
           ),
@@ -758,14 +929,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         color: scheme.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
-        child: screen == null || serial == null
+        child: screen == null || serial == null || !_isDeviceReady(serial)
             ? Center(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(
-                    _adbDevices.isEmpty
-                        ? 'No connected Android devices.'
-                        : 'Tap Refresh to capture device screen.',
+                    _devicePreviewMessage(),
                     textAlign: TextAlign.center,
                     style: textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,

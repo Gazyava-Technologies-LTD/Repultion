@@ -59,15 +59,31 @@ class ChatComposerState extends State<ChatComposer> {
   int _slashStartOffset = -1;
   int _slashSelectedIndex = 0;
   bool _slashDismissed = false;
+  bool _slashOpenedExplicitly = false;
+  String _slashExplicitPrefix = '';
+  bool _slashNavigated = false;
   String? _mentionQuery; // non-null when typing @...
   int _mentionStartOffset = -1;
   int _mentionSelectedIndex = 0;
   bool _mentionDismissed = false;
+  Timer? _mentionSearchTimer;
+  int _mentionSearchRequestId = 0;
+  int? _mentionSearchServerContext;
+  String? _mentionSearchWorkspaceUri;
+  List<String> _mentionWorkspaceFiles = const [];
+  final Map<(int, String, String), List<String>> _mentionSearchCache = {};
+  AgyController? _lastMentionController;
+  String? _lastMentionQuery;
+  List<String> _lastMentionWorkspaceFiles = const [];
+  int _lastMentionWorkspaceFilesLen = 0;
+  List<MentionCandidate> _lastMentionMatches = const [];
   bool _hasInput = false;
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
+  bool _pasteInFlight = false;
   VoidCallback? _unregisterVoiceHandler;
+  static final List<ChatComposerState> _dropHandlerOwners = [];
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
   static const MethodChannel _linuxFilePickerChannel = MethodChannel(
     'agy_client/file_picker',
@@ -95,6 +111,9 @@ class ChatComposerState extends State<ChatComposer> {
       'main',
       _insertVoiceTranscript,
     );
+    _dropHandlerOwners
+      ..remove(this)
+      ..add(this);
     _dropChannel.setMethodCallHandler(_handleNativeDrop);
   }
 
@@ -111,17 +130,17 @@ class ChatComposerState extends State<ChatComposer> {
       'main',
       _insertVoiceTranscript,
     );
-    _syncDraft();
+    _syncDraft(notify: false);
   }
 
   bool _insertVoiceTranscript(String transcript) {
     if (!mounted) return false;
     insertTranscriptAtSelection(_inputCtrl, transcript);
-    _inputFocusNode.requestFocus();
+    focusComposerIfAppropriate(_inputFocusNode);
     return true;
   }
 
-  void _syncDraft() {
+  void _syncDraft({bool notify = true}) {
     final ctrl = widget.controller;
     final id = ctrl.activeCascadeId;
     final revision = ctrl.newDraftRevision;
@@ -130,6 +149,22 @@ class ChatComposerState extends State<ChatComposer> {
         (id == null && revision != _lastNewDraftRevision);
     _lastCascadeId = id;
     _lastNewDraftRevision = revision;
+    if (changedConversation) {
+      _slashOpenedExplicitly = false;
+      _slashExplicitPrefix = '';
+      _slashNavigated = false;
+      _slashQuery = '';
+      _slashStartOffset = -1;
+      _slashSelectedIndex = 0;
+      _slashDismissed = false;
+      _mentionQuery = null;
+      _mentionStartOffset = -1;
+      _mentionSelectedIndex = 0;
+      _mentionDismissed = false;
+      _mentionWorkspaceFiles = const [];
+      _mentionSearchTimer?.cancel();
+      _mentionSearchRequestId++;
+    }
     final text = ctrl.getDraftText(id);
     if (text != _inputCtrl.text) {
       final selection = _inputCtrl.selection;
@@ -151,12 +186,21 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
     final attachments = ctrl.getDraftAttachments(id);
-    if (!listEquals(_attachments, attachments)) {
-      setState(() {
+    final attachmentsChanged = !listEquals(_attachments, attachments);
+    if (attachmentsChanged) {
+      if (notify && mounted) {
+        setState(() {
+          _attachments
+            ..clear()
+            ..addAll(attachments);
+        });
+      } else {
         _attachments
           ..clear()
           ..addAll(attachments);
-      });
+      }
+    } else if (changedConversation && notify && mounted) {
+      setState(() {});
     }
   }
 
@@ -187,10 +231,14 @@ class ChatComposerState extends State<ChatComposer> {
       final trimmed = rawPath.trim();
       if (trimmed.isEmpty) continue;
       final path = fileUriToPath(trimmed);
+      if (path.isEmpty) {
+        skippedUnreadable++;
+        continue;
+      }
       final type = await FileSystemEntity.type(path);
       if (!mounted || !identical(widget.controller, ctrl)) return;
       if (type == FileSystemEntityType.directory) {
-        folderMentions.write('@$path ');
+        folderMentions.write('${formatMentionPath(path)} ');
       } else if (type == FileSystemEntityType.file) {
         filePaths.add(path);
       } else {
@@ -203,6 +251,8 @@ class ChatComposerState extends State<ChatComposer> {
       _inputFocusNode.requestFocus();
     }
     var skippedTooLarge = 0;
+    var skippedTotalLimit = 0;
+    var skippedDuplicate = 0;
     if (filePaths.isNotEmpty) {
       final result = await _attachFilePaths(
         filePaths,
@@ -211,12 +261,16 @@ class ChatComposerState extends State<ChatComposer> {
         reportSkipped: false,
       );
       skippedTooLarge += result.skippedTooLarge;
+      skippedTotalLimit += result.skippedTotalLimit;
+      skippedDuplicate += result.skippedDuplicate;
       skippedUnreadable += result.skippedUnreadable;
     }
     if (mounted && identical(widget.controller, ctrl)) {
       _reportSkippedAttachments(
         ctrl,
         skippedTooLarge: skippedTooLarge,
+        skippedTotalLimit: skippedTotalLimit,
+        skippedDuplicate: skippedDuplicate,
         skippedUnreadable: skippedUnreadable,
       );
     }
@@ -233,25 +287,186 @@ class ChatComposerState extends State<ChatComposer> {
   void _reportSkippedAttachments(
     AgyController ctrl, {
     required int skippedTooLarge,
+    int skippedTotalLimit = 0,
+    int skippedDuplicate = 0,
     required int skippedUnreadable,
   }) {
-    if (skippedTooLarge == 0 && skippedUnreadable == 0) return;
-    if (skippedTooLarge > 0 && skippedUnreadable == 0) {
+    if (skippedTooLarge == 0 &&
+        skippedTotalLimit == 0 &&
+        skippedDuplicate == 0 &&
+        skippedUnreadable == 0) {
+      return;
+    }
+    if (skippedTooLarge > 0 &&
+        skippedTotalLimit == 0 &&
+        skippedDuplicate == 0 &&
+        skippedUnreadable == 0) {
       ctrl.setInAppNotice(
         skippedTooLarge == 1
             ? 'Attachment exceeds 15 MB limit'
             : '$skippedTooLarge attachments exceed 15 MB limit',
       );
-    } else if (skippedUnreadable > 0 && skippedTooLarge == 0) {
+      return;
+    }
+    if (skippedTotalLimit > 0 &&
+        skippedTooLarge == 0 &&
+        skippedDuplicate == 0 &&
+        skippedUnreadable == 0) {
+      ctrl.setInAppNotice('Total attachments exceed 30 MB limit');
+      return;
+    }
+    if (skippedDuplicate > 0 &&
+        skippedTooLarge == 0 &&
+        skippedTotalLimit == 0 &&
+        skippedUnreadable == 0) {
+      ctrl.setInAppNotice(
+        skippedDuplicate == 1
+            ? 'Skipped duplicate attachment'
+            : 'Skipped $skippedDuplicate duplicate attachments',
+      );
+      return;
+    }
+    if (skippedUnreadable > 0 &&
+        skippedTooLarge == 0 &&
+        skippedTotalLimit == 0 &&
+        skippedDuplicate == 0) {
       ctrl.setInAppNotice(
         skippedUnreadable == 1
             ? 'Could not read selected file'
             : 'Could not read $skippedUnreadable selected files',
       );
-    } else {
-      ctrl.setInAppNotice(
-        'Skipped $skippedTooLarge oversized and $skippedUnreadable unreadable attachments',
-      );
+      return;
+    }
+    final reasons = <String>[
+      if (skippedTooLarge > 0) '$skippedTooLarge oversized',
+      if (skippedTotalLimit > 0) '$skippedTotalLimit over 30 MB total limit',
+      if (skippedDuplicate > 0) '$skippedDuplicate duplicate',
+      if (skippedUnreadable > 0) '$skippedUnreadable unreadable',
+    ];
+    ctrl.setInAppNotice('Skipped ${reasons.join(', ')} attachments');
+  }
+
+  Future<void> _handlePasteShortcut() async {
+    if (_pasteInFlight) return;
+    _pasteInFlight = true;
+    try {
+      final ctrl = widget.controller;
+      final target = ctrl.captureChatDraft();
+      final cascadeId = target.cascadeId;
+      final serverContext = ctrl.serverContext;
+      final wasRunning = ctrl.serverStatus.isRunning;
+      bool isSameContext() {
+        if (!mounted ||
+            !identical(widget.controller, ctrl) ||
+            !_inputFocusNode.hasFocus ||
+            (wasRunning && !ctrl.serverStatus.isRunning)) {
+          return false;
+        }
+        final live = ctrl.captureChatDraft();
+        return ctrl.serverContext == serverContext &&
+            live.cascadeId == cascadeId &&
+            live.key == target.key &&
+            live.accountRevision == target.accountRevision &&
+            live.newDraftRevision == target.newDraftRevision;
+      }
+
+      final Map<String, dynamic> clip;
+      try {
+        clip = await ctrl.readClipboardMedia();
+      } catch (e, st) {
+        reportCaughtError('CLIPBOARD_PASTE', e, st);
+        return;
+      }
+      if (!isSameContext()) return;
+
+      final kind = clip['kind']?.toString() ?? 'none';
+      if (kind == 'image') {
+        final b64 = clip['base64Data']?.toString() ?? '';
+        final mime = clip['mimeType']?.toString() ?? 'image/png';
+        if (b64.isNotEmpty) {
+          final byteLen = estimateBase64DecodedBytes(b64);
+          final existingBytes = _attachments.fold<int>(
+            0,
+            (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+          );
+          if (byteLen > kMaxAttachmentBytes) {
+            final sizeMb = (byteLen / (1024 * 1024)).toStringAsFixed(1);
+            ctrl.setInAppNotice('Attachment exceeds 15 MB limit');
+            ctrl.setLastError(
+              'Pasted image is $sizeMb MB, which exceeds the 15 MB attachment limit.',
+            );
+            return;
+          }
+          if (_attachments.any((att) => att.base64Data == b64)) {
+            ctrl.setInAppNotice('Skipped duplicate attachment');
+            return;
+          }
+          if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
+            final totalMb = ((existingBytes + byteLen) / (1024 * 1024))
+                .toStringAsFixed(1);
+            ctrl.setInAppNotice('Total attachments exceed 30 MB limit');
+            ctrl.setLastError(
+              'Total attachments ($totalMb MB) exceed the 30 MB limit.',
+            );
+            return;
+          }
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          final ext = extensionForImageMime(mime);
+          setState(() {
+            _attachments.add(
+              PendingAttachment(
+                name: 'pasted_image_$ts$ext',
+                mimeType: mime,
+                base64Data: b64,
+              ),
+            );
+          });
+          ctrl.setDraftAttachments(cascadeId, _attachments);
+          return;
+        }
+      } else if (kind == 'files') {
+        final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
+        final paths = rawPaths
+            .map((e) => e.toString())
+            .where((s) => s.trim().isNotEmpty)
+            .toList();
+        if (paths.isNotEmpty) {
+          await _attachDroppedOrPastedPaths(
+            paths,
+            target: target,
+            controller: ctrl,
+          );
+          return;
+        }
+      }
+      await _pastePlainText(wasRunning: wasRunning);
+    } finally {
+      _pasteInFlight = false;
+    }
+  }
+
+  Future<void> _pastePlainText({required bool wasRunning}) async {
+    if (!mounted ||
+        !_inputFocusNode.hasFocus ||
+        (wasRunning && !widget.controller.serverStatus.isRunning)) {
+      return;
+    }
+    EditableTextState? editableState;
+    void findEditable(Element element) {
+      if (editableState != null) return;
+      if (element is StatefulElement && element.state is EditableTextState) {
+        final candidate = element.state as EditableTextState;
+        if (identical(candidate.widget.focusNode, _inputFocusNode)) {
+          editableState = candidate;
+          return;
+        }
+      }
+      element.visitChildElements(findEditable);
+    }
+
+    (context as Element).visitChildElements(findEditable);
+    if (editableState != null) {
+      await editableState!.pasteText(SelectionChangedCause.keyboard);
     }
   }
 
@@ -285,41 +500,8 @@ class ChatComposerState extends State<ChatComposer> {
         keyboard.isShiftPressed &&
         event.logicalKey == LogicalKeyboardKey.insert;
     if (isCtrlV || isShiftInsert) {
-      final clip = widget.controller.readClipboardMediaSync();
-      final kind = clip['kind']?.toString() ?? 'none';
-      if (kind == 'image') {
-        final b64 = clip['base64Data']?.toString() ?? '';
-        final mime = clip['mimeType']?.toString() ?? 'image/png';
-        if (b64.isNotEmpty) {
-          final ts = DateTime.now().millisecondsSinceEpoch;
-          final ext = extensionForImageMime(mime);
-          setState(() {
-            _attachments.add(
-              PendingAttachment(
-                name: 'pasted_image_$ts$ext',
-                mimeType: mime,
-                base64Data: b64,
-              ),
-            );
-          });
-          widget.controller.setDraftAttachments(
-            widget.controller.activeCascadeId,
-            _attachments,
-          );
-          return KeyEventResult.handled;
-        }
-      } else if (kind == 'files') {
-        final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
-        final paths = rawPaths
-            .map((e) => e.toString())
-            .where((s) => s.trim().isNotEmpty)
-            .toList();
-        if (paths.isNotEmpty) {
-          _attachDroppedOrPastedPaths(paths);
-          return KeyEventResult.handled;
-        }
-      }
-      return KeyEventResult.ignored;
+      unawaited(_handlePasteShortcut());
+      return KeyEventResult.handled;
     }
 
     if (isImeComposing(_inputCtrl.value)) {
@@ -327,10 +509,7 @@ class ChatComposerState extends State<ChatComposer> {
     }
 
     // Keyboard navigation when the @ mention popover is open.
-    final mentionMatches = matchingMentions(
-      widget.controller,
-      _mentionDismissed ? null : _mentionQuery,
-    );
+    final mentionMatches = _resolveMentionMatches(widget.controller);
     if (mentionMatches.isNotEmpty) {
       if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
           event.logicalKey == LogicalKeyboardKey.arrowUp) {
@@ -345,6 +524,7 @@ class ChatComposerState extends State<ChatComposer> {
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+        _mentionSearchTimer?.cancel();
         setState(() => _mentionDismissed = true);
         return KeyEventResult.handled;
       }
@@ -374,12 +554,18 @@ class ChatComposerState extends State<ChatComposer> {
         setState(() {
           _slashSelectedIndex =
               (_slashSelectedIndex + direction) % slashMatches.length;
+          _slashNavigated = true;
         });
         _revealSuggestion(_slashScrollCtrl, _slashSelectedIndex);
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(() => _slashDismissed = true);
+        setState(() {
+          _slashDismissed = true;
+          _slashOpenedExplicitly = false;
+          _slashExplicitPrefix = '';
+          _slashNavigated = false;
+        });
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.tab) {
@@ -388,7 +574,7 @@ class ChatComposerState extends State<ChatComposer> {
         _applySlashCommand(chosen);
         return KeyEventResult.handled;
       }
-      if (isPlainEnter) {
+      if (isPlainEnter && (_slashQuery.length > 1 || _slashNavigated)) {
         final chosen =
             slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
         final text = _inputCtrl.text;
@@ -424,6 +610,13 @@ class ChatComposerState extends State<ChatComposer> {
       value: _inputCtrl.value,
     )) {
       _submit();
+      return KeyEventResult.handled;
+    }
+    if (isChatSendKeyRepeat(
+      event,
+      widget.controller.settings.sendKeyMode,
+      value: _inputCtrl.value,
+    )) {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -464,7 +657,10 @@ class ChatComposerState extends State<ChatComposer> {
   }) async {
     final ctrl = controller ?? widget.controller;
     final draft = target ?? ctrl.captureChatDraft();
-    final result = await readPendingAttachmentsDetailed(paths);
+    final result = await readPendingAttachmentsDetailed(
+      paths,
+      existing: ctrl.getDraftAttachments(draft.cascadeId),
+    );
     if (result.added.isNotEmpty) {
       ctrl.addChatDraftAttachments(draft, result.added);
     }
@@ -472,6 +668,8 @@ class ChatComposerState extends State<ChatComposer> {
       _reportSkippedAttachments(
         ctrl,
         skippedTooLarge: result.skippedTooLarge,
+        skippedTotalLimit: result.skippedTotalLimit,
+        skippedDuplicate: result.skippedDuplicate,
         skippedUnreadable: result.skippedUnreadable,
       );
     }
@@ -495,6 +693,9 @@ class ChatComposerState extends State<ChatComposer> {
       _slashStartOffset = -1;
       _slashSelectedIndex = 0;
       _slashDismissed = false;
+      _slashOpenedExplicitly = false;
+      _slashExplicitPrefix = '';
+      _slashNavigated = false;
     });
     _inputFocusNode.requestFocus();
   }
@@ -505,19 +706,103 @@ class ChatComposerState extends State<ChatComposer> {
     final start = _mentionStartOffset >= 0 && _mentionStartOffset <= cursor
         ? _mentionStartOffset
         : cursor;
-    final replacement = '${item.insertText} ';
+    final keepOpen = item.insertText.endsWith(':');
+    final isFence = item.insertText.startsWith('```');
+    final needsLeadingNewline =
+        isFence && start > 0 && text.codeUnitAt(start - 1) != 0x0A;
+    final after = text.substring(cursor);
+    final replacement = keepOpen
+        ? item.insertText
+        : isFence
+        ? '${needsLeadingNewline ? '\n' : ''}${item.insertText}${after.startsWith('\n') ? '' : '\n'}'
+        : '${item.insertText} ';
     final next = text.replaceRange(start, cursor, replacement);
-    _inputCtrl.text = next;
-    _inputCtrl.selection = TextSelection.collapsed(
-      offset: start + replacement.length,
-    );
+    final nextQuery = keepOpen
+        ? item.insertText.replaceFirst('@', '').toLowerCase()
+        : null;
+    _mentionSearchTimer?.cancel();
+    _mentionSearchRequestId++;
     setState(() {
-      _mentionQuery = null;
-      _mentionStartOffset = -1;
+      _mentionQuery = nextQuery;
+      _mentionStartOffset = keepOpen ? start : -1;
       _mentionSelectedIndex = 0;
       _mentionDismissed = false;
+      _mentionWorkspaceFiles = const [];
     });
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + replacement.length),
+    );
     _inputFocusNode.requestFocus();
+  }
+
+  void _scheduleWorkspaceMentionSearch(String? query) {
+    _mentionSearchTimer?.cancel();
+    final ctrl = widget.controller;
+    final serverContext = ctrl.serverContext;
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    if (wsUri != _mentionSearchWorkspaceUri ||
+        serverContext != _mentionSearchServerContext) {
+      _mentionSearchCache.clear();
+      _mentionSearchServerContext = serverContext;
+      _mentionSearchWorkspaceUri = wsUri;
+      _mentionWorkspaceFiles = const [];
+    }
+    final requestId = ++_mentionSearchRequestId;
+    if (query == null ||
+        query.isEmpty ||
+        query.startsWith('symbol:') ||
+        wsUri == null ||
+        !ctrl.serverStatus.isRunning) {
+      if (_mentionWorkspaceFiles.isNotEmpty) {
+        setState(() => _mentionWorkspaceFiles = const []);
+      }
+      return;
+    }
+    final cacheKey = (serverContext, wsUri, query);
+    final cached = _mentionSearchCache[cacheKey];
+    if (cached != null) {
+      if (!listEquals(_mentionWorkspaceFiles, cached)) {
+        setState(() => _mentionWorkspaceFiles = cached);
+      }
+      return;
+    }
+    _mentionSearchTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted ||
+          !identical(widget.controller, ctrl) ||
+          requestId != _mentionSearchRequestId ||
+          _mentionDismissed ||
+          ctrl.serverContext != serverContext ||
+          ctrl.settings.activeWorkspaceUri != wsUri ||
+          !ctrl.serverStatus.isRunning) {
+        return;
+      }
+      unawaited(
+        ctrl
+            .queryWorkspaceFiles(query)
+            .then((results) {
+              if (!mounted ||
+                  !identical(widget.controller, ctrl) ||
+                  requestId != _mentionSearchRequestId ||
+                  ctrl.serverContext != serverContext ||
+                  ctrl.settings.activeWorkspaceUri != wsUri) {
+                return;
+              }
+              if (results.isNotEmpty) {
+                if (_mentionSearchCache.length >= 32) {
+                  _mentionSearchCache.remove(_mentionSearchCache.keys.first);
+                }
+                _mentionSearchCache[cacheKey] = results;
+              }
+              if (!listEquals(_mentionWorkspaceFiles, results)) {
+                setState(() => _mentionWorkspaceFiles = results);
+              }
+            })
+            .catchError((Object e, StackTrace st) {
+              reportCaughtError('FILE_SEARCH', e, st, 'DEBUG');
+            }),
+      );
+    });
   }
 
   void _onInputChanged() {
@@ -529,17 +814,36 @@ class ChatComposerState extends State<ChatComposer> {
         ? rawCursor.clamp(0, text.length)
         : text.length;
 
-    // Detect active /command token at cursor anywhere in the input
-    // (preceded by start-of-string or whitespace).
+    // Detect active /command token only at the start of the message or after
+    // explicit action insertion so trailing "/" in prose does not hijack Enter.
     var next = '';
     var nextSlashStart = -1;
     if (cursor >= 1 && cursor <= text.length) {
       final before = text.substring(0, cursor);
-      final sm = RegExp(r'(?:^|\s)/([^\s/]*)$').firstMatch(before);
+      final pattern = _slashOpenedExplicitly
+          ? RegExp(r'(?:^|\s)/([^\s/]*)$')
+          : RegExp(r'^\s*/([^\s/]*)$');
+      final sm = pattern.firstMatch(before);
       if (sm != null) {
-        next = '/${(sm.group(1) ?? '').toLowerCase()}';
-        nextSlashStart = before.lastIndexOf('/');
+        final candidateStart = before.lastIndexOf('/');
+        final keepExplicit =
+            _slashOpenedExplicitly &&
+            before.substring(0, candidateStart) == _slashExplicitPrefix;
+        if (_slashOpenedExplicitly && !keepExplicit) {
+          _slashOpenedExplicitly = false;
+          _slashExplicitPrefix = '';
+        }
+        if (keepExplicit || RegExp(r'^\s*/([^\s/]*)$').hasMatch(before)) {
+          next = '/${(sm.group(1) ?? '').toLowerCase()}';
+          nextSlashStart = candidateStart;
+        }
+      } else {
+        _slashOpenedExplicitly = false;
+        _slashExplicitPrefix = '';
       }
+    } else {
+      _slashOpenedExplicitly = false;
+      _slashExplicitPrefix = '';
     }
 
     // Detect active @mention token at cursor (preceded by start-of-string or whitespace).
@@ -554,15 +858,16 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
 
+    final mentionChanged =
+        nextMention != _mentionQuery ||
+        nextMentionStart != _mentionStartOffset;
     if (next != _slashQuery ||
         nextSlashStart != _slashStartOffset ||
-        nextMention != _mentionQuery ||
-        nextMentionStart != _mentionStartOffset ||
+        mentionChanged ||
         nextHasInput != _hasInput) {
       if (next != _slashQuery ||
           nextSlashStart != _slashStartOffset ||
-          nextMention != _mentionQuery ||
-          nextMentionStart != _mentionStartOffset) {
+          mentionChanged) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _scrollToComposerSuggestions();
         });
@@ -573,9 +878,9 @@ class ChatComposerState extends State<ChatComposer> {
           _slashStartOffset = nextSlashStart;
           _slashSelectedIndex = 0;
           _slashDismissed = false;
+          _slashNavigated = false;
         }
-        if (nextMention != _mentionQuery ||
-            nextMentionStart != _mentionStartOffset) {
+        if (mentionChanged) {
           _mentionQuery = nextMention;
           _mentionStartOffset = nextMentionStart;
           _mentionSelectedIndex = 0;
@@ -583,14 +888,61 @@ class ChatComposerState extends State<ChatComposer> {
         }
         _hasInput = nextHasInput;
       });
+      if (mentionChanged) {
+        _scheduleWorkspaceMentionSearch(nextMention);
+      }
     }
+  }
+
+  List<MentionCandidate> _resolveMentionMatches(AgyController ctrl) {
+    final query = _mentionDismissed ? null : _mentionQuery;
+    if (query == null) return const [];
+    if (identical(_lastMentionController, ctrl) &&
+        _lastMentionQuery == query &&
+        identical(_lastMentionWorkspaceFiles, _mentionWorkspaceFiles) &&
+        _lastMentionWorkspaceFilesLen == _mentionWorkspaceFiles.length &&
+        isMentionCandidatesCacheValid(
+          ctrl,
+          query,
+          workspaceFiles: _mentionWorkspaceFiles,
+        )) {
+      return _lastMentionMatches;
+    }
+    final matches = matchingMentions(
+      ctrl,
+      query,
+      workspaceFiles: _mentionWorkspaceFiles,
+    );
+    _lastMentionController = ctrl;
+    _lastMentionQuery = query;
+    _lastMentionWorkspaceFiles = _mentionWorkspaceFiles;
+    _lastMentionWorkspaceFilesLen = _mentionWorkspaceFiles.length;
+    _lastMentionMatches = matches;
+    return matches;
   }
 
   @override
   void dispose() {
+    _mentionSearchTimer?.cancel();
+    _lastMentionController = null;
+    _lastMentionWorkspaceFiles = const [];
+    _lastMentionWorkspaceFilesLen = 0;
+    _lastMentionMatches = const [];
     _unregisterVoiceHandler?.call();
     _unregisterVoiceHandler = null;
-    _dropChannel.setMethodCallHandler(null);
+    final wasTop =
+        _dropHandlerOwners.isNotEmpty &&
+        identical(_dropHandlerOwners.last, this);
+    _dropHandlerOwners.remove(this);
+    if (wasTop) {
+      if (_dropHandlerOwners.isNotEmpty) {
+        _dropChannel.setMethodCallHandler(
+          _dropHandlerOwners.last._handleNativeDrop,
+        );
+      } else {
+        _dropChannel.setMethodCallHandler(null);
+      }
+    }
     widget.controller.mainConversationChanges.removeListener(_syncDraft);
     widget.controller.draftChanges.removeListener(_syncDraft);
     _inputCtrl.removeListener(_onInputChanged);
@@ -667,7 +1019,10 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
     if (folderPath != null && folderPath.isNotEmpty) {
-      ctrl.appendToChatDraft('@${fileUriToPath(folderPath)} ', target: target);
+      ctrl.appendToChatDraft(
+        '${formatMentionPath(fileUriToPath(folderPath))} ',
+        target: target,
+      );
     }
   }
 
@@ -676,17 +1031,34 @@ class ChatComposerState extends State<ChatComposer> {
     final next = cur.isEmpty || cur.endsWith(' ') || cur.endsWith('\n')
         ? '$cur$snippet'
         : '$cur $snippet';
-    _inputCtrl.text = next;
-    _inputCtrl.selection = TextSelection.collapsed(offset: next.length);
+    if (snippet == '/') {
+      _slashOpenedExplicitly = true;
+      _slashExplicitPrefix = next.substring(0, next.length - 1);
+    }
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
     _inputFocusNode.requestFocus();
   }
 
   Future<void> _pickAttachment() async {
     final ctrl = widget.controller;
     final target = ctrl.captureChatDraft();
+    final existing = ctrl.getDraftAttachments(target.cascadeId);
+    final seenData = <String>{
+      for (final item in existing)
+        if (item.base64Data.isNotEmpty) item.base64Data,
+    };
+    var totalBytes = existing.fold<int>(
+      0,
+      (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+    );
     final paths = <String>[];
     final virtualAttachments = <PendingAttachment>[];
     var skippedTooLarge = 0;
+    var skippedTotalLimit = 0;
+    var skippedDuplicate = 0;
     var skippedUnreadable = 0;
     try {
       final files = await FilePicker.pickFiles(
@@ -709,15 +1081,31 @@ class ChatComposerState extends State<ChatComposer> {
             skippedTooLarge++;
             continue;
           }
+          if (reportedLength != null &&
+              totalBytes + reportedLength > kMaxTotalAttachmentBytes) {
+            skippedTotalLimit++;
+            continue;
+          }
           final bytes = await file.readAsBytes();
-          final att = pendingAttachmentFromBytes(
+          if (bytes.length > kMaxAttachmentBytes) {
+            skippedTooLarge++;
+            continue;
+          }
+          if (totalBytes + bytes.length > kMaxTotalAttachmentBytes) {
+            skippedTotalLimit++;
+            continue;
+          }
+          final att = await pendingAttachmentFromBytesAsync(
             name: file.name,
             bytes: bytes,
           );
-          if (att != null) {
-            virtualAttachments.add(att);
-          } else {
+          if (att == null) {
             skippedTooLarge++;
+          } else if (!seenData.add(att.base64Data)) {
+            skippedDuplicate++;
+          } else {
+            totalBytes += bytes.length;
+            virtualAttachments.add(att);
           }
         } catch (e, st) {
           skippedUnreadable++;
@@ -761,12 +1149,16 @@ class ChatComposerState extends State<ChatComposer> {
         reportSkipped: false,
       );
       skippedTooLarge += result.skippedTooLarge;
+      skippedTotalLimit += result.skippedTotalLimit;
+      skippedDuplicate += result.skippedDuplicate;
       skippedUnreadable += result.skippedUnreadable;
     }
     if (mounted && identical(widget.controller, ctrl)) {
       _reportSkippedAttachments(
         ctrl,
         skippedTooLarge: skippedTooLarge,
+        skippedTotalLimit: skippedTotalLimit,
+        skippedDuplicate: skippedDuplicate,
         skippedUnreadable: skippedUnreadable,
       );
     }
@@ -797,10 +1189,17 @@ class ChatComposerState extends State<ChatComposer> {
       ctrl,
       _slashDismissed ? '' : _slashQuery,
     );
+    final effectiveMentionQuery = _mentionDismissed ? null : _mentionQuery;
     final mentionMatches = matchingMentions(
       ctrl,
-      _mentionDismissed ? null : _mentionQuery,
+      effectiveMentionQuery,
+      workspaceFiles: _mentionWorkspaceFiles,
     );
+    _lastMentionController = ctrl;
+    _lastMentionQuery = effectiveMentionQuery;
+    _lastMentionWorkspaceFiles = _mentionWorkspaceFiles;
+    _lastMentionWorkspaceFilesLen = _mentionWorkspaceFiles.length;
+    _lastMentionMatches = mentionMatches;
     final hasSuggestions = slashMatches.isNotEmpty || mentionMatches.isNotEmpty;
     final hasStatus =
         (!isEmptyDraft && ctrl.showOpenElsewhereBanner) ||
@@ -1005,8 +1404,11 @@ class ChatComposerState extends State<ChatComposer> {
             scrollController: _slashScrollCtrl,
             onSelected: _applySlashCommand,
             onHoverIndex: (index) {
-              if (_slashSelectedIndex != index) {
-                setState(() => _slashSelectedIndex = index);
+              if (_slashSelectedIndex != index || !_slashNavigated) {
+                setState(() {
+                  _slashSelectedIndex = index;
+                  _slashNavigated = true;
+                });
               }
             },
           ),
@@ -1064,7 +1466,7 @@ class ChatComposerState extends State<ChatComposer> {
             ComposerInput(
               controller: _inputCtrl,
               focusNode: _inputFocusNode,
-              enabled: ctrl.serverStatus.isRunning,
+              enabled: true,
             ),
             const SizedBox(height: 8),
             LayoutBuilder(
@@ -1191,6 +1593,10 @@ class ChatComposerState extends State<ChatComposer> {
                       sendImmediately:
                           ctrl.settings.queuedMessageDelivery == 'immediate',
                       useCtrlEnter: ctrl.settings.sendKeyMode == 'ctrl_enter',
+                      queuedCount: ctrl.queuedMessages.length,
+                      blockedByFailedMessage: ctrl.queuedMessages.any(
+                        (m) => m.error != null,
+                      ),
                       onCancel: ctrl.cancelActiveCascade,
                       onSubmit:
                           ctrl.serverStatus.isRunning &&
@@ -1220,7 +1626,8 @@ class ChatComposerState extends State<ChatComposer> {
       children: [
         EnvironmentPickerButton(
           isCloud: ctrl.isCloudMode,
-          cloudAvailable: ctrl.cloudAvailable,
+          cloudAvailable:
+              ctrl.cloudAvailable && ctrl.cloudUnavailableReason == null,
           cloudUnavailableReason: ctrl.cloudUnavailableReason,
           activeSshRemote: ctrl.activeRemote,
           connectedSshRemotes: ctrl.connectedRemotes,
@@ -1295,7 +1702,7 @@ class ChatComposerState extends State<ChatComposer> {
     BuildContext context,
     PendingAttachment att,
   ) async {
-    final bytes = decodeBase64Cached(att.base64Data);
+    final bytes = decodeAttachmentBase64Cached(att);
     if (bytes == null || !context.mounted) return;
     await showDialog<void>(
       context: context,
@@ -1358,6 +1765,22 @@ class ChatComposerState extends State<ChatComposer> {
                             1920,
                             MediaQuery.devicePixelRatioOf(dialogCtx),
                             maxPx: 2560,
+                          ),
+                          errorBuilder: (_, _, _) => Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.broken_image_outlined,
+                                size: 32,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Could not decode image preview',
+                                style: Theme.of(dialogCtx).textTheme.bodySmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
                           ),
                         ),
                       ),

@@ -67,12 +67,14 @@ class SwarmScreenshotEntry {
     required this.caption,
     required this.author,
     this.timestamp = '',
+    this.baseDir,
   });
 
   final String path;
   final String caption;
   final String author;
   final String timestamp;
+  final String? baseDir;
 }
 
 class SwarmSnapshot {
@@ -83,6 +85,7 @@ class SwarmSnapshot {
     this.workers = const [],
     this.threads = const [],
     this.messages = const [],
+    this.messagesTruncated = false,
     this.screenshots = const [],
   });
 
@@ -92,11 +95,13 @@ class SwarmSnapshot {
   final List<SwarmWorkerInfo> workers;
   final List<SwarmThreadInfo> threads;
   final List<SwarmBoardMessage> messages;
+  final bool messagesTruncated;
   final List<SwarmScreenshotEntry> screenshots;
 
   bool get isEmpty =>
       title.isEmpty &&
       goalTitle.isEmpty &&
+      goalLine.isEmpty &&
       workers.isEmpty &&
       threads.isEmpty &&
       messages.isEmpty &&
@@ -107,14 +112,27 @@ class SwarmSnapshot {
     multiLine: true,
     caseSensitive: false,
   );
-  static final RegExp _mentionRe = RegExp(r'@([a-z0-9_-]+)');
+  static final RegExp _mentionRe = RegExp(
+    r'(?<![a-z0-9_.-])@([a-z0-9_-]+)',
+    caseSensitive: false,
+  );
+  static final RegExp _windowsDrivePathRe = RegExp(r'^[a-zA-Z]:');
+
+  static String _normalizeMemberState(Map<dynamic, dynamic> member) =>
+      (member['state'] ?? member['phase'] ?? member['status'] ?? 'waiting')
+          .toString()
+          .trim()
+          .toLowerCase()
+          .replaceAll('swarm_member_phase_', '');
 
   /// Parses raw `swarm.json`, `plan.json`, and `board.jsonl` contents into a
-  /// structured [SwarmSnapshot].
+  /// structured [SwarmSnapshot]. When [baseDir] is provided, relative
+  /// screenshot paths are resolved against it instead of the process CWD.
   static SwarmSnapshot parse({
     Map<String, dynamic>? swarmJson,
     Map<String, dynamic>? planJson,
     String? boardJsonl,
+    String? baseDir,
   }) {
     final title = swarmJson?['title']?.toString().trim() ?? '';
     final goal = planJson?['goal'] as Map<String, dynamic>?;
@@ -158,15 +176,11 @@ class SwarmSnapshot {
         if (m is! Map) continue;
         final name = (m['name'] ?? m['memberName'] ?? '').toString().trim();
         if (name.isEmpty) continue;
-        final state = (m['state'] ?? m['phase'] ?? m['status'] ?? 'waiting')
-            .toString()
-            .toLowerCase()
-            .replaceAll('swarm_member_phase_', '');
         workersByName[name] = SwarmWorkerInfo(
           name: name,
           role: m['role']?.toString() ?? '',
           model: m['model']?.toString() ?? '',
-          state: state,
+          state: _normalizeMemberState(m),
           conversationId:
               (m['conversationId'] ?? m['conversation_id'] ?? '').toString(),
           task: taskMap[name] ?? '',
@@ -176,14 +190,11 @@ class SwarmSnapshot {
       rawMembers.forEach((k, v) {
         final name = k.toString().trim();
         if (name.isEmpty || v is! Map) return;
-        final state = (v['state'] ?? v['phase'] ?? v['status'] ?? 'waiting')
-            .toString()
-            .toLowerCase();
         workersByName[name] = SwarmWorkerInfo(
           name: name,
           role: v['role']?.toString() ?? '',
           model: v['model']?.toString() ?? '',
-          state: state,
+          state: _normalizeMemberState(v),
           conversationId:
               (v['conversationId'] ?? v['conversation_id'] ?? '').toString(),
           task: taskMap[name] ?? '',
@@ -200,6 +211,7 @@ class SwarmSnapshot {
     }
 
     const maxMessages = 500;
+    var messagesTruncated = false;
     final messages = ListQueue<SwarmBoardMessage>();
     if (boardJsonl != null) {
       for (final rawLine in LineSplitter.split(boardJsonl)) {
@@ -233,7 +245,7 @@ class SwarmSnapshot {
 
           final mentions = _mentionRe
               .allMatches(body)
-              .map((m) => m.group(1) ?? '')
+              .map((m) => (m.group(1) ?? '').toLowerCase())
               .where((s) => s.isNotEmpty)
               .toSet()
               .toList();
@@ -243,17 +255,44 @@ class SwarmSnapshot {
             final shotPath = (match.group(1) ?? '').trim();
             final caption = (match.group(2) ?? '').trim();
             if (shotPath.isNotEmpty) {
-              final entry = SwarmScreenshotEntry(
-                path: shotPath,
-                caption: caption.isEmpty ? p.basename(shotPath) : caption,
-                author: author,
-                timestamp: ts,
-              );
-              msgShots.add(entry);
+              String? resolvedPath;
+              if (baseDir != null && baseDir.isNotEmpty) {
+                final normalizedBase = p.normalize(baseDir);
+                if (p.isAbsolute(shotPath)) {
+                  final candidate = p.normalize(shotPath);
+                  if (p.isWithin(normalizedBase, candidate)) {
+                    resolvedPath = candidate;
+                  }
+                } else if (!_windowsDrivePathRe.hasMatch(shotPath)) {
+                  final candidate = p.normalize(
+                    p.join(normalizedBase, shotPath),
+                  );
+                  if (p.isWithin(normalizedBase, candidate)) {
+                    resolvedPath = candidate;
+                  }
+                }
+              } else {
+                resolvedPath = shotPath;
+              }
+              if (resolvedPath != null) {
+                final entry = SwarmScreenshotEntry(
+                  path: resolvedPath,
+                  caption: caption.isEmpty ? p.basename(shotPath) : caption,
+                  author: author,
+                  timestamp: ts,
+                  baseDir: (baseDir != null && baseDir.isNotEmpty)
+                      ? p.normalize(baseDir)
+                      : null,
+                );
+                msgShots.add(entry);
+              }
             }
           }
 
-          if (messages.length == maxMessages) messages.removeFirst();
+          if (messages.length == maxMessages) {
+            messages.removeFirst();
+            messagesTruncated = true;
+          }
           messages.addLast(
             SwarmBoardMessage(
               author: author,
@@ -276,8 +315,128 @@ class SwarmSnapshot {
       workers: workersByName.values.toList(),
       threads: threads,
       messages: messages.toList(),
+      messagesTruncated: messagesTruncated,
       screenshots: [for (final message in messages) ...message.screenshots],
     );
+  }
+}
+
+const int _kMaxSwarmScreenshotBytes = 15 * 1024 * 1024;
+
+@visibleForTesting
+Future<File?> debugResolveContainedScreenshotFile(
+  String path,
+  String? baseDir,
+) => _resolveContainedScreenshotFile(path, baseDir);
+
+Future<File?> _resolveContainedScreenshotFile(
+  String path,
+  String? baseDir,
+) async {
+  if (baseDir == null || baseDir.isEmpty) return null;
+  final file = File(path);
+  try {
+    final stat = await file.stat();
+    const fileTypeMask = 0xf000;
+    const regularFileType = 0x8000;
+    if (stat.type != FileSystemEntityType.file ||
+        (!Platform.isWindows && (stat.mode & fileTypeMask) != regularFileType) ||
+        stat.size > _kMaxSwarmScreenshotBytes) {
+      return null;
+    }
+    final resolvedBase = await Directory(baseDir).resolveSymbolicLinks();
+    final resolvedFile = await file.resolveSymbolicLinks();
+    if (!p.isWithin(resolvedBase, resolvedFile)) return null;
+    return File(resolvedFile);
+  } on FileSystemException catch (e, st) {
+    reportCaughtError('SWARM_SCREENSHOT', e, st, 'DEBUG');
+    return null;
+  }
+}
+
+const int _kMaxSwarmFileBytes = 2 * 1024 * 1024;
+
+@visibleForTesting
+String? debugSwarmBrainRoot;
+
+@visibleForTesting
+bool debugIsSafeCascadeSegment(String cascadeId) =>
+    _isSafeCascadeSegment(cascadeId);
+
+@visibleForTesting
+Future<String?> debugReadBoardTail(File file) => _readBoardTail(file);
+
+bool _isSafeCascadeSegment(String cascadeId) {
+  if (cascadeId.isEmpty || cascadeId == '.' || cascadeId == '..') {
+    return false;
+  }
+  if (cascadeId.endsWith('.') ||
+      cascadeId.endsWith(' ') ||
+      cascadeId.contains(':') ||
+      cascadeId.contains('/') ||
+      cascadeId.contains(r'\') ||
+      cascadeId.contains('\x00') ||
+      p.isAbsolute(cascadeId) ||
+      p.isRootRelative(cascadeId)) {
+    return false;
+  }
+  return p.basename(cascadeId) == cascadeId;
+}
+
+Future<String?> _readBoardTail(File file) async {
+  final type = await FileSystemEntity.type(file.path, followLinks: false);
+  if (type != FileSystemEntityType.file) return null;
+  final raf = await file.open();
+  try {
+    final total = await raf.length();
+    if (total <= 0) return '';
+    final truncated = total > _kMaxSwarmFileBytes;
+    final start = truncated ? total - _kMaxSwarmFileBytes : 0;
+    if (start > 0) await raf.setPosition(start);
+    final bytes = await raf.read(total - start);
+    var text = utf8.decode(bytes, allowMalformed: true);
+    if (truncated) {
+      final nl = text.indexOf('\n');
+      text = nl >= 0 ? text.substring(nl + 1) : '';
+    }
+    return text;
+  } finally {
+    await raf.close();
+  }
+}
+
+@visibleForTesting
+Future<Map<String, dynamic>?> debugReadBoundedSwarmJson(
+  File file, {
+  String diagTag = 'SWARM_JSON',
+}) => _readBoundedSwarmJson(file, diagTag);
+
+Future<Map<String, dynamic>?> _readBoundedSwarmJson(
+  File file,
+  String diagTag,
+) async {
+  final type = await FileSystemEntity.type(file.path, followLinks: false);
+  if (type != FileSystemEntityType.file) return null;
+  RandomAccessFile? raf;
+  try {
+    raf = await file.open();
+    final bytes = await raf.read(_kMaxSwarmFileBytes + 1);
+    if (bytes.length > _kMaxSwarmFileBytes) {
+      reportCaughtError(
+        diagTag,
+        'Swarm metadata exceeds $_kMaxSwarmFileBytes bytes',
+        null,
+        'WARN',
+      );
+      return null;
+    }
+    final dec = jsonDecode(utf8.decode(bytes));
+    return dec is Map<String, dynamic> ? dec : null;
+  } catch (e) {
+    reportCaughtError(diagTag, e, null, 'DEBUG');
+    return null;
+  } finally {
+    await raf?.close();
   }
 }
 
@@ -290,7 +449,8 @@ Future<SwarmSnapshot> _parseSwarmBoard(
   return SwarmSnapshot.parse(
     swarmJson: swarmJson,
     planJson: planJson,
-    boardJsonl: await file.exists() ? await file.readAsString() : null,
+    boardJsonl: await _readBoardTail(file),
+    baseDir: p.dirname(boardPath),
   );
 });
 
@@ -304,6 +464,10 @@ class SwarmPanel extends StatefulWidget {
 
   final AgyController controller;
 
+  @visibleForTesting
+  static bool debugIsOpeningScreenshot(State<SwarmPanel> state) =>
+      (state as _SwarmPanelState)._openingScreenshot;
+
   @override
   State<SwarmPanel> createState() => _SwarmPanelState();
 }
@@ -314,8 +478,16 @@ class _SwarmPanelState extends State<SwarmPanel> {
   late Listenable _scopeChanges;
   int _loadRequest = 0;
   bool _loading = false;
+  bool _openingScreenshot = false;
   SwarmSnapshot _snapshot = const SwarmSnapshot();
   String _filterWorker = '';
+  final Map<(String, String?), Future<File?>> _screenshotFileFutures = {};
+
+  Future<File?> _screenshotFileFor(SwarmScreenshotEntry s) =>
+      _screenshotFileFutures.putIfAbsent(
+        (s.path, s.baseDir),
+        () => _resolveContainedScreenshotFile(s.path, s.baseDir),
+      );
 
   @override
   void initState() {
@@ -363,12 +535,22 @@ class _SwarmPanelState extends State<SwarmPanel> {
   }
 
   Future<Directory?> _resolveSwarmDir(String cascadeId) async {
-    final home =
-        Platform.environment['USERPROFILE'] ??
-        Platform.environment['HOME'] ??
-        '';
-    if (home.isEmpty) return null;
-    final brainDir = p.join(home, '.gemini', 'antigravity', 'brain', cascadeId);
+    if (!_isSafeCascadeSegment(cascadeId)) return null;
+    final overrideRoot = debugSwarmBrainRoot;
+    final String brainRoot;
+    if (overrideRoot != null && overrideRoot.isNotEmpty) {
+      brainRoot = overrideRoot;
+    } else {
+      final home =
+          Platform.environment['USERPROFILE'] ??
+          Platform.environment['HOME'] ??
+          '';
+      if (home.isEmpty) return null;
+      brainRoot = p.join(home, '.gemini', 'antigravity', 'brain');
+    }
+    final normRoot = p.normalize(brainRoot);
+    final brainDir = p.normalize(p.join(normRoot, cascadeId));
+    if (!p.isWithin(normRoot, brainDir)) return null;
     final candidates = [
       Directory(p.join(brainDir, '.system_generated', 'swarm')),
       Directory(p.join(brainDir, 'swarm')),
@@ -389,6 +571,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
       if (scope != _loadedScope) {
         _snapshot = const SwarmSnapshot();
         _filterWorker = '';
+        _screenshotFileFutures.clear();
         _loadedScope = scope;
       }
       _loading = cid != null && cid.isNotEmpty;
@@ -402,24 +585,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
       SwarmSnapshot? parsed;
 
       if (dir != null) {
-        final swarmFile = File(p.join(dir.path, 'swarm.json'));
-        if (await swarmFile.exists()) {
-          try {
-            final dec = jsonDecode(await swarmFile.readAsString());
-            if (dec is Map<String, dynamic>) swarmJson = dec;
-          } catch (e) {
-            reportCaughtError('SWARM_JSON', e, null, 'DEBUG');
-          }
-        }
-        final planFile = File(p.join(dir.path, 'plan.json'));
-        if (await planFile.exists()) {
-          try {
-            final dec = jsonDecode(await planFile.readAsString());
-            if (dec is Map<String, dynamic>) planJson = dec;
-          } catch (e) {
-            reportCaughtError('SWARM_PLAN', e, null, 'DEBUG');
-          }
-        }
+        swarmJson = await _readBoundedSwarmJson(
+          File(p.join(dir.path, 'swarm.json')),
+          'SWARM_JSON',
+        );
+        planJson = await _readBoundedSwarmJson(
+          File(p.join(dir.path, 'plan.json')),
+          'SWARM_PLAN',
+        );
         if (!isCurrent()) return;
         try {
           parsed = await _parseSwarmBoard(
@@ -434,9 +607,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
 
       final snapshot =
           parsed ??
-          SwarmSnapshot.parse(swarmJson: swarmJson, planJson: planJson);
+          SwarmSnapshot.parse(
+            swarmJson: swarmJson,
+            planJson: planJson,
+            baseDir: dir?.path,
+          );
       if (isCurrent()) {
         setState(() {
+          _screenshotFileFutures.clear();
           _snapshot = snapshot;
           _loading = false;
         });
@@ -541,7 +719,13 @@ class _SwarmPanelState extends State<SwarmPanel> {
             runSpacing: 4,
             children: [
               _pillTab(context, 0, 'Overview'),
-              _pillTab(context, 1, 'Board (${snap.messages.length})'),
+              _pillTab(
+                context,
+                1,
+                snap.messagesTruncated
+                    ? 'Board (${snap.messages.length}+)'
+                    : 'Board (${snap.messages.length})',
+              ),
               _pillTab(context, 2, 'Timeline (${snap.screenshots.length})'),
             ],
           ),
@@ -744,16 +928,30 @@ class _SwarmPanelState extends State<SwarmPanel> {
 
   Widget _buildBoard(BuildContext context, SwarmSnapshot snap) {
     final scheme = Theme.of(context).colorScheme;
-    final filtered = _filterWorker.isEmpty
+    final filterLower = _filterWorker.toLowerCase();
+    final filtered = filterLower.isEmpty
         ? snap.messages
         : snap.messages
             .where((m) =>
-                m.author == _filterWorker ||
-                m.mentions.contains(_filterWorker))
+                m.author.toLowerCase() == filterLower ||
+                m.mentions.any((name) => name.toLowerCase() == filterLower))
             .toList();
 
     return Column(
       children: [
+        if (snap.messagesTruncated)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                'Showing latest ${snap.messages.length} messages',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
         if (_filterWorker.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -859,7 +1057,6 @@ class _SwarmPanelState extends State<SwarmPanel> {
       itemCount: snap.screenshots.length,
       itemBuilder: (context, idx) {
         final s = snap.screenshots[idx];
-        final file = File(s.path);
         Widget unavailable(BuildContext context) => Padding(
           padding: const EdgeInsets.all(8),
           child: Text(
@@ -869,51 +1066,61 @@ class _SwarmPanelState extends State<SwarmPanel> {
           ),
         );
         Future<void> openScreenshot() async {
-          final scope = _currentScope;
-          final request = _loadRequest;
-          if (!await file.exists() ||
-              !context.mounted ||
-              !mounted ||
-              scope != _currentScope ||
-              request != _loadRequest) {
-            return;
-          }
-          await showManagedDialog<void>(
-            context: context,
-            builder: (dialogContext) => Dialog(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: InteractiveViewer(
-                      child: Image.file(
-                        file,
-                        fit: BoxFit.contain,
-                        cacheWidth: boundedImageCachePxForDpr(
-                          1920,
-                          MediaQuery.devicePixelRatioOf(
-                            dialogContext,
+          if (_openingScreenshot) return;
+          _openingScreenshot = true;
+          try {
+            final scope = _currentScope;
+            final request = _loadRequest;
+            final resolvedFile = await _resolveContainedScreenshotFile(
+              s.path,
+              s.baseDir,
+            );
+            if (resolvedFile == null ||
+                !context.mounted ||
+                !mounted ||
+                scope != _currentScope ||
+                request != _loadRequest) {
+              return;
+            }
+            await showManagedDialog<void>(
+              context: context,
+              builder: (dialogContext) => Dialog(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: InteractiveViewer(
+                        child: Image.file(
+                          resolvedFile,
+                          fit: BoxFit.contain,
+                          cacheWidth: boundedImageCachePxForDpr(
+                            1920,
+                            MediaQuery.devicePixelRatioOf(
+                              dialogContext,
+                            ),
+                            maxPx: 2560,
                           ),
-                          maxPx: 2560,
+                          errorBuilder: (context, _, _) =>
+                              unavailable(context),
                         ),
-                        errorBuilder: (context, _, _) =>
-                            unavailable(context),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(
-                      '${s.caption} (@${s.author})',
-                      style: Theme.of(dialogContext)
-                          .textTheme
-                          .bodySmall,
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        '${s.caption} (@${s.author})',
+                        style: Theme.of(dialogContext)
+                            .textTheme
+                            .bodySmall,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
+            );
+          } finally {
+            _openingScreenshot = false;
+          }
         }
         return Container(
           margin: const EdgeInsets.only(bottom: 10),
@@ -940,14 +1147,28 @@ class _SwarmPanelState extends State<SwarmPanel> {
                       padding: const EdgeInsets.all(3),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxHeight: 180),
-                        child: Image.file(
-                          file,
-                          fit: BoxFit.cover,
-                          cacheHeight: boundedImageCachePxForDpr(
-                            180,
-                            MediaQuery.devicePixelRatioOf(context),
-                          ),
-                          errorBuilder: (context, _, _) => unavailable(context),
+                        child: FutureBuilder<File?>(
+                          future: _screenshotFileFor(s),
+                          builder: (context, snapshot) {
+                            if (snapshot.connectionState !=
+                                ConnectionState.done) {
+                              return const SizedBox(height: 60);
+                            }
+                            final resolved = snapshot.data;
+                            if (resolved == null) {
+                              return unavailable(context);
+                            }
+                            return Image.file(
+                              resolved,
+                              fit: BoxFit.cover,
+                              cacheHeight: boundedImageCachePxForDpr(
+                                180,
+                                MediaQuery.devicePixelRatioOf(context),
+                              ),
+                              errorBuilder: (context, _, _) =>
+                                  unavailable(context),
+                            );
+                          },
                         ),
                       ),
                     ),

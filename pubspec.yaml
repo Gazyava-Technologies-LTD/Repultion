@@ -1,10 +1,12 @@
 name: agy_client
 description: "Repultion — native Rust + Flutter Material 3 Expressive desktop client for Antigravity with multi-account compute clustering."
 publish_to: 'none'
-version: 0.2.0+1
+# Release version is injected by CI via tool/compute_version.sh (--build-name/--build-number).
+version: 0.3.0-dev
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
+  flutter: '>=3.50.0'
 
 dependencies:
   flutter:
@@ -13,10 +15,11 @@ dependencies:
   dynamic_color: ^2.1.0
   ffi: ^2.1.3
   path: ^1.9.1
-  path_provider: ^2.1.5
   file_picker: ^13.6.3
   url_launcher: ^6.3.1
-  window_manager: '>=0.6.0 <0.8.0'
+  window_manager: ^0.7.2
+  clock: ^1.1.3
+  cryptography: ^2.9.0
 
 dev_dependencies:
   flutter_test:

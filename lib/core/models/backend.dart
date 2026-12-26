@@ -1,3 +1,8 @@
+final RegExp _sha256HexPattern = RegExp(r'^[a-fA-F0-9]{64}$');
+
+/// Returns true when [value] is a valid 64-character hexadecimal SHA-256 digest.
+bool isValidSha256Hex(String value) => _sha256HexPattern.hasMatch(value.trim());
+
 class HubReleaseInfo {
   const HubReleaseInfo({
     required this.version,
@@ -12,6 +17,8 @@ class HubReleaseInfo {
     this.improvements = const [],
     this.fixes = const [],
     this.patches = const [],
+    this.packageSha256 = '',
+    this.packageSize,
   });
 
   final String version;
@@ -26,8 +33,11 @@ class HubReleaseInfo {
   final List<String> improvements;
   final List<String> fixes;
   final List<String> patches;
+  final String packageSha256;
+  final int? packageSize;
 
   bool get canDirectInstall => executionId.isNotEmpty;
+  bool get hasPackageSha256 => isValidSha256Hex(packageSha256);
   bool get hasDetailedNotes =>
       summary.isNotEmpty ||
       improvements.isNotEmpty ||

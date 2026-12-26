@@ -1,32 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../core/models/remote.dart';
+
+const String kMissingLinuxTerminalMessage =
+    r'No supported terminal emulator found. Set $TERMINAL or install gnome-terminal, konsole, or xterm.';
 
 final RegExp _kSshControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
 final RegExp _kSshHostLineRe = RegExp(
   r'^host(?:[ \t]+|=)(.+)$',
   caseSensitive: false,
 );
-final RegExp _kSshDestinationRe = RegExp(
-  r'^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?$',
-);
+final RegExp _kWhitespaceRe = RegExp(r'\s');
 
-bool isValidSshDestination(String raw) {
-  if (_kSshControlCharRe.hasMatch(raw)) return false;
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty || trimmed.startsWith('-')) return false;
-  final atIdx = trimmed.indexOf('@');
-  final hostPart = atIdx >= 0 ? trimmed.substring(atIdx + 1) : trimmed;
-  if (hostPart.isEmpty || hostPart.startsWith('-')) return false;
-  final match = _kSshDestinationRe.firstMatch(trimmed);
-  if (match == null) return false;
-  final portStr = match.group(1);
-  if (portStr != null) {
-    final port = int.tryParse(portStr);
-    if (port == null || port < 1 || port > 65535) return false;
-  }
-  return true;
-}
+bool isValidSshDestination(String raw) => parseSshDestination(raw) != null;
 
 List<String> parseSshConfigHosts(String configContents) {
   final hosts = <String>[];
@@ -62,35 +49,89 @@ String escapeAppleScriptString(String value) {
       .replaceAll('\n', r'\n');
 }
 
-({String executable, List<String> arguments})? buildSshLaunchCommand(
+List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
   String host, {
   bool? isWindows,
   bool? isMacOS,
+  Map<String, String>? environment,
 }) {
-  if (_kSshControlCharRe.hasMatch(host)) return null;
-  final trimmed = host.trim();
-  if (!isValidSshDestination(trimmed)) return null;
-  final port = _kSshDestinationRe.firstMatch(trimmed)!.group(1);
+  final parsed = parseSshDestination(host);
+  if (parsed == null) return const [];
+  final port = parsed.port;
   final destination = (port == null
-      ? trimmed
-      : trimmed.substring(0, trimmed.length - port.length - 1))
-      .replaceAll('[', '').replaceAll(']', '');
+          ? parsed.destination
+          : parsed.destination.substring(
+              0,
+              parsed.destination.length - port.length - 1,
+            ))
+      .replaceAll('[', '')
+      .replaceAll(']', '');
   final ssh = ['ssh', if (port != null) ...['-p', port], '--', destination];
   final win = isWindows ?? Platform.isWindows;
   final mac = isMacOS ?? Platform.isMacOS;
   if (win) {
-    return (
-      executable: 'cmd.exe',
-      arguments: ['/c', 'start', '', 'cmd.exe', '/k', ...ssh],
-    );
+    return [
+      (
+        executable: 'cmd.exe',
+        arguments: ['/c', 'start', '', 'cmd.exe', '/k', ...ssh],
+      ),
+    ];
   }
   if (mac) {
     final script =
         'tell application "Terminal" to do script "${escapeAppleScriptString(ssh.join(' '))}"';
-    return (executable: 'osascript', arguments: ['-e', script]);
+    return [(executable: 'osascript', arguments: ['-e', script])];
   }
-  return (
-    executable: 'x-terminal-emulator',
-    arguments: ['-e', ...ssh],
+
+  final env = environment ?? const <String, String>{};
+  final candidates = <({String executable, List<String> arguments})>[];
+  final seen = <String>{};
+  void add(String exe) {
+    if (!seen.add(exe)) return;
+    final base = exe.split('/').last;
+    final flag = base == 'gnome-terminal' ? '--' : '-e';
+    candidates.add((executable: exe, arguments: [flag, ...ssh]));
+  }
+
+  final envTerminal = (env['TERMINAL'] ?? '').trim();
+  final isAllowedTerminal =
+      envTerminal.isNotEmpty &&
+      envTerminal != '.' &&
+      envTerminal != '..' &&
+      !envTerminal.startsWith('-') &&
+      !envTerminal.startsWith('//') &&
+      !envTerminal.endsWith('/') &&
+      !_kSshControlCharRe.hasMatch(envTerminal) &&
+      !_kWhitespaceRe.hasMatch(envTerminal) &&
+      (envTerminal.startsWith('/') ||
+          (!envTerminal.contains('/') && !envTerminal.contains(r'\')));
+  if (isAllowedTerminal) {
+    add(envTerminal);
+  }
+  add('x-terminal-emulator');
+  add('gnome-terminal');
+  add('konsole');
+  add('xterm');
+  return candidates;
+}
+
+({String executable, List<String> arguments})? buildSshLaunchCommand(
+  String host, {
+  bool? isWindows,
+  bool? isMacOS,
+  Map<String, String>? environment,
+  bool Function(String executable)? commandExists,
+}) {
+  final candidates = buildSshLaunchCandidates(
+    host,
+    isWindows: isWindows,
+    isMacOS: isMacOS,
+    environment: environment,
   );
+  if (candidates.isEmpty) return null;
+  if (commandExists == null) return candidates.first;
+  for (final candidate in candidates) {
+    if (commandExists(candidate.executable)) return candidate;
+  }
+  return null;
 }

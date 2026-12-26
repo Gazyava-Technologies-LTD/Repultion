@@ -3,6 +3,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const attachment = PendingAttachment(
   name: 'note.txt',
@@ -13,7 +14,7 @@ const attachment = PendingAttachment(
 void main() {
   testWidgets('queued edits and cancellations precede the RPC', (tester) async {
     final backend = _QueueBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await _open(tester, controller, 'a');
@@ -47,7 +48,7 @@ void main() {
     tester,
   ) async {
     final backend = _QueueBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await _open(tester, controller, 'a');
@@ -77,7 +78,7 @@ void main() {
     'failed sends wait for explicit retry and duplicate idle is safe',
     (tester) async {
       final backend = _QueueBackend()..failNextSend = true;
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await _open(tester, controller, 'a');
@@ -116,7 +117,7 @@ void main() {
 
   testWidgets('status-only IDLE restores immediate sending', (tester) async {
     final backend = _QueueBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await _open(tester, controller, 'a');
@@ -142,7 +143,7 @@ void main() {
     tester,
   ) async {
     final backend = _QueueBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await _open(tester, controller, 'a');
@@ -171,7 +172,7 @@ void main() {
     tester,
   ) async {
     final backend = _QueueBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await _open(tester, controller, 'a');
@@ -197,7 +198,7 @@ void main() {
       'WAITING then IDLE advances FIFO once (background=$background)',
       (tester) async {
         final backend = _QueueBackend();
-        final controller = AgyController(backend: backend);
+        final controller = createHermeticController(backend: backend);
         try {
           await controller.initialize();
           await _open(tester, controller, 'a');
@@ -246,7 +247,7 @@ void main() {
   }
 
   test('starting a new conversation only clears the new composer draft', () {
-    final controller = AgyController(backend: _QueueBackend());
+    final controller = createHermeticController(backend: _QueueBackend());
     addTearDown(controller.dispose);
 
     controller.setDraftText('a', 'saved draft');

@@ -7,12 +7,33 @@ import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/agy_controller.dart';
+import 'core/agy_ffi.dart';
 import 'core/diag_reporter.dart';
 import 'core/models.dart' show PluginThemeInfo;
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/code_syntax.dart';
 import 'ui/widgets/markdown_view.dart';
+import 'ui/widgets/remote_image_gate.dart';
+
+String? parseWorkspaceArg(List<String> args) {
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '--workspace') {
+      if (i + 1 < args.length) {
+        final value = args[i + 1];
+        if (value.isNotEmpty) return value;
+        i++;
+      }
+      continue;
+    }
+    if (arg.startsWith('--workspace=')) {
+      final value = arg.substring('--workspace='.length);
+      if (value.isNotEmpty) return value;
+    }
+  }
+  return null;
+}
 
 Future<void> main(List<String> args) async {
   await runZonedGuarded<Future<void>>(() async {
@@ -29,13 +50,7 @@ Future<void> main(List<String> args) async {
       return false;
     };
 
-    String? initialWorkspace;
-    for (var i = 0; i < args.length; i++) {
-      if (args[i] == '--workspace' && i + 1 < args.length) {
-        initialWorkspace = args[i + 1];
-        break;
-      }
-    }
+    final initialWorkspace = parseWorkspaceArg(args);
 
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       try {
@@ -56,7 +71,7 @@ Future<void> main(List<String> args) async {
       }
     }
 
-    final controller = AgyController();
+    final controller = AgyController(backend: AgyCoreFfi.loadOrMock());
     unawaited(controller.initialize().then((_) {
       controller.logDiag(
         'INFO',
@@ -84,6 +99,7 @@ class AgyClientApp extends StatefulWidget {
 
 class _AgyClientAppState extends State<AgyClientApp>
     with WidgetsBindingObserver {
+  late final AppLifecycleListener _lifecycleListener;
   late String _themeMode;
   late int _seedColorArgb;
   late bool _useDynamicColor;
@@ -116,10 +132,18 @@ class _AgyClientAppState extends State<AgyClientApp>
     unawaited(widget.controller.setTrayThemeMode(_resolveEffectiveThemeMode()));
   }
 
+  Future<AppExitResponse> _onExitRequested() async {
+    await widget.controller.prepareForExit();
+    return AppExitResponse.exit;
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: _onExitRequested,
+    );
     final s = widget.controller.settings;
     _themeMode = s.themeMode;
     _seedColorArgb = s.seedColorArgb;
@@ -175,10 +199,13 @@ class _AgyClientAppState extends State<AgyClientApp>
   }
 
   ThemeData _getCachedTheme(Brightness brightness, ColorScheme? dynamicScheme) {
-    final usePluginSeed = _activePluginTheme?.primaryArgb != null;
+    final pt = _activePluginTheme;
+    final pluginApplies = pt != null && pluginThemeMatchesBrightness(pt, brightness);
+    final pluginSeed = pluginApplies ? pt.primaryArgb : null;
+    final usePluginSeed = pluginSeed != null;
     final effDynamic = (_useDynamicColor && !usePluginSeed) ? dynamicScheme : null;
-    final effSeed = _activePluginTheme?.primaryArgb ?? _seedColorArgb;
-    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}|$_pluginThemeSig';
+    final effSeed = usePluginSeed ? (pluginSeed | 0xFF000000) : _seedColorArgb;
+    final key = '$effSeed|${_useDynamicColor && !usePluginSeed}|${effDynamic?.primary.toARGB32()}|${pluginApplies ? _pluginThemeSig : ''}';
     if (brightness == Brightness.light) {
       if (_cachedLightKey != key || _cachedLightTheme == null) {
         _cachedLightKey = key;
@@ -186,7 +213,7 @@ class _AgyClientAppState extends State<AgyClientApp>
           brightness: Brightness.light,
           dynamicScheme: effDynamic,
           seedColor: Color(effSeed),
-          pluginTheme: _activePluginTheme,
+          pluginTheme: pluginApplies ? pt : null,
         );
       }
       return _cachedLightTheme!;
@@ -197,7 +224,7 @@ class _AgyClientAppState extends State<AgyClientApp>
           brightness: Brightness.dark,
           dynamicScheme: effDynamic,
           seedColor: Color(effSeed),
-          pluginTheme: _activePluginTheme,
+          pluginTheme: pluginApplies ? pt : null,
         );
       }
       return _cachedDarkTheme!;
@@ -206,6 +233,7 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   @override
   void dispose() {
+    _lifecycleListener.dispose();
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
     widget.controller.removeListener(_onControllerChanged);
@@ -230,11 +258,14 @@ class _AgyClientAppState extends State<AgyClientApp>
           themeMode: mode,
           theme: _getCachedTheme(Brightness.light, lightDynamic),
           darkTheme: _getCachedTheme(Brightness.dark, darkDynamic),
-          builder: (context, child) => ValueListenableBuilder<bool>(
-            valueListenable: widget.controller.trayMode,
-            builder: (context, inTray, child) =>
-                TickerMode(enabled: !inTray, child: child!),
-            child: child,
+          builder: (context, child) => RemoteImageSettings(
+            controller: widget.controller,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: widget.controller.trayMode,
+              builder: (context, inTray, child) =>
+                  TickerMode(enabled: !inTray, child: child!),
+              child: child,
+            ),
           ),
           home: AgyAppShell(controller: widget.controller),
         );

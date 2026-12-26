@@ -9,14 +9,17 @@ Widget buildMcpVariablesSection(
   PluginItem plugin,
   List<PluginMcpServerInfo> servers, {
   required bool busyAction,
+  bool loadingDetails = false,
   required Set<String> revealedSecrets,
   required StateSetter update,
   required TextEditingController Function(PluginItem, String, String)
   controllerForVar,
+  void Function(String serverName, String varName)? onVarChanged,
   required void Function(PluginItem, PluginMcpServerInfo) saveVariables,
 }) {
   final scheme = Theme.of(context).colorScheme;
   final textTheme = Theme.of(context).textTheme;
+  final controlsDisabled = busyAction || loadingDetails;
   return ExpressiveGroup(
     outerCorner: 8,
     children: [
@@ -53,7 +56,14 @@ Widget buildMcpVariablesSection(
                                     srv.effectiveName,
                                     v.name,
                                   ),
+                                  enabled: !controlsDisabled,
                                   obscureText: v.secret && !revealed,
+                                  onChanged: onVarChanged == null
+                                      ? null
+                                      : (_) => onVarChanged(
+                                          srv.effectiveName,
+                                          v.name,
+                                        ),
                                   decoration: agyFieldDecoration(
                                     context,
                                     labelText: v.effectiveTitle,
@@ -66,13 +76,15 @@ Widget buildMcpVariablesSection(
                                   tooltip: revealed
                                       ? 'Hide secret'
                                       : 'Show secret',
-                                  onPressed: () => update(() {
-                                    if (revealed) {
-                                      revealedSecrets.remove(key);
-                                    } else {
-                                      revealedSecrets.add(key);
-                                    }
-                                  }),
+                                  onPressed: controlsDisabled
+                                      ? null
+                                      : () => update(() {
+                                          if (revealed) {
+                                            revealedSecrets.remove(key);
+                                          } else {
+                                            revealedSecrets.add(key);
+                                          }
+                                        }),
                                   icon: Icon(
                                     revealed
                                         ? Icons.visibility_off_outlined
@@ -100,7 +112,7 @@ Widget buildMcpVariablesSection(
               Align(
                 alignment: AlignmentDirectional.centerEnd,
                 child: FilledButton.tonalIcon(
-                  onPressed: busyAction
+                  onPressed: controlsDisabled
                       ? null
                       : () => saveVariables(plugin, srv),
                   icon: const Icon(Icons.save_rounded, size: 15),

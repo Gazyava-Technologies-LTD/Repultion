@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'tokens.dart';
@@ -53,6 +55,8 @@ class ExpressiveNotice extends StatelessWidget {
     this.outlined = false,
     this.textColor,
     this.action,
+    this.maxLines,
+    this.overflowAlignment = OverflowBarAlignment.start,
   });
 
   final Color color;
@@ -61,6 +65,8 @@ class ExpressiveNotice extends StatelessWidget {
   final bool outlined;
   final Color? textColor;
   final Widget? action;
+  final int? maxLines;
+  final OverflowBarAlignment overflowAlignment;
 
   static const double _fillOpacity = 0.12;
   static const double _outlineOpacity = 0.32;
@@ -82,7 +88,14 @@ class ExpressiveNotice extends StatelessWidget {
           ),
           const SizedBox(width: ExpressiveSpacing.small),
         ],
-        Flexible(child: Text(text, style: style)),
+        Flexible(
+          child: Text(
+            text,
+            style: style,
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
+          ),
+        ),
       ],
     );
 
@@ -101,6 +114,7 @@ class ExpressiveNotice extends StatelessWidget {
               alignment: MainAxisAlignment.spaceBetween,
               spacing: ExpressiveSpacing.medium,
               overflowSpacing: ExpressiveSpacing.extraSmall,
+              overflowAlignment: overflowAlignment,
               children: [message, action!],
             ),
     );
@@ -183,7 +197,7 @@ class ExpressiveSectionHeader extends StatelessWidget {
     final label = Text(
       title,
       style: theme.textTheme.titleSmall?.copyWith(
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w700,
         color: scheme.primary,
       ),
     );
@@ -291,6 +305,8 @@ class ExpressiveGroupTile extends StatefulWidget {
 
 class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
     with SingleTickerProviderStateMixin {
+  static const Duration _minPressHold = Duration(milliseconds: 60);
+
   late final AnimationController _press = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 140),
@@ -300,6 +316,8 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
     curve: ExpressiveMotion.emphasizedDecelerate,
   );
   bool _pressed = false;
+  bool _holdElapsed = true;
+  Timer? _holdTimer;
 
   bool get _enabled => widget.onTap != null || widget.onLongPress != null;
 
@@ -307,6 +325,9 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _holdTimer?.cancel();
+      _holdTimer = null;
+      _holdElapsed = true;
       _press.value = _pressed && _enabled ? 1 : 0;
     }
   }
@@ -316,12 +337,16 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
     super.didUpdateWidget(oldWidget);
     if (!_enabled &&
         (oldWidget.onTap != null || oldWidget.onLongPress != null)) {
+      _holdTimer?.cancel();
+      _holdTimer = null;
+      _holdElapsed = true;
       _highlightChanged(false);
     }
   }
 
   @override
   void dispose() {
+    _holdTimer?.cancel();
     _press.dispose();
     super.dispose();
   }
@@ -344,10 +369,22 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
   void _highlightChanged(bool pressed) {
     _pressed = pressed;
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _holdTimer?.cancel();
+      _holdTimer = null;
+      _holdElapsed = true;
       _press.value = pressed ? 1 : 0;
     } else if (pressed) {
+      _holdTimer?.cancel();
+      _holdElapsed = false;
+      _holdTimer = Timer(_minPressHold, () {
+        _holdTimer = null;
+        _holdElapsed = true;
+        if (mounted && !_pressed) {
+          _press.reverse();
+        }
+      });
       _press.forward();
-    } else {
+    } else if (_holdElapsed) {
       _press.reverse();
     }
   }

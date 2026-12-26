@@ -1,6 +1,5 @@
 import 'dart:ui' show PointerDeviceKind;
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
 import 'package:agy_client/ui/widgets/composer_popovers.dart';
@@ -12,8 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _AccountsTestController extends AgyController {
+class _AccountsTestController extends HermeticTestController {
   _AccountsTestController(this._testAccounts)
     : super(backend: FakeNativeBackend(nativeLoaded: false));
 

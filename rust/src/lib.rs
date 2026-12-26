@@ -15,13 +15,24 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(not(test))]
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 
 use crate::config::ClientSettings;
 use crate::service::{AgyService, InitOptions, StartServerOptions};
 
+#[cfg(not(test))]
 static SERVICE: OnceCell<AgyService> = OnceCell::new();
+
+#[cfg(test)]
+use std::rc::Rc;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SERVICE: once_cell::unsync::OnceCell<(Rc<AgyService>, tempfile::TempDir)> =
+        const { once_cell::unsync::OnceCell::new() };
+}
 
 #[derive(Serialize)]
 struct FfiResponse<T: Serialize> {
@@ -38,7 +49,7 @@ fn ok_json<T: Serialize>(data: T) -> *mut c_char {
         data: Some(data),
         error: None,
     };
-    to_c_string(&serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":true}"#.to_string()))
+    to_c_string(serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":true}"#.to_string()))
 }
 
 fn err_json(msg: impl ToString) -> *mut c_char {
@@ -48,16 +59,18 @@ fn err_json(msg: impl ToString) -> *mut c_char {
         error: Some(msg.to_string()),
     };
     to_c_string(
-        &serde_json::to_string(&resp)
+        serde_json::to_string(&resp)
             .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string()),
     )
 }
 
-fn to_c_string(s: &str) -> *mut c_char {
-    let sanitized = s.replace('\0', "");
-    CString::new(sanitized)
-        .unwrap_or_else(|_| CString::new("{}").expect("static valid cstring"))
-        .into_raw()
+fn to_c_string(s: String) -> *mut c_char {
+    match CString::new(s) {
+        Ok(c) => c.into_raw(),
+        Err(_) => CString::new(r#"{"ok":false,"error":"response contains NUL byte"}"#)
+            .expect("static valid cstring")
+            .into_raw(),
+    }
 }
 
 unsafe fn read_c_str(ptr: *const c_char) -> String {
@@ -67,10 +80,39 @@ unsafe fn read_c_str(ptr: *const c_char) -> String {
     CStr::from_ptr(ptr).to_string_lossy().into_owned()
 }
 
+#[cfg(not(test))]
 fn get_service() -> Result<&'static AgyService, String> {
     SERVICE
         .get_or_try_init(AgyService::new)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+fn get_service() -> Result<Rc<AgyService>, String> {
+    TEST_SERVICE.with(|fixture| {
+        fixture
+            .get_or_try_init(|| {
+                let dir = tempfile::tempdir()?;
+                let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
+                Ok::<_, std::io::Error>((Rc::new(service), dir))
+            })
+            .map(|(service, _)| Rc::clone(service))
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[cfg(not(test))]
+fn existing_service() -> Option<&'static AgyService> {
+    SERVICE.get()
+}
+
+#[cfg(test)]
+fn existing_service() -> Option<Rc<AgyService>> {
+    TEST_SERVICE.with(|fixture| fixture.get().map(|(service, _)| Rc::clone(service)))
+}
+
+fn current_data_dir() -> Option<std::path::PathBuf> {
+    existing_service().and_then(|s| s.data_dir())
 }
 
 fn ffi_boundary<T>(
@@ -102,7 +144,14 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!(caller = %std::panic::Location::caller(), "recovering poisoned mutex");
+            diag_log::log_line(
+                "ERROR",
+                "LOCK",
+                &format!(
+                    "recovering poisoned mutex at {}",
+                    std::panic::Location::caller()
+                ),
+            );
             poisoned.into_inner()
         }
     }
@@ -132,9 +181,8 @@ pub unsafe extern "C" fn agy_core_init(options_json: *const c_char) -> *mut c_ch
         match get_service().and_then(|s| s.init(opts).map_err(|e| e.to_string())) {
             Ok(settings) => {
                 diag_log::start_watchdog(|| {
-                    SERVICE
-                        .get()
-                        .map(AgyService::diagnostic_snapshot)
+                    existing_service()
+                        .map(|service| service.diagnostic_snapshot())
                         .unwrap_or_else(|| "service: uninitialized".to_string())
                 });
                 ok_json(settings)
@@ -201,16 +249,6 @@ pub unsafe extern "C" fn agy_core_cancel_rpc(request_id: *const c_char) -> *mut 
         match get_service() {
             Ok(service) => ok_json(service.cancel_rpc(&request_id)),
             Err(error) => err_json(error),
-        }
-    })
-}
-
-#[no_mangle]
-pub extern "C" fn agy_core_stop_server() -> *mut c_char {
-    ffi_boundary("agy_core_stop_server", err_json, || {
-        match get_service().and_then(|s| s.stop_server().map_err(|e| e.to_string())) {
-            Ok(status) => ok_json(status),
-            Err(e) => err_json(e),
         }
     })
 }
@@ -334,14 +372,18 @@ pub extern "C" fn agy_core_poll_events() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn agy_core_has_pending_events() -> u8 {
-    u8::from(SERVICE.get().is_some_and(AgyService::has_pending_events))
+    u8::from(existing_service().is_some_and(|service| service.has_pending_events()))
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_set_event_wakeup(callback: Option<extern "C" fn()>) {
     if let Err(payload) = catch_unwind(|| {
-        if let Some(service) = SERVICE.get() {
-            service.set_event_wakeup(callback);
+        if callback.is_some() {
+            if let Ok(service) = get_service() {
+                service.set_event_wakeup(callback);
+            }
+        } else if let Some(service) = existing_service() {
+            service.set_event_wakeup(None);
         }
     }) {
         std::mem::forget(payload);
@@ -482,17 +524,16 @@ pub unsafe extern "C" fn agy_core_pool_rpc_async(payload_json: *const c_char) ->
             service: String,
             method: String,
             #[serde(default)]
-            body: serde_json::Value,
+            body: Option<Box<serde_json::value::RawValue>>,
         }
         let raw = read_c_str(payload_json);
         let req: PoolRpcPayload = match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(e) => return err_json(format!("invalid pool rpc payload: {e}")),
         };
-        let body_str = if req.body.is_null() {
-            "{}".to_string()
-        } else {
-            req.body.to_string()
+        let body_str = match req.body {
+            Some(raw) if raw.get().trim() != "null" => Box::<str>::from(raw).into_string(),
+            _ => "{}".to_string(),
         };
         match get_service().and_then(|s| {
             s.pool_rpc_async(req.request_id, req.profile_id, req.service, req.method, body_str)
@@ -515,17 +556,16 @@ pub unsafe extern "C" fn agy_core_pool_stream_start(payload_json: *const c_char)
             service: String,
             method: String,
             #[serde(default)]
-            body: serde_json::Value,
+            body: Option<Box<serde_json::value::RawValue>>,
         }
         let raw = read_c_str(payload_json);
         let req: PoolStreamPayload = match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(e) => return err_json(format!("invalid pool stream payload: {e}")),
         };
-        let body_str = if req.body.is_null() {
-            "{}".to_string()
-        } else {
-            req.body.to_string()
+        let body_str = match req.body {
+            Some(raw) if raw.get().trim() != "null" => Box::<str>::from(raw).into_string(),
+            _ => "{}".to_string(),
         };
         match get_service().and_then(|s| {
             s.pool_start_stream(req.stream_id, req.profile_id, req.service, req.method, body_str)
@@ -630,9 +670,24 @@ pub unsafe extern "C" fn agy_core_voice_delete_model(model_id: *const c_char) ->
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn agy_core_remove_profile_dir(profile_id: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_remove_profile_dir", err_json, || {
+        let id = read_c_str(profile_id);
+        if let Err(e) = get_service() {
+            return err_json(e);
+        }
+        let data_dir = current_data_dir();
+        match crate::config::remove_profile_dir(data_dir.as_deref(), &id) {
+            Ok(removed) => ok_json(removed),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn agy_core_shutdown() -> *mut c_char {
     ffi_boundary("agy_core_shutdown", err_json, || {
-        if let Some(s) = SERVICE.get() {
+        if let Some(s) = existing_service() {
             s.shutdown();
         }
         ok_json(true)
@@ -640,9 +695,114 @@ pub extern "C" fn agy_core_shutdown() -> *mut c_char {
 }
 
 #[cfg(test)]
+pub(crate) mod test_alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
+        static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct CountingAlloc;
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let ptr = System.alloc(layout);
+            if !ptr.is_null() {
+                let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_add(layout.size() as isize)));
+                let _ = ALLOC_BYTES.try_with(|c| c.set(c.get().wrapping_add(layout.size())));
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_sub(layout.size() as isize)));
+            System.dealloc(ptr, layout);
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let new_ptr = System.realloc(ptr, layout, new_size);
+            if !new_ptr.is_null() {
+                let delta = new_size as isize - layout.size() as isize;
+                let _ = LIVE_BYTES.try_with(|c| c.set(c.get().wrapping_add(delta)));
+                let charged = if new_ptr != ptr {
+                    new_size
+                } else {
+                    new_size.saturating_sub(layout.size())
+                };
+                let _ = ALLOC_BYTES.try_with(|c| c.set(c.get().wrapping_add(charged)));
+            }
+            new_ptr
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+
+    pub(crate) fn live_bytes() -> isize {
+        LIVE_BYTES.with(Cell::get)
+    }
+
+    pub(crate) fn total_alloc_bytes() -> usize {
+        ALLOC_BYTES.with(Cell::get)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn to_c_string_does_not_copy_twice() {
+        let mut payload = String::from(r#"{"ok":true,"data":""#);
+        payload.push_str(&"x".repeat(4000));
+        payload.push_str(r#""}"#);
+        let expected = payload.clone();
+        // Reserve exact room for the trailing NUL so CString::new reuses the buffer in place.
+        let mut s = String::with_capacity(payload.len() + 1);
+        s.push_str(&payload);
+        assert_eq!(s.capacity(), s.len() + 1);
+        let orig_ptr = s.as_ptr() as usize;
+        let alloc_before = crate::test_alloc::total_alloc_bytes();
+        let before = crate::test_alloc::live_bytes();
+        let ptr = to_c_string(s);
+        let after = crate::test_alloc::live_bytes();
+        let alloc_after = crate::test_alloc::total_alloc_bytes();
+        let ptr_addr = ptr as usize;
+        let roundtrip = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        assert_eq!(roundtrip, expected);
+        // CString::new(String) reuses the buffer without allocating a replacement copy.
+        assert_eq!(
+            ptr_addr, orig_ptr,
+            "to_c_string reallocated/copied instead of reusing the String buffer"
+        );
+        assert_eq!(
+            alloc_after, alloc_before,
+            "to_c_string allocated {} bytes for {}-byte string",
+            alloc_after.wrapping_sub(alloc_before),
+            expected.len()
+        );
+        assert_eq!(
+            after - before,
+            0,
+            "to_c_string grew live heap by {} bytes",
+            after - before
+        );
+
+        let ptr = to_c_string("hello\0world".to_string());
+        let resp = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let val: Value = serde_json::from_str(&resp)
+            .unwrap_or_else(|e| panic!("expected err_json for interior NUL, got {resp:?}: {e}"));
+        assert_eq!(val["ok"], false, "expected ok=false for interior NUL, got {resp}");
+        assert!(
+            val["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "expected non-empty error for interior NUL, got {resp}"
+        );
+    }
 
     #[test]
     fn ffi_boundary_returns_json_on_panic() {
@@ -680,12 +840,23 @@ mod tests {
 
     #[test]
     fn ffi_voice_status_cancel_stop_and_delete_validation() {
+        crate::voice::TEST_STATUS_PROBE.set(Some(|_, _| {
+            (
+                None,
+                vec![crate::voice::audio::VoiceInputDevice {
+                    id: "test-mic".to_owned(),
+                    name: "Test microphone".to_owned(),
+                    is_default: true,
+                }],
+            )
+        }));
         let ptr = agy_core_voice_status();
         let status_json = unsafe { read_c_str(ptr) };
         unsafe { agy_core_free_string(ptr) };
         let status_val: Value = serde_json::from_str(&status_json).unwrap();
         assert_eq!(status_val["ok"], true);
         assert_eq!(status_val["data"]["state"]["phase"], "idle");
+        assert_eq!(status_val["data"]["devices"][0]["id"], "test-mic");
         assert!(status_val["data"]["models"].as_array().is_some_and(|m| !m.is_empty()));
 
         let ptr = agy_core_voice_cancel();
@@ -708,5 +879,60 @@ mod tests {
         unsafe { agy_core_free_string(ptr) };
         let del_val: Value = serde_json::from_str(&del_json).unwrap();
         assert_eq!(del_val["ok"], false);
+        crate::voice::TEST_STATUS_PROBE.set(None);
+    }
+
+    #[test]
+    fn ffi_remove_profile_dir_validates_and_removes() {
+        let bad_id = CString::new("../x").unwrap();
+        let ptr = unsafe { agy_core_remove_profile_dir(bad_id.as_ptr()) };
+        let resp = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let val: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(val["ok"], false);
+
+        let data_dir = current_data_dir().expect("test service data dir");
+        let profile_dir = crate::config::profile_gemini_dir(Some(&data_dir), "acc_ffi");
+        std::fs::create_dir_all(profile_dir.join("home")).unwrap();
+
+        let ok_id = CString::new("acc_ffi").unwrap();
+        let ptr = unsafe { agy_core_remove_profile_dir(ok_id.as_ptr()) };
+        let resp = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        let val: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(val, json!({"ok": true, "data": true}));
+        assert!(!profile_dir.exists());
+    }
+
+    #[test]
+    fn ffi_set_event_wakeup_registers_before_init_and_none_skips_service_init() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static WAKEUPS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn wakeup() {
+            WAKEUPS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        std::thread::spawn(|| {
+            assert!(existing_service().is_none());
+            agy_core_set_event_wakeup(None);
+            assert!(existing_service().is_none());
+
+            agy_core_set_event_wakeup(Some(wakeup));
+            assert!(existing_service().is_some());
+
+            let ptr = agy_core_stop_server_async();
+            unsafe { agy_core_free_string(ptr) };
+            assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+
+            agy_core_set_event_wakeup(None);
+            let ptr = agy_core_poll_events();
+            unsafe { agy_core_free_string(ptr) };
+            let ptr = agy_core_stop_server_async();
+            unsafe { agy_core_free_string(ptr) };
+            assert_eq!(WAKEUPS.load(Ordering::Relaxed), 1);
+        })
+        .join()
+        .unwrap();
     }
 }

@@ -1,14 +1,18 @@
 import '../design/design.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import 'dialog_lifecycle.dart';
 
 Future<void> confirmConversationDeletion(
   BuildContext context,
   AgyController controller,
   String cascadeId,
-  String title,
-) async {
+  String title, {
+  bool Function()? isSourceCurrent,
+}) async {
+  final isCurrentContext = controller.captureConversationContext();
   final scheme = Theme.of(context).colorScheme;
   final confirmed = await showDialog<bool>(
     context: context,
@@ -31,7 +35,7 @@ Future<void> confirmConversationDeletion(
       actions: [
         TextButton(
           autofocus: true,
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: () => popRouteOnce(context, false),
           child: const Text('Cancel'),
         ),
         FilledButton(
@@ -39,13 +43,16 @@ Future<void> confirmConversationDeletion(
             backgroundColor: scheme.error,
             foregroundColor: scheme.onError,
           ),
-          onPressed: () => Navigator.of(context).pop(true),
+          onPressed: () => popRouteOnce(context, true),
           child: const Text('Delete'),
         ),
       ],
     ),
   );
-  if (confirmed == true) {
+  if (confirmed == true &&
+      context.mounted &&
+      isCurrentContext() &&
+      (isSourceCurrent?.call() ?? true)) {
     await controller.deleteConversation(cascadeId);
   }
 }

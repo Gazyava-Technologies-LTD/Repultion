@@ -1,6 +1,5 @@
 import 'dart:ui' show PointerDeviceKind;
 
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
@@ -16,8 +15,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
-class _SmokeController extends AgyController {
+class _SmokeController extends HermeticTestController {
   _SmokeController() : super(backend: FakeNativeBackend(nativeLoaded: false));
 
   bool sideQuestion = false;

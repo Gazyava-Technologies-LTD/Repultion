@@ -8,6 +8,8 @@ import '../diag_reporter.dart';
 import '../models.dart';
 
 import 'discovery.dart';
+import 'integrity.dart';
+import 'transfer.dart' show createUpdateHttpClient;
 import 'verification.dart';
 
 String? _lookupEnvCaseInsensitive(Map<String, String> env, String key) {
@@ -34,10 +36,8 @@ String? _cleanAbsoluteDir(String? raw, p.Context pathContext) {
     return null;
   }
   if (pathContext.style == p.Style.windows) {
-    final isDriveOrUnc = RegExp(
-      r'^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)',
-    ).hasMatch(cleaned);
-    if (!isDriveOrUnc) return null;
+    final isLocalDrive = RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(cleaned);
+    if (!isLocalDrive) return null;
   }
   if (!pathContext.isAbsolute(cleaned)) {
     return null;
@@ -131,6 +131,65 @@ bool _probeSevenZipExecutable(String executablePath) {
 /// Finds a working `7z` executable on Windows.
 String? _findSevenZipWindows() => findSevenZipWindows();
 
+const Duration kBackendLeftoverRetention = Duration(minutes: 60);
+
+/// Removes stale `agy_ls_install_*` entries from [tempDir] and
+/// `.agy-backend-*` staging entries from [managedRoot] older than [maxAge]
+/// (defaults to 60 minutes), without following symlinks.
+Future<void> sweepStaleBackendLeftovers({
+  Directory? managedRoot,
+  Directory? tempDir,
+  DateTime? now,
+  Duration maxAge = kBackendLeftoverRetention,
+}) async {
+  final cutoff = (now ?? DateTime.now()).subtract(maxAge);
+  await _sweepPrefixedDir(
+    tempDir ?? Directory.systemTemp,
+    'agy_ls_install_',
+    cutoff,
+  );
+  await _sweepPrefixedDir(
+    managedRoot ?? managedBackendsRootDir(),
+    '.agy-backend-',
+    cutoff,
+  );
+}
+
+Future<void> _sweepPrefixedDir(
+  Directory root,
+  String prefix,
+  DateTime cutoff,
+) async {
+  try {
+    final rootType = await FileSystemEntity.type(
+      root.path,
+      followLinks: false,
+    );
+    if (rootType != FileSystemEntityType.directory) return;
+    await for (final entity in root.list(followLinks: false)) {
+      if (!p.basename(entity.path).startsWith(prefix)) continue;
+      if (entity is Link) continue;
+      try {
+        final entityType = await FileSystemEntity.type(
+          entity.path,
+          followLinks: false,
+        );
+        if (entityType != FileSystemEntityType.file &&
+            entityType != FileSystemEntityType.directory) {
+          continue;
+        }
+        final stat = await entity.stat();
+        if (stat.modified.isAfter(cutoff)) continue;
+        await entity.delete(recursive: true);
+      } catch (e, st) {
+        reportCaughtError('UPDATE_SWEEP_ITEM', e, st, 'DEBUG');
+      }
+    }
+  } catch (e, st) {
+    reportCaughtError('UPDATE_SWEEP', e, st, 'DEBUG');
+  }
+}
+
 Future<void> _backendInstallCommit = Future.value();
 
 Future<bool> _isVerifiedManagedBackendReady(
@@ -155,14 +214,167 @@ Future<bool> _checkManagedBackendReady(Directory dir) =>
 Future<void> _checkInstallTargets(Directory destDir, List<String> names) =>
     Isolate.run(() => _assertNoSymlinkedInstallTargets(destDir, names));
 
+typedef _PreparedBinary = ({
+  String path,
+  int size,
+  int mode,
+  DateTime modified,
+  DateTime changed,
+  String sha256,
+});
+
+Future<_PreparedBinary> _readPreparedBinary(Directory prepared, String name) async {
+  final binary = File(p.join(prepared.path, name));
+  final staging = prepared.parent;
+  final targets = [name];
+  if (FileSystemEntity.typeSync(staging.path, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    throw FileSystemException('Invalid backend staging directory', staging.path);
+  }
+  _assertNoSymlinkedInstallTargets(prepared, targets);
+  final resolved = binary.resolveSymbolicLinksSync();
+  final before = binary.statSync();
+  final hash = await sha256File(binary);
+  _assertNoSymlinkedInstallTargets(prepared, targets);
+  final after = binary.statSync();
+  if (FileSystemEntity.typeSync(staging.path, followLinks: false) !=
+          FileSystemEntityType.directory ||
+      !sameBackendPath(resolved, binary.resolveSymbolicLinksSync()) ||
+      !sameBackendPath(
+        resolved,
+        p.join(staging.resolveSymbolicLinksSync(), p.basename(prepared.path), name),
+      ) ||
+      before.size != after.size ||
+      before.mode != after.mode ||
+      before.modified != after.modified ||
+      before.changed != after.changed) {
+    throw FileSystemException('Prepared language_server changed before publishing', binary.path);
+  }
+  return (
+    path: resolved,
+    size: after.size,
+    mode: after.mode,
+    modified: after.modified,
+    changed: after.changed,
+    sha256: hash,
+  );
+}
+
+Future<_PreparedBinary> _snapshotPreparedBinary(Directory prepared, String name) =>
+    Isolate.run(() => _readPreparedBinary(prepared, name));
+
 Future<void> _publishPreparedBackend(
-  Directory prepared, Directory destDir, String binName, Directory root,
-) => Isolate.run(() => commitPreparedBackend(
-  prepared: prepared,
-  destDir: destDir,
-  binName: binName,
-  backupParent: root,
-));
+  Directory prepared,
+  Directory destDir,
+  String binName,
+  Directory root,
+  _ManagedBackendReinstall? reinstall,
+  _PreparedBinary expected,
+) => Isolate.run(() async {
+  final actual = await _readPreparedBinary(prepared, binName);
+  final sizeMarker = p.join(prepared.path, '.install-size');
+  if (expected != actual ||
+      FileSystemEntity.typeSync(sizeMarker, followLinks: false) !=
+          FileSystemEntityType.file ||
+      !isManagedBackendReady(prepared)) {
+    throw FileSystemException('Prepared language_server changed before publishing', actual.path);
+  }
+  reinstall?.checkSync();
+  commitPreparedBackend(
+    prepared: prepared,
+    destDir: destDir,
+    binName: binName,
+    backupParent: root,
+  );
+});
+
+class _ManagedBackendReinstall {
+  _ManagedBackendReinstall._(
+    this.configuredRoot,
+    this.root,
+    this.version,
+    this.requestedPath,
+    this._directoryBefore,
+    this._binaryBefore,
+  );
+
+  final Directory configuredRoot;
+  final Directory root;
+  final String version;
+  final String requestedPath;
+  final FileStat _directoryBefore;
+  final FileStat _binaryBefore;
+
+  Directory get _destination => Directory(p.join(root.path, version));
+
+  static Future<_ManagedBackendReinstall> prepare(
+    Directory configuredRoot,
+    String version,
+    String binaryPath,
+  ) async {
+    final expected = managedBackendBinaryPath(configuredRoot, version);
+    if (expected == null || !sameBackendPath(expected, binaryPath)) {
+      throw FileSystemException(
+        'Reinstall requires a managed backend',
+        binaryPath,
+      );
+    }
+    final root = await Isolate.run(() => _resolveRootSync(configuredRoot));
+    final resolvedBinary = managedBackendBinaryPath(root, version);
+    if (resolvedBinary == null) {
+      throw FileSystemException(
+        'Cannot reinstall at the filesystem root',
+        root.path,
+      );
+    }
+    final reinstall = _ManagedBackendReinstall._(
+      configuredRoot,
+      root,
+      version,
+      binaryPath,
+      await Directory(p.dirname(resolvedBinary)).stat(),
+      await File(resolvedBinary).stat(),
+    );
+    await reinstall.check();
+    return reinstall;
+  }
+
+  static Directory _resolveRootSync(Directory root) {
+    if (FileSystemEntity.typeSync(root.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'Reinstall requires a regular managed directory',
+        root.path,
+      );
+    }
+    return Directory(root.resolveSymbolicLinksSync());
+  }
+
+  Future<void> check() => Isolate.run(checkSync);
+
+  void checkSync() {
+    final currentRoot = _resolveRootSync(configuredRoot);
+    final destination = _destination;
+    final binary = File(p.join(destination.path, languageServerBinaryName()));
+    if (!sameBackendPath(currentRoot.path, root.path) ||
+        !isManagedBackendReady(destination) ||
+        !_sameFile(_directoryBefore, destination.statSync()) ||
+        !_sameFile(_binaryBefore, binary.statSync())) {
+      throw FileSystemException(
+        'Managed installation changed before reinstall',
+        requestedPath,
+      );
+    }
+    _assertNoSymlinkedInstallTargets(root, const ['.agy-install.lock']);
+  }
+
+  static bool _sameFile(FileStat before, FileStat after) =>
+      before.type == after.type &&
+      before.size == after.size &&
+      before.mode == after.mode &&
+      before.modified == after.modified &&
+      before.changed == after.changed;
+}
 
 /// Downloads the official Antigravity release archive for [release] and extracts
 /// ONLY `language_server(.exe)` into AgyClient's managed backends directory,
@@ -171,6 +383,10 @@ Future<String> installLanguageServerVersion(
   HubReleaseInfo release, {
   void Function(String stage, double? progress)? onProgress,
   Directory? managedRootOverride,
+  Directory? tempDirOverride,
+  DateTime? now,
+  Duration Function()? elapsedOverride,
+  String? reinstallBinaryPath,
   SignatureCommandRunner signatureCommandRunner = Process.run,
 }) async {
   if (release.executionId.isEmpty) {
@@ -184,7 +400,15 @@ Future<String> installLanguageServerVersion(
     release.version,
     release.executionId,
   );
-  final root = managedRootOverride ?? managedBackendsRootDir();
+  final configuredRoot = managedRootOverride ?? managedBackendsRootDir();
+  final reinstall = reinstallBinaryPath == null
+      ? null
+      : await _ManagedBackendReinstall.prepare(
+          configuredRoot,
+          release.version,
+          reinstallBinaryPath,
+        );
+  final root = reinstall?.root ?? configuredRoot;
   final destDir = Directory(p.join(root.path, release.version));
   final binName = languageServerBinaryName();
   final finalBin = File(p.join(destDir.path, binName));
@@ -192,16 +416,19 @@ Future<String> installLanguageServerVersion(
 
   await _checkInstallTargets(destDir, targetNames);
 
-  // Already extracted locally.
-  if (await _isVerifiedManagedBackendReady(
-    destDir,
-    finalBin,
-    signatureCommandRunner,
-  )) {
+  // An explicit reinstall always validates a fresh package.
+  if (reinstall == null &&
+      await _isVerifiedManagedBackendReady(
+        destDir,
+        finalBin,
+        signatureCommandRunner,
+      )) {
     return finalBin.path;
   }
 
-  final sevenZip = Platform.isWindows ? await Isolate.run(_findSevenZipWindows) : null;
+  final sevenZip = Platform.isWindows
+      ? await Isolate.run(_findSevenZipWindows)
+      : null;
   if (Platform.isWindows && sevenZip == null) {
     throw StateError(
       '7-Zip (7z.exe) is required on Windows to extract language_server.exe without running the Electron installer. '
@@ -209,12 +436,18 @@ Future<String> installLanguageServerVersion(
     );
   }
 
-  final tmpDir = await Directory.systemTemp.createTemp('agy_ls_install_');
+  final installTempRoot = tempDirOverride ?? Directory.systemTemp;
+  await sweepStaleBackendLeftovers(
+    managedRoot: root,
+    tempDir: installTempRoot,
+    now: now,
+  );
+  final tmpDir = await installTempRoot.createTemp('agy_ls_install_');
   final uri = Uri.parse(packageUrl);
   final archiveName = p.basename(uri.path);
   final archiveFile = File(p.join(tmpDir.path, archiveName));
 
-  final client = HttpClient()
+  final client = createUpdateHttpClient()
     ..autoUncompress = false
     ..connectionTimeout = const Duration(seconds: 20);
   Directory? staging;
@@ -226,6 +459,7 @@ Future<String> installLanguageServerVersion(
     const idleTimeout = Duration(seconds: 30);
     const deadline = Duration(minutes: 15);
     final elapsed = Stopwatch()..start();
+    final readElapsed = elapsedOverride ?? () => elapsed.elapsed;
     final req = await client.getUrl(uri).timeout(idleTimeout);
     req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
     final resp = await req.close().timeout(idleTimeout);
@@ -237,22 +471,59 @@ Future<String> installLanguageServerVersion(
     }
 
     final totalBytes = resp.contentLength;
+    final expectedSize = release.packageSize;
+    final expectedSha256 = release.packageSha256.trim().toLowerCase();
+    if (expectedSha256.isNotEmpty && !isValidSha256Hex(expectedSha256)) {
+      throw const FormatException('Invalid Antigravity package SHA-256 metadata');
+    }
+    if (expectedSize != null &&
+        expectedSize > 0 &&
+        totalBytes > 0 &&
+        totalBytes != expectedSize) {
+      throw FormatException(
+        'Antigravity package size mismatch '
+        '(expected $expectedSize bytes, server reported $totalBytes bytes)',
+      );
+    }
     var receivedBytes = 0;
+    var lastProgressAt = readElapsed();
+    int? lastProgressPercent = totalBytes > 0 ? 0 : null;
     final archive = await archiveFile.open(mode: FileMode.write);
     try {
       await for (final chunk in boundedResponse(
-        resp, uri, maxInstallerBytes, elapsed, deadline, idleTimeout,
+        resp,
+        uri,
+        maxInstallerBytes,
+        elapsed,
+        deadline,
+        idleTimeout,
       )) {
         await archive.writeFrom(chunk);
         receivedBytes += chunk.length;
+        final progressAt = readElapsed();
         if (totalBytes > 0) {
+          final progress = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+          final percent = (progress * 100).floor();
+          final isComplete = receivedBytes >= totalBytes;
+          if (!isComplete &&
+              (percent == lastProgressPercent ||
+                  progressAt - lastProgressAt <
+                      const Duration(milliseconds: 100))) {
+            continue;
+          }
+          lastProgressAt = progressAt;
+          lastProgressPercent = percent;
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
           final mbTotal = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
           onProgress?.call(
             'Downloading v${release.version} ($mbDone / $mbTotal MB)…',
-            (receivedBytes / totalBytes).clamp(0.0, 1.0),
+            progress,
           );
         } else {
+          if (progressAt - lastProgressAt < const Duration(milliseconds: 100)) {
+            continue;
+          }
+          lastProgressAt = progressAt;
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
           onProgress?.call(
             'Downloading v${release.version} ($mbDone MB)…',
@@ -267,11 +538,34 @@ Future<String> installLanguageServerVersion(
         (totalBytes >= 0 && receivedBytes != totalBytes)) {
       throw const FormatException('Incomplete Antigravity package download');
     }
+    if (expectedSize != null &&
+        expectedSize > 0 &&
+        receivedBytes != expectedSize) {
+      throw FormatException(
+        'Downloaded Antigravity package size mismatch '
+        '(expected $expectedSize bytes, got $receivedBytes bytes)',
+      );
+    }
+    if (expectedSha256.isNotEmpty) {
+      onProgress?.call('Checking SHA-256 for v${release.version}…', null);
+      final actualSha256 = await sha256FileInIsolate(archiveFile.path);
+      if (actualSha256.toLowerCase() != expectedSha256) {
+        throw FormatException(
+          'Antigravity package SHA-256 mismatch '
+          '(expected $expectedSha256, got $actualSha256)',
+        );
+      }
+    }
 
     onProgress?.call('Extracting $binName only (skipping Electron app)…', null);
-    await root.create(recursive: true);
+    if (reinstall == null) {
+      await root.create(recursive: true);
+    } else {
+      await reinstall.check();
+    }
     staging = await root.createTemp('.agy-backend-');
-    final prepared = await Directory(p.join(staging.path, release.version)).create();
+    final prepared = await Directory(p.join(staging.path, release.version))
+        .create();
 
     if (sevenZip != null) {
       await _extractWindowsLanguageServer(
@@ -288,10 +582,9 @@ Future<String> installLanguageServerVersion(
       throw UnsupportedError('Unsupported platform for standalone extraction');
     }
 
-    final binary = File(p.join(prepared.path, binName));
-    await verifyInstalledLanguageServer(binary.path, runCommand: signatureCommandRunner);
+    final expected = await _snapshotPreparedBinary(prepared, binName);
     await File(p.join(prepared.path, '.install-size'))
-        .writeAsString('${await binary.length()}', flush: true);
+        .writeAsString('${expected.size}', flush: true);
     await File(p.join(prepared.path, 'version.txt'))
         .writeAsString(release.version, flush: true);
 
@@ -301,19 +594,41 @@ Future<String> installLanguageServerVersion(
     _backendInstallCommit = commitDone.future;
     await previousCommit;
     try {
+      await reinstall?.check();
       final lock = await File(p.join(root.path, '.agy-install.lock'))
           .open(mode: FileMode.append);
       try {
         await lock.lock(FileLock.blockingExclusive);
         await _checkInstallTargets(destDir, targetNames);
-        if (await _isVerifiedManagedBackendReady(
+        if (reinstall == null && await _isVerifiedManagedBackendReady(
           destDir,
           finalBin,
           signatureCommandRunner,
         )) {
           return finalBin.path;
         }
-        await _publishPreparedBackend(prepared, destDir, binName, root);
+        await verifyInstalledLanguageServer(
+          expected.path,
+          runCommand: signatureCommandRunner,
+        );
+        final formatCheckOnly = isLanguageServerFormatCheckOnly(
+          operatingSystem: Platform.operatingSystem,
+          hasPackageSha256: expectedSha256.isNotEmpty,
+        );
+        onProgress?.call(
+          formatCheckOnly
+              ? 'Publishing v${release.version} (format check only)…'
+              : 'Publishing verified v${release.version}…',
+          null,
+        );
+        await _publishPreparedBackend(
+          prepared,
+          destDir,
+          binName,
+          root,
+          reinstall,
+          expected,
+        );
       } finally {
         await lock.close();
       }

@@ -3,7 +3,7 @@ import 'version.dart' show compareSemver, isSameMajorMinorVersion;
 /// Build-time application version injected via `--dart-define=APP_VERSION=...`.
 const String kRepultionAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.2.0',
+  defaultValue: '0.3.0-dev',
 );
 
 /// Build-time Git commit SHA injected via `--dart-define=APP_GIT_REV=...` (e.g. Nix flakes).
@@ -17,6 +17,20 @@ const String kRepultionGitRev = String.fromEnvironment(
 const String kRepultionCommitTimestampRaw = String.fromEnvironment(
   'APP_COMMIT_TIMESTAMP',
   defaultValue: '',
+);
+
+/// Build-time minisign public key injected via
+/// `--dart-define=APP_UPDATE_PUBLIC_KEY=...` (single-line base64 or 2-line `.pub`).
+const String kRepultionUpdatePublicKey = String.fromEnvironment(
+  'APP_UPDATE_PUBLIC_KEY',
+  defaultValue: '',
+);
+
+/// First release version requiring a valid `SHA256SUMS.minisig` signature when
+/// [kRepultionUpdatePublicKey] is configured.
+const String kRepultionUpdateSignatureCutoverVersion = String.fromEnvironment(
+  'APP_UPDATE_SIGNATURE_CUTOVER_VERSION',
+  defaultValue: '0.2.10',
 );
 
 /// GitHub repository hosting official Repultion desktop releases.
@@ -40,9 +54,6 @@ const String kRepultionOtaTempPrefix = 'repultion-ota-';
 enum AppInstallKind {
   windowsInstaller,
   windowsPortable,
-  linuxAppImage,
-  linuxDeb,
-  linuxRpm,
   linuxPacman,
   linuxPortable,
   linuxReadOnly,
@@ -51,21 +62,15 @@ enum AppInstallKind {
   String get displayLabel => switch (this) {
     AppInstallKind.windowsInstaller => 'Windows Installer',
     AppInstallKind.windowsPortable => 'Windows Portable',
-    AppInstallKind.linuxAppImage => 'Linux AppImage',
-    AppInstallKind.linuxDeb => 'Debian Package',
-    AppInstallKind.linuxRpm => 'RPM Package',
     AppInstallKind.linuxPacman => 'Arch Package',
     AppInstallKind.linuxPortable => 'Linux Portable',
-    AppInstallKind.linuxReadOnly => 'Read-Only / Nix',
+    AppInstallKind.linuxReadOnly => 'Read-Only',
     AppInstallKind.unsupported => 'Manual Download',
   };
 
   bool get supportsInAppInstall => switch (this) {
     AppInstallKind.windowsInstaller ||
     AppInstallKind.windowsPortable ||
-    AppInstallKind.linuxAppImage ||
-    AppInstallKind.linuxDeb ||
-    AppInstallKind.linuxRpm ||
     AppInstallKind.linuxPortable => true,
     AppInstallKind.linuxPacman ||
     AppInstallKind.linuxReadOnly ||
@@ -107,6 +112,7 @@ class AppUpdateRelease {
     this.targetCommitish = '',
     this.assets = const [],
     this.sumsAsset,
+    this.sumsSignatureAsset,
   });
 
   final String tagName;
@@ -119,6 +125,7 @@ class AppUpdateRelease {
   final String targetCommitish;
   final List<AppUpdateAsset> assets;
   final AppUpdateAsset? sumsAsset;
+  final AppUpdateAsset? sumsSignatureAsset;
 
   factory AppUpdateRelease.fromJson(Map<String, dynamic> json) {
     final tag = json['tag_name']?.toString().trim() ?? '';
@@ -135,6 +142,22 @@ class AppUpdateRelease {
         sums ??= asset;
       }
     }
+    final expectedSigName = sums != null
+        ? '${sums.name.toLowerCase()}.minisig'
+        : null;
+    AppUpdateAsset? sumsSig;
+    AppUpdateAsset? fallbackSig;
+    for (final asset in parsedAssets) {
+      final lower = asset.name.toLowerCase();
+      if (expectedSigName != null && lower == expectedSigName) {
+        sumsSig ??= asset;
+        break;
+      }
+      if (lower == 'sha256sums.minisig' || lower == 'sha256sums.txt.minisig') {
+        fallbackSig ??= asset;
+      }
+    }
+    sumsSig ??= fallbackSig;
     final html = json['html_url']?.toString().trim() ?? '';
     return AppUpdateRelease(
       tagName: tag,
@@ -147,6 +170,7 @@ class AppUpdateRelease {
       targetCommitish: json['target_commitish']?.toString().trim() ?? '',
       assets: List.unmodifiable(parsedAssets),
       sumsAsset: sums,
+      sumsSignatureAsset: sumsSig,
     );
   }
 }
@@ -161,6 +185,7 @@ class AppUpdateCheckResult {
     required this.checkedAt,
     this.release,
     this.asset,
+    this.isNixInstall = false,
     this.isSkipped = false,
   });
 
@@ -170,9 +195,14 @@ class AppUpdateCheckResult {
   final AppInstallKind installKind;
   final bool updateAvailable;
   final bool openInBrowser;
+  final bool isNixInstall;
   final bool isSkipped;
   final DateTime checkedAt;
 
+  String get installKindLabel =>
+      installKind == AppInstallKind.linuxReadOnly && isNixInstall
+      ? 'Nix'
+      : installKind.displayLabel;
   String get latestVersion => release?.version ?? '';
   String get releaseNotes => release?.releaseNotes ?? '';
   String get releaseUrl => release?.htmlUrl ?? kRepultionReleasesPageUrl;
@@ -417,15 +447,6 @@ AppUpdateAsset? selectReleaseAsset(
   return switch (kind) {
     AppInstallKind.windowsInstaller => matchWindowsSetup() ?? matchWindowsZip(),
     AppInstallKind.windowsPortable => matchWindowsZip(),
-    AppInstallKind.linuxAppImage =>
-      firstMatch((n) => n.endsWith('-x86_64.appimage')) ??
-          firstMatch((n) => n.endsWith('.appimage')),
-    AppInstallKind.linuxDeb =>
-      firstMatch((n) => n.endsWith('_amd64.deb')) ??
-          firstMatch((n) => n.endsWith('.deb')),
-    AppInstallKind.linuxRpm =>
-      firstMatch((n) => n.endsWith('.x86_64.rpm')) ??
-          firstMatch((n) => n.endsWith('.rpm')),
     AppInstallKind.linuxPortable ||
     AppInstallKind.linuxPacman ||
     AppInstallKind.linuxReadOnly => matchLinuxTarball(),

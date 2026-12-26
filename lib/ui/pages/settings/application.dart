@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -98,16 +100,17 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       const SettingsHeading('General'),
       SettingsGroup(
         children: [
-          switchTile(
-            context,
-            title: 'Prevent sleep',
-            subtitle:
-                'Uses OS sleep lock (SetThreadExecutionState) while AgyClient is running.',
-            value: settings.preventSleep,
-            onChanged: (v) => ctrl.updateClientSettings(
-              settings.copyWith(preventSleep: v),
+          if (defaultTargetPlatform == TargetPlatform.windows)
+            switchTile(
+              context,
+              title: 'Prevent sleep',
+              subtitle:
+                  'Uses OS sleep lock (SetThreadExecutionState) while Repultion is running.',
+              value: settings.preventSleep,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(preventSleep: v),
+              ),
             ),
-          ),
           switchTile(
             context,
             title: 'Auto-start language_server',
@@ -217,6 +220,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   }
 
   List<Widget> _buildNotifications(BuildContext context) {
+    final isLinux = defaultTargetPlatform == TargetPlatform.linux;
     return [
       const SettingsHeading('Notifications'),
       SettingsGroup(
@@ -224,14 +228,18 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
           settingTile(
             context,
             title: 'Notification settings',
-            subtitle: 'Open your operating system\'s notification preferences.',
-            action: FilledButton.tonal(
-              onPressed: ctrl.openSystemNotificationSettings,
-              child: const Text(
-                'Open System Preferences',
-                textAlign: TextAlign.center,
-              ),
-            ),
+            subtitle: isLinux
+                ? 'Manage notification preferences in your desktop environment settings.'
+                : 'Open your operating system\'s notification preferences.',
+            action: isLinux
+                ? const SizedBox.shrink()
+                : FilledButton.tonal(
+                    onPressed: ctrl.openSystemNotificationSettings,
+                    child: const Text(
+                      'Open System Preferences',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
           ),
         ],
       ),
@@ -439,6 +447,9 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
 
   String _alphaGateSubtitle(AgyController ctrl, ClientSettings settings) {
     final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
+    final binaryName = defaultTargetPlatform == TargetPlatform.windows
+        ? 'language_server.exe'
+        : 'language_server';
     return switch (ctrl.alphaGateState) {
       'read_only' =>
         'Unavailable in this build. Repultion leaves the server executable unchanged.',
@@ -451,9 +462,9 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       'unpatched' when settings.alphaChannelOverride =>
         'Inactive on disk (0) — $actionVerb server to apply region fix (1).',
       'unpatched' =>
-        'Inactive on disk (0) — applies region fix (1) to language_server.exe before launch.',
+        'Inactive on disk (0) — applies region fix (1) to $binaryName before launch.',
       _ =>
-        'Region fix pattern not found on current language_server.exe.',
+        'Region fix pattern not found on current $binaryName.',
     };
   }
 
@@ -538,8 +549,11 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   Future<void> _launchSshSession(BuildContext context, String host) async {
     final trimmed = host.trim();
     if (trimmed.isEmpty) return;
-    final cmd = buildSshLaunchCommand(trimmed);
-    if (cmd == null) {
+    final candidates = buildSshLaunchCandidates(
+      trimmed,
+      environment: Platform.environment,
+    );
+    if (candidates.isEmpty) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Invalid SSH host or destination.')),
@@ -547,14 +561,36 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       }
       return;
     }
-    try {
-      await Process.start(cmd.executable, cmd.arguments);
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('SSH launch failed: $e')),
-        );
+    ProcessException? lastProcessError;
+    ProcessException? lastNonEnoentError;
+    for (final cmd in candidates) {
+      try {
+        await startDetachedProcess(cmd.executable, cmd.arguments);
+        return;
+      } on ProcessException catch (e) {
+        lastProcessError = e;
+        if (e.errorCode != 2) {
+          lastNonEnoentError = e;
+        }
+        reportCaughtError('SSH_LAUNCH', e, null, 'DEBUG');
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('SSH launch failed: $e')),
+          );
+        }
+        return;
       }
+    }
+    if (context.mounted) {
+      final message = lastNonEnoentError != null
+          ? 'SSH launch failed (${lastNonEnoentError.executable}): ${lastNonEnoentError.message}'
+          : (defaultTargetPlatform == TargetPlatform.linux
+                ? kMissingLinuxTerminalMessage
+                : 'SSH launch failed: $lastProcessError');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
     }
   }
 
@@ -564,16 +600,19 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     ColorScheme scheme,
   ) {
     final hosts = _sshHosts ?? const [];
+    final hostsLabel = _sshHosts == null
+        ? 'Loading SSH hosts…'
+        : hosts.isEmpty
+        ? 'No hosts in ~/.ssh/config'
+        : hosts.length > 8
+        ? 'Showing 8 of ${hosts.length} SSH hosts configured'
+        : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured';
     return SettingsGroup(
       children: [
         SettingsTile(
           child: settingsActionRow(
             label: Text(
-              _sshHosts == null
-                  ? 'Loading SSH hosts…'
-                  : hosts.isEmpty
-                  ? 'No hosts in ~/.ssh/config'
-                  : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
+              hostsLabel,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -696,7 +735,7 @@ class _AppUpdateVersionGroup extends StatelessWidget {
         final metaParts = result == null
             ? const <String>[]
             : <String>[
-                result.installKind.displayLabel,
+                result.installKindLabel,
                 if (result.formattedSize.isNotEmpty) result.formattedSize,
                 if (state.isSkipped) 'Skipped',
               ];
@@ -903,6 +942,20 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
         if (versions.isNotEmpty && selected != null) ...[
           const SizedBox(height: 12),
           _buildVersionActions(context, versions, selected),
+          if (defaultTargetPlatform == TargetPlatform.linux &&
+              !(upd.releaseByVersion(selected)?.hasPackageSha256 ?? false)) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Linux check: format check only (no package hash in feed).',
+              style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ],
+        if (ctrl.lastError case final error?
+            when error.startsWith('Cannot reinstall ') ||
+                error.startsWith('Failed to reinstall ')) ...[
+          const SizedBox(height: 8),
+          Text(error, style: textTheme.bodySmall?.copyWith(color: scheme.error)),
         ],
         if (ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -931,6 +984,10 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
     final textTheme = Theme.of(context).textTheme;
     final selectedRelease = upd.releaseByVersion(selected);
     final selectedInstalled = upd.installedByVersion(selected);
+    final needsReinstall = upd.installedBackends.any(
+      (installed) =>
+          installed.version == selected && ctrl.backendNeedsReinstall(installed),
+    );
     final isSelectedActive =
         upd.currentVersion.isNotEmpty &&
         compareSemver(selected, upd.currentVersion) == 0;
@@ -999,7 +1056,14 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          if (isSelectedActive)
+          if (needsReinstall)
+            FilledButton.tonal(
+              onPressed: ctrl.applyingBackendUpdate
+                  ? null
+                  : () => ctrl.reinstallBackendVersion(selected),
+              child: Text('Reinstall v$selected'),
+            )
+          else if (isSelectedActive)
             FilledButton.tonal(onPressed: null, child: const Text('Active'))
           else if (selectedInstalled != null)
             FilledButton.tonal(

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:agy_client/core/account_harness.dart';
-import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/diag_reporter.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/main.dart';
@@ -11,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 const _settings = ClientSettings(
   autoStartServer: false,
@@ -44,13 +44,17 @@ void main() {
       'worktree ${failRoot ? 'rev-parse' : 'add'} failure prevents dispatch',
       () async {
         final backend = _RaceBackend();
-        final controller = AgyController(backend: backend);
+        final controller = createHermeticController(backend: backend);
         addTearDown(controller.dispose);
         await controller.initialize();
         final harness = AccountHarnessOrchestrator(
           controller,
           gitRunner: (args) async => args.contains('rev-parse') && !failRoot
               ? _gitRoot
+              : !failRoot && args.contains('status')
+              ? _gitOk
+              : !failRoot && args.contains('symbolic-ref')
+              ? (exitCode: 0, stdout: 'main\n', stderr: '')
               : (exitCode: 128, stdout: '', stderr: 'repository unavailable'),
         );
         addTearDown(harness.dispose);
@@ -81,7 +85,7 @@ void main() {
   test(
     'late worktree cleanup keeps the new run intact and retries failed removal',
     () async {
-      final controller = AgyController(backend: _RaceBackend());
+      final controller = createHermeticController(backend: _RaceBackend());
       addTearDown(controller.dispose);
       await controller.initialize();
       final removing = Completer<void>();
@@ -128,7 +132,7 @@ void main() {
     'cancellation targets the pool profile that owns the coordinator',
     () async {
       final backend = _RaceBackend()..holdDecomposition = true;
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       addTearDown(controller.dispose);
       await controller.initialize();
       final harness = controller.harness;
@@ -138,27 +142,31 @@ void main() {
       final cascadeId = await backend.decomposing.future;
       await harness.cancelRun();
       await run;
-      final cancel = backend.calls.singleWhere(
-        (call) => call.method == 'CancelCascadeInvocation',
-      );
-      expect(cancel.profile, 'second');
-      expect(cancel.body['cascadeId'], cascadeId);
+      final cancels = backend.calls
+          .where((call) => call.method == 'CancelCascadeInvocation')
+          .toList();
+      expect(cancels, isNotEmpty);
+      for (final cancel in cancels) {
+        expect(cancel.profile, 'second');
+        expect(cancel.body['cascadeId'], cascadeId);
+      }
       expect(harness.outcome, HarnessRunOutcome.cancelled);
     },
   );
 
   test(
-    'a terminal coordinator failure with output is still a failure',
+    'a terminal synthesis coordinator failure with output is partial, not success',
     () async {
       final backend = _RaceBackend()..failSynthesis = true;
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       addTearDown(controller.dispose);
       await controller.initialize();
       controller.harness.setMode(HarnessMode.broadcast);
       controller.harness.setAutoSleepMinutes(0);
       await controller.harness.startRun('Collect and synthesize results');
-      expect(controller.harness.outcome, HarnessRunOutcome.failed);
-      expect(controller.harness.phase, HarnessPhase.error);
+      expect(controller.harness.outcome, HarnessRunOutcome.partial);
+      expect(controller.harness.outcome, isNot(HarnessRunOutcome.success));
+      expect(controller.harness.phase, HarnessPhase.completed);
       expect(
         controller.harness.runError,
         contains('CASCADE_RUN_STATUS_FAILED'),
@@ -169,7 +177,7 @@ void main() {
 
   test('a poll in flight across a primary switch delivers surviving worker replies', () async {
     final backend = _RaceBackend();
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     addTearDown(controller.dispose);
     await controller.initialize();
     controller.startPoolWorker('worker');
@@ -212,6 +220,7 @@ void main() {
 
       await controller.switchAccount('second');
       await tester.pump();
+      await pumpWidgetUntil(tester, () => controller.serverStatus.isRunning);
       backend.agentState('same-chat', idle: true);
       await tester.pump();
       expect(backend.sends, isEmpty);
@@ -221,6 +230,7 @@ void main() {
 
       await controller.switchAccount('default');
       await tester.pump();
+      await pumpWidgetUntil(tester, () => controller.serverStatus.isRunning);
       final reselected = controller.selectConversation('same-chat');
       await tester.pump();
       await reselected;
@@ -240,7 +250,7 @@ void main() {
     'both primary and pool RPC deadlines cancel the native requests',
     (tester) async {
       final backend = _RaceBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       try {
         await controller.initialize();
         await tester.pump();
@@ -279,7 +289,7 @@ void main() {
     tester,
   ) async {
     final backend = _RaceBackend()..holdChatSend = true;
-    final controller = AgyController(backend: backend);
+    final controller = createHermeticController(backend: backend);
     try {
       await controller.initialize();
       await tester.pump();
@@ -313,6 +323,7 @@ void main() {
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       final controller = _TestRaceController(_RaceBackend());
+      var disposed = false;
       try {
         await controller.initialize();
         const channel = MethodChannel('agy_client/tray');
@@ -325,6 +336,7 @@ void main() {
           isNotNull,
         );
         expect(controller.isInTray, isTrue);
+        disposed = true;
         controller.dispose();
         controller.setInTray(false);
         expect(controller.isInTray, isTrue);
@@ -333,7 +345,7 @@ void main() {
           isNull,
         );
       } finally {
-        controller.dispose();
+        if (!disposed) controller.dispose();
         debugDefaultTargetPlatformOverride = null;
       }
     },
@@ -397,18 +409,19 @@ void main() {
   testWidgets('disposing during worker startup stops the async continuation', (
     tester,
   ) async {
-    final controller = AgyController(
-      backend: _RaceBackend()..workerStarting = true,
-    );
-    try {
-      await controller.initialize();
-      final poweringOn = controller.harness.powerOnNode('worker');
-      controller.dispose();
-      await tester.pump(const Duration(milliseconds: 150));
-      await poweringOn;
-    } finally {
-      controller.dispose();
-    }
+    final backend = _RaceBackend()..workerStarting = true;
+    final controller = createHermeticController(backend: backend);
+    await controller.initialize();
+    final poweringOn = controller.harness.powerOnNode('worker');
+    final startsBeforeDispose = backend.startedWorkers.length;
+    final stopsBeforeDispose = backend.stoppedWorkers.length;
+    final callsBeforeDispose = backend.calls.length;
+    controller.dispose();
+    await tester.pump(const Duration(milliseconds: 150));
+    await poweringOn;
+    expect(backend.startedWorkers, hasLength(startsBeforeDispose));
+    expect(backend.stoppedWorkers, hasLength(stopsBeforeDispose));
+    expect(backend.calls, hasLength(callsBeforeDispose));
   });
 
   test(
@@ -417,7 +430,7 @@ void main() {
       registerDiagLogSink(null);
       reportCaughtError('RACE_EARLY', 'before initialize');
       final backend = _RaceBackend();
-      final controller = AgyController(backend: backend);
+      final controller = createHermeticController(backend: backend);
       addTearDown(controller.dispose);
       await controller.initialize();
       expect(
@@ -442,7 +455,7 @@ void main() {
   );
 
   test('stage and unstage preserve server stderr through structured and bool results', () async {
-    final controller = AgyController(backend: _RaceBackend());
+    final controller = createHermeticController(backend: _RaceBackend());
     addTearDown(controller.dispose);
     await controller.initialize();
     expect(await controller.gitStageResult('file.dart'), (
@@ -461,7 +474,7 @@ typedef _Call = ({
   Map<String, dynamic> body,
 });
 
-class _TestRaceController extends AgyController {
+class _TestRaceController extends HermeticTestController {
   _TestRaceController(_RaceBackend backend) : super(backend: backend);
 
   final openedWorkspaces = <String>[];
@@ -490,6 +503,7 @@ class _RaceBackend extends FakeNativeBackend {
   final calls = <_Call>[];
   Iterable<_Call> get sends =>
       calls.where((call) => call.method == 'SendUserCascadeMessage');
+  final startedWorkers = <String>[];
   final stoppedWorkers = <String>[];
   final cancelledRequests = <String>[];
   final diagnostics = <(String, String)>[];
@@ -537,9 +551,12 @@ class _RaceBackend extends FakeNativeBackend {
     String? binaryPath,
     String? appDataDir,
     bool isolated = true,
-  }) => workerStarting
-      ? const ServerStatus(state: 'starting')
-      : const ServerStatus(state: 'running', port: 5555, pid: 555);
+  }) {
+    startedWorkers.add(profileId);
+    return workerStarting
+        ? const ServerStatus(state: 'starting')
+        : const ServerStatus(state: 'running', port: 5555, pid: 555);
+  }
 
   @override
   ServerStatus poolStopWorker(String profileId) {
