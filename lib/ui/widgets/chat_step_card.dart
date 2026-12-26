@@ -2214,16 +2214,11 @@ class ChatRunningIndicator extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: size,
-    child: MediaQuery.disableAnimationsOf(context)
-        ? Icon(
-            Icons.hourglass_top_rounded,
-            size: size,
-            color: color,
-            semanticLabel: 'In progress',
-          )
-        : CircularProgressIndicator(strokeWidth: strokeWidth, color: color),
+  Widget build(BuildContext context) => AgyLoadingIndicator(
+    size: size,
+    strokeWidth: strokeWidth,
+    color: color,
+    semanticsLabel: 'In progress',
   );
 }
 

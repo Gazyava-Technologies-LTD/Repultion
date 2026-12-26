@@ -1338,24 +1338,16 @@ class ChatComposerState extends State<ChatComposer> {
           buildQueuedMessage(context, ctrl, message),
         if (ctrl.activeIsRunning)
           Padding(
-            padding: const EdgeInsets.only(left: 14, bottom: 8),
+            padding: const EdgeInsets.only(left: 10, bottom: 8),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                SizedBox(
-                  width: 13,
-                  height: 13,
-                  child: MediaQuery.disableAnimationsOf(context)
-                      ? Icon(
-                          Icons.sync_rounded,
-                          size: 13,
-                          color: scheme.primary,
-                        )
-                      : CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: scheme.primary,
-                        ),
+                const AgyExpressiveLoadingIndicator(
+                  key: ValueKey('composer_working_indicator'),
+                  size: 22,
+                  contained: true,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
                     ctrl.activeExecutionStatus.isNotEmpty
@@ -1369,8 +1361,10 @@ class ChatComposerState extends State<ChatComposer> {
                         : 'Working…',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium
-                        ?.copyWith(color: scheme.onSurfaceVariant),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ],
