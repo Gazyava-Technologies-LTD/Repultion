@@ -97,8 +97,17 @@ class AccountController {
   String? loginUrl;
   bool loginInProgress = false;
   int loginAttempt = 0;
+  int? _submittingAuthCodeContext;
+  int _submitAuthCodeSeq = 0;
+  int? _loggingOutContext;
+  int _logoutSeq = 0;
   String? _autoLoginProfileId;
   String? _loginReturnProfileId;
+
+  bool get isSubmittingAuthCode =>
+      _submittingAuthCodeContext == _session.serverContext;
+
+  bool get isLoggingOut => _loggingOutContext == _session.serverContext;
   List<ModelOption> models = const [];
   List<ModelModeOption> modelModes = const [];
 
@@ -592,12 +601,18 @@ class AccountController {
     if (wasActive &&
         _session.serverStatus.isRunning &&
         _session.serverProfileId == accountId) {
+      final context = _session.serverContext;
       try {
         await _rpc('AuthLogout');
       } catch (e, st) {
         _reportCaught('ACCOUNT_REMOVE_LOGOUT', e, st);
       }
-      if (_session.disposed) return;
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _session.switchingProfile ||
+          _readActiveAccount().id != accountId) {
+        return;
+      }
       if (_blockSwitchForActiveCluster()) return;
     }
     if (_workers.poolWorkers.containsKey(accountId)) _stopPoolWorker(accountId);
@@ -795,8 +810,11 @@ class AccountController {
   }
 
   Future<void> submitAuthCode(String code) async {
-    if (!_session.serverStatus.isRunning) return;
+    if (!_session.serverStatus.isRunning || isSubmittingAuthCode) return;
     final context = _session.serverContext;
+    final seq = ++_submitAuthCodeSeq;
+    _submittingAuthCodeContext = context;
+    _notify({ChangeSlice.server});
     try {
       await _rpc('SubmitLoginAuthCode', {'authCode': code.trim()});
       if (_session.disposed || context != _session.serverContext) return;
@@ -807,12 +825,22 @@ class AccountController {
       if (_session.disposed || context != _session.serverContext) return;
       _session.lastError = userMessage(e);
       _notify({});
+    } finally {
+      if (seq == _submitAuthCodeSeq && _submittingAuthCodeContext == context) {
+        _submittingAuthCodeContext = null;
+        if (!_session.disposed && context == _session.serverContext) {
+          _notify({ChangeSlice.server});
+        }
+      }
     }
   }
 
   Future<void> logout() async {
-    if (!_session.serverStatus.isRunning) return;
+    if (!_session.serverStatus.isRunning || isLoggingOut) return;
     final context = _session.serverContext;
+    final seq = ++_logoutSeq;
+    _loggingOutContext = context;
+    _notify({ChangeSlice.server});
     try {
       await _rpc('AuthLogout');
       if (_session.disposed || context != _session.serverContext) return;
@@ -840,6 +868,13 @@ class AccountController {
       if (_session.disposed || context != _session.serverContext) return;
       _session.lastError = userMessage(e);
       _notify({});
+    } finally {
+      if (seq == _logoutSeq && _loggingOutContext == context) {
+        _loggingOutContext = null;
+        if (!_session.disposed && context == _session.serverContext) {
+          _notify({ChangeSlice.server});
+        }
+      }
     }
   }
 
@@ -945,6 +980,10 @@ class AccountController {
 
   void resetProfile() {
     _modelsRequestSeq++;
+    _submittingAuthCodeContext = null;
+    _submitAuthCodeSeq++;
+    _loggingOutContext = null;
+    _logoutSeq++;
     authStatus = const AuthStatus();
     authChecked = false;
     loginUrl = null;

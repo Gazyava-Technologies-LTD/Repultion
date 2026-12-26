@@ -237,7 +237,9 @@ class EventPoller {
                 if (next.state == 'stopped' || next.isError || workerChanged) {
                   _streams.closeCustomStreamsForProfile(
                     profileId,
-                    'Server restarted',
+                    next.state == 'stopped'
+                        ? 'Server stopped'
+                        : 'Server restarted',
                   );
                 }
                 harness.onWorkerStatusChanged();

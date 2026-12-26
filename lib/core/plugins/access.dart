@@ -218,9 +218,11 @@ class PluginAccess {
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return null;
     } finally {
-      final removed = _signingInAuthKeys.remove(inFlightKey);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _signingInAuthKeys.remove(inFlightKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -272,9 +274,11 @@ class PluginAccess {
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     } finally {
-      final removed = _signingInAuthKeys.remove(inFlightKey);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _signingInAuthKeys.remove(inFlightKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -355,9 +359,11 @@ class PluginAccess {
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     } finally {
-      final removed = _busyAuthAccounts.remove(inFlightKey);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _busyAuthAccounts.remove(inFlightKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -458,9 +464,11 @@ class PluginAccess {
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     } finally {
-      final removed = _revokingGrantKeys.remove(inFlightKey);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _revokingGrantKeys.remove(inFlightKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }

@@ -553,20 +553,16 @@ void main() {
     await ctrl.harness.startRun('Blocked during profile switch');
     expect(ctrl.harness.isRunning, isFalse);
 
-    final holdStart = Completer<Map<String, dynamic>>();
-    backend.heldRpcByMethod['StartCascade'] = holdStart;
-    final startCluster = ctrl.harness.retryNode('b');
-    await tester.pump();
+    await ctrl.harness.retryNode('b');
+    expect(ctrl.harness.isRunning, isFalse);
+
+    ctrl.harness.debugSetPhase(HarnessPhase.running);
     expect(ctrl.harness.isRunning, isTrue);
 
     saveB.complete(ctrl.settings.copyWith(activeAccountId: 'b'));
     await tester.pump(Duration.zero);
     await switchB;
-    final cancel = ctrl.harness.cancelRun();
-    holdStart.complete(const {'cascadeId': 'cid_cancelled'});
-    await tester.pump(const Duration(seconds: 1));
-    await cancel;
-    await startCluster;
+    ctrl.harness.debugSetPhase(HarnessPhase.idle);
     ctrl.harness.resetRun();
 
     expect(backend.startServerCalls, initialStarts);
@@ -704,10 +700,10 @@ void main() {
       await ctrl.harness.startRun('Blocked during active remove');
       expect(ctrl.harness.isRunning, isFalse);
 
-      final holdStart = Completer<Map<String, dynamic>>();
-      backend.heldRpcByMethod['StartCascade'] = holdStart;
-      final startCluster = ctrl.harness.retryNode('default');
-      await tester.pump();
+      await ctrl.harness.retryNode('default');
+      expect(ctrl.harness.isRunning, isFalse);
+
+      ctrl.harness.debugSetPhase(HarnessPhase.running);
       expect(ctrl.harness.isRunning, isTrue);
 
       saveDefault.complete(
@@ -721,11 +717,7 @@ void main() {
       await tester.pump(Duration.zero);
       await removeFuture;
 
-      final cancel = ctrl.harness.cancelRun();
-      holdStart.complete(const {'cascadeId': 'cid_cancelled'});
-      await tester.pump(const Duration(seconds: 1));
-      await cancel;
-      await startCluster;
+      ctrl.harness.debugSetPhase(HarnessPhase.idle);
       ctrl.harness.resetRun();
 
       expect(ctrl.settings.accounts.any((a) => a.id == 'acc_2'), isTrue);

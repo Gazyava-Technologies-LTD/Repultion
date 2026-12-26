@@ -133,9 +133,11 @@ class PluginMcp {
       _session.lastError = e.toString();
       _notify({ChangeSlice.extensions}, shellVisible: true);
     } finally {
-      final removed = _reloadingServers.remove(target);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _reloadingServers.remove(target);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -243,9 +245,11 @@ class PluginMcp {
       _session.lastError = e.toString();
       _notify({ChangeSlice.extensions}, shellVisible: true);
     } finally {
-      final removed = _signingInServers.remove(server.name);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _signingInServers.remove(server.name);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -284,9 +288,11 @@ class PluginMcp {
       }
       _notify({ChangeSlice.extensions}, shellVisible: true);
     } finally {
-      final removed = _togglingServers.remove(serverName);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _togglingServers.remove(serverName);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }

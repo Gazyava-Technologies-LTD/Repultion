@@ -52,6 +52,20 @@ class GitService {
 
   Future<ProcessResult> Function(String workspace)? debugGitRootRunner;
 
+  static String _normalizeRepoKey(String key) =>
+      key.startsWith(r'\\?\') ? key.substring(4) : key;
+
+  static bool _repoKeysMatchOrOverlap(String candidate, String repoKey) {
+    final normCandidate = _normalizeRepoKey(candidate);
+    final normRepo = _normalizeRepoKey(repoKey);
+    return normCandidate == normRepo ||
+        p.isWithin(normRepo, normCandidate) ||
+        p.isWithin(normCandidate, normRepo);
+  }
+
+  static bool _isGitDirSegment(String part) =>
+      part.replaceFirst(RegExp(r'[. ]+$'), '').toLowerCase() == '.git';
+
   Future<bool> gitStage(String path, {VcsState? snapshot}) async =>
       (await _callGitStageResult(path, snapshot: snapshot)).ok;
 
@@ -387,15 +401,26 @@ class GitService {
         return (ok: false, output: 'The Git repository changed');
       }
       final repoKey = WorkspaceController.fileKey(repo);
-      final repoBusy = _workspace.activeWorkingTreeOps.entries.any(
-        (entry) =>
-            entry.key != op &&
-            (entry.value.repoKey == repoKey ||
-                (entry.value.repoKey == null &&
-                    (entry.value.workspaceKey == repoKey ||
-                        p.isWithin(repoKey, entry.value.workspaceKey) ||
-                        p.isWithin(entry.value.workspaceKey, repoKey)))),
-      );
+      final normRepoKey = _normalizeRepoKey(repoKey);
+      final repoBusy = _workspace.activeWorkingTreeOps.entries.any((entry) {
+        if (entry.key == op) return false;
+        final otherRepoKey = entry.value.repoKey;
+        if (otherRepoKey != null) {
+          return _normalizeRepoKey(otherRepoKey) == normRepoKey;
+        }
+        final otherWsKey = entry.value.workspaceKey;
+        final otherAlias = _workspace.activeWorkingTreeAliases[entry.key];
+        final otherResolvedWs = _workspace.resolvedWorkspaceKeys[otherWsKey];
+        final candidates = <String>[
+          otherWsKey,
+          ?otherAlias,
+          ?otherResolvedWs,
+          if (otherAlias != null) ?_workspace.resolvedWorkspaceKeys[otherAlias],
+        ];
+        return candidates.any(
+          (candidate) => _repoKeysMatchOrOverlap(candidate, normRepoKey),
+        );
+      });
       if (repoBusy) {
         return (
           ok: false,
@@ -631,7 +656,7 @@ class GitService {
     final path = p.normalize(p.join(candidateRoot, relPath));
     if (p.isAbsolute(relPath) ||
         parts.contains('..') ||
-        parts.any((part) => part.toLowerCase() == '.git') ||
+        parts.any((part) => _isGitDirSegment(part)) ||
         !p.isWithin(candidateRoot, path)) {
       throw StateError('Expected a file inside the active workspace');
     }
@@ -821,7 +846,7 @@ class GitService {
     if (p.isAbsolute(rel) ||
         p
             .split(rel)
-            .any((part) => part == '..' || part.toLowerCase() == '.git') ||
+            .any((part) => part == '..' || _isGitDirSegment(part)) ||
         !p.isWithin(repo, path) ||
         await _hasSymlinkedAncestorWithin(repo, path)) {
       return null;

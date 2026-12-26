@@ -273,7 +273,7 @@ void main() {
       ]);
       await tester.pump();
 
-      expect(closedWorker2, ['Server restarted']);
+      expect(closedWorker2, ['Server stopped']);
       expect(closedWorker3, isEmpty);
       expect(closedPrimary, isEmpty);
 

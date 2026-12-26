@@ -869,7 +869,12 @@ class ChatController {
       _state.messageFeedback[messageId];
 
   Future<void> sendFeedback(String messageId, {required bool positive}) async {
-    if (messageId.isEmpty || !_session.serverStatus.isRunning) return;
+    if (_session.disposed ||
+        messageId.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return;
+    }
+    final context = _session.serverContext;
     final previous = _state.messageFeedback[messageId];
     if (previous == positive) return;
     _state.setMessageFeedback(messageId, positive);
@@ -882,7 +887,9 @@ class ChatController {
             : 'CHAT_FEEDBACK_TYPE_REJECT',
       });
     } catch (e) {
-      if (_state.messageFeedback[messageId] == positive) {
+      if (!_session.disposed &&
+          context == _session.serverContext &&
+          _state.messageFeedback[messageId] == positive) {
         _state.setMessageFeedback(messageId, previous);
         _notify({ChangeSlice.mainConversation});
       }

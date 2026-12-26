@@ -839,6 +839,11 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
 
   Future<void> approvePlanAndExecute() async {
     if (_disposed || _phase != HarnessPhase.awaitingPlanApproval) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _runError = 'Cannot start a cluster run while switching accounts.';
+      notifyListeners();
+      return;
+    }
     final runId = _runSeq;
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
     _cancelRequested = false;
@@ -867,6 +872,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         _nodes.ensureNodeRunning(slice.profileId, isCancelled: stale),
     ]);
     if (stale()) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _finishRun(
+        HarnessRunOutcome.cancelled,
+        'Cannot start a cluster run while switching accounts.',
+      );
+      await _history.flush();
+      return;
+    }
 
     var bootedCount = 0;
     final notes = List<String>.of(_preflightNotes);
@@ -1391,6 +1404,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
   }
 
+  @visibleForTesting
+  void debugSetPhase(HarnessPhase phase) => _phase = phase;
+
   Future<void> retryNode(String profileId) async {
     if (_disposed ||
         isRunning ||
@@ -1398,6 +1414,11 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         _worktrees.preparing ||
         _worktrees.cleaning ||
         _worktrees.merging) {
+      return;
+    }
+    if (_isSwitchingProfile?.call() == true) {
+      _runError = 'Cannot start a cluster run while switching accounts.';
+      notifyListeners();
       return;
     }
     _nodes.cancelAutoSleep();
@@ -1417,6 +1438,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       isCancelled: () => _cancelRequested || runId != _runSeq,
     );
     if (_disposed || _cancelRequested || runId != _runSeq) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _finishRun(
+        HarnessRunOutcome.cancelled,
+        'Cannot start a cluster run while switching accounts.',
+      );
+      await _history.flush();
+      return;
+    }
     if (!ok) {
       _updateSliceByProfile(
         profileId,

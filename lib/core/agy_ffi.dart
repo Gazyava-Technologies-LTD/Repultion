@@ -266,6 +266,15 @@ class AgyCoreFfi extends AgyCoreBackend {
   @override
   String? get loadError => null;
 
+  static Future<T> _runInIsolate<T>(T Function(AgyCoreFfi ffi) action) =>
+      Isolate.run(() {
+        final backend = loadOrMock();
+        if (backend is! AgyCoreFfi) {
+          throw StateError(backend.loadError ?? 'Native core unavailable');
+        }
+        return action(backend);
+      });
+
   static AgyCoreBackend loadOrMock() {
     final fileName = switch (Platform.operatingSystem) {
       'windows' => 'agy_core.dll',
@@ -521,7 +530,7 @@ class AgyCoreFfi extends AgyCoreBackend {
 
   @override
   Future<Map<String, dynamic>> readClipboardMediaAsync() =>
-      Isolate.run(() => AgyCoreFfi.loadOrMock().readClipboardMedia());
+      _runInIsolate((ffi) => ffi.readClipboardMedia());
 
   @override
   Map<String, dynamic> getAlphaGateState() {
@@ -690,7 +699,7 @@ class AgyCoreFfi extends AgyCoreBackend {
 
   @override
   Future<VoiceStatus> getVoiceStatusAsync() =>
-      Isolate.run(() => AgyCoreFfi.loadOrMock().getVoiceStatus());
+      _runInIsolate((ffi) => ffi.getVoiceStatus());
 
   @override
   VoiceState startVoiceRecording({String targetKey = 'main'}) {
@@ -704,9 +713,7 @@ class AgyCoreFfi extends AgyCoreBackend {
 
   @override
   Future<VoiceState> startVoiceRecordingAsync({String targetKey = 'main'}) =>
-      Isolate.run(
-        () => AgyCoreFfi.loadOrMock().startVoiceRecording(targetKey: targetKey),
-      );
+      _runInIsolate((ffi) => ffi.startVoiceRecording(targetKey: targetKey));
 
   @override
   VoiceState stopVoiceRecording() {
@@ -745,9 +752,8 @@ class AgyCoreFfi extends AgyCoreBackend {
   }
 
   @override
-  Future<bool> deleteLocalVoiceModelAsync(String modelId) => Isolate.run(
-    () => AgyCoreFfi.loadOrMock().deleteLocalVoiceModel(modelId),
-  );
+  Future<bool> deleteLocalVoiceModelAsync(String modelId) =>
+      _runInIsolate((ffi) => ffi.deleteLocalVoiceModel(modelId));
 
   @override
   bool removeProfileDir(String profileId) {

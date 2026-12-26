@@ -523,9 +523,11 @@ class PluginController {
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     } finally {
-      final removed = _togglingPluginKeys.remove(pluginKey);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _togglingPluginKeys.remove(pluginKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -651,9 +653,11 @@ class PluginController {
       );
       return false;
     } finally {
-      final removed = _uninstallingPluginKeys.remove(pluginKey);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _uninstallingPluginKeys.remove(pluginKey);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }
@@ -766,9 +770,11 @@ class PluginController {
       _notify({ChangeSlice.extensions}, shellVisible: true);
       return false;
     } finally {
-      final removed = _managingSidecarIds.remove(sidecarId);
-      if (removed && !_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        final removed = _managingSidecarIds.remove(sidecarId);
+        if (removed && !_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }

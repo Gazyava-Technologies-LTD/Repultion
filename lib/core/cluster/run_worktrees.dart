@@ -46,19 +46,38 @@ class RunWorktrees {
   static final _clusterBranchRunIdRe = RegExp(r'^repultion/cluster-(\d+)-');
   static final _windowsDrivePrefixRe = RegExp(r'^[A-Za-z]:');
 
-  static String _canonicalPath(String rawPath) {
+  static String _canonicalPath(
+    String rawPath, {
+    bool simulateResolveFailure = false,
+  }) {
     String path;
+    var resolved = false;
     try {
+      if (simulateResolveFailure) {
+        throw FileSystemException('Simulated failure', rawPath);
+      }
       path = File(rawPath).resolveSymbolicLinksSync();
+      resolved = true;
     } on FileSystemException {
       path = p.normalize(rawPath);
     }
     path = p.normalize(path);
     if (_windowsDrivePrefixRe.hasMatch(path)) {
-      path = '${path[0].toLowerCase()}${path.substring(1)}';
+      path = resolved
+          ? '${path[0].toLowerCase()}${path.substring(1)}'
+          : path.toLowerCase();
     }
     return path;
   }
+
+  @visibleForTesting
+  static String canonicalizePathForTest(
+    String rawPath, {
+    bool simulateResolveFailure = false,
+  }) => _canonicalPath(
+    rawPath,
+    simulateResolveFailure: simulateResolveFailure,
+  );
 
   final GitCommandRunner _gitRunner;
   final void Function(String, HarnessSlice Function(HarnessSlice)) updateSlice;

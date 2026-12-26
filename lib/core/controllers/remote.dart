@@ -459,7 +459,8 @@ class RemoteController {
   }
 
   Future<bool> disconnectRemote(String remoteId) async {
-    if (!_session.serverStatus.isRunning) return false;
+    if (_session.disposed || !_session.serverStatus.isRunning) return false;
+    final context = _session.serverContext;
     try {
       await _rpc(
         'DisconnectRemote',
@@ -467,6 +468,7 @@ class RemoteController {
         kRemotingService,
         const Duration(seconds: 15),
       );
+      if (_session.disposed || context != _session.serverContext) return false;
       final next = Map<String, RemoteHostDescriptor>.of(_connectedRemotes)
         ..remove(remoteId);
       _connectedRemotes = next;
@@ -483,6 +485,8 @@ class RemoteController {
   }
 
   Future<void> selectRemoteHost(String? remoteId) async {
+    if (_session.disposed) return;
+    final context = _session.serverContext;
     final normalized = (remoteId ?? '').trim().isEmpty ? null : remoteId!.trim();
     final descriptor = normalized == null ? null : _connectedRemotes[normalized];
     if (_session.activeRemoteId == normalized &&
@@ -495,6 +499,7 @@ class RemoteController {
       _setExecutionMode('local');
     }
     final changed = _onRemoteChanged();
+    if (_session.disposed || context != _session.serverContext) return;
     _notify({
       ChangeSlice.server,
       ChangeSlice.workspace,

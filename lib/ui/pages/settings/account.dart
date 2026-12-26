@@ -162,8 +162,10 @@ class AccountSettings extends StatelessWidget {
                 icon: const Icon(Icons.refresh_rounded, size: 18),
               ),
               FilledButton.tonal(
-                onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
-                child: const Text('Sign out'),
+                onPressed: ctrl.serverStatus.isRunning && !ctrl.isLoggingOut
+                    ? ctrl.logout
+                    : null,
+                child: Text(ctrl.isLoggingOut ? 'Signing out…' : 'Sign out'),
               ),
             ] else
               FilledButton(
@@ -227,14 +229,19 @@ class AccountSettings extends StatelessWidget {
             gap: 8,
             label: TextField(
               controller: authCodeCtrl,
-              onSubmitted: ctrl.submitAuthCode,
+              enabled: !ctrl.isSubmittingAuthCode,
+              onSubmitted: ctrl.isSubmittingAuthCode
+                  ? null
+                  : ctrl.submitAuthCode,
               textAlignVertical: TextAlignVertical.center,
               style: Theme.of(context).textTheme.bodyMedium,
               decoration: agyFieldDecoration(context, hintText: 'Paste OAuth code…'),
             ),
             action: FilledButton.tonal(
-              onPressed: () => ctrl.submitAuthCode(authCodeCtrl.text),
-              child: const Text('Submit'),
+              onPressed: ctrl.isSubmittingAuthCode
+                  ? null
+                  : () => ctrl.submitAuthCode(authCodeCtrl.text),
+              child: Text(ctrl.isSubmittingAuthCode ? 'Submitting…' : 'Submit'),
             ),
           ),
         ],

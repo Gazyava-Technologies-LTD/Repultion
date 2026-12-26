@@ -46,9 +46,7 @@ class StreamSubscriptions {
 
   bool isPoolStream(String streamId) {
     final listener = _customStreamListeners[streamId];
-    return listener != null &&
-        listener.profileId != null &&
-        listener.profileId != _readPrimaryProfileId();
+    return listener != null && listener.profileId != null;
   }
 
   void handleEvent(

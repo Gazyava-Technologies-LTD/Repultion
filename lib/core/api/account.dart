@@ -25,6 +25,10 @@ mixin AccountApi {
 
   bool get loginInProgress => accountController.loginInProgress;
 
+  bool get isLoggingOut => accountController.isLoggingOut;
+
+  bool get isSubmittingAuthCode => accountController.isSubmittingAuthCode;
+
   List<AccountProfile> get accounts => accountController.accounts;
 
   List<AccountProfile> get abandonedProfiles =>
