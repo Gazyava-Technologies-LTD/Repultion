@@ -227,7 +227,7 @@ The connection to the server is local. Signing in and using hosted models still 
 
 ## Development
 
-The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`) and their SHA-256 checksums. The current release series starts at `v0.2`. Subsequent tags increment the latest published `v0.2.x` tag by one. Do not rerun older workflow runs on `main`: reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.2.x` tag already covers the commit.
+The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`) and their SHA-256 checksums. The current release series starts at `v0.3`. Subsequent tags increment the latest published `v0.3.x` tag by one. Do not rerun older workflow runs on `main`: reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.3.x` tag already covers the commit.
 
 After a change to `pubspec.lock`, regenerate the Nix dependency snapshot with [yq v4](https://github.com/mikefarah/yq):
 

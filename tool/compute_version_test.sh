@@ -160,8 +160,8 @@ fi
 
 # Source version markers and CI integration.
 RELEASE_YML="$REPO_ROOT/.github/workflows/release.yml"
-assert_file_contains "$REPO_ROOT/pubspec.yaml" 'version: 0.2.0-dev' "pubspec dev version"
-assert_file_contains "$REPO_ROOT/rust/Cargo.toml" 'version = "0.2.0-dev"' "Cargo.toml dev version"
+assert_file_contains "$REPO_ROOT/pubspec.yaml" 'version: 0.3.0-dev' "pubspec dev version"
+assert_file_contains "$REPO_ROOT/rust/Cargo.toml" 'version = "0.3.0-dev"' "Cargo.toml dev version"
 assert_file_contains "$RELEASE_YML" 'tool/compute_version.sh' "release.yml calls compute_version.sh"
 
 # Extract and execute the Build desktop app script from release.yml with a fake flutter binary.

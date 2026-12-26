@@ -3,7 +3,7 @@ import 'version.dart' show compareSemver, isSameMajorMinorVersion;
 /// Build-time application version injected via `--dart-define=APP_VERSION=...`.
 const String kRepultionAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.2.0-dev',
+  defaultValue: '0.3.0-dev',
 );
 
 /// Build-time Git commit SHA injected via `--dart-define=APP_GIT_REV=...` (e.g. Nix flakes).

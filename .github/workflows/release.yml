@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  DESKTOP_SERIES: '0.2'
+  DESKTOP_SERIES: '0.3'
 
 jobs:
   desktop:

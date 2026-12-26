@@ -1,7 +1,7 @@
 [package]
 name = "agy_core"
 # Release version is injected by CI via tool/compute_version.sh.
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 edition = "2021"
 rust-version = "1.89"
 license = "AGPL-3.0-or-later"
