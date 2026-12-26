@@ -87,6 +87,10 @@ class ServerPreferences {
       _pendingLocalRollback = null;
       _state.localPermissionPreset = preset;
       _notify({ChangeSlice.mainConversation});
+      final cid = _state.activeCascadeId;
+      if (cid != null && cid.isNotEmpty && _session.serverStatus.isRunning) {
+        unawaited(_syncConversationPermissionPreset(cid, preset));
+      }
       return;
     }
     final cascadeId = _state.activeCascadeId;
@@ -122,6 +126,9 @@ class ServerPreferences {
         _confirmedGlobalPermissionPreset = preset;
         if (_pendingLocalRollback?.request == request) {
           _pendingLocalRollback = null;
+        }
+        if (cascadeId != null && cascadeId.isNotEmpty) {
+          unawaited(_syncConversationPermissionPreset(cascadeId, preset));
         }
         await _refreshServerSettings();
       } catch (e) {
@@ -230,5 +237,62 @@ class ServerPreferences {
     if (_session.disposed || context != _session.serverContext) return;
     unawaited(_refreshCloudEnvironments());
     _notify({ChangeSlice.settings});
+  }
+
+  Future<void> _syncConversationPermissionPreset(
+    String cascadeId,
+    String preset,
+  ) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    try {
+      await rpc(
+        'UpdateConversationAnnotations',
+        {
+          'cascadeId': cascadeId,
+          'annotations': {'permissionPreset': preset},
+          'mergeAnnotations': true,
+        },
+        kLanguageServerService,
+        const Duration(seconds: 8),
+      );
+    } catch (e) {
+      _reportCaught('PERMISSIONS_CONV_SYNC', e, null, 'DEBUG');
+    }
+  }
+
+  /// Synchronizes the user's selected permission preset (e.g. `Turbo`) when
+  /// switching to an SSH remote host so a fresh remote `language_server` does
+  /// not stay on its default approval policy while the UI displays `Turbo`.
+  Future<void> syncPermissionsForRemoteHost() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final remoteId = _session.activeRemoteId;
+    if (remoteId == null || remoteId.isEmpty) {
+      await refreshServerSettings();
+      return;
+    }
+    final context = _session.serverContext;
+    final desiredPreset = effectivePermissionPreset;
+    try {
+      final ps = await rpc('GetPermissionSettings');
+      if (_session.disposed || context != _session.serverContext) return;
+      _permissionSettingsRaw = ps;
+      final remotePreset = ps['globalPreset']?.toString() ?? '';
+      if (desiredPreset.isNotEmpty &&
+          desiredPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED' &&
+          remotePreset != desiredPreset) {
+        await rpc('UpdatePermissionSettings', {'preset': desiredPreset});
+        if (_session.disposed || context != _session.serverContext) return;
+        _confirmedGlobalPermissionPreset = desiredPreset;
+        _globalPermissionPreset = desiredPreset;
+        _permissionSettingsRaw = {...ps, 'globalPreset': desiredPreset};
+      } else if (remotePreset.isNotEmpty &&
+          remotePreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+        _confirmedGlobalPermissionPreset = remotePreset;
+        _globalPermissionPreset = remotePreset;
+      }
+      _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+    } catch (e) {
+      _reportCaught('PERMISSIONS_REMOTE_SYNC', e, null, 'DEBUG');
+    }
   }
 }

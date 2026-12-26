@@ -1099,6 +1099,7 @@ class AgyController extends ControllerNotifications
     if (accountController.models.isEmpty) unawaited(refreshModels());
     unawaited(refreshQuota(forceRefresh: false));
     await Future.wait([
+      serverPreferences.syncPermissionsForRemoteHost(),
       refreshConversations(),
       refreshWorkspaces(),
       refreshTerminals(),

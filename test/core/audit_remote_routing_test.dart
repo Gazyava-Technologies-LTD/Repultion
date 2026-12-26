@@ -45,6 +45,58 @@ void main() {
     },
   );
 
+  test(
+    'selecting an SSH remote host syncs active Turbo preset to remote language_server and sends EAGER autoExecutionPolicy',
+    () async {
+      final backend = _RoutingBackend();
+      final controller = await _initializeController(backend);
+
+      // User has Turbo enabled locally before switching to SSH remote.
+      await controller.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_TURBO',
+        saveAsGlobal: true,
+      );
+      backend.rpcCalls.clear();
+      backend.rpcBodies.clear();
+
+      await controller.selectRemoteHost('rem-1');
+
+      expect(
+        backend.rpcCalls,
+        contains(('GetPermissionSettings', _firstRemoteService)),
+      );
+      expect(
+        backend.rpcCalls,
+        contains(('UpdatePermissionSettings', _firstRemoteService)),
+      );
+      expect(
+        backend.rpcBodies['UpdatePermissionSettings:$_firstRemoteService'],
+        {'preset': 'AGENT_PERMISSION_PRESET_TURBO'},
+      );
+      expect(
+        controller.effectivePermissionPreset,
+        'AGENT_PERMISSION_PRESET_TURBO',
+      );
+
+      await controller.sendMessage('run fastfetch');
+      final sendBody =
+          backend.rpcBodies['SendUserCascadeMessage:$_firstRemoteService']!;
+      final toolCfg =
+          ((sendBody['cascadeConfig'] as Map)['plannerConfig']
+                  as Map)['toolConfig']
+              as Map;
+      expect(
+        (toolCfg['permissionConfig'] as Map)['effectivePermissionPreset'],
+        'AGENT_PERMISSION_PRESET_TURBO',
+      );
+      expect(
+        ((toolCfg['runCommand'] as Map)['autoCommandConfig']
+            as Map)['autoExecutionPolicy'],
+        'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+      );
+    },
+  );
+
   test('permission and environment RPCs keep their remote routing', () async {
     final backend = _RoutingBackend();
     final controller = await _initializeController(backend);
@@ -154,6 +206,7 @@ class _RoutingBackend extends FakeNativeBackend {
       );
 
   final rpcCalls = <(String method, String service)>[];
+  final rpcBodies = <String, Map<String, dynamic>>{};
   final streams = <({String streamId, String service, String terminalId})>[];
   final terminalActivity = <(String action, String target)>[];
 
@@ -165,6 +218,7 @@ class _RoutingBackend extends FakeNativeBackend {
     Map<String, dynamic> body,
   ) {
     rpcCalls.add((method, service));
+    rpcBodies['$method:$service'] = Map<String, dynamic>.from(body);
     if (method == 'ListTerminals') terminalActivity.add(('list', service));
     enqueueEvent(
       CoreEvent(
@@ -174,6 +228,10 @@ class _RoutingBackend extends FakeNativeBackend {
           'requestId': requestId,
           'ok': true,
           'data': <String, dynamic>{
+            if (method == 'StartCascade') 'cascadeId': 'ssh-c1',
+            if (method == 'GetPermissionSettings' &&
+                service == _firstRemoteService)
+              'globalPreset': 'AGENT_PERMISSION_PRESET_AUTO',
             if (method == 'ListTerminals')
               'terminals': [
                 if (service == _firstRemoteService ||

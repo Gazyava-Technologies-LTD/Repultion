@@ -369,6 +369,13 @@ class ChatController {
     required bool isCloud,
     required ModelOption? model,
   }) {
+    final preset = _readEffectivePermissionPreset();
+    final autoExecPolicy = switch (preset) {
+      'AGENT_PERMISSION_PRESET_TURBO' => 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+      'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' =>
+        'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+      _ => 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+    };
     final plannerConfig = <String, dynamic>{
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
       'supportsLatexRendering': true,
@@ -379,7 +386,12 @@ class ChatController {
       if (!isCloud)
         'toolConfig': {
           'permissionConfig': {
-            'effectivePermissionPreset': _readEffectivePermissionPreset(),
+            'effectivePermissionPreset': preset,
+          },
+          'runCommand': {
+            'autoCommandConfig': {
+              'autoExecutionPolicy': autoExecPolicy,
+            },
           },
         },
     };
