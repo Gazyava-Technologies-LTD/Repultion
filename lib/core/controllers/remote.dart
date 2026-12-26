@@ -486,7 +486,6 @@ class RemoteController {
 
   Future<void> selectRemoteHost(String? remoteId) async {
     if (_session.disposed) return;
-    final context = _session.serverContext;
     final normalized = (remoteId ?? '').trim().isEmpty ? null : remoteId!.trim();
     final descriptor = normalized == null ? null : _connectedRemotes[normalized];
     if (_session.activeRemoteId == normalized &&
@@ -499,7 +498,7 @@ class RemoteController {
       _setExecutionMode('local');
     }
     final changed = _onRemoteChanged();
-    if (_session.disposed || context != _session.serverContext) return;
+    if (_session.disposed) return;
     _notify({
       ChangeSlice.server,
       ChangeSlice.workspace,
