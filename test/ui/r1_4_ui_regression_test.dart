@@ -451,41 +451,28 @@ void main() {
   });
 
   test('R1-3-13: plugin theme error/onError meets WCAG AA contrast', () {
-    final brightErrorTheme = buildAgyTheme(
-      brightness: Brightness.dark,
-      seedColor: const Color(kAgyDefaultSeedArgb),
-      pluginTheme: const PluginThemeInfo(
-        id: 'bright-err',
-        label: 'Bright Error',
-        mode: 'dark',
-        errorHex: '#FFFF00',
-      ),
-    );
-    expect(
-      _contrastRatio(
-        brightErrorTheme.colorScheme.error,
-        brightErrorTheme.colorScheme.onError,
-      ),
-      greaterThanOrEqualTo(4.5),
-    );
-
-    final darkErrorTheme = buildAgyTheme(
-      brightness: Brightness.light,
-      seedColor: const Color(kAgyDefaultSeedArgb),
-      pluginTheme: const PluginThemeInfo(
-        id: 'dark-err',
-        label: 'Dark Error',
-        mode: 'light',
-        errorHex: '#400000',
-      ),
-    );
-    expect(
-      _contrastRatio(
-        darkErrorTheme.colorScheme.error,
-        darkErrorTheme.colorScheme.onError,
-      ),
-      greaterThanOrEqualTo(4.5),
-    );
+    for (final (brightness, mode, hex) in [
+      (Brightness.dark, 'dark', '#FFFF00'),
+      (Brightness.dark, 'dark', '#400000'),
+      (Brightness.light, 'light', '#400000'),
+      (Brightness.light, 'light', '#FFFF00'),
+    ]) {
+      final theme = buildAgyTheme(
+        brightness: brightness,
+        seedColor: const Color(kAgyDefaultSeedArgb),
+        pluginTheme: PluginThemeInfo(
+          id: 'err-$mode-$hex',
+          label: 'Error $mode $hex',
+          mode: mode,
+          errorHex: hex,
+        ),
+      );
+      expect(
+        _contrastRatio(theme.colorScheme.error, theme.colorScheme.onError),
+        greaterThanOrEqualTo(4.5),
+        reason: '$mode $hex',
+      );
+    }
   });
 
   testWidgets('R1-3-13: command palette pluralizes conversation count accurately', (

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import 'agy_search_field.dart';
 import 'chat_composer_shortcuts.dart';
@@ -229,6 +230,8 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
             _filteredQuery = lowerQ;
             _filteredItems = nextItems;
           });
+        }).catchError((Object e, StackTrace st) {
+          reportCaughtError('COMMAND_PALETTE', e, st, 'DEBUG');
         }),
       );
     });

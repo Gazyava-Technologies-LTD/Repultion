@@ -71,7 +71,7 @@ Future<void> _createAutomationDialog(
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
+            onPressed: () => popRouteOnce(ctx, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
@@ -89,7 +89,7 @@ Future<void> _createAutomationDialog(
                 setState(() => validationError = 'Enter a prompt.');
                 return;
               }
-              Navigator.of(ctx).pop(true);
+              popRouteOnce(ctx, true);
             },
             child: const Text('Create via /schedule'),
           ),

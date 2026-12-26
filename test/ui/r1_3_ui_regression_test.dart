@@ -520,26 +520,61 @@ void main() {
       await insideImg.writeAsBytes(pngBytes);
     });
     addTearDown(() async {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
       if (await tmp.exists()) await tmp.delete(recursive: true);
     });
 
     await tester.pumpWidget(
       _wrap(
         SingleChildScrollView(
-          child: AgyMarkdownView(
-            data: '![Rel](logo.png)\n\n![Abs](${insideImg.path})',
-            untrustedReadme: true,
-            baseDirectory: baseDir.path,
-            onOpenFile: (_) {},
+          child: Column(
+            children: [
+              AgyMarkdownView(
+                key: const ValueKey('untrusted'),
+                data: '![Rel](logo.png)\n\n![Abs](${insideImg.path})',
+                untrustedReadme: true,
+                baseDirectory: baseDir.path,
+                onOpenFile: (_) {},
+              ),
+              AgyMarkdownView(
+                key: const ValueKey('control'),
+                data: '![Control](${insideImg.path})',
+                untrustedReadme: false,
+                baseDirectory: baseDir.path,
+                onOpenFile: (_) {},
+              ),
+            ],
           ),
         ),
       ),
     );
+    await tester.runAsync(() async {
+      final controlImg = find.descendant(
+        of: find.byKey(const ValueKey('control')),
+        matching: find.byType(Image),
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (controlImg.evaluate().isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await tester.pump();
+      }
+      expect(controlImg, findsOneWidget);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await tester.pump();
+    });
     await tester.pumpAndSettle();
 
-    expect(find.byType(Image), findsNothing);
+    final untrusted = find.byKey(const ValueKey('untrusted'));
+    expect(
+      find.descendant(of: untrusted, matching: find.byType(Image)),
+      findsNothing,
+    );
     final previews = tester
-        .widgetList<ChatImagePreview>(find.byType(ChatImagePreview))
+        .widgetList<ChatImagePreview>(
+          find.descendant(of: untrusted, matching: find.byType(ChatImagePreview)),
+        )
         .toList();
     expect(previews, hasLength(2));
     for (final preview in previews) {

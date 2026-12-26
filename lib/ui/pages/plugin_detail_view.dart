@@ -84,14 +84,24 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       _lastLoadedPluginKey = null;
       _savedOverrides.clear();
       _needsReloadAfterContextChange = true;
+      _loadingDetails = false;
+      _loadingAuth = false;
+      _loadingGrants = false;
       if (ctrl.serverStatus.isRunning) {
         unawaited(_loadExtras(force: true));
       } else if (mounted) {
-        setState(() {
-          _loadingDetails = false;
-          _loadingAuth = false;
-          _loadingGrants = false;
-        });
+        setState(() {});
+      }
+      return;
+    }
+    if (!ctrl.serverStatus.isRunning &&
+        (_loadingDetails || _loadingAuth || _loadingGrants)) {
+      _loadSeq++;
+      _loadingDetails = false;
+      _loadingAuth = false;
+      _loadingGrants = false;
+      if (mounted) {
+        setState(() {});
       }
       return;
     }
@@ -130,6 +140,9 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         oldWidget.controller != widget.controller) {
       _fetchedPlugin = null;
       _lastLoadedPluginKey = null;
+      _loadingDetails = false;
+      _loadingAuth = false;
+      _loadingGrants = false;
       _disposeVarControllers();
       _dirtyVars.clear();
       _lastSyncedVarValues.clear();

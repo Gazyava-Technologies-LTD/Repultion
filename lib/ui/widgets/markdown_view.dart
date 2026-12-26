@@ -827,7 +827,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
         return _MarkdownImageCard(
           source: block.text,
           alt: block.language,
-          onOpenFile: widget.onOpenFile,
+          onOpenFile: widget.untrustedReadme ? null : widget.onOpenFile,
           baseDirectory: widget.baseDirectory,
           workspaceRoot: widget.workspaceRoot,
           untrustedReadme: widget.untrustedReadme,

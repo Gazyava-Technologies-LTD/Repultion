@@ -73,6 +73,7 @@ mixin InspectorSession implements OverviewHost {
   bool showReviewSidebar = true;
   bool expandAllDiffHunks = false;
   bool reviewVisibilityCheckScheduled = false;
+  bool confirmingRevertHunk = false;
   ChatDraftTarget? fileCommentTarget;
   ChatDraftTarget? reviewCommentTarget;
   @override

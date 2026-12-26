@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart'
@@ -868,6 +867,8 @@ MermaidGraph parseMermaidForTest(String source) => parseMermaidDiagram(source);
 
 const _mermaidMaxNodes = 128;
 const _mermaidMaxEdges = 256;
+const _mermaidMaxSourceLength = 64 * 1024;
+const _mermaidMaxLines = 2048;
 
 MermaidGraph _emptyMermaidGraph(MermaidDiagramKind kind, bool horizontal) =>
     MermaidGraph._parsed(
@@ -879,9 +880,27 @@ MermaidGraph _emptyMermaidGraph(MermaidDiagramKind kind, bool horizontal) =>
     );
 
 MermaidGraph _parseMermaidDiagram(String source) {
-  final lines = const LineSplitter()
-      .convert(source)
-      .where((line) => line.length <= _mermaidLineLimit);
+  if (source.length > _mermaidMaxSourceLength) {
+    return _emptyMermaidGraph(MermaidDiagramKind.flowchart, false);
+  }
+  final lines = <String>[];
+  var start = 0;
+  while (start <= source.length && lines.length <= _mermaidMaxLines) {
+    final nl = source.indexOf('\n', start);
+    final end = nl == -1 ? source.length : nl;
+    if (end - start <= _mermaidLineLimit) {
+      var line = source.substring(start, end);
+      if (line.endsWith('\r')) {
+        line = line.substring(0, line.length - 1);
+      }
+      lines.add(line);
+    }
+    if (nl == -1) break;
+    start = nl + 1;
+  }
+  if (lines.length > _mermaidMaxLines) {
+    return _emptyMermaidGraph(MermaidDiagramKind.flowchart, false);
+  }
   var kind = MermaidDiagramKind.flowchart;
   var horizontal = false;
 

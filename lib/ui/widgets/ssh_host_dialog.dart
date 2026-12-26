@@ -98,7 +98,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
     );
     if (!mounted) return;
     if (res.ok && res.remoteId != null) {
-      Navigator.of(context).pop(res.remoteId);
+      popRouteOnce(context, res.remoteId);
     } else if (res.error != null) {
       setState(() => _localError = res.error);
     }

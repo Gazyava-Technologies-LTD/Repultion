@@ -1463,6 +1463,36 @@ void main() {
     expect(hugeBody.contains('\x1B'), isFalse);
     expect(hugeBody.contains('[38;2;'), isFalse);
     expect(hugeBody.endsWith('x' * 100), isTrue);
+
+    // CSI straddling scanStart whose cleaned tail fits inside the last 64 KiB:
+    // scanStart lands exactly on '0;10m' of '\x1B[38;2;0;10m'.
+    final csiBoundary =
+        '${'a' * 300000}\x1B[38;2;0;10m${'\x1B[0m' * 65510}${'y' * 99}';
+    ctrl.activeTerminal = TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: csiBoundary,
+    );
+    final csiBody = bodyOf(matchingMentions(ctrl, 'terminal').first.insertText);
+    expect(csiBody.contains('\x1B'), isFalse);
+    expect(csiBody.contains('0;10m'), isFalse);
+    expect(csiBody.endsWith('y' * 99), isTrue);
+
+    // OSC straddling scanStart whose terminated body fits inside the last 64 KiB.
+    final oscBoundary =
+        '${'a' * 1000}\x1B]0;${'t' * 262144}\x07\x1B[0;10m${'z' * 100}';
+    ctrl.activeTerminal = TerminalSession(
+      terminalId: 't1',
+      title: 'Build',
+      output: oscBoundary,
+    );
+    final oscBoundaryBody = bodyOf(
+      matchingMentions(ctrl, 'terminal').first.insertText,
+    );
+    expect(oscBoundaryBody.contains('\x1B'), isFalse);
+    expect(oscBoundaryBody.contains('0;10m'), isFalse);
+    expect(oscBoundaryBody.contains('t'), isFalse);
+    expect(oscBoundaryBody.endsWith('z' * 100), isTrue);
   });
 
   testWidgets(

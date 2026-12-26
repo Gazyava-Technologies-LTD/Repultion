@@ -321,14 +321,29 @@ class SwarmSnapshot {
   }
 }
 
+const int _kMaxSwarmScreenshotBytes = 15 * 1024 * 1024;
+
+@visibleForTesting
+Future<File?> debugResolveContainedScreenshotFile(
+  String path,
+  String? baseDir,
+) => _resolveContainedScreenshotFile(path, baseDir);
+
 Future<File?> _resolveContainedScreenshotFile(
   String path,
   String? baseDir,
 ) async {
+  if (baseDir == null || baseDir.isEmpty) return null;
   final file = File(path);
   try {
-    if (!await file.exists()) return null;
-    if (baseDir == null || baseDir.isEmpty) return file;
+    final stat = await file.stat();
+    const fileTypeMask = 0xf000;
+    const regularFileType = 0x8000;
+    if (stat.type != FileSystemEntityType.file ||
+        (!Platform.isWindows && (stat.mode & fileTypeMask) != regularFileType) ||
+        stat.size > _kMaxSwarmScreenshotBytes) {
+      return null;
+    }
     final resolvedBase = await Directory(baseDir).resolveSymbolicLinks();
     final resolvedFile = await file.resolveSymbolicLinks();
     if (!p.isWithin(resolvedBase, resolvedFile)) return null;
@@ -348,6 +363,9 @@ String? debugSwarmBrainRoot;
 bool debugIsSafeCascadeSegment(String cascadeId) =>
     _isSafeCascadeSegment(cascadeId);
 
+@visibleForTesting
+Future<String?> debugReadBoardTail(File file) => _readBoardTail(file);
+
 bool _isSafeCascadeSegment(String cascadeId) {
   if (cascadeId.isEmpty || cascadeId == '.' || cascadeId == '..') {
     return false;
@@ -366,7 +384,8 @@ bool _isSafeCascadeSegment(String cascadeId) {
 }
 
 Future<String?> _readBoardTail(File file) async {
-  if (!await file.exists()) return null;
+  final type = await FileSystemEntity.type(file.path, followLinks: false);
+  if (type != FileSystemEntityType.file) return null;
   final raf = await file.open();
   try {
     final total = await raf.length();

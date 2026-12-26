@@ -377,9 +377,15 @@ int _skipTruncatedOscTail(String output, int scanStart, int end) {
     if (code == 0x5C && i > 0 && output.codeUnitAt(i - 1) == 0x1B) {
       break;
     }
-    if (code == 0x1B && i + 1 < scanStart && output.codeUnitAt(i + 1) == 0x5D) {
-      inOsc = true;
-      break;
+    if (code == 0x1B && i + 1 < scanStart) {
+      final next = output.codeUnitAt(i + 1);
+      if (next == 0x5D) {
+        inOsc = true;
+        break;
+      }
+      if (next == 0x5B) {
+        break;
+      }
     }
   }
   // If we hit the lookback limit without a boundary, still skip a leading
@@ -406,7 +412,11 @@ int _skipTruncatedOscTail(String output, int scanStart, int end) {
         if (i + 1 < end && output.codeUnitAt(i + 1) == 0x5C) {
           return i + 2;
         }
-        if (i + 1 < end && output.codeUnitAt(i + 1) == 0x5D) break;
+        if (i + 1 < end &&
+            (output.codeUnitAt(i + 1) == 0x5D ||
+                output.codeUnitAt(i + 1) == 0x5B)) {
+          break;
+        }
       }
     }
   }

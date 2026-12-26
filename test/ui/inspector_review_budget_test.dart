@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/inspector/diff_store.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -222,5 +223,32 @@ void main() {
       running: 0,
     ));
     expect(tester.takeException(), isNull);
+  });
+
+  test('oversized diff stats return null instead of (0, 0) on repeat lookup', () {
+    final controller = _ReviewController();
+    addTearDown(controller.dispose);
+    final store = ReviewDiffStore(
+      readController: () => controller,
+      isMounted: () => true,
+      showsDiffs: () => true,
+      showsOverview: () => true,
+      readDiffComputer: () => null,
+      onChanged: () {},
+    );
+    final huge = List.generate(60000, (i) => 'line_$i = $i').join('\n');
+    final oversized = FileDiffItem(
+      uri: 'file:///huge.txt',
+      originalContent: huge,
+      modifiedContent: '$huge\nextra',
+    );
+    // First call records the snapshot in _oversizedStatsSnapshots.
+    expect(store.diffStatsOrScheduleAsync(oversized), isNull);
+    expect(store.isStatsOversized(oversized.uri), isTrue);
+    // Second call hits the _oversizedStatsSnapshots cache and must still return null.
+    final cached = store.diffStatsOrScheduleAsync(oversized);
+    expect(cached, isNull);
+    expect(cached, isNot((added: 0, removed: 0)));
+    expect(store.isStatsOversized(oversized.uri), isTrue);
   });
 }

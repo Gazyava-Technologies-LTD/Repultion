@@ -630,11 +630,13 @@ class InspectorReviewTab extends StatelessWidget {
           }
         },
         onRevertHunk: (uri, hunkIdx) async {
+          if (state.confirmingRevertHunk) return;
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
           final rendered = reviewFiles
               .where((file) => file.uri == uri)
               .firstOrNull;
           if (target == null || rendered == null || rendered.loading) return;
+          final generation = ctrl.workspaceGeneration;
           final String? patched;
           try {
             patched = revertReviewHunkContent(
@@ -655,29 +657,49 @@ class InspectorReviewTab extends StatelessWidget {
             }
             return;
           }
-          final confirmed = await showManagedDialog<bool>(
-            context: context,
-            builder: (dCtx) => AlertDialog(
-              title: Text('Revert hunk ${hunkIdx + 1} in ${target.displayName}?'),
-              content: Text(
-                patched == null
-                    ? 'This deletes the newly created file from disk.'
-                    : 'This restores hunk ${hunkIdx + 1} on disk to its state before the agent edited it.',
+          state.confirmingRevertHunk = true;
+          bool? confirmed;
+          try {
+            confirmed = await showManagedDialog<bool>(
+              context: context,
+              builder: (dCtx) => AlertDialog(
+                title: Text('Revert hunk ${hunkIdx + 1} in ${target.displayName}?'),
+                content: Text(
+                  patched == null
+                      ? 'This deletes the newly created file from disk.'
+                      : 'This restores hunk ${hunkIdx + 1} on disk to its state before the agent edited it.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => popRouteOnce(dCtx, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => popRouteOnce(dCtx, true),
+                    child: const Text('Revert'),
+                  ),
+                ],
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => popRouteOnce(dCtx, false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () => popRouteOnce(dCtx, true),
-                  child: const Text('Revert'),
-                ),
-              ],
-            ),
-          );
-          if (confirmed != true) return;
-          final ok = await ctrl.revertFileDiff(target, patched: patched);
+            );
+          } finally {
+            state.confirmingRevertHunk = false;
+          }
+          if (confirmed != true ||
+              !context.mounted ||
+              state.activeTab != InspectorTab.diffs ||
+              !identical(state.controller, ctrl) ||
+              ctrl.workspaceGeneration != generation) {
+            return;
+          }
+          final currentTarget = ctrl.activeDiffs
+              .where((d) => d.uri == uri)
+              .firstOrNull;
+          if (currentTarget == null ||
+              currentTarget.isNewFile != target.isNewFile ||
+              snapshotOf(currentTarget) != snapshotOf(target)) {
+            return;
+          }
+          final ok = await ctrl.revertFileDiff(currentTarget, patched: patched);
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
