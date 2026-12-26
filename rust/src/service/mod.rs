@@ -140,6 +140,7 @@ pub struct AgyService {
     rpcs: Arc<Mutex<RpcRegistry>>,
     stream_slots: Arc<Semaphore>,
     voice: crate::voice::VoiceController,
+    ssh_remotes: Arc<crate::ssh_remote::SshRemoteManager>,
 }
 
 impl AgyService {
@@ -189,6 +190,7 @@ impl AgyService {
             rpcs: Arc::new(Mutex::new(RpcRegistry::default())),
             stream_slots: Arc::new(Semaphore::new(MAX_ACTIVE_STREAMS)),
             voice: crate::voice::VoiceController::new(),
+            ssh_remotes: Arc::new(crate::ssh_remote::SshRemoteManager::new()),
         })
     }
 

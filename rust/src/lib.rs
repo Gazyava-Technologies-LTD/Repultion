@@ -8,6 +8,7 @@ pub mod diag_log;
 pub mod error;
 pub mod server;
 pub mod service;
+pub mod ssh_remote;
 pub mod voice;
 
 use std::ffi::{CStr, CString};

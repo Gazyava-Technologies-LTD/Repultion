@@ -157,10 +157,30 @@ impl AgyService {
         let owner = current
             .as_ref()
             .map_or(EventOwner::Global, |state| state.owner());
-        let client = current
-            .as_ref()
-            .and_then(|state| state.running.as_ref())
-            .map(|running| running.client.clone());
+        let (client, effective_service) = if let Some((remote_id, inner_service)) =
+            crate::ssh_remote::parse_remote_service_route(&service)
+        {
+            if let Some(remote_client) = self.ssh_remotes.client_for(&remote_id) {
+                (Some(remote_client), inner_service)
+            } else {
+                (
+                    current
+                        .as_ref()
+                        .and_then(|state| state.running.as_ref())
+                        .map(|running| running.client.clone()),
+                    service,
+                )
+            }
+        } else {
+            (
+                current
+                    .as_ref()
+                    .and_then(|state| state.running.as_ref())
+                    .map(|running| running.client.clone()),
+                service,
+            )
+        };
+        let service = effective_service;
         let Some(client) = client else {
             let wakeup = Self::finish_rpc(
                 &self.events,
@@ -187,6 +207,7 @@ impl AgyService {
         let budget = Arc::clone(&self.rpc_bytes);
         let events = Arc::clone(&self.events);
         let registry = Arc::clone(&self.rpcs);
+        let ssh_remotes = Arc::clone(&self.ssh_remotes);
         let task_key = key.clone();
         let task_owner = owner.clone();
         let (abort, registration) = RpcAbortHandle::new_pair();
@@ -209,12 +230,59 @@ impl AgyService {
                         crate::connect::check_rpc_body_size(raw.get().len(), &method)?;
                         Box::<str>::from(raw).into_string().into_bytes()
                     };
-                    client
-                        .call_unary_json(&service, &method, payload, |len| {
+
+                    if service == crate::ssh_remote::REMOTING_SERVICE
+                        && method == "DisconnectRemote"
+                    {
+                        if let Ok(val) = serde_json::from_slice::<Value>(&payload) {
+                            if let Some(rid) = val
+                                .get("remoteId")
+                                .or_else(|| val.get("remote_id"))
+                                .and_then(Value::as_str)
+                            {
+                                if ssh_remotes.disconnect(rid) {
+                                    return Ok(RawValue::from_string("{}".to_owned())
+                                        .expect("static valid json"));
+                                }
+                            }
+                        }
+                    }
+
+                    let rpc_res = client
+                        .call_unary_json(&service, &method, payload.clone(), |len| {
                             bytes.merge(Self::reserve_rpc_bytes(&budget, len)?);
                             Ok(())
                         })
-                        .await
+                        .await;
+
+                    if service == crate::ssh_remote::REMOTING_SERVICE {
+                        let is_unimplemented = matches!(
+                            &rpc_res,
+                            Err(CoreError::Rpc { code, .. }) if code == "unimplemented"
+                        );
+                        if is_unimplemented {
+                            let fallback_val = match method.as_str() {
+                                "ListConnectedRemotes" => Some(ssh_remotes.list_connected_json()),
+                                "ListRemotes" => Some(ssh_remotes.list_saved_json()),
+                                "SaveRemote" => {
+                                    if let Ok(val) = serde_json::from_slice::<Value>(&payload) {
+                                        ssh_remotes.save_remote_from_body(&val);
+                                    }
+                                    Some(serde_json::json!({}))
+                                }
+                                "DisconnectRemote" => Some(serde_json::json!({})),
+                                _ => None,
+                            };
+                            if let Some(val) = fallback_val {
+                                let encoded = serde_json::to_string(&val)?;
+                                return RawValue::from_string(encoded).map_err(|e| {
+                                    CoreError::Transport(format!("{method} fallback json: {e}"))
+                                });
+                            }
+                        }
+                    }
+
+                    rpc_res
                 },
                 registration,
             )

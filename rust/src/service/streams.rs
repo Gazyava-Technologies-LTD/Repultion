@@ -132,11 +132,31 @@ impl AgyService {
     ) -> CoreResult<()> {
         lock_or_recover(&self.rpcs).ensure_open()?;
         let mut current = lock_or_recover(&server);
-        let client = current
-            .running
-            .as_ref()
-            .map(|running| running.client.clone())
-            .ok_or(CoreError::NotRunning)?;
+        let (client, service) = if let Some((remote_id, inner_service)) =
+            crate::ssh_remote::parse_remote_service_route(&service)
+        {
+            if let Some(remote_client) = self.ssh_remotes.client_for(&remote_id) {
+                (remote_client, inner_service)
+            } else {
+                (
+                    current
+                        .running
+                        .as_ref()
+                        .map(|running| running.client.clone())
+                        .ok_or(CoreError::NotRunning)?,
+                    service,
+                )
+            }
+        } else {
+            (
+                current
+                    .running
+                    .as_ref()
+                    .map(|running| running.client.clone())
+                    .ok_or(CoreError::NotRunning)?,
+                service,
+            )
+        };
         let body: Value = if body_json.trim().is_empty() {
             json!({})
         } else {
@@ -158,13 +178,14 @@ impl AgyService {
 
         let events = Arc::clone(&self.events);
         let server = Arc::clone(&server);
+        let ssh_remotes = Arc::clone(&self.ssh_remotes);
         let id_clone = stream_id.clone();
 
         let handle = self.rt.spawn(async move {
             let events_for_msg = Arc::clone(&events);
             let server_for_msg = Arc::clone(&server);
             let id_for_msg = id_clone.clone();
-            let res = client
+            let mut res = client
                 .call_server_stream_with_backpressure(
                     &service,
                     &method,
@@ -187,6 +208,54 @@ impl AgyService {
                     },
                 )
                 .await;
+
+            // Antigravity 2.43.0+ removed `exa.remoting.RemotingService` from `language_server`
+            // and moved SSH bootstrapping into the desktop client. Fall back transparently to
+            // our native SSH SOCKS5 tunnel when the local server reports `unimplemented`.
+            if service == crate::ssh_remote::REMOTING_SERVICE
+                && method == "ConnectRemote"
+                && matches!(&res, Err(CoreError::Rpc { code, .. }) if code == "unimplemented")
+            {
+                let hop = body
+                    .get("remoteMultiHop")
+                    .or_else(|| body.get("remote_multi_hop"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                res = match ssh_remotes.connect_remote(&hop).await {
+                    Ok(remote_id) => {
+                        let msg = json!({
+                            "remoteId": remote_id,
+                            "status": {
+                                "code": 0,
+                                "message": "Connected via SSH tunnel",
+                            },
+                        });
+                        match serde_json::to_string(&msg)
+                            .map_err(CoreError::from)
+                            .and_then(|s| {
+                                let len = s.len();
+                                RawValue::from_string(s)
+                                    .map(|raw| (raw, len))
+                                    .map_err(CoreError::from)
+                            }) {
+                            Ok((payload, len)) => {
+                                Self::push_stream_event_into(
+                                    &server,
+                                    generation,
+                                    &events,
+                                    &id_clone,
+                                    payload,
+                                    len,
+                                )
+                                .await
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                    Err(err) => Err(err),
+                };
+            }
 
             let wakeup = lock_or_recover(&server).finish_stream(
                 id_clone,
