@@ -107,6 +107,62 @@ class _SplitChatPaneState extends State<SplitChatPane> {
   }
 }
 
+String _resolveSideQuestionTitle(AgyController ctrl, String? cid) {
+  if (cid == null || cid.isEmpty) return 'Side Question (/btw)';
+  final conv = ctrl.conversations
+      .where((c) => c.cascadeId == cid)
+      .firstOrNull;
+  final sideEntry = ctrl.sideQuestions
+      .where((e) => e.cascadeId == cid)
+      .firstOrNull;
+  final convTitle = conv?.title.trim() ?? '';
+  if (convTitle.isNotEmpty &&
+      convTitle != 'New Conversation' &&
+      convTitle != 'Side Question') {
+    return convTitle;
+  }
+  if (sideEntry != null &&
+      sideEntry.title.trim().isNotEmpty &&
+      sideEntry.title != 'Side Question') {
+    return sideEntry.title;
+  }
+  return 'Side Question';
+}
+
+String _latestSplitReplySnippet(List<ChatStep> steps) {
+  for (var i = steps.length - 1; i >= 0; i--) {
+    final s = steps[i];
+    if (s.kind == ChatStepKind.plannerResponse && s.text.trim().isNotEmpty) {
+      return s.text;
+    }
+  }
+  return '';
+}
+
+void _insertSideQuestionToMain(
+  BuildContext context,
+  AgyController ctrl,
+  String cid, {
+  String? replyText,
+}) {
+  final snippetSource = (replyText != null && replyText.trim().isNotEmpty)
+      ? replyText
+      : _latestSplitReplySnippet(ctrl.splitVisibleSteps);
+  if (snippetSource.trim().isNotEmpty) {
+    ctrl.recordConversationSnippet(cid, snippetSource);
+  }
+  final title = _resolveSideQuestionTitle(ctrl, cid);
+  final inserted = ctrl.appendToChatDraft('@[$title](conversation://$cid) ');
+  if (inserted && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Inserted into main conversation'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+}
+
 class _SplitHeader extends StatelessWidget {
   const _SplitHeader(this.ctrl);
 
@@ -125,13 +181,8 @@ class _SplitHeader extends StatelessWidget {
     final conv = ctrl.conversations
         .where((c) => c.cascadeId == cid)
         .firstOrNull;
-    final sideEntry = ctrl.sideQuestions
-        .where((e) => e.cascadeId == cid)
-        .firstOrNull;
     final title = ctrl.splitIsSideQuestion
-        ? (sideEntry != null && sideEntry.title != 'Side Question'
-              ? sideEntry.title
-              : 'Side Question (/btw)')
+        ? _resolveSideQuestionTitle(ctrl, cid)
         : (conv?.title ?? 'Split View');
 
     return Padding(
@@ -164,19 +215,7 @@ class _SplitHeader extends StatelessWidget {
             IconButton(
               tooltip: 'Insert to main conversation',
               visualDensity: VisualDensity.compact,
-              onPressed: () {
-                final inserted = ctrl.appendToChatDraft(
-                  '@[$title](conversation://$cid) ',
-                );
-                if (inserted && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Inserted into main conversation'),
-                      duration: Duration(seconds: 2),
-                    ),
-                  );
-                }
-              },
+              onPressed: () => _insertSideQuestionToMain(context, ctrl, cid),
               icon: const Icon(Icons.reply_rounded, size: 16),
             ),
           IconButton(
@@ -215,6 +254,10 @@ class _SplitHistory extends StatefulWidget {
 class _SplitHistoryState extends State<_SplitHistory> {
   final _scrollController = SmoothScrollController(keepScrollOffset: false);
   List<ChatStep>? _cachedSteps;
+  bool _cachedShowInherited = false;
+  int _cachedBoundaryIdx = -1;
+  String? _lastHistoryCascadeId;
+  bool _showInheritedContext = false;
   List<ChatTimelineEntry> _entries = const [];
   List<String> _entryIds = const [];
 
@@ -239,17 +282,66 @@ class _SplitHistoryState extends State<_SplitHistory> {
   List<ChatTimelineEntry> _buildEntries(List<ChatStep> visible) =>
       buildChatTimelineEntries(visible);
 
+  int _findSideQuestionBoundaryIndex(List<ChatStep> allSteps) {
+    if (!ctrl.splitIsSideQuestion) return -1;
+    var explicitBoundary = -1;
+    var lastInherited = -1;
+    for (final s in allSteps) {
+      if (s.isSideQuestionBoundary) {
+        explicitBoundary = s.index;
+      } else if (s.isInheritedFromFork) {
+        lastInherited = s.index;
+      }
+    }
+    return explicitBoundary >= 0 ? explicitBoundary : lastInherited;
+  }
+
   Widget _buildHistory(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final cascadeId = ctrl.splitCascadeId;
+    if (cascadeId != _lastHistoryCascadeId) {
+      _lastHistoryCascadeId = cascadeId;
+      _showInheritedContext = false;
+    }
     final visible = ctrl.splitVisibleSteps;
-    if (!identical(_cachedSteps, visible)) {
+    final boundaryIdx = _findSideQuestionBoundaryIndex(ctrl.splitSteps);
+    final inheritedVisible = boundaryIdx >= 0
+        ? visible.where((s) => s.index <= boundaryIdx).toList(growable: false)
+        : const <ChatStep>[];
+    final effectiveVisible = (boundaryIdx >= 0 && !_showInheritedContext)
+        ? visible.where((s) => s.index > boundaryIdx).toList(growable: false)
+        : visible;
+
+    if (ctrl.splitIsSideQuestion && cascadeId != null && cascadeId.isNotEmpty) {
+      final latestReply = _latestSplitReplySnippet(effectiveVisible);
+      if (latestReply.isNotEmpty) {
+        ctrl.recordConversationSnippet(cascadeId, latestReply);
+      }
+    }
+
+    if (!identical(_cachedSteps, visible) ||
+        _cachedShowInherited != _showInheritedContext ||
+        _cachedBoundaryIdx != boundaryIdx) {
       _cachedSteps = visible;
-      _entries = _buildEntries(visible).reversed.toList(growable: false);
+      _cachedShowInherited = _showInheritedContext;
+      _cachedBoundaryIdx = boundaryIdx;
+      _entries = _buildEntries(effectiveVisible).reversed.toList(growable: false);
       final ids = ChatTimelineEntry.idsFor(_entries.reversed);
       _entryIds = [for (final entry in _entries) ids[entry]!];
     }
+
+    String startedFromSnippet = '';
+    if (inheritedVisible.isNotEmpty) {
+      for (var i = inheritedVisible.length - 1; i >= 0; i--) {
+        final s = inheritedVisible[i];
+        if (s.kind == ChatStepKind.userInput && s.text.trim().isNotEmpty) {
+          startedFromSnippet = s.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+          break;
+        }
+      }
+    }
+
     final entries = _entries;
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     bool isActive(int index, ChatTimelineEntry entry) =>
@@ -261,117 +353,195 @@ class _SplitHistoryState extends State<_SplitHistory> {
         (entry.step!.text.trim().isNotEmpty ||
             entry.step!.mediaBase64.isNotEmpty);
 
-    return entries.isEmpty || cascadeId == null
-        ? Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 260),
-                child: Text(
-                  ctrl.splitIsSideQuestion
-                      ? 'Ask a side question without interrupting the main chat.'
-                      : 'Waiting for response…',
-                  textAlign: TextAlign.center,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
+    if (entries.isEmpty && inheritedVisible.isEmpty || cascadeId == null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 260),
+            child: Text(
+              ctrl.splitIsSideQuestion
+                  ? 'Ask a side question without interrupting the main chat.'
+                  : 'Waiting for response…',
+              textAlign: TextAlign.center,
+              style: textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
             ),
-          )
-        : LayoutBuilder(
-            builder: (context, constraints) => ChatTimelineView(
-              scopeId: (ctrl, cascadeId),
-              scrollController: _scrollController,
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-              entryIds: _entryIds,
-              estimateExtent: (index) {
-                final entry = entries[index];
-                return entry.estimateExtent(
-                  width: constraints.maxWidth - 24,
-                  textScale: textScale,
-                  isActiveTurn: isActive(index, entry),
-                  showActionBar: isReply(entry),
-                );
-              },
-              itemBuilder: (context, index) {
-                final entry = entries[index];
-                final step = entry.step;
-                if (step == null) {
-                  return WorkStepsGroupCard(
-                    steps: entry.workGroup!,
-                    showThinking: ctrl.settings.showThinking,
-                    codeFontSize: ctrl.settings.codeFontSize,
-                    isActiveTurn: isActive(index, entry),
-                    conversationRunning: ctrl.splitIsRunning,
-                    focusTitle: entry.focusTitle,
-                    onOpenFile: widget.onOpenFile,
-                  );
-                }
+          ),
+        ),
+      );
+    }
 
-                void respond(bool allow) {
-                  final payload = interactionDecision(step, allow: allow);
-                  if (payload == null) return;
-                  unawaited(
-                    ctrl.respondToInteraction(
-                      cascadeId: cascadeId,
-                      stepIndex: step.index,
-                      interactionPayload: payload,
-                    ),
-                  );
-                }
-
-                return ChatStepCard(
-                  step: step,
-                  showThinking: ctrl.settings.showThinking,
-                  codeFontSize: ctrl.settings.codeFontSize,
-                  conversationRunning: ctrl.splitIsRunning,
-                  showActionBar: isReply(entry),
-                  controller: ctrl,
-                  cascadeId: ctrl.splitCascadeId,
-                  onOpenFile: widget.onOpenFile,
-                  onOpenCustomization: widget.onOpenCustomization,
-                  onOpenSidecar: widget.onOpenSidecar,
-                  onOpenConversation: widget.onOpenConversation,
-                  onOpenMcpAppInSidePane: widget.onOpenMcpAppInSidePane,
-                  onAddToChat: (quote) {
-                    final quoted = quote
-                        .split('\n')
-                        .map((l) => '> $l')
-                        .join('\n');
-                    final inserted = ctrl.appendToChatDraft('$quoted\n\n');
-                    if (inserted && context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Inserted into main conversation'),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
-                    }
-                  },
-                  onApproveInteraction: () => respond(true),
-                  onRejectInteraction: () => respond(false),
-                  interactionBusy: ctrl.isInteractionPending(
-                    cascadeId,
-                    step.index,
-                  ),
-                  interactionAnswered: ctrl.isInteractionAnswered(
-                    cascadeId,
-                    step.index,
-                  ),
-                  onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
-                      unawaited(
-                        ctrl.submitAskQuestion(
-                          step.index,
-                          responses,
-                          cancelled: cancelled,
-                          cascadeId: cascadeId,
-                        ),
-                      ),
-                );
-              },
-            ),
+    final timeline = LayoutBuilder(
+      builder: (context, constraints) => ChatTimelineView(
+        scopeId: (ctrl, cascadeId, _showInheritedContext),
+        scrollController: _scrollController,
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+        entryIds: _entryIds,
+        estimateExtent: (index) {
+          final entry = entries[index];
+          return entry.estimateExtent(
+            width: constraints.maxWidth - 24,
+            textScale: textScale,
+            isActiveTurn: isActive(index, entry),
+            showActionBar: isReply(entry),
           );
+        },
+        itemBuilder: (context, index) {
+          final entry = entries[index];
+          final step = entry.step;
+          if (step == null) {
+            return WorkStepsGroupCard(
+              steps: entry.workGroup!,
+              showThinking: ctrl.settings.showThinking,
+              codeFontSize: ctrl.settings.codeFontSize,
+              isActiveTurn: isActive(index, entry),
+              conversationRunning: ctrl.splitIsRunning,
+              focusTitle: entry.focusTitle,
+              phaseEndAt: entry.phaseEndAt,
+              onOpenFile: widget.onOpenFile,
+            );
+          }
+
+          void respond(bool allow) {
+            final payload = interactionDecision(step, allow: allow);
+            if (payload == null) return;
+            unawaited(
+              ctrl.respondToInteraction(
+                cascadeId: cascadeId,
+                stepIndex: step.index,
+                interactionPayload: payload,
+              ),
+            );
+          }
+
+          return ChatStepCard(
+            step: step,
+            showThinking: ctrl.settings.showThinking,
+            codeFontSize: ctrl.settings.codeFontSize,
+            conversationRunning: ctrl.splitIsRunning,
+            showActionBar: isReply(entry),
+            turnTiming: isReply(entry)
+                ? TurnElapsedTiming.forStep(ctrl.splitSteps, step.index)
+                : null,
+            onInsertToMain: (ctrl.splitIsSideQuestion && isReply(entry))
+                ? () => _insertSideQuestionToMain(
+                    context,
+                    ctrl,
+                    cascadeId,
+                    replyText: step.text,
+                  )
+                : null,
+            controller: ctrl,
+            cascadeId: ctrl.splitCascadeId,
+            onOpenFile: widget.onOpenFile,
+            onOpenCustomization: widget.onOpenCustomization,
+            onOpenSidecar: widget.onOpenSidecar,
+            onOpenConversation: widget.onOpenConversation,
+            onOpenMcpAppInSidePane: widget.onOpenMcpAppInSidePane,
+            onAddToChat: (quote) {
+              final quoted = quote
+                  .split('\n')
+                  .map((l) => '> $l')
+                  .join('\n');
+              final inserted = ctrl.appendToChatDraft('$quoted\n\n');
+              if (inserted && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Inserted into main conversation'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              }
+            },
+            onApproveInteraction: () => respond(true),
+            onRejectInteraction: () => respond(false),
+            interactionBusy: ctrl.isInteractionPending(
+              cascadeId,
+              step.index,
+            ),
+            interactionAnswered: ctrl.isInteractionAnswered(
+              cascadeId,
+              step.index,
+            ),
+            onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
+                unawaited(
+                  ctrl.submitAskQuestion(
+                    step.index,
+                    responses,
+                    cancelled: cancelled,
+                    cascadeId: cascadeId,
+                  ),
+                ),
+          );
+        },
+      ),
+    );
+
+    if (inheritedVisible.isEmpty) return timeline;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHigh.withValues(alpha: 0.65),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.subdirectory_arrow_left_rounded,
+                  size: 13,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    startedFromSnippet.isNotEmpty
+                        ? 'Started from "$startedFromSnippet"'
+                        : 'Started from parent conversation (${inheritedVisible.length} steps)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => setState(
+                    () => _showInheritedContext = !_showInheritedContext,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      _showInheritedContext ? 'Hide' : 'Show',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(child: timeline),
+      ],
+    );
   }
 }
 
@@ -391,15 +561,6 @@ class _SplitInsertBanner extends StatelessWidget {
           ctrl.splitVisibleSteps.isEmpty) {
         return const SizedBox.shrink();
       }
-      final sideEntry = ctrl.sideQuestions
-          .where((e) => e.cascadeId == cid)
-          .firstOrNull;
-      final conv = ctrl.conversations
-          .where((c) => c.cascadeId == cid)
-          .firstOrNull;
-      final title = (sideEntry != null && sideEntry.title != 'Side Question')
-          ? sideEntry.title
-          : (conv?.title ?? 'Side Question');
       final scheme = Theme.of(context).colorScheme;
       final textTheme = Theme.of(context).textTheme;
       return Padding(
@@ -407,19 +568,7 @@ class _SplitInsertBanner extends StatelessWidget {
         child: Align(
           alignment: AlignmentDirectional.centerStart,
           child: OutlinedButton.icon(
-            onPressed: () {
-              final inserted = ctrl.appendToChatDraft(
-                '@[$title](conversation://$cid) ',
-              );
-              if (inserted && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Inserted into main conversation'),
-                    duration: Duration(seconds: 2),
-                  ),
-                );
-              }
-            },
+            onPressed: () => _insertSideQuestionToMain(context, ctrl, cid),
             style: OutlinedButton.styleFrom(
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

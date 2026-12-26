@@ -49,6 +49,8 @@ class ChatComposerState extends State<ChatComposer> {
   late final ComposerTextEditingController _inputCtrl =
       ComposerTextEditingController(
         resolveCommandIcon: _resolveInlineCommandIcon,
+        resolveConversationChip: (cid, fallback) =>
+            widget.controller.conversationChipInfo(cid, fallbackTitle: fallback),
       );
   late final FocusNode _inputFocusNode;
   final _composerStatusScrollCtrl = ScrollController(keepScrollOffset: false);
@@ -96,10 +98,7 @@ class ChatComposerState extends State<ChatComposer> {
     _lastCascadeId = ctrl.activeCascadeId;
     _lastNewDraftRevision = ctrl.newDraftRevision;
     final savedText = ctrl.getDraftText(_lastCascadeId);
-    _inputCtrl.value = TextEditingValue(
-      text: savedText,
-      selection: TextSelection.collapsed(offset: savedText.length),
-    );
+    _inputCtrl.setSerializedText(savedText);
     _hasInput = savedText.trim().isNotEmpty;
     _attachments.addAll(ctrl.getDraftAttachments(_lastCascadeId));
     _inputCtrl.addListener(_onInputChanged);
@@ -166,20 +165,17 @@ class ChatComposerState extends State<ChatComposer> {
       _mentionSearchRequestId++;
     }
     final text = ctrl.getDraftText(id);
-    if (text != _inputCtrl.text) {
+    if (text != _inputCtrl.serializedText) {
       final selection = _inputCtrl.selection;
       final keepSelection =
           !changedConversation &&
-          text.startsWith(_inputCtrl.text) &&
-          selection.isValid &&
-          selection.end <= text.length;
+          text.startsWith(_inputCtrl.serializedText) &&
+          selection.isValid;
       _syncingDraft = true;
       try {
-        _inputCtrl.value = TextEditingValue(
-          text: text,
-          selection: keepSelection
-              ? selection
-              : TextSelection.collapsed(offset: text.length),
+        _inputCtrl.setSerializedText(
+          text,
+          selection: keepSelection ? selection : null,
         );
       } finally {
         _syncingDraft = false;
@@ -807,8 +803,11 @@ class ChatComposerState extends State<ChatComposer> {
 
   void _onInputChanged() {
     final text = _inputCtrl.text;
-    if (!_syncingDraft) widget.controller.setDraftText(_lastCascadeId, text);
-    final nextHasInput = text.trim().isNotEmpty;
+    final serialized = _inputCtrl.serializedText;
+    if (!_syncingDraft) {
+      widget.controller.setDraftText(_lastCascadeId, serialized);
+    }
+    final nextHasInput = serialized.trim().isNotEmpty;
     final rawCursor = _inputCtrl.selection.baseOffset;
     final cursor = rawCursor >= 0
         ? rawCursor.clamp(0, text.length)
@@ -962,7 +961,7 @@ class ChatComposerState extends State<ChatComposer> {
         isImeComposing(_inputCtrl.value)) {
       return;
     }
-    final text = _inputCtrl.text.trim();
+    final text = _inputCtrl.serializedText.trim();
     final staged = List<PendingAttachment>.from(_attachments);
     if (text.isEmpty && staged.isEmpty) return;
     ctrl.clearDraft(_lastCascadeId);
@@ -1027,7 +1026,7 @@ class ChatComposerState extends State<ChatComposer> {
   }
 
   void insertInputPrefix(String snippet) {
-    final cur = _inputCtrl.text;
+    final cur = _inputCtrl.serializedText;
     final next = cur.isEmpty || cur.endsWith(' ') || cur.endsWith('\n')
         ? '$cur$snippet'
         : '$cur $snippet';
@@ -1035,10 +1034,7 @@ class ChatComposerState extends State<ChatComposer> {
       _slashOpenedExplicitly = true;
       _slashExplicitPrefix = next.substring(0, next.length - 1);
     }
-    _inputCtrl.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: next.length),
-    );
+    _inputCtrl.setSerializedText(next);
     _inputFocusNode.requestFocus();
   }
 

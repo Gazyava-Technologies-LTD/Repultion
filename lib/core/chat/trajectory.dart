@@ -388,14 +388,22 @@ class TrajectoryController {
         final List<dynamic> l => l,
         _ => const <dynamic>[],
       };
-      _ingestGeneratorMetadatas(list);
+      _ingestGeneratorMetadatas(list, replace: true);
       _notify({ChangeSlice.mainConversation});
     } catch (e) {
       _reportCaught('GEN_METADATA', e, null, 'DEBUG');
     }
   }
 
-  void _ingestGeneratorMetadatas(List<dynamic> list) {
+  void _ingestGeneratorMetadatas(
+    List<dynamic> list, {
+    List<dynamic>? indices,
+    bool replace = false,
+  }) {
+    if (replace && list.isNotEmpty) {
+      _state.genCallUsage.clear();
+      _state.stepTokenUsage.clear();
+    }
     final fallbackMaxStep = _state.activeStepsByIndex.isNotEmpty
         ? _state.activeStepsByIndex.keys.reduce((a, b) => a > b ? a : b)
         : -1;
@@ -413,18 +421,20 @@ class TrajectoryController {
       if (usageMap == null) continue;
       final usage = StepTokenUsage.fromUsageJson(usageMap);
       if (!usage.hasData) continue;
-      final indices = switch (item['stepIndices']) {
+      final rawStepIndices = switch (item['stepIndices']) {
         final List<dynamic> l => l,
         _ => const <dynamic>[],
       };
+      final parsedSteps = <int>[];
       var maxIdx = -1;
-      for (final rawIdx in indices) {
+      for (final rawIdx in rawStepIndices) {
         final idx = switch (rawIdx) {
           final num n when n.isFinite => n.toInt(),
           final Object o => int.tryParse(o.toString()),
           null => null,
         };
         if (idx != null) {
+          parsedSteps.add(idx);
           _state.stepTokenUsage[idx] = usage;
           if (idx > maxIdx) maxIdx = idx;
         }
@@ -433,11 +443,35 @@ class TrajectoryController {
         maxIdx = fallbackMaxStep;
       }
       if (maxIdx >= 0) {
-        final execId = item['executionId']?.toString() ?? '';
-        final msgId = usageMap['messageId']?.toString() ?? '';
-        final key = execId.isNotEmpty
-            ? execId
-            : (msgId.isNotEmpty ? msgId : 'call_${i}_step_$maxIdx');
+        int? metaIndex;
+        if (indices != null && i < indices.length) {
+          final rawMetaIdx = indices[i];
+          metaIndex = switch (rawMetaIdx) {
+            final num n when n.isFinite => n.toInt(),
+            final Object o => int.tryParse(o.toString()),
+            null => null,
+          };
+        } else if (replace) {
+          metaIndex = i;
+        }
+        final msgId = (usageMap['messageId'] ?? usageMap['message_id'])
+                ?.toString()
+                .trim() ??
+            '';
+        // Never key solely by `executionId`: a single turn shares one
+        // executionId across all tool/planner LLM calls, which overwrote
+        // earlier calls and underreported multi-call turns.
+        final String key;
+        if (metaIndex != null) {
+          key = 'meta:$metaIndex';
+        } else if (msgId.isNotEmpty) {
+          key = 'msg:$msgId';
+        } else if (parsedSteps.isNotEmpty) {
+          parsedSteps.sort();
+          key = 'steps:${parsedSteps.join(",")}';
+        } else {
+          key = 'call_${i}_step_$maxIdx';
+        }
         _state.genCallUsage[key] = (maxStep: maxIdx, usage: usage);
       }
     }
@@ -726,6 +760,9 @@ class TrajectoryController {
         if (genUpd != null && genUpd['generatorMetadatas'] is List) {
           _ingestGeneratorMetadatas(
             genUpd['generatorMetadatas'] as List<dynamic>,
+            indices: genUpd['indices'] is List
+                ? genUpd['indices'] as List<dynamic>
+                : null,
           );
         }
       }
@@ -760,6 +797,7 @@ class TrajectoryController {
           if (wasBusy &&
               !(_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
                   true)) {
+            unawaited(loadGeneratorMetadata(activeId));
             unawaited(_refreshConversations());
             _desktop.triggerNotification(
               isPermission: false,

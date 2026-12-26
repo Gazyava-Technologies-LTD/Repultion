@@ -35,13 +35,18 @@ typedef _GroupExtentEstimate = ({
 class ChatTimelineEntry {
   const ChatTimelineEntry.single(this.step)
     : workGroup = null,
-      focusTitle = null;
-  const ChatTimelineEntry.workGroup(this.workGroup, {this.focusTitle})
-    : step = null;
+      focusTitle = null,
+      phaseEndAt = null;
+  const ChatTimelineEntry.workGroup(
+    this.workGroup, {
+    this.focusTitle,
+    this.phaseEndAt,
+  }) : step = null;
 
   final ChatStep? step;
   final List<ChatStep>? workGroup;
   final String? focusTitle;
+  final DateTime? phaseEndAt;
 
   static final _stepExtentCache = Expando<_ExtentEstimate>('stepExtentCache');
   static final _groupExtentCache = Expando<_GroupExtentEstimate>(

@@ -49,6 +49,17 @@ mixin ChatApi {
   List<({String cascadeId, String title})> get sideQuestions =>
       conversationState.sideQuestions;
 
+  void recordConversationSnippet(String cascadeId, String rawText) =>
+      conversationState.recordConversationSnippet(cascadeId, rawText);
+
+  ({String title, String snippet}) conversationChipInfo(
+    String cascadeId, {
+    String fallbackTitle = '',
+  }) => conversationState.conversationChipInfo(
+    cascadeId,
+    fallbackTitle: fallbackTitle,
+  );
+
   List<ChatStep> get splitSteps => conversationState.splitSteps;
 
   List<ChatStep> get splitVisibleSteps => conversationState.splitVisibleSteps;
@@ -82,9 +93,18 @@ mixin ChatApi {
       conversationState.tokenUsageForStep(stepIndex);
 
   /// Aggregates token usage across all LLM calls in the current turn
-  /// (from the preceding `userInput` step up to [stepIndex] inclusive).
+  /// (from the preceding `userInput` step up to the next `userInput` step).
   StepTokenUsage? turnTokenUsageForStep(int stepIndex) =>
       conversationState.turnTokenUsageForStep(stepIndex);
+
+  /// Aggregates token usage across all LLM calls in the active conversation.
+  StepTokenUsage? get conversationTokenUsage =>
+      conversationState.conversationTokenUsage;
+
+  /// Wall-clock elapsed time for the single turn ending at [stepIndex]
+  /// (from its preceding `userInput` to the output step).
+  TurnElapsedTiming? turnElapsedForStep(int stepIndex) =>
+      conversationState.turnElapsedForStep(stepIndex);
 
   @visibleForTesting
   int get debugSessionCloudConversationCount =>

@@ -5,6 +5,7 @@ import '../diag_reporter.dart';
 import 'attachment.dart';
 import 'parsing.dart';
 import 'plugin.dart';
+import 'usage.dart' show StepTokenUsage, formatTokenCount;
 
 class SlashCommandItem {
   const SlashCommandItem({
@@ -316,6 +317,30 @@ class ChatStep {
           !waitingForInteraction &&
           requestedInteraction?.isNotEmpty != true);
 
+  /// True for the server-inserted ephemeral boundary separating inherited
+  /// parent-conversation history from a `/btw` side question.
+  bool get isSideQuestionBoundary {
+    if (!rawType.toUpperCase().contains('EPHEMERAL')) return false;
+    final eph = raw['ephemeralMessage'];
+    if (eph is! Map) return false;
+    final ephMeta = eph['metadata'];
+    if (ephMeta is Map &&
+        (ephMeta.containsKey('side_question_boundary') ||
+            ephMeta.containsKey('sideQuestionBoundary'))) {
+      return true;
+    }
+    final content = (eph['content']?.toString() ?? '').toLowerCase();
+    return content.contains('side question');
+  }
+
+  /// True for steps cloned from a parent conversation via `forkFrom`.
+  bool get isInheritedFromFork {
+    final meta = raw['metadata'];
+    return meta is Map &&
+        (meta['sourceTrajectoryStepInfo'] != null ||
+            meta['source_trajectory_step_info'] != null);
+  }
+
   /// Internal protocol/bookkeeping steps that Antigravity 2.0 hides from the
   /// user-facing timeline (e.g. `SYSTEM_MESSAGE`, `GENERIC`, `CHECKPOINT`).
   bool get isInternalStep {
@@ -585,8 +610,23 @@ class ChatStep {
       final items = rawItems is List ? rawItems : const [];
       final buf = StringBuffer();
       for (final item in items) {
-        if (item is Map<String, dynamic> && item['text'] != null) {
+        if (item is! Map<String, dynamic>) continue;
+        if (item['text'] != null) {
           buf.write(item['text']);
+          continue;
+        }
+        final scope = item['item'];
+        if (scope is Map<String, dynamic>) {
+          final conv = scope['conversation'];
+          if (conv is Map<String, dynamic>) {
+            final cid = conv['id']?.toString().trim() ?? '';
+            final title = (conv['title']?.toString().trim() ?? '').isNotEmpty
+                ? conv['title'].toString().trim()
+                : cid;
+            if (cid.isNotEmpty) {
+              buf.write('@[$title](conversation://$cid)');
+            }
+          }
         }
       }
       final text = buf.isNotEmpty
@@ -1151,6 +1191,389 @@ String formatThoughtDuration(Duration d) {
   final days = totalSeconds ~/ 86400;
   final remHours = (totalSeconds % 86400) ~/ 3600;
   return remHours == 0 ? '${days}d' : '${days}d ${remHours}h';
+}
+
+/// Formats a completed work-group duration matching Antigravity 2.0:
+/// `<1s`, `18s`, `57s` under 1 minute; rounded whole minutes (`3m`, `5m`, `7m`)
+/// from 1 minute up to 1 hour; `1h` / `1h 5m` for hours; `1d` / `1d 2h` for days.
+String formatWorkedDuration(Duration d) {
+  if (d.inMilliseconds < 1000) return '<1s';
+  final totalSeconds = d.inSeconds;
+  if (totalSeconds < 60) return '${totalSeconds}s';
+  final roundedMinutes = (totalSeconds / 60).round();
+  if (roundedMinutes < 60) return '${roundedMinutes}m';
+  if (roundedMinutes < 1440) {
+    final hours = roundedMinutes ~/ 60;
+    final remMins = roundedMinutes % 60;
+    return remMins == 0 ? '${hours}h' : '${hours}h ${remMins}m';
+  }
+  final days = roundedMinutes ~/ 1440;
+  final remHours = (roundedMinutes % 1440) ~/ 60;
+  return remHours == 0 ? '${days}d' : '${days}d ${remHours}h';
+}
+
+/// Formats a task stopwatch duration with second precision (`42s`, `14m 05s`, `1h 05m 12s`).
+String formatStopwatchDuration(Duration d) {
+  if (d.isNegative) return '0s';
+  final totalSeconds = d.inSeconds;
+  if (totalSeconds < 60) return '${totalSeconds}s';
+  if (totalSeconds < 3600) {
+    final mins = totalSeconds ~/ 60;
+    final secs = totalSeconds % 60;
+    return '${mins}m ${secs.toString().padLeft(2, '0')}s';
+  }
+  final hours = totalSeconds ~/ 3600;
+  final mins = (totalSeconds % 3600) ~/ 60;
+  final secs = totalSeconds % 60;
+  return '${hours}h ${mins.toString().padLeft(2, '0')}m '
+      '${secs.toString().padLeft(2, '0')}s';
+}
+
+/// Active worked-time stopwatch for a conversation: sums the input-to-output
+/// duration of each turn (excluding idle gaps between turns) and ticks live
+/// on the active turn while the agent is running.
+class TaskElapsedTiming {
+  const TaskElapsedTiming({
+    required this.firstInputAt,
+    this.lastOutputAt,
+    this.lastTurnStartAt,
+    this.userTurnCount = 0,
+    this.priorTurnsWorked = Duration.zero,
+    this.latestTurnWorked,
+  });
+
+  final DateTime firstInputAt;
+  final DateTime? lastOutputAt;
+  final DateTime? lastTurnStartAt;
+  final int userTurnCount;
+
+  /// Cumulative worked duration of all turns prior to the latest turn.
+  final Duration priorTurnsWorked;
+
+  /// Worked duration of the latest turn once it has produced output.
+  final Duration? latestTurnWorked;
+
+  static const Duration _maxActiveStepGap = Duration(minutes: 10);
+
+  /// Computes active worked time for a single turn from chronological
+  /// non-internal step timestamps. Handles steps that only carry a single
+  /// `createdAt` timestamp (never collapsing to `0s`) while excluding long
+  /// idle/wait gaps (>10m) inside a turn (e.g. timers or user approvals).
+  static Duration _computeTurnWorked(
+    List<({DateTime start, DateTime end})> events,
+  ) {
+    if (events.isEmpty) return Duration.zero;
+    final sorted = List<({DateTime start, DateTime end})>.of(events)
+      ..sort((a, b) => a.start.compareTo(b.start));
+    var total = Duration.zero;
+    var curStart = sorted.first.start;
+    var curEnd = sorted.first.end;
+    for (var i = 1; i < sorted.length; i++) {
+      final ev = sorted[i];
+      if (!ev.start.isAfter(curEnd)) {
+        if (ev.end.isAfter(curEnd)) curEnd = ev.end;
+      } else {
+        final gap = ev.start.difference(curEnd);
+        if (gap <= _maxActiveStepGap) {
+          if (ev.end.isAfter(curEnd)) curEnd = ev.end;
+        } else {
+          total += curEnd.difference(curStart);
+          curStart = ev.start;
+          curEnd = ev.end;
+        }
+      }
+    }
+    total += curEnd.difference(curStart);
+    return total;
+  }
+
+  static TaskElapsedTiming? fromSteps(
+    List<ChatStep> steps, {
+    DateTime? fallbackCreatedAt,
+    DateTime? fallbackLastModifiedAt,
+  }) {
+    if (steps.isEmpty) return null;
+    DateTime? firstUserAt;
+    DateTime? firstAnyAt;
+    DateTime? lastNonUserAt;
+    var userTurns = 0;
+    var hasNonUser = false;
+
+    // Partition visible/work steps into turns delimited by `userInput`.
+    // Internal protocol steps (`SYSTEM_MESSAGE`, `EPHEMERAL`, `CHECKPOINT`,
+    // `GENERIC`, etc.) are excluded so late background bookkeeping never
+    // inflates worked time. Within each turn we bridge consecutive steps up
+    // to `_maxActiveStepGap` (so createdAt-only steps work accurately) while
+    // excluding long idle/wait gaps (>10m).
+    final turns = <({
+      DateTime? start,
+      DateTime? end,
+      bool hasWork,
+      List<({DateTime start, DateTime end})> events,
+    })>[];
+    DateTime? curStart;
+    DateTime? curEnd;
+    var curHasWork = false;
+    var curEvents = <({DateTime start, DateTime end})>[];
+    var curHasStarted = false;
+
+    void closeCurrentTurn() {
+      if (!curHasStarted) return;
+      turns.add((
+        start: curStart,
+        end: curEnd,
+        hasWork: curHasWork,
+        events: curEvents,
+      ));
+      curStart = null;
+      curEnd = null;
+      curHasWork = false;
+      curEvents = <({DateTime start, DateTime end})>[];
+      curHasStarted = false;
+    }
+
+    for (final step in steps) {
+      if (step.kind != ChatStepKind.userInput && step.isInternalStep) {
+        continue;
+      }
+      final start = step.startedAt ?? step.completedAt;
+      var end = step.completedAt ?? step.startedAt;
+      if (start != null && end != null && end == start) {
+        final think = step.effectiveThinkingDuration;
+        if (think != null && think > Duration.zero) {
+          end = start.add(think);
+        }
+      }
+      if (start != null && (firstAnyAt == null || start.isBefore(firstAnyAt))) {
+        firstAnyAt = start;
+      }
+      if (step.kind == ChatStepKind.userInput) {
+        closeCurrentTurn();
+        userTurns++;
+        curHasStarted = true;
+        curStart = start;
+        if (start != null) {
+          curEvents.add((start: start, end: start));
+          if (firstUserAt == null || start.isBefore(firstUserAt)) {
+            firstUserAt = start;
+          }
+        }
+      } else {
+        hasNonUser = true;
+        curHasWork = true;
+        if (!curHasStarted) {
+          curHasStarted = true;
+        }
+        if (curStart == null && start != null) {
+          curStart = start;
+        }
+        if (start != null && end != null && !end.isBefore(start)) {
+          curEvents.add((start: start, end: end));
+        }
+        if (end != null) {
+          final prevCurEnd = curEnd;
+          if (prevCurEnd == null || end.isAfter(prevCurEnd)) {
+            curEnd = end;
+          }
+          if (lastNonUserAt == null || end.isAfter(lastNonUserAt)) {
+            lastNonUserAt = end;
+          }
+        }
+      }
+    }
+    closeCurrentTurn();
+
+    final firstInput = firstUserAt ?? firstAnyAt ?? fallbackCreatedAt;
+    if (firstInput == null) return null;
+
+    DateTime? lastOutput = lastNonUserAt;
+    if (lastOutput == null &&
+        hasNonUser &&
+        fallbackLastModifiedAt != null &&
+        !fallbackLastModifiedAt.isBefore(firstInput)) {
+      lastOutput = fallbackLastModifiedAt;
+    }
+
+    var priorWorked = Duration.zero;
+    Duration? latestWorked;
+    DateTime? latestStart;
+    if (turns.isNotEmpty) {
+      for (var i = 0; i < turns.length - 1; i++) {
+        final t = turns[i];
+        if (t.hasWork) {
+          priorWorked += _computeTurnWorked(t.events);
+        }
+      }
+      final last = turns.last;
+      latestStart = last.start;
+      if (last.hasWork && last.events.isNotEmpty) {
+        latestWorked = _computeTurnWorked(last.events);
+      } else if (turns.length == 1 &&
+          lastOutput != null &&
+          !lastOutput.isBefore(firstInput)) {
+        latestWorked = lastOutput.difference(firstInput);
+      }
+    }
+
+    return TaskElapsedTiming(
+      firstInputAt: firstInput,
+      lastOutputAt: lastOutput,
+      lastTurnStartAt: latestStart ?? firstInput,
+      userTurnCount: userTurns,
+      priorTurnsWorked: priorWorked,
+      latestTurnWorked: latestWorked,
+    );
+  }
+
+  Duration? elapsed(DateTime now, {required bool isRunning}) {
+    if (isRunning) {
+      final activeStart = lastTurnStartAt ?? firstInputAt;
+      final activeDiff = now.difference(activeStart);
+      return priorTurnsWorked +
+          (activeDiff.isNegative ? Duration.zero : activeDiff);
+    }
+    if (latestTurnWorked != null) {
+      return priorTurnsWorked + latestTurnWorked!;
+    }
+    if (priorTurnsWorked > Duration.zero) {
+      return priorTurnsWorked;
+    }
+    final end = lastOutputAt;
+    if (end == null || end.isBefore(firstInputAt)) return null;
+    return end.difference(firstInputAt);
+  }
+
+  Duration? latestTurnElapsed(DateTime now, {required bool isRunning}) {
+    final turnStart = lastTurnStartAt;
+    if (userTurnCount <= 1 || turnStart == null) return null;
+    if (isRunning) {
+      final diff = now.difference(turnStart);
+      return diff.isNegative ? Duration.zero : diff;
+    }
+    return latestTurnWorked;
+  }
+
+  static String formatClock(DateTime dt, {required bool includeDate}) {
+    final local = dt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    final ss = local.second.toString().padLeft(2, '0');
+    if (!includeDate) return '$hh:$mm:$ss';
+    final y = local.year.toString().padLeft(4, '0');
+    final mo = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    return '$y-$mo-$d $hh:$mm:$ss';
+  }
+
+  String tooltipText(
+    DateTime now, {
+    required bool isRunning,
+    StepTokenUsage? conversationUsage,
+  }) {
+    final total = elapsed(now, isRunning: isRunning);
+    final turn = latestTurnElapsed(now, isRunning: isRunning);
+    final end = isRunning ? now : lastOutputAt;
+    final startLocal = firstInputAt.toLocal();
+    final endLocal = end?.toLocal();
+    final crossDay =
+        endLocal != null &&
+        (startLocal.year != endLocal.year ||
+            startLocal.month != endLocal.month ||
+            startLocal.day != endLocal.day);
+
+    final lines = <String>[
+      if (total != null)
+        userTurnCount > 1
+            ? 'Total worked ($userTurnCount turns): ${formatStopwatchDuration(total)}'
+            : 'Worked time (input → ${isRunning ? 'now' : 'output'}): '
+                  '${formatStopwatchDuration(total)}',
+      if (turn != null)
+        'Latest turn: ${formatStopwatchDuration(turn)}',
+      'Started: ${formatClock(firstInputAt, includeDate: crossDay)}',
+      if (!isRunning && lastOutputAt != null)
+        'Last output: ${formatClock(lastOutputAt!, includeDate: crossDay)}',
+      if (conversationUsage != null && conversationUsage.hasData) ...[
+        'Conversation tokens: ${conversationUsage.compactLabel}',
+        'Output breakdown: ${formatTokenCount(conversationUsage.effectiveOutputTokens)} out'
+            '${conversationUsage.thinkingOutputTokens > 0 ? ' · ${formatTokenCount(conversationUsage.thinkingOutputTokens)} thinking' : ''}'
+            '${conversationUsage.toolCallOutputTokens > 0 ? ' · ${formatTokenCount(conversationUsage.toolCallOutputTokens)} tool calls' : ''}',
+      ],
+    ];
+    return lines.join('\n');
+  }
+}
+
+/// Wall-clock duration of a single turn: from that turn's `userInput`
+/// to its final output step (works for both live and historical turns).
+class TurnElapsedTiming {
+  const TurnElapsedTiming({
+    required this.startedAt,
+    required this.completedAt,
+  });
+
+  final DateTime startedAt;
+  final DateTime completedAt;
+
+  Duration get duration {
+    final diff = completedAt.difference(startedAt);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  String get label => formatStopwatchDuration(duration);
+
+  String get tooltipText {
+    final startLocal = startedAt.toLocal();
+    final endLocal = completedAt.toLocal();
+    final crossDay =
+        startLocal.year != endLocal.year ||
+        startLocal.month != endLocal.month ||
+        startLocal.day != endLocal.day;
+    return 'Turn time (input → output): $label\n'
+        'Input: ${TaskElapsedTiming.formatClock(startedAt, includeDate: crossDay)}\n'
+        'Output: ${TaskElapsedTiming.formatClock(completedAt, includeDate: crossDay)}';
+  }
+
+  static TurnElapsedTiming? forStep(Iterable<ChatStep> steps, int stepIndex) {
+    ChatStep? turnUserStep;
+    ChatStep? targetStep;
+    for (final s in steps) {
+      if (s.index == stepIndex) {
+        targetStep = s;
+      } else if (s.index < stepIndex && s.kind == ChatStepKind.userInput) {
+        if (turnUserStep == null || s.index > turnUserStep.index) {
+          turnUserStep = s;
+        }
+      }
+    }
+    final target = targetStep;
+    if (target == null) return null;
+
+    final turnStartIdx = turnUserStep?.index ?? -1;
+    DateTime? inputAt = turnUserStep?.startedAt ?? turnUserStep?.completedAt;
+    DateTime? outputAt = target.completedAt ?? target.startedAt;
+
+    for (final s in steps) {
+      if (s.index <= turnStartIdx || s.index > stepIndex) continue;
+      if (s.isInternalStep) continue;
+      final sStart = s.startedAt ?? s.completedAt;
+      final sEnd = s.completedAt ?? s.startedAt;
+      if (turnUserStep == null &&
+          sStart != null &&
+          (inputAt == null || sStart.isBefore(inputAt))) {
+        inputAt = sStart;
+      } else if (inputAt == null && sStart != null) {
+        inputAt = sStart;
+      }
+      if (sEnd != null && (outputAt == null || sEnd.isAfter(outputAt))) {
+        outputAt = sEnd;
+      }
+    }
+
+    if (inputAt == null || outputAt == null || outputAt.isBefore(inputAt)) {
+      return null;
+    }
+    return TurnElapsedTiming(startedAt: inputAt, completedAt: outputAt);
+  }
 }
 
 String _prettyStepType(String raw) {

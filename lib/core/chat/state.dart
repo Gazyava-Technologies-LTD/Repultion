@@ -214,6 +214,54 @@ class ConversationState {
   ModelOption? splitModelOverride;
 
   final List<({String cascadeId, String title})> sideQuestionEntries = [];
+  final Map<String, String> conversationAnswerSnippets = {};
+
+  static String cleanSnippet(String raw, {int maxChars = 40}) {
+    final normalized = raw
+        .replaceAll(RegExp(r'```[\s\S]*?```'), ' ')
+        .replaceAll(RegExp(r'[`*_#>\[\]]+'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (normalized.isEmpty) return '';
+    if (normalized.length <= maxChars) return normalized;
+    return '${normalized.substring(0, maxChars).trimRight()}…';
+  }
+
+  void recordConversationSnippet(String cascadeId, String rawText) {
+    final cid = cascadeId.trim();
+    if (cid.isEmpty) return;
+    final cleaned = cleanSnippet(rawText);
+    if (cleaned.isEmpty) return;
+    conversationAnswerSnippets[cid] = cleaned;
+  }
+
+  ({String title, String snippet}) conversationChipInfo(
+    String cascadeId, {
+    String fallbackTitle = '',
+  }) {
+    final cid = cascadeId.trim();
+    final conv = summaryFor(cid);
+    final side = sideQuestionEntries
+        .where((e) => e.cascadeId == cid)
+        .firstOrNull;
+    final convTitle = conv?.title.trim() ?? '';
+    final hasMeaningfulConvTitle =
+        convTitle.isNotEmpty &&
+        convTitle != 'New Conversation' &&
+        convTitle != 'Side Question';
+    final title = hasMeaningfulConvTitle
+        ? convTitle
+        : (fallbackTitle.trim().isNotEmpty
+              ? fallbackTitle.trim()
+              : (side?.title.trim().isNotEmpty == true
+                    ? side!.title.trim()
+                    : 'Side Question'));
+    final cachedSnippet = conversationAnswerSnippets[cid] ?? '';
+    final fallbackSnippet = cachedSnippet.isNotEmpty
+        ? cachedSnippet
+        : cleanSnippet(conv?.snippet ?? '');
+    return (title: title, snippet: fallbackSnippet);
+  }
 
   final SplayTreeMap<int, ChatStep> splitStepsByIndex =
       SplayTreeMap<int, ChatStep>();
@@ -401,27 +449,48 @@ class ConversationState {
   StepTokenUsage? tokenUsageForStep(int stepIndex) => stepTokenUsage[stepIndex];
 
   /// Aggregates token usage across all LLM calls in the current turn
-  /// (from the preceding `userInput` step up to [stepIndex] inclusive).
+  /// (from the preceding `userInput` step up to the next `userInput` step).
   StepTokenUsage? turnTokenUsageForStep(int stepIndex) {
     if (genCallUsage.isEmpty) return stepTokenUsage[stepIndex];
 
     var turnStart = -1;
+    int? nextTurnStart;
     for (final entry in activeStepsByIndex.entries) {
-      if (entry.key < stepIndex &&
-          entry.value.kind == ChatStepKind.userInput &&
-          entry.key > turnStart) {
+      if (entry.value.kind != ChatStepKind.userInput) continue;
+      if (entry.key < stepIndex && entry.key > turnStart) {
         turnStart = entry.key;
+      } else if (entry.key > stepIndex &&
+          (nextTurnStart == null || entry.key < nextTurnStart)) {
+        nextTurnStart = entry.key;
       }
     }
 
     StepTokenUsage? sum;
     for (final rec in genCallUsage.values) {
-      if (rec.maxStep > turnStart && rec.maxStep <= stepIndex) {
+      final afterStart = rec.maxStep > turnStart;
+      final beforeNext = nextTurnStart == null || rec.maxStep < nextTurnStart;
+      if (afterStart && beforeNext) {
         sum = sum == null ? rec.usage : (sum + rec.usage);
       }
     }
     return sum ?? stepTokenUsage[stepIndex];
   }
+
+  /// Aggregates token usage across all LLM calls in the active conversation.
+  StepTokenUsage? get conversationTokenUsage {
+    if (genCallUsage.isEmpty) return null;
+    StepTokenUsage? sum;
+    for (final rec in genCallUsage.values) {
+      if (!rec.usage.hasData) continue;
+      sum = sum == null ? rec.usage : (sum + rec.usage);
+    }
+    return sum;
+  }
+
+  /// Wall-clock elapsed time for the single turn ending at [stepIndex]
+  /// (from its preceding `userInput` to the output step).
+  TurnElapsedTiming? turnElapsedForStep(int stepIndex) =>
+      TurnElapsedTiming.forStep(activeStepsByIndex.values, stepIndex);
 
   int get debugSessionCloudConversationCount =>
       sessionCloudConversations.length;

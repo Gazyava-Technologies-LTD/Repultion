@@ -138,7 +138,9 @@ class PendingTurn {
     final items = input['items'];
     if (items is List &&
         items.any(
-          (item) => item is! Map || item.keys.any((key) => key != 'text'),
+          (item) =>
+              item is! Map ||
+              item.keys.any((key) => key != 'text' && key != 'item'),
         )) {
       return null;
     }
@@ -830,6 +832,43 @@ class MessageQueue {
     );
   }
 
+  static final RegExp _conversationMentionPattern = RegExp(
+    r'@\[([^\]]+)\]\(conversation://([^)\s]+)\)',
+  );
+
+  /// Converts serialized user text into `TextOrScopeItem` entries so inserted
+  /// `/btw` side questions (`@[Title](conversation://<id>)`) are delivered to
+  /// `language_server` as structured `ConversationScopeItem` context items.
+  @visibleForTesting
+  static List<Map<String, dynamic>> buildUserMessageItems(String text) {
+    if (text.isEmpty) return const [];
+    final matches = _conversationMentionPattern.allMatches(text).toList();
+    if (matches.isEmpty) {
+      return [
+        {'text': text},
+      ];
+    }
+    final items = <Map<String, dynamic>>[];
+    var cursor = 0;
+    for (final m in matches) {
+      if (m.start > cursor) {
+        items.add({'text': text.substring(cursor, m.start)});
+      }
+      final title = m.group(1)!.trim();
+      final cid = m.group(2)!.trim();
+      items.add({
+        'item': {
+          'conversation': {'id': cid, 'title': title},
+        },
+      });
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      items.add({'text': text.substring(cursor)});
+    }
+    return items;
+  }
+
   Future<void> _sendDirectMessage(
     String cascadeId,
     String text,
@@ -1274,9 +1313,7 @@ class MessageQueue {
       final response = _rpc('SendUserCascadeMessage', {
         ...message._request,
         'cascadeId': cascadeId,
-        'items': [
-          if (text.isNotEmpty) {'text': text},
-        ],
+        'items': buildUserMessageItems(text),
         if (sendableAttachments.isNotEmpty)
           'media': [
             for (final attachment in sendableAttachments)
