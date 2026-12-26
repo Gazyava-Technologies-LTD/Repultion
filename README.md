@@ -255,5 +255,5 @@ The following guides are in Russian.
 | [Contributing](CONTRIBUTING.md) | Project conventions and the pull request checklist |
 
 <div align="center">
-<sub>Repultion is licensed under <a href="LICENSE">AGPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
+<sub>Repultion is licensed under <a href="LICENSE">GPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
 </div>
