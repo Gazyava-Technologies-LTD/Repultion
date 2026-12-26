@@ -133,7 +133,7 @@ class ProjectItem {
 
 final RegExp _kUriSchemePrefix = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]+://');
 final RegExp _kWindowsDrivePrefix = RegExp(r'^[A-Za-z]:(?:[/\\]|$)');
-final RegExp _kWindowsDriveRelative = RegExp(r'^[A-Za-z]:(?![/\\]|$)');
+final RegExp _kWindowsDriveRelative = RegExp(r'^[A-Za-z]:(?![/\\])');
 
 bool _hasUriScheme(String value) {
   if (_kWindowsDrivePrefix.hasMatch(value)) return false;

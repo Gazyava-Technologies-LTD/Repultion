@@ -127,6 +127,7 @@ void main() {
         'resources': [
           {'workspacePath': r'C:relative\proj'},
           {'workspacePath': 'd:foo'},
+          {'workspacePath': 'C:'},
           {'workspaceUri': 'file:///home/user/repo'},
           {'workspacePath': '/home/user/other'},
         ],
@@ -177,6 +178,18 @@ void main() {
         isTrue,
       );
       expect(
+        isExecutableFilePath(r'C:\tmp\evil.exe:foo.txt:$DATA', isWindows: true),
+        isTrue,
+      );
+      expect(
+        isExecutableFilePath('C:evil.exe', isWindows: true),
+        isTrue,
+      );
+      expect(
+        isExecutableFilePath(r'C:evil.exe::$DATA', isWindows: true),
+        isTrue,
+      );
+      expect(
         isExecutableFilePath(r'C:\tmp\evil.bat:stream', isWindows: true),
         isTrue,
       );
@@ -189,14 +202,20 @@ void main() {
         isFalse,
       );
       expect(
+        isExecutableFilePath(r'C:\dir:stream\file.txt', isWindows: true),
+        isFalse,
+      );
+      expect(
         isExecutableFilePath(r'/tmp/evil.sh:stream', isWindows: false),
         isFalse,
       );
 
+      expect(isWindowsBatchScript('C:evil.bat'), isTrue);
       expect(isWindowsBatchScript(r'C:\tools\android.bat::$DATA'), isTrue);
       expect(isWindowsBatchScript(r'C:\tools\android.cmd:stream'), isTrue);
       expect(isWindowsBatchScript(r'C:\tools\android.bat. :$DATA'), isTrue);
       expect(isWindowsBatchScript(r'C:\tools\my:dir\adb.exe'), isFalse);
+      expect(isWindowsBatchScript(r'C:\dir:stream\file.txt'), isFalse);
     },
   );
 

@@ -181,8 +181,8 @@ class SingleInstanceGuard {
           if (ActivateExistingInstance(args, &send_failed)) {
             return false;
           }
-          last_send_failed = send_failed;
           if (send_failed) {
+            last_send_failed = true;
             ++send_failed_attempts;
           }
           if ((send_failed && send_failed_attempts >= kMaxSendFailedAttempts) ||

@@ -40,6 +40,9 @@ final RegExp _cmdMetaCharRe = RegExp(r'[&|^%()<>!"\r\n\x00]');
 
 bool isWindowsBatchScript(String executable) {
   var base = p.windows.basename(executable.trim());
+  if (base.length >= 2 && RegExp(r'^[A-Za-z]:').hasMatch(base)) {
+    base = base.substring(2);
+  }
   final colon = base.indexOf(':');
   if (colon >= 0) {
     base = base.substring(0, colon);

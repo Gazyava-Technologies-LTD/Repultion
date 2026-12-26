@@ -203,8 +203,12 @@ bool isExecutableFilePath(String rawPath, {bool? isWindows}) {
   final ctx = win ? p.windows : p.posix;
   var base = ctx.basename(trimmed);
   if (win) {
-    // Strip NTFS Alternate Data Streams (e.g. `evil.exe::$DATA`) and trailing
+    // Strip any drive-relative prefix (e.g. `C:evil.exe`) before slicing
+    // NTFS Alternate Data Streams (e.g. `evil.exe::$DATA`) and trailing
     // dots/spaces that Windows ignores when matching file extensions.
+    if (base.length >= 2 && RegExp(r'^[A-Za-z]:').hasMatch(base)) {
+      base = base.substring(2);
+    }
     final colon = base.indexOf(':');
     if (colon >= 0) {
       base = base.substring(0, colon);
