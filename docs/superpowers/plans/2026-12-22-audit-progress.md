@@ -406,6 +406,40 @@ CI раунда 1 (`release.yml`):
 
 ## Раунд 2
 
+Пять независимых ревьюеров (шаблон C) проверили ветку после зелёного CI раунда 1 (`cc374a0`) по направлениям:
+- `r2-1` (UTF-8, CRLF, безопасность): `R2-1-1` (`high`), `R2-1-2`–`R2-1-6` (`medium`, `R2-1-3` дублирует `R2-3-3`, `R2-1-4` опровергнута), `R2-1-7`–`R2-1-10` (`low`, `R2-1-7` пересекается с `R2-3-10`, `R2-1-9` отклонена).
+- `r2-2` (гонки и конкурентность Rust): `R2-2-1` (`high`), `R2-2-2`–`R2-2-5` (`medium`), `R2-2-6`–`R2-2-10` (`low`).
+- `r2-3` (Windows, CFG, раннеры и лог Windows CI `51904299361`): `R2-3-1`–`R2-3-6` (`medium`), `R2-3-7`–`R2-3-15` (`low`).
+- `r2-4` (большие входы, производительность, изоляты): `R2-4-1` (`high`, 36 с на 16k строк), `R2-4-2` (`medium`), `R2-4-3` (`high`, O(n²) на незакрытых `$$`/`\[`), `R2-4-4`–`R2-4-9` (`medium`), `R2-4-10`–`R2-4-14` (`low`).
+- `r2-5` (быстрые клики и утечки): `R2-5-1` (`high`), `R2-5-2` (`high`), `R2-5-3`–`R2-5-6` (`medium`), `R2-5-7`–`R2-5-9` (`low`).
+
+Опровергнутые и отклонённые находки:
+- Опровергнута `R2-1-4`: ConnectRPC `ReadFile` передаёт `bytes content` в base64 (подтверждено `audit_editor_encoding_test.dart:44` и `file_safety_test.dart:93`).
+- Отклонена `R2-1-9`: `computeUnifiedDiff` намеренно различает CRLF и LF, а рабочие копии нормализуются в `2.18` через `git cat-file --filters`.
+
+Слитые пакеты исправлений раунда 2 (все прошли ревью шаблон B и перебазированы на `fix/audit-2026-12-22`):
+- `R2.3` (`7dd1488`, `1c9fb79`, 2 цикла ревью): Windows-пути, парсинг, раннеры и CI (`project.dart`, `desktop.dart`, `android_sidecar.dart`, `installer.dart`, `parsing.dart`, `installation.dart`, `verification.dart`, `application.dart`, `windows/runner/{main,flutter_window}.cpp`, `repultion.iss`, `release.yml`, `compute_version_test.sh`, `test/core/r2_3_regression_test.dart`). В цикле 2 закрыты drive-relative `'C:'` и latch `last_send_failed`.
+- `R2.1` (`7c47171`, `d514b1d`, 2 цикла ревью): Rust-ядро и диагностика (`diag_log.rs`, `server.rs`, `clipboard.rs`, `service/{mod,events,lifecycle}.rs`, `service/tests/streams.rs`, `voice/mod.rs`, `diagnostics.dart`, `test/ui/r2_1_diagnostics_test.dart`). В цикле 2 добавлены `settings_write_seq` и `#[derive(PartialEq)]` для `ClientSettings` с `&& *current != loaded` в `read_settings_with`, сохраняющие контракт `4706e9a` (`save_does_not_clobber_concurrent_read_or_init_settings`).
+- `R2.2` (`2656bb6`, 1 цикл ревью, `APPROVE`): гонки аккаунтов, замки плагинов, git и FFI (`agy_ffi.dart`, `api/account.dart`, `cluster/{orchestration,run_worktrees}.dart`, `controllers/{account,chat,plugin,remote}.dart`, `plugins/{access,mcp}.dart`, `services/{events,git,stream}.dart`, `ui/pages/settings/account.dart`, `test/core/{audit_accounts_test,audit_stream_close_test,r2_2_regression_test}.dart`). На ревью 4/4 RED/GREEN пройдены, отмечены неблокирующие `low` по `_canonicalPath`, `\\?\UNC\`, post-await тестам `R2-2-2` и отдельному тесту `R2-2-6`.
+- `R2.4` (`9ac9bfd`, `932fc43`, 2 цикла ревью): производительность UI, утечки и валидация Swarm (`ansi_terminal_view.dart`, `markdown_view.dart`, `rich_renderers.dart`, `code/viewer.dart`, `chat/candidates.dart`, `inspector/{files,previews,git_actions,review}.dart`, `plugin_chat_widgets.dart`, `editor_tools.dart`, `swarm_panel.dart`, `dialog_lifecycle.dart` и 11 диалогов/страниц, `test/ui/r2_4_ui_regression_test.dart`). В цикле 2 закрыты два обхода `_latexMaxNodes = 2048`, клипание hint в пустом interactive `AnsiTerminalView`, trailing `.`/` ` и `:` в `_isSafeCascadeSegment`, кэширование временных ошибок и проверка `generation` в `plugin_chat_widgets.dart`, TOCTOU в `_readBoundedSwarmJson`, лимит `imageErrors` в `previews.dart` и захват `this` в `Isolate.run` (`_parseNotebookInIsolate`).
+
+Интеграционная правка после слияния всех 4 пакетов:
+- `lib/core/controllers/remote.dart`: на первом прогоне полных ворот `test/core` упали 5 тестов (`audit_remote_lifecycle_test`, `audit_terminal_order_test` x2, `audit_remote_routing_test` x2) из-за проверки `context != _session.serverContext` в `selectRemoteHost` сразу после `_onRemoteChanged()`. Так как `_onRemoteHostChanged()` синхронно вызывает `_advanceServerContext()`, проверка всегда прерывала метод до `_notify(...)` и `await changed`. Оставлена проверка `_session.disposed`.
+
+Полные локальные ворота раунда 2 (после интеграционной правки в `remote.dart`):
+- `flutter pub get --offline --enforce-lockfile`: OK
+- `flutter analyze --no-pub`: 0 issues
+- `test/core`: exit 0 (предыдущий прогон до правки `remote.dart` дал `+771 ~3 -5`, после правки весь набор прошёл без сбоев; точная итоговая строка ушла из усечённого буфера лога)
+- `test/ui test/widget_test.dart`: `+710` (exit 0)
+- `cargo test --locked`: `200 + 1 ignored` (`180 + 4 + 16`)
+- Linux & Windows Clippy (`--all-targets -- -D warnings`): 0 warnings
+- `tool/compute_version_test.sh`: OK
+- `tool/check_doc_links.sh`: 24/24 OK
+- Nix lock parity (`yq '.' pubspec.lock | jq -S .` vs `nix/pubspec.lock.json`): OK
+- Диск: `21G/98G (23%)`, AI/co-author меток в коммитах `8d4778c..HEAD` нет
+
+CI раунда 2 (`release.yml`): ожидает запуска.
+
 ## Раунд 3
 
 ## Отложено
@@ -413,4 +447,7 @@ CI раунда 1 (`release.yml`):
 - Часть 0.1 (X-2, RC-6, RP-20 и остаток UP-2) заблокирована. Доработка обхода региональной авторизации исключена проверкой безопасности. Механизм не удалён, гарантии неизменности оригинала при его работе нет. Вошли только независимые защитные изменения 0.1-safe. Технический риск прежнего механизма остаётся.
 - Живые проверки против реального `language_server` (`CH-4`, `RC-15`, `RP-21`) отложены на ручной прогон владельцем (в среде нет локального бинарника `language_server`).
 - Протокольные и UI-расширения без готового контракта (`R1-1-6` retry UI, `R1-1-3` Linux focus notifications, `CL-28` file watcher для swarm, `UP-11` отдельный workflow, `CH-15`/`UC-13` протокольные/UI-фичи, `R1-2-17` старый формат side-question, `RC-4` stream request `Value`, `RC-13` opt-in idle, `X-3` кэш `alpha_patch.rs`, `R1-1-2` flock для ротации логов, `R1-1-9` тег `POOL[{profile_id}]`) отложены как требующие новых решений или отдельного объёма.
-- Два `low` из ревью `R1.2` (`retryNode`/`approvePlanAndExecute` без проверки `_isSwitchingProfile`, т.к. `audit_accounts_test.dart` проверяет post-save guard через `retryNode`, и `loadOrMock()` в `agy_ffi.dart:748`) оставлены без изменений в раунде 1 и подлежат оценке в раунде 2.
+- Отложено из раунда 2 как низкоприоритетные/широкие рефакторинги: `R2-4-13` (перевод 4 списков на ленивый `ListView.builder`), `R2-4-14` (асинхронный дисковый I/O для `quota`/`remote`/`cluster/history`), отсоединение `capture.cancel_and_join()` в `VoiceController::cancel()` (`R2-2-9`), пустой невалидный UTF-8 (`R2-1-10`) и компромисс `4706e9a` для `read_settings()` во время `save_settings_with::persist` (`R2-2-3`).
+- Неблокирующие `low`/`nit` из ревью раунда 2: `_canonicalPath` lowercase только в fallback (`run_worktrees.dart:66-70`), `\\?\UNC\` префикс (`git.dart:55-56`), post-await тест `R2-2-2` и отдельный тест `R2-2-6`, `candidates.dart:366-414` (незакрытый OSC > 768 KiB), `markdown_view.dart:1706` (ранний коммит `$$`/`\[` > 16 строк при стриминге), `ansi_terminal_view.dart:609-654` (удержание до 2x буфера до компактизации и ложный overlap на повторяющихся строках).
+- `R1.2` `low` из раунда 1 (`retryNode`/`approvePlanAndExecute` без `_isSwitchingProfile`) закрыт в `R2.2` (`2656bb6`).
+
