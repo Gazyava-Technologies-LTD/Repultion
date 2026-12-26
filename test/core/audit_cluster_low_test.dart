@@ -1378,7 +1378,10 @@ void main() {
           ? (img.image as ResizeImage).imageProvider
           : img.image;
       expect(provider, isA<FileImage>());
-      expect((provider as FileImage).file.path, shotFile.path);
+      expect(
+        p.normalize((provider as FileImage).file.path),
+        p.normalize(shotFile.resolveSymbolicLinksSync()),
+      );
     },
   );
 

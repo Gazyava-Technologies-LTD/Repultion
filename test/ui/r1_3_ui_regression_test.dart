@@ -324,6 +324,9 @@ void main() {
   });
 
   test('R1-4-11: SwarmSnapshot rejects drive-relative and out-of-baseDir absolute paths', () {
+    final baseDir = Platform.isWindows ? r'C:\tmp\swarm' : '/tmp/swarm';
+    final inside = p.join(baseDir, 'inside.png');
+    final outside = Platform.isWindows ? r'D:\etc\passwd' : '/etc/passwd';
     final board = [
       jsonEncode({
         'author': 'w',
@@ -331,11 +334,11 @@ void main() {
       }),
       jsonEncode({
         'author': 'w',
-        'body': 'Screenshot: /etc/passwd | abs-out',
+        'body': 'Screenshot: $outside | abs-out',
       }),
       jsonEncode({
         'author': 'w',
-        'body': 'Screenshot: /tmp/swarm/inside.png | abs-in',
+        'body': 'Screenshot: $inside | abs-in',
       }),
       jsonEncode({
         'author': 'w',
@@ -343,10 +346,10 @@ void main() {
       }),
     ].join('\n');
 
-    final snap = SwarmSnapshot.parse(boardJsonl: board, baseDir: '/tmp/swarm');
+    final snap = SwarmSnapshot.parse(boardJsonl: board, baseDir: baseDir);
     expect(
       snap.screenshots.map((s) => s.path).toList(),
-      ['/tmp/swarm/inside.png', '/tmp/swarm/shots/rel.png'],
+      [p.normalize(inside), p.normalize(p.join(baseDir, 'shots/rel.png'))],
     );
   });
 
@@ -580,7 +583,16 @@ void main() {
     addTearDown(() async {
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
-      if (await tmp.exists()) await tmp.delete(recursive: true);
+      for (var attempt = 0; attempt < 10; attempt++) {
+        if (!await tmp.exists()) return;
+        try {
+          await tmp.delete(recursive: true);
+          return;
+        } on FileSystemException {
+          if (attempt == 9) rethrow;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
     });
 
     final controller = _SwarmTestController()..activeCascadeId = tmp.path;
@@ -641,5 +653,9 @@ void main() {
       }
     });
     expect(find.byType(Dialog), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
   });
 }

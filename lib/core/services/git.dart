@@ -367,6 +367,7 @@ class GitService {
       workspaceKey: resolvedWsKey,
       repoKey: null,
     );
+    _workspace.activeWorkingTreeAliases[op] = wsKey;
     _notify({ChangeSlice.workspace});
     try {
       final repo = await _resolveGitRoot(workspace);
@@ -434,6 +435,7 @@ class GitService {
       return result;
     } finally {
       _workspace.activeWorkingTreeOps.remove(op);
+      _workspace.activeWorkingTreeAliases.remove(op);
       if (!_session.disposed) _notify({ChangeSlice.workspace});
     }
   }

@@ -592,4 +592,45 @@ void main() {
     ctrl.testWorkspace.activeWorkingTreeOps.clear();
     expect(ctrl.gitWorkingTreeBusy, isFalse);
   });
+
+  test('reopening symlinked workspace keeps git busy immediately before resolveSymbolicLinks completes', () async {
+    final temp = Directory.systemTemp.createTempSync('agy-ws-link-reopen-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+
+    final realRepo = Directory(p.join(temp.path, 'real-repo'))..createSync();
+    final repoB = Directory(p.join(temp.path, 'repo-b'))..createSync();
+    await _initRepo(realRepo, {'a.txt': 'v1\n'});
+    await _initRepo(repoB, {'b.txt': 'b1\n'});
+    final linkRepo = Link(p.join(temp.path, 'link-repo'))
+      ..createSync(realRepo.path);
+
+    final backend = _Backend();
+    final ctrl = _Controller(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await ctrl.openWorkspace(linkRepo.path);
+
+    final pullEntered = Completer<void>();
+    final releasePull = Completer<({bool ok, String output})>();
+    ctrl.debugGitRunner = (args, repo) {
+      if (!pullEntered.isCompleted) pullEntered.complete();
+      return releasePull.future;
+    };
+
+    final pullFuture = ctrl.gitPull();
+    await pullEntered.future.timeout(const Duration(seconds: 10));
+    expect(ctrl.gitWorkingTreeBusy, isTrue);
+
+    await ctrl.openWorkspace(repoB.path);
+    expect(ctrl.gitWorkingTreeBusy, isFalse);
+
+    await ctrl.openWorkspace(linkRepo.path);
+    expect(ctrl.gitWorkingTreeBusy, isTrue);
+
+    releasePull.complete((ok: true, output: 'updated'));
+    await pullFuture;
+
+    expect(ctrl.gitWorkingTreeBusy, isFalse);
+    expect(ctrl.testWorkspace.activeWorkingTreeAliases, isEmpty);
+  });
 }

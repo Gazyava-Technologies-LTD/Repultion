@@ -280,10 +280,14 @@ void main() {
     addTearDown(ctrl.dispose);
     await ctrl.initialize();
 
-    for (final (path, expectedBase) in const [
+    final absPluginPath = Platform.isWindows
+        ? r'C:\opt\plugins\demo'
+        : '/opt/plugins/demo';
+    for (final (path, expectedBase) in [
       ('', null),
       ('relative/plugin', null),
-      ('/opt/plugins/demo', '/opt/plugins/demo'),
+      if (Platform.isWindows) ('/opt/plugins/demo', null),
+      (absPluginPath, absPluginPath),
     ]) {
       ctrl.pushPlugins([
         {

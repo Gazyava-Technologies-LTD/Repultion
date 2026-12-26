@@ -147,6 +147,7 @@ class WorkspaceController {
   final savingFiles = <String>{};
   final savingTargets = <String>{};
   final activeWorkingTreeOps = <int, ({String workspaceKey, String? repoKey})>{};
+  final activeWorkingTreeAliases = <int, String>{};
   int gitWorkingTreeOp = 0;
   int currentWorkingTreeRevision = 0;
   int _fileRevision = 0;
@@ -170,11 +171,16 @@ class WorkspaceController {
         break;
       }
     }
-    for (final op in activeWorkingTreeOps.values) {
+    for (final entry in activeWorkingTreeOps.entries) {
+      final op = entry.value;
+      final opAlias = activeWorkingTreeAliases[entry.key];
       final opKey = op.repoKey ?? op.workspaceKey;
       final matchesWorkspace =
           wsKey == op.workspaceKey ||
           (resolvedWsKey != null && resolvedWsKey == op.workspaceKey) ||
+          (opAlias != null &&
+              (wsKey == opAlias ||
+                  (resolvedWsKey != null && resolvedWsKey == opAlias))) ||
           (op.repoKey != null &&
               (wsKey == op.repoKey ||
                   p.isWithin(op.repoKey!, wsKey) ||
@@ -433,7 +439,13 @@ class WorkspaceController {
               if (!_session.disposed &&
                   context == _session.serverContext &&
                   generation == workspaceGeneration) {
-                resolvedWorkspaceKeys[targetKey] = fileKey(resolved);
+                final resolvedKey = fileKey(resolved);
+                if (resolvedWorkspaceKeys[targetKey] != resolvedKey) {
+                  resolvedWorkspaceKeys[targetKey] = resolvedKey;
+                  if (activeWorkingTreeOps.isNotEmpty) {
+                    _notify({ChangeSlice.workspace});
+                  }
+                }
               }
             })
             .catchError((Object e) {
