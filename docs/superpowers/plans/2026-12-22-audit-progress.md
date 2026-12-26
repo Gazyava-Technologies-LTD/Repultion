@@ -399,6 +399,11 @@
 - Диск: `21G/98G (22%)`, AI/co-author меток нет
 - `cargo-audit`: не установлен на VM (проверка отмечена для отчёта раунда 3)
 
+CI раунда 1 (`release.yml`):
+- Первый прогон `51863971870` (`b369acf`): `nix`, `Darwin Clippy`, `Build linux x64` **success**; `Build windows x64` упал на 5 тестах (`1414 passed, 5 failed, 16 skipped`).
+- Исправлено в `4d8138a` (`fix/r1-win-ci`, merged `--ff-only`): гонка 8.3/symlink-алиасов в `workspace.dart` + `git.dart` (`activeWorkingTreeAliases` + тест) и 4 кроссплатформенные правки тестов (`audit_cluster_low_test.dart` `CL-28`, `r1_3_ui_regression_test.dart` `R1-4-11` и `SwarmPanel` cleanup, `r1_4_ui_regression_test.dart` `R1-3-2`).
+- Финальный прогон `51904299361` (`4d8138a`): `nix` **success** (5m05s), `Darwin Clippy (x86_64-apple-darwin)` **success** (36s), `Build linux x64` **success** (9m25s), `Build windows x64` **success** (17m11s), `publish` **skipped**.
+
 ## Раунд 2
 
 ## Раунд 3
