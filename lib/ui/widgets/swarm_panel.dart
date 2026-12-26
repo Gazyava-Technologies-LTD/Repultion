@@ -344,11 +344,18 @@ const int _kMaxSwarmFileBytes = 2 * 1024 * 1024;
 @visibleForTesting
 String? debugSwarmBrainRoot;
 
+@visibleForTesting
+bool debugIsSafeCascadeSegment(String cascadeId) =>
+    _isSafeCascadeSegment(cascadeId);
+
 bool _isSafeCascadeSegment(String cascadeId) {
   if (cascadeId.isEmpty || cascadeId == '.' || cascadeId == '..') {
     return false;
   }
-  if (cascadeId.contains('/') ||
+  if (cascadeId.endsWith('.') ||
+      cascadeId.endsWith(' ') ||
+      cascadeId.contains(':') ||
+      cascadeId.contains('/') ||
       cascadeId.contains(r'\') ||
       cascadeId.contains('\x00') ||
       p.isAbsolute(cascadeId) ||
@@ -379,27 +386,38 @@ Future<String?> _readBoardTail(File file) async {
   }
 }
 
+@visibleForTesting
+Future<Map<String, dynamic>?> debugReadBoundedSwarmJson(
+  File file, {
+  String diagTag = 'SWARM_JSON',
+}) => _readBoundedSwarmJson(file, diagTag);
+
 Future<Map<String, dynamic>?> _readBoundedSwarmJson(
   File file,
   String diagTag,
 ) async {
-  final stat = await file.stat();
-  if (stat.type != FileSystemEntityType.file) return null;
-  if (stat.size > _kMaxSwarmFileBytes) {
-    reportCaughtError(
-      diagTag,
-      'Swarm metadata exceeds $_kMaxSwarmFileBytes bytes (${stat.size})',
-      null,
-      'WARN',
-    );
-    return null;
-  }
+  final type = await FileSystemEntity.type(file.path, followLinks: false);
+  if (type != FileSystemEntityType.file) return null;
+  RandomAccessFile? raf;
   try {
-    final dec = jsonDecode(await file.readAsString());
+    raf = await file.open();
+    final bytes = await raf.read(_kMaxSwarmFileBytes + 1);
+    if (bytes.length > _kMaxSwarmFileBytes) {
+      reportCaughtError(
+        diagTag,
+        'Swarm metadata exceeds $_kMaxSwarmFileBytes bytes',
+        null,
+        'WARN',
+      );
+      return null;
+    }
+    final dec = jsonDecode(utf8.decode(bytes));
     return dec is Map<String, dynamic> ? dec : null;
   } catch (e) {
     reportCaughtError(diagTag, e, null, 'DEBUG');
     return null;
+  } finally {
+    await raf?.close();
   }
 }
 

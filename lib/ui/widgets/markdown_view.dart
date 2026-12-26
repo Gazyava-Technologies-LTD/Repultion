@@ -2533,10 +2533,12 @@ class _MarkdownImageCard extends StatelessWidget {
       final cleaned = source.replaceAll('"', '').trim();
       final directPath = fileUriToPath(cleaned);
       if (allowedImageBaseDir != null && allowedImageBaseDir!.isNotEmpty) {
-        if (p.isAbsolute(directPath)) {
+        if (p.isAbsolute(directPath) && !p.isRootRelative(directPath)) {
           final normBase = p.normalize(allowedImageBaseDir!);
           final normPath = p.normalize(directPath);
-          if (p.isAbsolute(normBase) && p.isWithin(normBase, normPath)) {
+          if (p.isAbsolute(normBase) &&
+              !p.isRootRelative(normBase) &&
+              p.isWithin(normBase, normPath)) {
             localPath = normPath;
             allowedRoot = normBase;
             openTarget = pathToFileUri(normPath);
@@ -2554,7 +2556,7 @@ class _MarkdownImageCard extends StatelessWidget {
         }
       } else if (untrustedReadme) {
         // Fail closed: disallow local images without allowedImageBaseDir.
-      } else if (p.isAbsolute(directPath)) {
+      } else if (p.isAbsolute(directPath) && !p.isRootRelative(directPath)) {
         localPath = directPath;
       } else if (baseDirectory != null && baseDirectory!.isNotEmpty) {
         final resolved = resolveRelativeMarkdownPath(

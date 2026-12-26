@@ -393,11 +393,22 @@ _RawNotebookParseResult _parseNotebookRaw(String rawJson) {
     return (cells: const <_RawNotebookCell>[], imageErrors: const <String>[]);
   }
   final cells = <_RawNotebookCell>[];
+  const maxRecordedImageErrors = 8;
   final imageErrors = <String>[];
+  var skippedOverLimit = 0;
+  var suppressedErrors = 0;
   var totalImages = 0;
   var totalImageBytes = 0;
   final ansiRe = _ParsedNotebookCell._ansiRe;
   final whitespaceRe = _ParsedNotebookCell._whitespaceRe;
+
+  void recordImageError(String message) {
+    if (imageErrors.length < maxRecordedImageErrors) {
+      imageErrors.add(message);
+    } else {
+      suppressedErrors++;
+    }
+  }
 
   for (final rawCell in rawCells) {
     final cell = rawCell is Map ? rawCell : const <Object?, Object?>{};
@@ -454,31 +465,31 @@ _RawNotebookParseResult _parseNotebookRaw(String rawJson) {
         final rawImg = data['image/png'] ?? data['image/jpeg'];
         if (rawImg != null) {
           if (totalImages >= _kMaxNotebookImages) {
-            imageErrors.add('Skipped image: exceeds limit ($_kMaxNotebookImages)');
+            skippedOverLimit++;
             continue;
           }
           final joined = rawImg is List ? rawImg.join() : rawImg.toString();
           if (joined.length > _kMaxNotebookImageBase64Chars * 2) {
-            imageErrors.add('Skipped image: encoded payload too large');
+            recordImageError('Skipped image: encoded payload too large');
             continue;
           }
           final b64 = joined.replaceAll(whitespaceRe, '');
           if (b64.length > _kMaxNotebookImageBase64Chars) {
-            imageErrors.add('Skipped image: base64 exceeds limit');
+            recordImageError('Skipped image: base64 exceeds limit');
             continue;
           }
           try {
             final bytes = base64Decode(b64);
             if (bytes.isEmpty) continue;
             if (totalImageBytes + bytes.length > _kMaxNotebookTotalImageBytes) {
-              imageErrors.add('Skipped image: total decoded budget exceeded');
+              recordImageError('Skipped image: total decoded budget exceeded');
               continue;
             }
             totalImages++;
             totalImageBytes += bytes.length;
             outImageBytes.add(bytes);
           } catch (e) {
-            imageErrors.add(e.toString());
+            recordImageError(e.toString());
           }
         }
       }
@@ -491,6 +502,14 @@ _RawNotebookParseResult _parseNotebookRaw(String rawJson) {
       stderr: errText.toString().trimRight(),
       imageBytes: outImageBytes,
     ));
+  }
+  if (skippedOverLimit > 0) {
+    imageErrors.add(
+      'Skipped $skippedOverLimit image(s): exceeds limit ($_kMaxNotebookImages)',
+    );
+  }
+  if (suppressedErrors > 0) {
+    imageErrors.add('Suppressed $suppressedErrors additional notebook image error(s)');
   }
   return (cells: cells, imageErrors: imageErrors);
 }
@@ -513,6 +532,9 @@ List<_ParsedNotebookCell> _materializeNotebookCells(
       ),
   ];
 }
+
+Future<_RawNotebookParseResult> _parseNotebookInIsolate(String rawJson) =>
+    Isolate.run(() => _parseNotebookRaw(rawJson));
 
 class _NotebookPreviewBody extends StatefulWidget {
   const _NotebookPreviewBody({
@@ -569,7 +591,7 @@ class _NotebookPreviewBodyState extends State<_NotebookPreviewBody> {
     _loading = true;
     unawaited(() async {
       try {
-        final raw = await Isolate.run(() => _parseNotebookRaw(rawJson));
+        final raw = await _parseNotebookInIsolate(rawJson);
         if (!mounted || seq != _parseSeq) return;
         setState(() {
           _loading = false;

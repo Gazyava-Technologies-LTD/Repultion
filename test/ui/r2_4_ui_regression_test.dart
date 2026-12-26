@@ -3,13 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/app_updater.dart';
+import 'package:agy_client/core/diag_reporter.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/models/terminal_output.dart';
 import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/pages/chat/candidates.dart';
+import 'package:agy_client/ui/pages/inspector/previews.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
 import 'package:agy_client/ui/widgets/app_update_dialog.dart';
+import 'package:agy_client/ui/widgets/code/viewer.dart';
 import 'package:agy_client/ui/widgets/dialog_lifecycle.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
 import 'package:agy_client/ui/widgets/markdown_view.dart';
@@ -624,6 +628,305 @@ void main() {
           return FileSystemEntity.type(path, followLinks: followLinks);
         },
       );
+    },
+  );
+
+  test(
+    'Review R2.4 #1: stray closing braces and empty matrix cells enforce _latexMaxNodes',
+    () {
+      final strayBraces = '}' * 60000;
+      final braceNode = parseLatexExpression(strayBraces);
+      expect(braceNode, isA<LatexText>());
+      expect((braceNode as LatexText).text, strayBraces);
+
+      final hugeMatrix = '\\begin{matrix}${r'&\\' * 15000}\\end{matrix}';
+      final matrixNode = parseLatexExpression(hugeMatrix);
+      expect(matrixNode, isA<LatexText>());
+      expect((matrixNode as LatexText).text, hugeMatrix);
+    },
+  );
+
+  testWidgets(
+    'Review R2.4 #2: empty interactive AnsiTerminalView disables fixed itemExtent on narrow width',
+    (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          SizedBox(
+            width: 140,
+            height: 200,
+            child: AnsiTerminalView(output: '', onSendInput: (_) {}),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final listView = tester.widget<ListView>(find.byType(ListView));
+      expect(listView.itemExtent, isNull);
+      final hint = find.text('Type directly. Ctrl+Shift+Tab moves focus out.');
+      expect(hint, findsOneWidget);
+      final hintSize = tester.getSize(hint);
+      expect(hintSize.height, greaterThan(12 * 1.4 * 1.5));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'Review R2.4 #3: _isSafeCascadeSegment rejects trailing dot/space and colon',
+    () {
+      expect(debugIsSafeCascadeSegment('.. '), isFalse);
+      expect(debugIsSafeCascadeSegment('foo.'), isFalse);
+      expect(debugIsSafeCascadeSegment('foo '), isFalse);
+      expect(debugIsSafeCascadeSegment('a:b'), isFalse);
+      expect(debugIsSafeCascadeSegment('conv-ok'), isTrue);
+    },
+  );
+
+  test(
+    'Review R2.4 #4: logo cache retries after transient error and ignores stale generation cleanup',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('r2_4_logo_gen_');
+      addTearDown(() => tmp.delete(recursive: true));
+      final pngBytes = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      );
+      final logoPath = p.join(tmp.path, 'logo.png');
+      await File(logoPath).writeAsBytes(pngBytes);
+
+      // 1. Transient FileSystemException must not poison _logoMissingCache.
+      var failOnce = true;
+      await IOOverrides.runZoned(
+        () async {
+          final first = await debugLoadLocalLogoBytes(
+            logoPath,
+            trustedRootPath: tmp.path,
+          );
+          expect(first, isNull);
+          final second = await debugLoadLocalLogoBytes(
+            logoPath,
+            trustedRootPath: tmp.path,
+          );
+          expect(second, pngBytes);
+        },
+        fseGetType: (path, followLinks) {
+          if (path == logoPath && failOnce) {
+            failOnce = false;
+            return Future.error(
+              const FileSystemException('EMFILE', '', OSError('EMFILE', 24)),
+            );
+          }
+          if (path == logoPath) return Future.value(FileSystemEntityType.file);
+          return Future.value(FileSystemEntityType.directory);
+        },
+      );
+
+      // 2. Stale generation finishing after clearPluginLogoCache must not remove new active future.
+      clearPluginLogoCache();
+      final gen1Completer = Completer<FileSystemEntityType>();
+      final gen2Completer = Completer<FileSystemEntityType>();
+      var typeCalls = 0;
+
+      await IOOverrides.runZoned(
+        () async {
+          final gen1Future = debugLoadLocalLogoBytes(
+            logoPath,
+            trustedRootPath: tmp.path,
+          );
+          clearPluginLogoCache();
+          final gen2FutureA = debugLoadLocalLogoBytes(
+            logoPath,
+            trustedRootPath: tmp.path,
+          );
+          gen1Completer.complete(FileSystemEntityType.notFound);
+          await gen1Future;
+
+          // After gen1 finishes, gen2's in-flight future must still be deduplicated.
+          final gen2FutureB = debugLoadLocalLogoBytes(
+            logoPath,
+            trustedRootPath: tmp.path,
+          );
+          expect(identical(gen2FutureA, gen2FutureB), isTrue);
+
+          gen2Completer.complete(FileSystemEntityType.file);
+          expect(await gen2FutureA, pngBytes);
+          expect(typeCalls, 2);
+        },
+        fseGetType: (path, followLinks) {
+          if (path == logoPath) {
+            typeCalls++;
+            if (typeCalls == 1) return gen1Completer.future;
+            if (typeCalls == 2) return gen2Completer.future;
+            return Future.value(FileSystemEntityType.file);
+          }
+          return Future.value(FileSystemEntityType.directory);
+        },
+      );
+    },
+  );
+
+  test(
+    'Review R2.4 #5: _readBoundedSwarmJson rejects files > 2 MiB and non-files',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('r2_4_swarm_json_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final bigFile = File(p.join(tmp.path, 'big.json'));
+      await bigFile.writeAsString('{"title":"${'X' * (2 * 1024 * 1024)}"}');
+      expect(await debugReadBoundedSwarmJson(bigFile), isNull);
+
+      final okFile = File(p.join(tmp.path, 'ok.json'));
+      await okFile.writeAsString('{"title":"small-ok"}');
+      expect((await debugReadBoundedSwarmJson(okFile))?['title'], 'small-ok');
+
+      final link = Link(p.join(tmp.path, 'link.json'));
+      await link.create(okFile.path);
+      expect(await debugReadBoundedSwarmJson(File(link.path)), isNull);
+    },
+  );
+
+  testWidgets(
+    'Review R2.4 #8: large notebook parses in Isolate.run, summarizes >32 image errors, and handles switch/unmount',
+    (tester) async {
+      final ctrl = _TestController();
+      addTearDown(ctrl.dispose);
+      final previews = FilePreviews(() => ctrl);
+      const tinyPng =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+      final bigNotebook1 = jsonEncode({
+        'cells': [
+          {
+            'cell_type': 'code',
+            'execution_count': 1,
+            'source': ['print("nb1")'],
+            'outputs': [
+              {
+                'output_type': 'stream',
+                'text': 'NB1_START ${'x' * 20000}',
+              },
+              for (var i = 0; i < 45; i++)
+                {
+                  'output_type': 'display_data',
+                  'data': {'image/png': tinyPng},
+                },
+            ],
+          },
+        ],
+      });
+      final bigNotebook2 = jsonEncode({
+        'cells': [
+          {
+            'cell_type': 'code',
+            'execution_count': 2,
+            'source': ['print("nb2_final")'],
+            'outputs': [
+              {
+                'output_type': 'stream',
+                'text': 'NB2_MARKER ${'y' * 20000}',
+              },
+            ],
+          },
+        ],
+      });
+
+      final diagLogs = <(String, String, String)>[];
+      void sink(String level, String tag, String msg) {
+        if (tag == 'NOTEBOOK_IMAGE') diagLogs.add((level, tag, msg));
+      }
+
+      registerDiagLogSink(sink);
+      addTearDown(() => unregisterDiagLogSink(sink));
+
+      final content = ValueNotifier(bigNotebook1);
+      addTearDown(content.dispose);
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          _wrap(
+            ValueListenableBuilder<String>(
+              valueListenable: content,
+              builder: (context, json, _) => previews.buildRichFilePreview(
+                context,
+                'file:///workspace/big.ipynb',
+                json,
+                13,
+              ),
+            ),
+          ),
+        );
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        while (find.textContaining('NB1_START').evaluate().isEmpty &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+        }
+        expect(find.textContaining('NB1_START'), findsOneWidget);
+        expect(diagLogs, hasLength(1));
+        expect(diagLogs.single.$3, contains('Skipped 13 image(s)'));
+
+        // Rapidly switch rawJson and unmount mid-parse without throwing.
+        content.value = bigNotebook2;
+        await tester.pump();
+        await tester.pumpWidget(_wrap(const SizedBox.shrink()));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Review R2.4 #8 (R2-4-6): HighlightedCodeViewer fast path handles ASCII, tabs, and wide CJK lines',
+    (tester) async {
+      final content = [
+        'short',
+        'a' * 220,
+        '\t' * 20 + 'tabbed',
+        '日本語テストワイド文字' * 8,
+      ].join('\n');
+      await tester.pumpWidget(
+        _wrap(
+          SizedBox(
+            width: 300,
+            height: 240,
+            child: HighlightedCodeViewer(
+              content: content,
+              filePath: 'sample.dart',
+              fontSize: 12,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('日本語テスト', findRichText: true), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Review R2.4 #8 (R2-5-9): InspectorFilesTab evicts _WorkspaceFileTree without disposed notifier errors',
+    (tester) async {
+      final ctrl = _TestController();
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        _wrap(
+          SizedBox(
+            width: 400,
+            height: 500,
+            child: InspectorPanel(
+              controller: ctrl,
+              activeTab: InspectorTab.files,
+              onTabChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      ctrl.cacheEvictionSignal.notifyListeners();
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
     },
   );
 }

@@ -278,6 +278,7 @@ class _LatexParser {
         }
         if (peek == '}' && stopChar != '}') {
           pos++;
+          _countNode();
           nodes.add(const LatexText('}'));
           continue;
         }
@@ -552,8 +553,10 @@ class _LatexParser {
           .toList();
       final rows = <List<LatexNode>>[];
       for (final r in rawRows) {
+        _countNode();
         final row = <LatexNode>[];
         for (final cell in _splitEnvTopLevel(r, '&')) {
+          _countNode();
           final sub = _LatexParser(
             cell.trim(),
             initialDepth: _depth,

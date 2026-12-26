@@ -369,7 +369,10 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final maxWidth = constraints.maxWidth - pad * 2;
+            final showingEmptyHint =
+                buffer.lines.isEmpty && tail.isEmpty && interactive;
             final canUseFixedExtent =
+                !showingEmptyHint &&
                 !buffer.hasNonAscii &&
                 _lineHeight > 0 &&
                 _charWidth > 0 &&

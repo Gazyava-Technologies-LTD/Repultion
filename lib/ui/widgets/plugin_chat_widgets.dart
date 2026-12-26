@@ -57,6 +57,12 @@ void _recordMissingLogo(String cacheKey, int generation) {
 String _logoCacheKey(String filePath, String? trustedRootPath) =>
     '$filePath|${trustedRootPath?.trim() ?? ''}';
 
+@visibleForTesting
+Future<Uint8List?> debugLoadLocalLogoBytes(
+  String filePath, {
+  String? trustedRootPath,
+}) => _loadLocalLogoBytes(filePath, trustedRootPath: trustedRootPath);
+
 Future<Uint8List?> _loadLocalLogoBytes(
   String filePath, {
   String? trustedRootPath,
@@ -118,10 +124,11 @@ Future<Uint8List?> _loadLocalLogoBytes(
       return bytes;
     } catch (e, st) {
       reportCaughtError('PLUGIN_LOGO', e, st, 'DEBUG');
-      _recordMissingLogo(cacheKey, generation);
       return null;
     } finally {
-      _logoLoadFutures.remove(cacheKey);
+      if (generation == _logoCacheGeneration) {
+        _logoLoadFutures.remove(cacheKey);
+      }
     }
   }();
 
