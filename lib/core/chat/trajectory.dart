@@ -122,13 +122,22 @@ class TrajectoryController {
             stepsChanged = true;
           }
         }
-        final staleTrailing = [
-          for (final idx in _state.activeStepsByIndex.keys)
-            if (idx >= rawSteps.length &&
-                previous.containsKey(idx) &&
-                identical(_state.activeStepsByIndex[idx], previous[idx]))
-              idx,
-        ];
+        // Cloud `GetCascadeTrajectorySteps` can lag behind `StreamAgentStateUpdates`
+        // while a turn is running; never prune streamed trailing steps (including
+        // the newly confirmed user message) until the conversation is idle.
+        final isRunningOrPending =
+            !_state.stateFor(cascadeId).idle ||
+            _readActiveIsRunning() ||
+            _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+        final staleTrailing = isRunningOrPending
+            ? const <int>[]
+            : [
+                for (final idx in _state.activeStepsByIndex.keys)
+                  if (idx >= rawSteps.length &&
+                      previous.containsKey(idx) &&
+                      identical(_state.activeStepsByIndex[idx], previous[idx]))
+                    idx,
+              ];
         if (staleTrailing.isNotEmpty) {
           final staleSet = staleTrailing.toSet();
           for (final idx in staleTrailing) {
@@ -272,13 +281,19 @@ class TrajectoryController {
             changed = true;
           }
         }
-        final staleTrailing = [
-          for (final idx in _state.splitStepsByIndex.keys)
-            if (idx >= rawSteps.length &&
-                previous.containsKey(idx) &&
-                identical(_state.splitStepsByIndex[idx], previous[idx]))
-              idx,
-        ];
+        final isRunningOrPending =
+            !_state.stateFor(cascadeId).idle ||
+            _queue.isConversationGenerating(cascadeId) ||
+            _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+        final staleTrailing = isRunningOrPending
+            ? const <int>[]
+            : [
+                for (final idx in _state.splitStepsByIndex.keys)
+                  if (idx >= rawSteps.length &&
+                      previous.containsKey(idx) &&
+                      identical(_state.splitStepsByIndex[idx], previous[idx]))
+                    idx,
+              ];
         if (staleTrailing.isNotEmpty) {
           for (final idx in staleTrailing) {
             _state.splitStepsByIndex.remove(idx);
@@ -799,6 +814,9 @@ class TrajectoryController {
                   true)) {
             unawaited(loadGeneratorMetadata(activeId));
             unawaited(_refreshConversations());
+            if (_readActiveIsCloud()) {
+              unawaited(syncActiveTrajectory(activeId, force: true));
+            }
             _desktop.triggerNotification(
               isPermission: false,
               message: 'Agent completed response',

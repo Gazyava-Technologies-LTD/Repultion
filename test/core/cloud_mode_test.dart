@@ -16,6 +16,7 @@ class _CloudBackend extends FakeNativeBackend {
   bool authValid = true;
   int listEnvironmentsCalls = 0;
   final List<(String method, Map<String, dynamic> body)> rpcCalls = [];
+  final Map<String, List<Map<String, dynamic>>> stepsById = {};
   int _cascadeSeq = 0;
 
   @override
@@ -69,6 +70,12 @@ class _CloudBackend extends FakeNativeBackend {
         return;
       case 'WarmUpEnvironment':
         respond(ok: true, data: const {});
+        return;
+      case 'GetCascadeTrajectorySteps':
+        respond(
+          ok: true,
+          data: {'steps': stepsById[body['cascadeId']] ?? const []},
+        );
         return;
       default:
         respond(ok: true, data: const {});
@@ -327,6 +334,127 @@ void main() {
       ctrl.setDraftProject(localProj);
       expect(ctrl.isCloudMode, isFalse);
       expect(ctrl.draftProject?.id, 'local-proj-1');
+    },
+  );
+
+  testWidgets(
+    'lagging Cloud GetCascadeTrajectorySteps during an active turn keeps streamed user message visible',
+    (tester) async {
+      Map<String, dynamic> userStep(String text) => {
+        'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'userInput': {
+          'items': [
+            {'text': text},
+          ],
+        },
+      };
+      Map<String, dynamic> replyStep(String text) => {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'plannerResponse': {'response': text},
+      };
+
+      final backend = _CloudBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.setExecutionMode('cloud');
+      final id = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(id, isNotNull);
+
+      // Turn 1 persisted in Cloud snapshot.
+      backend.stepsById[id!] = [userStep('run fastfetch'), replyStep('done')];
+      await _pumpFuture(tester, ctrl.selectConversation(id));
+      expect(ctrl.activeSteps.map((s) => s.text), ['run fastfetch', 'done']);
+
+      // User sends Turn 2 while Cloud snapshot still only has Turn 1 (2 steps).
+      await _pumpFuture(tester, ctrl.sendMessage('can it run doom?'));
+      expect(
+        ctrl.activeSteps.map((s) => s.text),
+        ['run fastfetch', 'done', 'can it run doom?'],
+      );
+
+      // StreamAgentStateUpdates confirms step 2 (userInput) and marks RUNNING.
+      backend.enqueueEvent(
+        CoreEvent(
+          type: 'streamMessage',
+          raw: {
+            'streamId': 'agent_state',
+            'payload': {
+              'update': {
+                'conversationId': id,
+                'status': 'CASCADE_RUN_STATUS_RUNNING',
+                'mainTrajectoryUpdate': {
+                  'fullyIdle': false,
+                  'stepsUpdate': {
+                    'indices': [2],
+                    'steps': [userStep('can it run doom?')],
+                  },
+                },
+              },
+            },
+          },
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(ctrl.activeIsRunning, isTrue);
+      expect(
+        ctrl.activeSteps.map((s) => s.text),
+        ['run fastfetch', 'done', 'can it run doom?'],
+      );
+
+      // Advance past the 5s Cloud sync timer while GetCascadeTrajectorySteps still lags
+      // behind with only Turn 1 (length 2). Step 2 MUST NOT vanish!
+      backend.rpcCalls.clear();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(
+        backend.rpcCalls.any((c) => c.$1 == 'GetCascadeTrajectorySteps'),
+        isTrue,
+      );
+      expect(
+        ctrl.activeSteps.map((s) => s.text),
+        ['run fastfetch', 'done', 'can it run doom?'],
+      );
+
+      // Once Cloud finishes and persists Turn 2, transition to idle hydrates final reply.
+      backend.stepsById[id] = [
+        userStep('run fastfetch'),
+        replyStep('done'),
+        userStep('can it run doom?'),
+        replyStep('Yes, doom.html is ready.'),
+      ];
+      backend.enqueueEvent(
+        CoreEvent(
+          type: 'streamMessage',
+          raw: {
+            'streamId': 'agent_state',
+            'payload': {
+              'update': {
+                'conversationId': id,
+                'status': 'CASCADE_RUN_STATUS_IDLE',
+                'mainTrajectoryUpdate': {'fullyIdle': true},
+              },
+            },
+          },
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(ctrl.activeIsRunning, isFalse);
+      expect(
+        ctrl.activeSteps.map((s) => s.text),
+        [
+          'run fastfetch',
+          'done',
+          'can it run doom?',
+          'Yes, doom.html is ready.',
+        ],
+      );
     },
   );
 }

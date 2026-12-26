@@ -958,6 +958,9 @@ class MessageQueue {
     final activeTurn = (tracked != null && identical(tracked.step, optimistic))
         ? tracked.turn
         : null;
+    if (optimistic.text.trim().isNotEmpty && step.text.trim().isEmpty) {
+      return step;
+    }
     final optClientId =
         _extractClientMessageId(optimistic.raw) ?? activeTurn?.clientMessageId;
     final stepClientId = _extractClientMessageId(step.raw);
