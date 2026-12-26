@@ -81,9 +81,17 @@ jobs:
           VERSION_NAME: ${{ steps.version.outputs.name }}
           VERSION_NUMBER: ${{ steps.version.outputs.number }}
         run: |
-          args=(build "$PLATFORM" --release --no-pub "--build-name=$VERSION_NAME" "--dart-define=APP_VERSION=$VERSION_NAME")
-          if [[ "$VERSION_NAME" != *+* ]]; then
-            args+=("--build-number=$VERSION_NUMBER")
+          build_name="$VERSION_NAME"
+          args=(build "$PLATFORM" --release --no-pub "--dart-define=APP_VERSION=$VERSION_NAME")
+          if [[ "$VERSION_NAME" == *+* ]]; then
+            build_meta="${VERSION_NAME#*+}"
+            if [[ "$build_meta" =~ ^[0-9]+$ ]]; then
+              args+=("--build-name=$build_name")
+            else
+              args+=("--build-name=${build_name%%+*}" "--build-number=$VERSION_NUMBER")
+            fi
+          else
+            args+=("--build-name=$build_name" "--build-number=$VERSION_NUMBER")
           fi
           flutter "${args[@]}"
       - name: Pack Linux bundle

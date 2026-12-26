@@ -36,10 +36,8 @@ String? _cleanAbsoluteDir(String? raw, p.Context pathContext) {
     return null;
   }
   if (pathContext.style == p.Style.windows) {
-    final isDriveOrUnc = RegExp(
-      r'^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)',
-    ).hasMatch(cleaned);
-    if (!isDriveOrUnc) return null;
+    final isLocalDrive = RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(cleaned);
+    if (!isLocalDrive) return null;
   }
   if (!pathContext.isAbsolute(cleaned)) {
     return null;

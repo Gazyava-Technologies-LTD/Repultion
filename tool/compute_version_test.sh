@@ -190,14 +190,27 @@ assert_file_contains "$TMP_DIR/args_rel" "--dart-define=APP_VERSION=0.2.10" "rel
 
 ARGS_PR="$(PATH="$FAKE_BIN:$PATH" PLATFORM=windows VERSION_NAME="0.2.9+pr12.${SHA7}" VERSION_NUMBER=10 bash "$BUILD_SCRIPT")"
 printf '%s\n' "$ARGS_PR" > "$TMP_DIR/args_pr"
-assert_file_contains "$TMP_DIR/args_pr" "--build-name=0.2.9+pr12.${SHA7}" "PR build passes build-name"
-assert_file_contains "$TMP_DIR/args_pr" "--dart-define=APP_VERSION=0.2.9+pr12.${SHA7}" "PR build passes APP_VERSION"
-if grep -Fq -- "--build-number" "$TMP_DIR/args_pr"; then
-  fail "PR build must not pass --build-number when VERSION_NAME contains '+': $(cat "$TMP_DIR/args_pr")"
+assert_file_contains "$TMP_DIR/args_pr" "--build-name=0.2.9" "PR build strips non-numeric +build from build-name"
+assert_file_contains "$TMP_DIR/args_pr" "--build-number=10" "PR build passes explicit build-number"
+assert_file_contains "$TMP_DIR/args_pr" "--dart-define=APP_VERSION=0.2.9+pr12.${SHA7}" "PR build passes full APP_VERSION"
+
+ARGS_DEV="$(PATH="$FAKE_BIN:$PATH" PLATFORM=linux VERSION_NAME="0.2.9+dev.${SHA7}" VERSION_NUMBER=10 bash "$BUILD_SCRIPT")"
+printf '%s\n' "$ARGS_DEV" > "$TMP_DIR/args_dev"
+assert_file_contains "$TMP_DIR/args_dev" "--build-name=0.2.9" "dev build strips non-numeric +build from build-name"
+assert_file_contains "$TMP_DIR/args_dev" "--build-number=10" "dev build passes explicit build-number"
+assert_file_contains "$TMP_DIR/args_dev" "--dart-define=APP_VERSION=0.2.9+dev.${SHA7}" "dev build passes full APP_VERSION"
+
+ARGS_NUM="$(PATH="$FAKE_BIN:$PATH" PLATFORM=linux VERSION_NAME="0.2.9+42" VERSION_NUMBER=10 bash "$BUILD_SCRIPT")"
+printf '%s\n' "$ARGS_NUM" > "$TMP_DIR/args_num"
+assert_file_contains "$TMP_DIR/args_num" "--build-name=0.2.9+42" "numeric +build keeps build-name"
+assert_file_contains "$TMP_DIR/args_num" "--dart-define=APP_VERSION=0.2.9+42" "numeric +build passes APP_VERSION"
+if grep -Fq -- "--build-number" "$TMP_DIR/args_num"; then
+  fail "numeric +build must not pass --build-number: $(cat "$TMP_DIR/args_num")"
 fi
 
-# Inno Setup strips +build metadata for numeric VersionInfoVersion.
-assert_file_contains "$REPO_ROOT/windows/installer/repultion.iss" '#elif Pos("+", AppVersion) > 0' "repultion.iss strips +build"
+# Inno Setup strips +build metadata before -prerelease for numeric VersionInfoVersion.
+assert_file_contains "$REPO_ROOT/windows/installer/repultion.iss" '#if Pos("+", AppVersion) > 0' "repultion.iss strips +build first"
+assert_file_contains "$REPO_ROOT/windows/installer/repultion.iss" '#if Pos("-", _VersionNoBuild) > 0' "repultion.iss strips -prerelease after +build"
 
 # Extract and execute the Publish the tested main commit script from release.yml.
 PUBLISH_SCRIPT="$TMP_DIR/ci_publish_step.sh"

@@ -15,14 +15,43 @@ bool isSameWindowsInstallDir(String? registered, String executableDir) {
   if (registered == null || registered.trim().isEmpty) return false;
   if (executableDir.trim().isEmpty) return false;
   String norm(String value) {
-    var normalized = p.windows.normalize(value.trim()).toLowerCase();
+    var cleaned = value.trim();
+    if (cleaned.length >= 2 &&
+        cleaned.startsWith('"') &&
+        cleaned.endsWith('"')) {
+      cleaned = cleaned.substring(1, cleaned.length - 1).trim();
+    }
+    if (cleaned.isEmpty) return '';
+    if (cleaned.startsWith(r'\\?\')) {
+      final rest = cleaned.substring(4);
+      if (rest.length >= 4 && rest.substring(0, 4).toUpperCase() == r'UNC\') {
+        cleaned = r'\\' + rest.substring(4);
+      } else {
+        cleaned = rest;
+      }
+    }
+    if (cleaned.isEmpty) return '';
+    var normalized = p.windows.normalize(cleaned).toLowerCase();
     while (normalized.length > 3 && normalized.endsWith(r'\')) {
       normalized = normalized.substring(0, normalized.length - 1);
     }
     return normalized;
   }
 
-  return norm(registered) == norm(executableDir);
+  final left = norm(registered);
+  final right = norm(executableDir);
+  if (left.isEmpty || right.isEmpty) return false;
+  if (left == right) return true;
+  if (Platform.isWindows) {
+    try {
+      final leftResolved = Directory(left).resolveSymbolicLinksSync();
+      final rightResolved = Directory(right).resolveSymbolicLinksSync();
+      return norm(leftResolved) == norm(rightResolved);
+    } on FileSystemException catch (e) {
+      reportCaughtError('APP_UPDATER_RESOLVE_DIR', e, null, 'DEBUG');
+    }
+  }
+  return false;
 }
 
 /// Resolves the directory where `app_update_state.json` is persisted,

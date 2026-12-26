@@ -314,12 +314,15 @@ class AppUpdateController extends ChangeNotifier {
       final tmp = File(
         '${file.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
       );
-      await tmp.writeAsString(payload, flush: true);
       try {
-        await tmp.rename(file.path);
-      } catch (e, st) {
-        reportCaughtError('APP_UPDATER_RENAME', e, st, 'DEBUG');
-        await file.writeAsString(payload, flush: true);
+        await tmp.writeAsString(payload, flush: true);
+        try {
+          await tmp.rename(file.path);
+        } catch (e, st) {
+          reportCaughtError('APP_UPDATER_RENAME', e, st, 'DEBUG');
+          await file.writeAsString(payload, flush: true);
+        }
+      } finally {
         try {
           if (await tmp.exists()) await tmp.delete();
         } catch (cleanupErr, cleanupSt) {

@@ -37,12 +37,18 @@ String shortFileName(String uri) {
   return parts.isEmpty ? uri : parts.last;
 }
 
+final _fileUriScheme = RegExp(r'^file://', caseSensitive: false);
+
 String pathToFileUri(String fsPath) {
-  if (fsPath.startsWith('file://')) return fsPath;
+  if (_fileUriScheme.hasMatch(fsPath)) return fsPath;
   return Uri.file(fsPath).toString();
 }
 
 final _fileScheme = RegExp(r'^file:', caseSensitive: false);
+final _rootedFileScheme = RegExp(
+  r'^file:(?:///|//localhost/|/(?!/))',
+  caseSensitive: false,
+);
 final _networkPathPrefix = RegExp(r'^[/\\]{2}');
 final _windowsDeviceName = RegExp(
   r'^(?:aux|con|conin\$|conout\$|nul|prn|(?:com|lpt)[1-9¹²³])$',
@@ -56,10 +62,14 @@ bool _hasUnsafePath(String path) =>
     _hasNetworkPathPrefix(path) || path.contains('\u0000');
 
 bool _isWindowsDevicePath(String path) {
-  final name = path.split(RegExp(r'[/\\]')).last;
-  return _windowsDeviceName.hasMatch(
-    name.split(RegExp(r'[.:]')).first.trimRight(),
-  );
+  for (final segment in path.split(RegExp(r'[/\\]'))) {
+    if (segment.isEmpty) continue;
+    final stem = segment.split(RegExp(r'[.:]')).first.trimRight();
+    if (_windowsDeviceName.hasMatch(stem)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// Returns true when [uri] is a local `file:` URI using a POSIX root path
@@ -86,9 +96,13 @@ String fileUriToPath(String uri, {bool? windows}) {
     }
     return uri;
   }
+  if (!_rootedFileScheme.hasMatch(uri)) {
+    return '';
+  }
   final parsed = Uri.tryParse(uri);
   if (parsed == null ||
       (parsed.authority.isNotEmpty && parsed.authority != 'localhost') ||
+      !parsed.path.startsWith('/') ||
       _hasUnsafePath(safeDecodeUri(parsed.path))) {
     return '';
   }

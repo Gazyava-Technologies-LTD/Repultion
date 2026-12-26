@@ -5,35 +5,54 @@ import 'parsing.dart';
 /// Returns true if [pathOrName] refers to an internal Antigravity/plugin/sidecar
 /// directory or synthetic workspace that should never appear as a user project
 /// or conversation in the sidebar.
-bool isInternalAntigravityPath(String pathOrName) {
-  final raw = safeDecodeUri(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
-  if (raw.isEmpty) return false;
-  var pathPart = raw;
-  if (pathPart.startsWith('file://')) {
-    final rest = pathPart.substring('file://'.length);
-    if (rest.startsWith('/')) {
-      pathPart = rest;
-    } else if (rest.startsWith('localhost/')) {
-      pathPart = rest.substring('localhost'.length);
-    } else {
-      final slash = rest.indexOf('/');
-      pathPart = slash >= 0 ? rest.substring(slash) : '';
-    }
+String _decodeToFixedPoint(String input, {int maxIterations = 3}) {
+  var current = input;
+  for (var i = 0; i < maxIterations; i++) {
+    final decoded = safeDecodeUri(current);
+    if (decoded == current) break;
+    current = decoded;
   }
-  final norm = p.posix.normalize(pathPart);
+  return current;
+}
+
+bool _matchesInternalNormalized(String candidate) {
+  final norm = p.posix.normalize(candidate);
   final dirNorm = norm.endsWith('/') ? norm : '$norm/';
-  if (dirNorm.contains('/.gemini/config/plugins/') ||
-      dirNorm.contains('/.gemini/antigravity/builtin/') ||
-      dirNorm.contains('/.gemini/antigravity/brain/') ||
-      dirNorm.contains('/.gemini/antigravity/scratch/') ||
+  final rootedDirNorm = dirNorm.startsWith('/') ? dirNorm : '/$dirNorm';
+  return rootedDirNorm.contains('/.gemini/config/plugins/') ||
+      rootedDirNorm.contains('/.gemini/antigravity/builtin/') ||
+      rootedDirNorm.contains('/.gemini/antigravity/brain/') ||
+      rootedDirNorm.contains('/.gemini/antigravity/scratch/') ||
       norm.contains('android-cli-plugin/device-hub') ||
       norm.contains('android-cli-plugin/compose-preview') ||
       norm.contains('swarm/swarm_board') ||
       norm == 'swarm_board' ||
-      norm.contains('antigravity-plugins-')) {
-    return true;
+      norm.contains('antigravity-plugins-');
+}
+
+bool isInternalAntigravityPath(String pathOrName) {
+  final raw = _decodeToFixedPoint(pathOrName.trim())
+      .replaceAll('\\', '/')
+      .toLowerCase()
+      .trim();
+  if (raw.isEmpty) return false;
+  if (raw.startsWith('file://')) {
+    final rest = raw.substring('file://'.length);
+    if (_matchesInternalNormalized(rest)) {
+      return true;
+    }
+    if (rest.startsWith('/')) {
+      return false;
+    }
+    if (rest.startsWith('localhost/')) {
+      return _matchesInternalNormalized(rest.substring('localhost'.length));
+    }
+    final slash = rest.indexOf('/');
+    final afterAuthority = slash >= 0 ? rest.substring(slash) : '';
+    return afterAuthority.isNotEmpty &&
+        _matchesInternalNormalized(afterAuthority);
   }
-  return false;
+  return _matchesInternalNormalized(raw);
 }
 
 class ProjectItem {
@@ -114,6 +133,7 @@ class ProjectItem {
 
 final RegExp _kUriSchemePrefix = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]+://');
 final RegExp _kWindowsDrivePrefix = RegExp(r'^[A-Za-z]:(?:[/\\]|$)');
+final RegExp _kWindowsDriveRelative = RegExp(r'^[A-Za-z]:(?![/\\]|$)');
 
 bool _hasUriScheme(String value) {
   if (_kWindowsDrivePrefix.hasMatch(value)) return false;
@@ -130,6 +150,7 @@ void _collectUris(Object node, List<String> out) {
       if (v is String && (k.contains('uri') || k.contains('path'))) {
         final trimmed = v.trim();
         if (trimmed.isEmpty || trimmed.contains('\u0000')) continue;
+        if (_kWindowsDriveRelative.hasMatch(trimmed)) continue;
         final uri =
             trimmed.toLowerCase().startsWith('file://') ||
                 _hasUriScheme(trimmed)

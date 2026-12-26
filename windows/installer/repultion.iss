@@ -10,12 +10,15 @@
   #define OutputDir "."
 #endif
 
-#if Pos("-", AppVersion) > 0
-  #define VersionInfoVer Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
-#elif Pos("+", AppVersion) > 0
-  #define VersionInfoVer Copy(AppVersion, 1, Pos("+", AppVersion) - 1)
+#if Pos("+", AppVersion) > 0
+  #define _VersionNoBuild Copy(AppVersion, 1, Pos("+", AppVersion) - 1)
 #else
-  #define VersionInfoVer AppVersion
+  #define _VersionNoBuild AppVersion
+#endif
+#if Pos("-", _VersionNoBuild) > 0
+  #define VersionInfoVer Copy(_VersionNoBuild, 1, Pos("-", _VersionNoBuild) - 1)
+#else
+  #define VersionInfoVer _VersionNoBuild
 #endif
 
 [Setup]
@@ -81,19 +84,22 @@ begin
   Result :=
     DirExists(ExpandConstant('{userappdata}\gitveu\AgyClient')) or
     DirExists(ExpandConstant('{localappdata}\gitveu\AgyClient')) or
-    DirExists(ExpandConstant('{localappdata}\AgyClient\backends'));
+    DirExists(ExpandConstant('{localappdata}\AgyClient\backends')) or
+    DirExists(ExpandConstant('{localappdata}\AgyClient\voice'));
 end;
 
 procedure RemoveUserData;
 begin
   // Matches ProjectDirs::from("dev", "gitveu", "AgyClient") in rust/src/config.rs
   // (directories 6.0.0 maps Windows ProjectDirs to %APPDATA%\gitveu\AgyClient and
-  // %LOCALAPPDATA%\gitveu\AgyClient) and managed_backends_root_dir() (%LOCALAPPDATA%\AgyClient\backends).
+  // %LOCALAPPDATA%\gitveu\AgyClient), managed_backends_root_dir()
+  // (%LOCALAPPDATA%\AgyClient\backends), and %LOCALAPPDATA%\AgyClient\voice.
   DelTree(ExpandConstant('{userappdata}\gitveu\AgyClient'), True, True, True);
   RemoveDir(ExpandConstant('{userappdata}\gitveu'));
   DelTree(ExpandConstant('{localappdata}\gitveu\AgyClient'), True, True, True);
   RemoveDir(ExpandConstant('{localappdata}\gitveu'));
   DelTree(ExpandConstant('{localappdata}\AgyClient\backends'), True, True, True);
+  DelTree(ExpandConstant('{localappdata}\AgyClient\voice'), True, True, True);
   RemoveDir(ExpandConstant('{localappdata}\AgyClient'));
 end;
 

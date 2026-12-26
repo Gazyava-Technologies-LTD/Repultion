@@ -166,11 +166,34 @@ class SingleInstanceGuard {
     if (mutex_ == nullptr) {
       if (last_err == ERROR_ACCESS_DENIED) {
         // Another instance is likely running at a higher integrity level.
-        // DT-25: Only continue launching without mutex_/shared_state_ to avoid
-        // losing --workspace when an elevated primary is hung or blocked by UIPI.
-        bool send_failed = false;
-        ActivateExistingInstance(args, &send_failed);
-        return send_failed && !ExtractWorkspaceArg(args).empty();
+        // DT-25: Retry briefly while an elevated primary starts up, and only
+        // continue launching without mutex_/shared_state_ to avoid losing
+        // --workspace when an elevated primary is hung or blocked by UIPI.
+        if (ExtractWorkspaceArg(args).empty()) {
+          ActivateExistingInstance(args);
+          return false;
+        }
+        const ULONGLONG start_tick = ::GetTickCount64();
+        int send_failed_attempts = 0;
+        bool last_send_failed = false;
+        for (int attempt = 0; attempt < kMaxActivateAttempts; ++attempt) {
+          bool send_failed = false;
+          if (ActivateExistingInstance(args, &send_failed)) {
+            return false;
+          }
+          last_send_failed = send_failed;
+          if (send_failed) {
+            ++send_failed_attempts;
+          }
+          if ((send_failed && send_failed_attempts >= kMaxSendFailedAttempts) ||
+              ::GetTickCount64() - start_tick >= kMaxActivateBudgetMs) {
+            break;
+          }
+          if (attempt + 1 < kMaxActivateAttempts) {
+            ::Sleep(50);
+          }
+        }
+        return last_send_failed;
       }
       return true;
     }

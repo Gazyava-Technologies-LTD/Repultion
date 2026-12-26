@@ -264,19 +264,31 @@ Future<void> verifyLanguageServerSignature(
 bool _hasGoogleOrganization(String subject) {
   // Keep separators inside quoted or escaped values in the same RDN token.
   final token = RegExp(
-    r'((?:[^,+"\\]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*")+)(?:[,+]|$)',
+    r'((?:[^,+"\\]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*")+)(?:([,+])|$)',
   );
+  final orgAttr = RegExp(r'^O\s*=', caseSensitive: false);
+  final googleOrg = RegExp(r'^O\s*=\s*(?:Google LLC|"Google LLC")$');
   var end = 0;
-  var isGoogle = false;
+  var totalOrgCount = 0;
+  var googleCount = 0;
+  var prevSep = '';
   for (final match in token.allMatches(subject)) {
     if (match.start != end) return false;
     end = match.end;
     final attribute = match.group(1)!.trim();
-    if (RegExp(r'^O\s*=\s*(?:Google LLC|"Google LLC")$').hasMatch(attribute)) {
-      isGoogle = true;
+    final nextSep = match.group(2) ?? '';
+    if (orgAttr.hasMatch(attribute)) {
+      if (prevSep == '+' || nextSep == '+') return false;
+      totalOrgCount++;
+      if (googleOrg.hasMatch(attribute)) {
+        googleCount++;
+      } else {
+        return false;
+      }
     }
+    prevSep = nextSep;
   }
-  return end == subject.length && isGoogle;
+  return end == subject.length && totalOrgCount == 1 && googleCount == 1;
 }
 
 final RegExp _kStrictBase64 = RegExp(r'^[A-Za-z0-9+/]+={0,2}$');

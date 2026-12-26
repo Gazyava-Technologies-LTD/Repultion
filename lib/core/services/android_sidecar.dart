@@ -39,10 +39,12 @@ const Set<String> _kAllowedAndroidTools = {'adb', 'emulator', 'android'};
 final RegExp _cmdMetaCharRe = RegExp(r'[&|^%()<>!"\r\n\x00]');
 
 bool isWindowsBatchScript(String executable) {
-  final lower = executable
-      .trim()
-      .toLowerCase()
-      .replaceFirst(RegExp(r'[.\s]+$'), '');
+  var base = p.windows.basename(executable.trim());
+  final colon = base.indexOf(':');
+  if (colon >= 0) {
+    base = base.substring(0, colon);
+  }
+  final lower = base.toLowerCase().replaceFirst(RegExp(r'[.\s]+$'), '');
   return lower.endsWith('.bat') || lower.endsWith('.cmd');
 }
 
@@ -335,14 +337,24 @@ class ProcessRunner {
       final stderrIter = StreamIterator<String>(
         process.stderr.transform(const Utf8Decoder(allowMalformed: true)),
       );
+      var stdoutStarted = false;
+      var stderrStarted = false;
       var stopped = false;
       void stop() {
         if (stopped) return;
         stopped = true;
         process.kill(ProcessSignal.sigkill);
-        if (stdoutBytesIter != null) unawaited(stdoutBytesIter.cancel());
-        if (stdoutTextIter != null) unawaited(stdoutTextIter.cancel());
-        unawaited(stderrIter.cancel());
+        if (stdoutStarted) {
+          stdoutBytesIter?.cancel().ignore();
+          stdoutTextIter?.cancel().ignore();
+        } else {
+          process.stdout.listen(null).cancel().ignore();
+        }
+        if (stderrStarted) {
+          stderrIter.cancel().ignore();
+        } else {
+          process.stderr.listen(null).cancel().ignore();
+        }
       }
 
       stopProcess = stop;
@@ -354,9 +366,12 @@ class ProcessRunner {
       }
       try {
         final exitFuture = process.exitCode;
-        final errFuture = _readText(stderrIter);
+        final errFuture = _readText(stderrIter, () => stderrStarted = true);
         if (binaryStdout) {
-          final bytesFuture = _readBytes(stdoutBytesIter!);
+          final bytesFuture = _readBytes(
+            stdoutBytesIter!,
+            () => stdoutStarted = true,
+          );
           final (code, outBytes, err) = await (
             exitFuture,
             bytesFuture,
@@ -369,7 +384,10 @@ class ProcessRunner {
             stderr: err,
           );
         }
-        final outFuture = _readText(stdoutTextIter!);
+        final outFuture = _readText(
+          stdoutTextIter!,
+          () => stdoutStarted = true,
+        );
         final (code, out, err) = await (exitFuture, outFuture, errFuture).wait;
         return SidecarProcessResult(
           exitCode: code,
@@ -401,16 +419,24 @@ class ProcessRunner {
   }
 }
 
-Future<String> _readText(StreamIterator<String> chunks) async {
+Future<String> _readText(
+  StreamIterator<String> chunks, [
+  void Function()? onStart,
+]) async {
   final output = StringBuffer();
+  onStart?.call();
   while (await chunks.moveNext()) {
     output.write(chunks.current);
   }
   return output.toString();
 }
 
-Future<Uint8List> _readBytes(StreamIterator<List<int>> chunks) async {
+Future<Uint8List> _readBytes(
+  StreamIterator<List<int>> chunks, [
+  void Function()? onStart,
+]) async {
   final builder = BytesBuilder(copy: false);
+  onStart?.call();
   while (await chunks.moveNext()) {
     builder.add(chunks.current);
   }

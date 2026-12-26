@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -89,7 +90,8 @@ Future<bool> launchSafeExternalUri(
   final win = isWindows ?? Platform.isWindows;
   final mac = isMacOS ?? Platform.isMacOS;
   final pathCtx = win ? p.windows : p.posix;
-  final absPath = pathCtx.isAbsolute(trimmed)
+  final absPath =
+      pathCtx.isAbsolute(trimmed) && (!win || !pathCtx.isRootRelative(trimmed))
       ? pathCtx.normalize(trimmed)
       : pathCtx.normalize(pathCtx.absolute(trimmed));
   if (absPath.isEmpty || absPath.startsWith('-')) {
@@ -117,7 +119,8 @@ Future<bool> launchSafeExternalUri(
   final win = isWindows ?? Platform.isWindows;
   final mac = isMacOS ?? Platform.isMacOS;
   final pathCtx = win ? p.windows : p.posix;
-  final absPath = pathCtx.isAbsolute(trimmed)
+  final absPath =
+      pathCtx.isAbsolute(trimmed) && (!win || !pathCtx.isRootRelative(trimmed))
       ? pathCtx.normalize(trimmed)
       : pathCtx.normalize(pathCtx.absolute(trimmed));
   if (absPath.isEmpty || absPath.startsWith('-')) {
@@ -145,6 +148,22 @@ Future<bool> launchSafeExternalUri(
 bool isSafeWslDistroName(String distro) {
   if (distro.isEmpty || distro.contains('..')) return false;
   return _kSafeWslDistroRe.hasMatch(distro);
+}
+
+@visibleForTesting
+String decodeWslListOutput(List<int> bytes) {
+  if (bytes.length < 2) return '';
+  final evenLen = bytes.length & ~1;
+  var start = 0;
+  if (bytes[0] == 0xFF && bytes[1] == 0xFE) {
+    start = 2;
+  }
+  if (start >= evenLen) return '';
+  final codeUnits = Uint16List((evenLen - start) >> 1);
+  for (var i = start, j = 0; i < evenLen; i += 2, j++) {
+    codeUnits[j] = (bytes[i] & 0xFF) | ((bytes[i + 1] & 0xFF) << 8);
+  }
+  return String.fromCharCodes(codeUnits);
 }
 
 @visibleForTesting
@@ -184,7 +203,12 @@ bool isExecutableFilePath(String rawPath, {bool? isWindows}) {
   final ctx = win ? p.windows : p.posix;
   var base = ctx.basename(trimmed);
   if (win) {
-    // Windows ignores trailing dots and spaces when matching file extensions.
+    // Strip NTFS Alternate Data Streams (e.g. `evil.exe::$DATA`) and trailing
+    // dots/spaces that Windows ignores when matching file extensions.
+    final colon = base.indexOf(':');
+    if (colon >= 0) {
+      base = base.substring(0, colon);
+    }
     base = base.replaceFirst(RegExp(r'[. ]+$'), '');
   }
   if (kExecutableFileExtensions.contains(base.toLowerCase())) {
@@ -361,8 +385,7 @@ class DesktopService {
           ? res.stdout as List<int>
           : const <int>[];
       if (bytes.isEmpty) return;
-      // wsl.exe outputs UTF-16LE on Windows; decode cleanly by stripping null bytes.
-      final decoded = String.fromCharCodes(bytes.where((b) => b != 0));
+      final decoded = decodeWslListOutput(bytes);
       final distros = decoded
           .split(RegExp(r'[\r\n]+'))
           .map((s) => s.trim())
