@@ -32,6 +32,7 @@ class EventPoller {
     required this._reportCaught,
     this._readHasActiveVoice,
     this._handleVoiceState,
+    this._handleVoiceModeState,
     this._handleVoiceTranscript,
   });
 
@@ -57,6 +58,7 @@ class EventPoller {
   final ReportCaught _reportCaught;
   final bool Function()? _readHasActiveVoice;
   final void Function(Map<String, dynamic>)? _handleVoiceState;
+  final void Function(Map<String, dynamic>)? _handleVoiceModeState;
   final void Function(Map<String, dynamic>)? _handleVoiceTranscript;
   Timer? _pollTimer;
   bool _pollInFlight = false;
@@ -171,6 +173,7 @@ class EventPoller {
                 event.type == 'rpcResult' ||
                 event.type == 'poolWorkerStatus' ||
                 event.type == 'voiceState' ||
+                event.type == 'voiceModeState' ||
                 event.type == 'voiceTranscript' ||
                 ((event.type == 'streamMessage' ||
                         event.type == 'streamClosed') &&
@@ -263,6 +266,9 @@ class EventPoller {
 
             case 'voiceState':
               _handleVoiceState?.call(ev.raw);
+
+            case 'voiceModeState':
+              _handleVoiceModeState?.call(ev.raw);
 
             case 'voiceTranscript':
               _handleVoiceTranscript?.call(ev.raw);

@@ -51,4 +51,27 @@ mixin VoiceApi {
   void dismissVoicePrompt() => voiceController.dismissVoicePrompt();
 
   void dismissVoiceError() => voiceController.dismissVoiceError();
+
+  bool get supportsVoiceMode => voiceController.supportsVoiceMode;
+
+  VoiceModeState get voiceModeState => voiceController.voiceModeState;
+
+  bool get isVoiceModeActive => voiceController.isVoiceModeActive;
+
+  String? get voiceModeError => voiceController.activeVoiceModeError;
+
+  Future<void> toggleVoiceMode() => voiceController.toggleVoiceMode();
+
+  Future<void> startVoiceMode() => voiceController.startVoiceMode();
+
+  void stopVoiceMode() => voiceController.stopVoiceMode();
+
+  void toggleVoiceModeMute() => voiceController.toggleVoiceModeMute();
+
+  void setVoiceModeSpeed(double speed) =>
+      voiceController.setVoiceModeSpeed(speed);
+
+  void cycleVoiceModeSpeed() => voiceController.cycleVoiceModeSpeed();
+
+  void dismissVoiceModeError() => voiceController.dismissVoiceModeError();
 }

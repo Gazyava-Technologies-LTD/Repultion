@@ -45,7 +45,7 @@ const MAX_STREAM_EVENTS: usize = MAX_EVENT_QUEUE
     - MAX_OPEN_URLS
     - POOL_STATUS_RESERVE
     - VOICE_TRANSCRIPT_RESERVE
-    - 2; // ServerStatus + VoiceState
+    - 3; // ServerStatus + VoiceState + VoiceModeState
 const MAX_PENDING_RPCS: usize = 96;
 const MAX_STREAM_EVENTS_PER_ID: usize = MAX_EVENT_QUEUE / 2;
 // Let each subscription queue at least one full frame while reserving space for others.
@@ -140,6 +140,7 @@ pub struct AgyService {
     rpcs: Arc<Mutex<RpcRegistry>>,
     stream_slots: Arc<Semaphore>,
     voice: crate::voice::VoiceController,
+    voice_mode: crate::voice::VoiceModeController,
     ssh_remotes: Arc<crate::ssh_remote::SshRemoteManager>,
 }
 
@@ -190,6 +191,7 @@ impl AgyService {
             rpcs: Arc::new(Mutex::new(RpcRegistry::default())),
             stream_slots: Arc::new(Semaphore::new(MAX_ACTIVE_STREAMS)),
             voice: crate::voice::VoiceController::new(),
+            voice_mode: crate::voice::VoiceModeController::new(),
             ssh_remotes: Arc::new(crate::ssh_remote::SshRemoteManager::new()),
         })
     }
@@ -385,6 +387,9 @@ impl AgyService {
         &self,
         target_key: String,
     ) -> CoreResult<crate::voice::VoiceState> {
+        if self.voice_mode.current_state().phase != "idle" {
+            self.voice_mode.stop(&self.events);
+        }
         let settings = self.get_settings();
         let data_dir = lock_or_recover(&self.data_dir).clone();
         let client = lock_or_recover(&self.server)
@@ -434,6 +439,43 @@ impl AgyService {
     pub fn voice_delete_model(&self, model_id: &str) -> CoreResult<bool> {
         let data_dir = lock_or_recover(&self.data_dir).clone();
         self.voice.delete_model(model_id, data_dir.as_deref())
+    }
+
+    pub fn voice_mode_status(&self) -> crate::voice::VoiceModeState {
+        self.voice_mode.current_state()
+    }
+
+    pub fn voice_mode_start(
+        &self,
+        request: crate::voice::VoiceModeStartRequest,
+    ) -> CoreResult<crate::voice::VoiceModeState> {
+        if self.voice.current_state().phase != "idle" {
+            self.voice.cancel(&self.events);
+        }
+        let settings = self.get_settings();
+        let client = lock_or_recover(&self.server)
+            .running
+            .as_ref()
+            .map(|r| r.client.clone());
+        self.voice_mode.start(
+            self.rt.handle(),
+            Arc::clone(&self.events),
+            request,
+            settings,
+            client,
+        )
+    }
+
+    pub fn voice_mode_stop(&self) -> crate::voice::VoiceModeState {
+        self.voice_mode.stop(&self.events)
+    }
+
+    pub fn voice_mode_set_muted(&self, muted: bool) -> crate::voice::VoiceModeState {
+        self.voice_mode.set_muted(&self.events, muted)
+    }
+
+    pub fn voice_mode_set_speed(&self, speed: f64) -> CoreResult<crate::voice::VoiceModeState> {
+        self.voice_mode.set_playback_speed(&self.events, speed)
     }
 
     /// Non-blocking snapshot used by the native UI-freeze watchdog.

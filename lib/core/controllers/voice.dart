@@ -19,6 +19,10 @@ class VoiceController {
     required this._readSplitCascadeId,
     required this._scheduleNextPoll,
     required this._setInAppNotice,
+    this._readActiveCascadeId,
+    this._readServerRunning,
+    this._createNewConversation,
+    this._updateClientSettings,
   });
 
   final AgyCoreBackend _backend;
@@ -29,16 +33,22 @@ class VoiceController {
   final String? Function() _readSplitCascadeId;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final void Function(String) _setInAppNotice;
+  final String? Function()? _readActiveCascadeId;
+  final bool Function()? _readServerRunning;
+  final Future<String?> Function()? _createNewConversation;
+  final void Function(ClientSettings)? _updateClientSettings;
 
   final Map<String, VoiceTranscriptHandler> _transcriptHandlers = {};
 
   VoiceStatus status = const VoiceStatus();
   VoiceState state = const VoiceState();
+  VoiceModeState voiceModeState = const VoiceModeState();
   bool statusLoaded = false;
   bool loadingStatus = false;
   bool needsLocalSetupPrompt = false;
   String? setupPromptTargetKey;
   String? transientError;
+  String? voiceModeTransientError;
   String liveInterimText = '';
 
   ChatDraftTarget? _capturedMainDraft;
@@ -46,19 +56,27 @@ class VoiceController {
   String? _activeTargetKey;
   int? _capturedTargetGeneration;
   int _currentGeneration = 0;
+  int _voiceModeGeneration = 0;
   int _startCancelEpoch = 0;
+  int _voiceModeCancelEpoch = 0;
   Future<void>? _refreshStatusFuture;
   bool _droppedAfterCancel = false;
   bool _startingRecording = false;
+  bool _startingVoiceMode = false;
 
+  bool get supportsVoiceMode => _backend.supportsVoiceMode;
   bool get isRecording => state.isRecording;
   bool get isStartingRecording => _startingRecording;
   bool get isTranscribing => state.isTranscribing;
   bool get isInstalling => state.isInstalling;
   bool get isCancelling => state.isCancelling;
-  bool get isActive => state.isActive;
+  bool get isVoiceModeActive => voiceModeState.isActive;
+  bool get isStartingVoiceMode => _startingVoiceMode;
+  bool get isActive => state.isActive || voiceModeState.isActive;
 
   String? get activeError => transientError ?? state.error;
+  String? get activeVoiceModeError =>
+      voiceModeTransientError ?? voiceModeState.error;
 
   VoidCallback registerTranscriptHandler(
     String targetKey,
@@ -147,6 +165,10 @@ class VoiceController {
           'Voice input requires the updated native agy_core library.';
       _emit();
       return;
+    }
+
+    if (voiceModeState.isActive || _startingVoiceMode) {
+      stopVoiceMode();
     }
 
     if (!statusLoaded) {
@@ -317,6 +339,10 @@ class VoiceController {
       _emit();
       return;
     }
+
+    if (voiceModeState.isActive || _startingVoiceMode) {
+      stopVoiceMode();
+    }
     transientError = null;
     needsLocalSetupPrompt = false;
     setupPromptTargetKey = null;
@@ -375,6 +401,252 @@ class VoiceController {
         statusMessage: state.statusMessage,
         generation: state.generation,
       );
+    }
+    _emit();
+  }
+
+  Future<void> toggleVoiceMode() async {
+    if (_session.disposed) return;
+    if (voiceModeState.isActive || _startingVoiceMode) {
+      stopVoiceMode();
+      return;
+    }
+    await startVoiceMode();
+  }
+
+  Future<void> startVoiceMode() async {
+    if (_session.disposed || voiceModeState.isActive || _startingVoiceMode) {
+      return;
+    }
+    voiceModeTransientError = null;
+    if (!_backend.supportsVoiceMode) {
+      voiceModeTransientError =
+          'Voice mode requires the updated native agy_core library.';
+      _emit();
+      return;
+    }
+    if (!(_readServerRunning?.call() ?? _session.serverStatus.isRunning)) {
+      voiceModeTransientError = 'Start language_server before using Voice mode.';
+      _emit();
+      return;
+    }
+    if (state.isActive || _startingRecording) {
+      cancelVoiceInput();
+    }
+
+    _startingVoiceMode = true;
+    final cancelEpoch = _voiceModeCancelEpoch;
+    final settings = _session.settings;
+    voiceModeState = VoiceModeState(
+      phase: VoiceModePhase.connecting,
+      cascadeId: _readActiveCascadeId?.call(),
+      statusMessage: 'Connecting…',
+      playbackSpeed: settings.voiceModeSpeed,
+      voiceName: settings.voiceModeVoice.isEmpty
+          ? null
+          : settings.voiceModeVoice,
+      generation: _voiceModeGeneration,
+    );
+    _emit();
+
+    try {
+      var cascadeId = _readActiveCascadeId?.call();
+      if (cascadeId == null || cascadeId.trim().isEmpty) {
+        cascadeId = await _createNewConversation?.call();
+        if (_session.disposed || _voiceModeCancelEpoch != cancelEpoch) {
+          return;
+        }
+      }
+      if (cascadeId == null || cascadeId.trim().isEmpty) {
+        voiceModeState = VoiceModeState(
+          playbackSpeed: settings.voiceModeSpeed,
+          voiceName: settings.voiceModeVoice.isEmpty
+              ? null
+              : settings.voiceModeVoice,
+          generation: _voiceModeGeneration,
+        );
+        voiceModeTransientError =
+            'Could not create a conversation for Voice mode.';
+        _emit();
+        return;
+      }
+
+      final started = await _backend.startVoiceModeAsync(
+        cascadeId: cascadeId,
+        voiceName: settings.voiceModeVoice.isEmpty
+            ? null
+            : settings.voiceModeVoice,
+        playbackSpeed: settings.voiceModeSpeed,
+        language: settings.voiceLanguage,
+      );
+      if (_session.disposed) {
+        if (started.isActive) {
+          try {
+            _backend.stopVoiceMode();
+          } catch (e, st) {
+            _reportCaught('VOICE_MODE_STOP', e, st);
+          }
+        }
+        return;
+      }
+      if (_voiceModeCancelEpoch != cancelEpoch) {
+        if (started.isActive) {
+          try {
+            final stopped = _backend.stopVoiceMode();
+            if (stopped.generation >= _voiceModeGeneration) {
+              _voiceModeGeneration = stopped.generation;
+              voiceModeState = stopped;
+            }
+          } catch (e, st) {
+            _reportCaught('VOICE_MODE_STOP', e, st);
+          }
+          _emit();
+        }
+        return;
+      }
+      if (started.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = started.generation;
+        voiceModeState = started;
+      }
+      _scheduleNextPoll(onlyIfFaster: true);
+      _emit();
+    } catch (e, st) {
+      if (_voiceModeCancelEpoch != cancelEpoch) return;
+      voiceModeState = VoiceModeState(
+        playbackSpeed: settings.voiceModeSpeed,
+        voiceName: settings.voiceModeVoice.isEmpty
+            ? null
+            : settings.voiceModeVoice,
+        generation: _voiceModeGeneration,
+      );
+      voiceModeTransientError = e is StateError ? e.message : e.toString();
+      _reportCaught('VOICE_MODE_START', e, st);
+      _emit();
+    } finally {
+      _startingVoiceMode = false;
+    }
+  }
+
+  void stopVoiceMode() {
+    if (_session.disposed) return;
+    _voiceModeCancelEpoch++;
+    voiceModeTransientError = null;
+    try {
+      final next = _backend.stopVoiceMode();
+      if (_session.disposed) return;
+      if (next.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = next.generation;
+        voiceModeState = next;
+      } else {
+        voiceModeState = VoiceModeState(
+          playbackSpeed: voiceModeState.playbackSpeed,
+          voiceName: voiceModeState.voiceName,
+          generation: _voiceModeGeneration,
+        );
+      }
+    } catch (e, st) {
+      voiceModeState = VoiceModeState(
+        playbackSpeed: voiceModeState.playbackSpeed,
+        voiceName: voiceModeState.voiceName,
+        generation: _voiceModeGeneration,
+      );
+      _reportCaught('VOICE_MODE_STOP', e, st);
+    }
+    _emit();
+  }
+
+  void toggleVoiceModeMute() {
+    if (_session.disposed || !voiceModeState.isActive) return;
+    final nextMuted = !voiceModeState.muted;
+    try {
+      final next = _backend.setVoiceModeMuted(nextMuted);
+      if (_session.disposed) return;
+      if (next.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = next.generation;
+        voiceModeState = next;
+      }
+    } catch (e, st) {
+      _reportCaught('VOICE_MODE_MUTE', e, st);
+    }
+    _emit();
+  }
+
+  void setVoiceModeSpeed(double speed) {
+    if (_session.disposed) return;
+    final clamped = speed.clamp(0.5, 2.5);
+    _updateClientSettings?.call(
+      _session.settings.copyWith(voiceModeSpeed: clamped),
+    );
+    if (!voiceModeState.isActive) {
+      voiceModeState = VoiceModeState(
+        playbackSpeed: clamped,
+        voiceName: voiceModeState.voiceName,
+        generation: _voiceModeGeneration,
+      );
+      _emit();
+      return;
+    }
+    try {
+      final next = _backend.setVoiceModeSpeed(clamped);
+      if (_session.disposed) return;
+      if (next.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = next.generation;
+        voiceModeState = next;
+      }
+    } catch (e, st) {
+      _reportCaught('VOICE_MODE_SPEED', e, st);
+    }
+    _emit();
+  }
+
+  void cycleVoiceModeSpeed() {
+    final current = voiceModeState.isActive
+        ? voiceModeState.playbackSpeed
+        : _session.settings.voiceModeSpeed;
+    var nextIndex = 0;
+    for (var i = 0; i < kVoiceModeSpeeds.length; i++) {
+      if ((kVoiceModeSpeeds[i] - current).abs() < 0.05) {
+        nextIndex = (i + 1) % kVoiceModeSpeeds.length;
+        break;
+      }
+    }
+    setVoiceModeSpeed(kVoiceModeSpeeds[nextIndex]);
+  }
+
+  void dismissVoiceModeError() {
+    if (voiceModeTransientError == null && voiceModeState.error == null) return;
+    voiceModeTransientError = null;
+    if (voiceModeState.error != null) {
+      voiceModeState = VoiceModeState(
+        phase: voiceModeState.phase,
+        cascadeId: voiceModeState.cascadeId,
+        muted: voiceModeState.muted,
+        micLevel: voiceModeState.micLevel,
+        agentLevel: voiceModeState.agentLevel,
+        elapsedMs: voiceModeState.elapsedMs,
+        userTranscript: voiceModeState.userTranscript,
+        agentTranscript: voiceModeState.agentTranscript,
+        statusMessage: voiceModeState.statusMessage,
+        playbackSpeed: voiceModeState.playbackSpeed,
+        voiceName: voiceModeState.voiceName,
+        generation: voiceModeState.generation,
+      );
+    }
+    _emit();
+  }
+
+  void handleVoiceModeStateEvent(Map<String, dynamic> raw) {
+    if (_session.disposed) return;
+    final rawState = raw['state'];
+    if (rawState is! Map<String, dynamic>) return;
+    final next = VoiceModeState.fromJson(rawState);
+    if (next.generation < _voiceModeGeneration) {
+      return;
+    }
+    _voiceModeGeneration = next.generation;
+    voiceModeState = next;
+    if (next.error != null && next.error!.isNotEmpty) {
+      voiceModeTransientError = null;
     }
     _emit();
   }

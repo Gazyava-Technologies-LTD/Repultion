@@ -592,6 +592,10 @@ class ChatComposerState extends State<ChatComposer> {
     }
 
     if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+      if (widget.controller.isVoiceModeActive) {
+        widget.controller.stopVoiceMode();
+        return KeyEventResult.handled;
+      }
       final voice = widget.controller.voiceState;
       if ((voice.isRecording || voice.isTranscribing) &&
           (voice.targetKey == null || voice.targetKey == 'main')) {
@@ -1372,6 +1376,7 @@ class ChatComposerState extends State<ChatComposer> {
               ],
             ),
           ),
+        ComposerVoiceModeBar(controller: ctrl),
         ComposerVoiceStrip(
           controller: ctrl,
           targetKey: 'main',
@@ -1583,22 +1588,32 @@ class ChatComposerState extends State<ChatComposer> {
                       enabled: ctrl.serverStatus.isRunning,
                     ),
                     const SizedBox(width: 6),
-                    ComposerSendButton(
-                      generating: ctrl.activeGenerating,
-                      hasContent: _hasInput || _attachments.isNotEmpty,
-                      sendImmediately:
-                          ctrl.settings.queuedMessageDelivery == 'immediate',
-                      useCtrlEnter: ctrl.settings.sendKeyMode == 'ctrl_enter',
-                      queuedCount: ctrl.queuedMessages.length,
-                      blockedByFailedMessage: ctrl.queuedMessages.any(
-                        (m) => m.error != null,
+                    ListenableBuilder(
+                      listenable: ctrl.voiceChanges,
+                      builder: (context, _) => ComposerSendButton(
+                        generating: ctrl.activeGenerating,
+                        hasContent: _hasInput || _attachments.isNotEmpty,
+                        sendImmediately:
+                            ctrl.settings.queuedMessageDelivery == 'immediate',
+                        useCtrlEnter: ctrl.settings.sendKeyMode == 'ctrl_enter',
+                        queuedCount: ctrl.queuedMessages.length,
+                        blockedByFailedMessage: ctrl.queuedMessages.any(
+                          (m) => m.error != null,
+                        ),
+                        showVoiceModeButton: ctrl.supportsVoiceMode,
+                        voiceModeActive: ctrl.isVoiceModeActive,
+                        voiceModeEnabled:
+                            ctrl.serverStatus.isRunning &&
+                            !ctrl.creatingConversation,
+                        onToggleVoiceMode: () =>
+                            unawaited(ctrl.toggleVoiceMode()),
+                        onCancel: ctrl.cancelActiveCascade,
+                        onSubmit:
+                            ctrl.serverStatus.isRunning &&
+                                !ctrl.creatingConversation
+                            ? () => _submit()
+                            : null,
                       ),
-                      onCancel: ctrl.cancelActiveCascade,
-                      onSubmit:
-                          ctrl.serverStatus.isRunning &&
-                              !ctrl.creatingConversation
-                          ? () => _submit()
-                          : null,
                     ),
                   ],
                 );

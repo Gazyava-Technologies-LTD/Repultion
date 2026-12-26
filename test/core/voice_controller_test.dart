@@ -18,8 +18,21 @@ class _VoiceTestController extends HermeticTestController {
     voiceController.handleVoiceStateEvent(event);
   }
 
+  void emitVoiceModeState(Map<String, dynamic> event) {
+    voiceController.handleVoiceModeStateEvent(event);
+  }
+
   void emitVoiceTranscript(Map<String, dynamic> event) {
     voiceController.handleVoiceTranscriptEvent(event);
+  }
+
+  int createdConversationCalls = 0;
+
+  @override
+  Future<String?> createNewConversation({String? workspaceUri}) async {
+    createdConversationCalls++;
+    activeCascadeId = 'created-conv-$createdConversationCalls';
+    return activeCascadeId;
   }
 }
 
@@ -365,5 +378,84 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(ctrl.voiceState.isIdle, isTrue);
     expect(ctrl.voiceStatus.localReady, isTrue);
+  });
+
+  test('VoiceModeState JSON round-trip and formatting', () {
+    const state = VoiceModeState(
+      phase: VoiceModePhase.speaking,
+      cascadeId: 'conv-42',
+      muted: false,
+      micLevel: 0.25,
+      agentLevel: 0.85,
+      elapsedMs: 65000,
+      userTranscript: 'Hello there',
+      agentTranscript: 'Hi! How can I help?',
+      playbackSpeed: 1.25,
+      voiceName: 'Aoede',
+      generation: 3,
+    );
+    expect(state.isActive, isTrue);
+    expect(state.isSpeaking, isTrue);
+    expect(state.formattedDuration, '1:05');
+    expect(state.formattedSpeed, '1.25x');
+    expect(VoiceModeState.fromJson(state.toJson()), state);
+  });
+
+  test('Voice mode auto-creates conversation, toggles mute/speed, and stops dictation', () async {
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      supportsVoiceMode: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+      initialSettings: const ClientSettings(
+        voiceLanguage: 'ru',
+        voiceModeVoice: 'Aoede',
+        voiceModeSpeed: 1.0,
+      ),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    ctrl.activeCascadeId = null;
+
+    // Start dictation first, then starting Voice mode cancels dictation cleanly.
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(ctrl.voiceState.isRecording, isTrue);
+
+    await ctrl.startVoiceMode();
+    expect(backend.cancelVoiceCalls, 1);
+    expect(ctrl.createdConversationCalls, 1);
+    expect(backend.startVoiceModeCalls, 1);
+    expect(backend.lastVoiceModeCascadeId, 'created-conv-1');
+    expect(backend.lastVoiceModeVoiceName, 'Aoede');
+    expect(backend.lastVoiceModeSpeed, 1.0);
+    expect(backend.lastVoiceModeLanguage, 'ru');
+    expect(ctrl.isVoiceModeActive, isTrue);
+    expect(ctrl.voiceModeState.isListening, isTrue);
+
+    ctrl.toggleVoiceModeMute();
+    expect(backend.muteVoiceModeCalls, 1);
+    expect(ctrl.voiceModeState.muted, isTrue);
+
+    ctrl.cycleVoiceModeSpeed();
+    expect(backend.speedVoiceModeCalls, 1);
+    expect(ctrl.voiceModeState.playbackSpeed, 1.25);
+    expect(ctrl.settings.voiceModeSpeed, 1.25);
+
+    ctrl.stopVoiceMode();
+    expect(backend.stopVoiceModeCalls, 1);
+    expect(ctrl.isVoiceModeActive, isFalse);
+
+    ctrl.emitVoiceModeState({
+      'type': 'voiceModeState',
+      'state': const VoiceModeState(
+        phase: VoiceModePhase.idle,
+        error: 'Voice service unavailable.',
+        generation: 99,
+      ).toJson(),
+    });
+    expect(ctrl.voiceModeError, 'Voice service unavailable.');
+    ctrl.dismissVoiceModeError();
+    expect(ctrl.voiceModeError, isNull);
   });
 }

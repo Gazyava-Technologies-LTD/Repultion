@@ -54,6 +54,9 @@ pub enum CoreEvent {
     VoiceState {
         state: crate::voice::VoiceState,
     },
+    VoiceModeState {
+        state: crate::voice::VoiceModeState,
+    },
     VoiceTranscript {
         target_key: String,
         text: String,
@@ -148,6 +151,7 @@ fn dropped_event_kind(event: &CoreEvent) -> &'static str {
         CoreEvent::PoolWorkerStatus { .. } => "poolWorkerStatus",
         CoreEvent::VoiceTranscript { .. } => "voiceTranscript",
         CoreEvent::VoiceState { .. } => "voiceState",
+        CoreEvent::VoiceModeState { .. } => "voiceModeState",
         CoreEvent::OpenExternalUrl { .. } => "openExternalUrl",
         CoreEvent::StreamMessage { .. } => "streamMessage",
         CoreEvent::LogLine { .. } => "logLine",
@@ -177,6 +181,12 @@ fn dropped_event_detail(event: &CoreEvent) -> String {
         CoreEvent::VoiceState { state } => {
             format!(
                 "kind=voiceState phase={} generation={}",
+                state.phase, state.generation
+            )
+        }
+        CoreEvent::VoiceModeState { state } => {
+            format!(
+                "kind=voiceModeState phase={} generation={}",
                 state.phase, state.generation
             )
         }
@@ -367,6 +377,10 @@ impl EventQueue {
                 .events
                 .iter()
                 .position(|item| matches!(item.event, CoreEvent::VoiceState { .. })),
+            CoreEvent::VoiceModeState { .. } => self
+                .events
+                .iter()
+                .position(|item| matches!(item.event, CoreEvent::VoiceModeState { .. })),
             _ => None,
         };
         let item = QueuedEvent::new(owner, event);

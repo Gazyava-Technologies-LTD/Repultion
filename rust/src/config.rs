@@ -108,6 +108,10 @@ pub struct ClientSettings {
     pub voice_api_model: String,
     #[serde(default)]
     pub voice_api_key: String,
+    #[serde(default)]
+    pub voice_mode_voice: String,
+    #[serde(default = "default_voice_mode_speed")]
+    pub voice_mode_speed: f64,
 }
 
 fn default_account_id() -> String {
@@ -174,6 +178,10 @@ fn default_voice_api_model() -> String {
     "whisper-large-v3-turbo".to_string()
 }
 
+fn default_voice_mode_speed() -> f64 {
+    1.0
+}
+
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {
@@ -214,6 +222,8 @@ impl Default for ClientSettings {
             voice_api_url: default_voice_api_url(),
             voice_api_model: default_voice_api_model(),
             voice_api_key: String::new(),
+            voice_mode_voice: String::new(),
+            voice_mode_speed: default_voice_mode_speed(),
         }
     }
 }

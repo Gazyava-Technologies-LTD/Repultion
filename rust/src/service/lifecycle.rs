@@ -282,6 +282,7 @@ impl AgyService {
     }
 
     pub fn stop_server(&self) -> CoreResult<ServerStatus> {
+        self.voice_mode.stop(&self.events);
         let (status, terminating) = {
             let _lifecycle = lock_or_recover(&self.lifecycle);
             self.stop_state(&self.server)
@@ -297,6 +298,7 @@ impl AgyService {
     }
 
     pub fn stop_server_async(&self) -> ServerStatus {
+        self.voice_mode.stop(&self.events);
         let _lifecycle = lock_or_recover(&self.lifecycle);
         self.stop_state(&self.server).0
     }
@@ -798,6 +800,7 @@ impl AgyService {
     pub fn shutdown(&self) {
         self.set_event_wakeup(None);
         self.voice.shutdown();
+        self.voice_mode.shutdown();
         self.ssh_remotes.disconnect_all();
         crate::diag_log::log_line("INFO", "CORE", "shutdown requested");
         crate::diag_log::stop_watchdog();

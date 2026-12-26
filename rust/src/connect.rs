@@ -243,6 +243,10 @@ impl ConnectClient {
         &self.base_url
     }
 
+    pub(crate) fn csrf_token(&self) -> &str {
+        &self.csrf_token
+    }
+
     fn build_headers(&self, content_type: &'static str) -> CoreResult<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));

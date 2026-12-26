@@ -503,6 +503,10 @@ class AgyController extends ControllerNotifications
         voiceController.isStartingRecording) {
       voiceController.cancelVoiceInput();
     }
+    if (voiceController.isVoiceModeActive ||
+        voiceController.isStartingVoiceMode) {
+      voiceController.stopVoiceMode();
+    }
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _streams.stopProfileWatches();
@@ -713,6 +717,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     readHasActiveVoice: () => voiceController.isActive,
     handleVoiceState: voiceController.handleVoiceStateEvent,
+    handleVoiceModeState: voiceController.handleVoiceModeStateEvent,
     handleVoiceTranscript: voiceController.handleVoiceTranscriptEvent,
   );
 
@@ -1084,6 +1089,10 @@ class AgyController extends ControllerNotifications
         voiceController.isStartingRecording) {
       voiceController.cancelVoiceInput();
     }
+    if (voiceController.isVoiceModeActive ||
+        voiceController.isStartingVoiceMode) {
+      voiceController.stopVoiceMode();
+    }
     _advanceServerContext();
     _rpc.clearPendingRpcs('Remote host changed');
     _clearTransientRunState();
@@ -1188,6 +1197,10 @@ class AgyController extends ControllerNotifications
     readSplitCascadeId: () => splitCascadeId,
     scheduleNextPoll: _scheduleNextPoll,
     setInAppNotice: _setInAppNotice,
+    readActiveCascadeId: () => activeCascadeId,
+    readServerRunning: () => serverStatus.isRunning,
+    createNewConversation: createNewConversation,
+    updateClientSettings: updateClientSettings,
   );
 
   // These callbacks defer access to features that depend on each other.

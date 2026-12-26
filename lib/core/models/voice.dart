@@ -269,3 +269,164 @@ class VoiceStatus {
     'state': state.toJson(),
   };
 }
+
+/// Official Antigravity / Gemini Live prebuilt voice names.
+const List<(String, String)> kVoiceModeVoices = <(String, String)>[
+  ('', 'Default (Kore)'),
+  ('Kore', 'Kore'),
+  ('Aoede', 'Aoede'),
+  ('Charon', 'Charon'),
+  ('Puck', 'Puck'),
+  ('Fenrir', 'Fenrir'),
+  ('Leda', 'Leda'),
+  ('Orus', 'Orus'),
+  ('Zephyr', 'Zephyr'),
+];
+
+const List<double> kVoiceModeSpeeds = <double>[1.0, 1.25, 1.5];
+
+enum VoiceModePhase {
+  idle,
+  connecting,
+  listening,
+  speaking,
+  retrying,
+  stopping;
+
+  static VoiceModePhase parse(String? raw) => switch (raw) {
+    'connecting' => VoiceModePhase.connecting,
+    'listening' => VoiceModePhase.listening,
+    'speaking' => VoiceModePhase.speaking,
+    'retrying' => VoiceModePhase.retrying,
+    'stopping' => VoiceModePhase.stopping,
+    _ => VoiceModePhase.idle,
+  };
+}
+
+class VoiceModeState {
+  const VoiceModeState({
+    this.phase = VoiceModePhase.idle,
+    this.cascadeId,
+    this.muted = false,
+    this.micLevel = 0.0,
+    this.agentLevel = 0.0,
+    this.elapsedMs = 0,
+    this.userTranscript,
+    this.agentTranscript,
+    this.statusMessage,
+    this.error,
+    this.playbackSpeed = 1.0,
+    this.voiceName,
+    this.generation = 0,
+  });
+
+  final VoiceModePhase phase;
+  final String? cascadeId;
+  final bool muted;
+  final double micLevel;
+  final double agentLevel;
+  final int elapsedMs;
+  final String? userTranscript;
+  final String? agentTranscript;
+  final String? statusMessage;
+  final String? error;
+  final double playbackSpeed;
+  final String? voiceName;
+  final int generation;
+
+  bool get isIdle => phase == VoiceModePhase.idle;
+  bool get isConnecting => phase == VoiceModePhase.connecting;
+  bool get isListening => phase == VoiceModePhase.listening;
+  bool get isSpeaking => phase == VoiceModePhase.speaking;
+  bool get isRetrying => phase == VoiceModePhase.retrying;
+  bool get isStopping => phase == VoiceModePhase.stopping;
+  bool get isActive => !isIdle;
+
+  String get formattedDuration {
+    final totalSeconds = (elapsedMs ~/ 1000).clamp(0, 36000);
+    final minutes = totalSeconds ~/ 60;
+    final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
+  }
+
+  String get formattedSpeed {
+    if ((playbackSpeed - playbackSpeed.roundToDouble()).abs() < 0.01) {
+      return '${playbackSpeed.toStringAsFixed(1)}x';
+    }
+    return '${playbackSpeed.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')}x';
+  }
+
+  factory VoiceModeState.fromJson(Map<String, dynamic> json) {
+    final rawGeneration = (json['generation'] as num?)?.toInt() ?? 0;
+    final rawSpeed = (json['playbackSpeed'] as num?)?.toDouble() ?? 1.0;
+    return VoiceModeState(
+      phase: VoiceModePhase.parse(json['phase']?.toString()),
+      cascadeId: json['cascadeId'] as String?,
+      muted: json['muted'] as bool? ?? false,
+      micLevel: ((json['micLevel'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+      agentLevel: ((json['agentLevel'] as num?)?.toDouble() ?? 0.0).clamp(
+        0.0,
+        1.0,
+      ),
+      elapsedMs: ((json['elapsedMs'] as num?)?.toInt() ?? 0).clamp(0, 86400000),
+      userTranscript: json['userTranscript'] as String?,
+      agentTranscript: json['agentTranscript'] as String?,
+      statusMessage: json['statusMessage'] as String?,
+      error: json['error'] as String?,
+      playbackSpeed: rawSpeed.isFinite ? rawSpeed.clamp(0.5, 2.5) : 1.0,
+      voiceName: json['voiceName'] as String?,
+      generation: rawGeneration < 0 ? 0 : rawGeneration,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'phase': phase.name,
+    'cascadeId': cascadeId,
+    'muted': muted,
+    'micLevel': micLevel,
+    'agentLevel': agentLevel,
+    'elapsedMs': elapsedMs,
+    'userTranscript': userTranscript,
+    'agentTranscript': agentTranscript,
+    'statusMessage': statusMessage,
+    'error': error,
+    'playbackSpeed': playbackSpeed,
+    'voiceName': voiceName,
+    'generation': generation,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoiceModeState &&
+          other.phase == phase &&
+          other.cascadeId == cascadeId &&
+          other.muted == muted &&
+          other.micLevel == micLevel &&
+          other.agentLevel == agentLevel &&
+          other.elapsedMs == elapsedMs &&
+          other.userTranscript == userTranscript &&
+          other.agentTranscript == agentTranscript &&
+          other.statusMessage == statusMessage &&
+          other.error == error &&
+          other.playbackSpeed == playbackSpeed &&
+          other.voiceName == voiceName &&
+          other.generation == generation;
+
+  @override
+  int get hashCode => Object.hash(
+    phase,
+    cascadeId,
+    muted,
+    micLevel,
+    agentLevel,
+    elapsedMs,
+    userTranscript,
+    agentTranscript,
+    statusMessage,
+    error,
+    playbackSpeed,
+    voiceName,
+    generation,
+  );
+}

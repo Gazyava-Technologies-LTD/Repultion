@@ -1,5 +1,6 @@
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
+import 'voice_controls.dart';
 
 /// Single UTF-16 object-replacement character used inside the composer
 /// [TextEditingValue.text] for each inline `/btw` conversation mention chip so
@@ -427,6 +428,10 @@ class ComposerSendButton extends StatelessWidget {
     required this.onSubmit,
     this.queuedCount = 0,
     this.blockedByFailedMessage = false,
+    this.showVoiceModeButton = false,
+    this.voiceModeActive = false,
+    this.voiceModeEnabled = true,
+    this.onToggleVoiceMode,
   });
 
   final bool generating;
@@ -437,6 +442,10 @@ class ComposerSendButton extends StatelessWidget {
   final VoidCallback? onSubmit;
   final int queuedCount;
   final bool blockedByFailedMessage;
+  final bool showVoiceModeButton;
+  final bool voiceModeActive;
+  final bool voiceModeEnabled;
+  final VoidCallback? onToggleVoiceMode;
 
   @override
   Widget build(BuildContext context) {
@@ -461,51 +470,97 @@ class ComposerSendButton extends StatelessWidget {
         : (generating || willQueue)
         ? Icons.arrow_upward_rounded
         : Icons.arrow_forward_rounded;
+    final useVoiceModeSlot =
+        !generating && !hasContent && showVoiceModeButton && onToggleVoiceMode != null;
+
+    final Widget child;
+    if (generating && !hasContent) {
+      child = Tooltip(
+        key: const ValueKey('btn_stop'),
+        message: 'Stop generation',
+        child: FilledButton(
+          onPressed: onCancel,
+          style: FilledButton.styleFrom(
+            backgroundColor: scheme.error,
+            foregroundColor: scheme.onError,
+            shape: ExpressiveShape.border(ExpressiveShape.small),
+            padding: EdgeInsets.zero,
+            minimumSize: Size.zero,
+            fixedSize: const Size.square(34),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+          ),
+          child: const Icon(Icons.stop_rounded, size: 18),
+        ),
+      );
+    } else if (useVoiceModeSlot) {
+      final activeBg = voiceModeActive ? scheme.errorContainer : scheme.onSurface;
+      final activeFg = voiceModeActive ? scheme.onErrorContainer : scheme.surface;
+      child = Tooltip(
+        key: const ValueKey('btn_voice_mode'),
+        message: voiceModeActive
+            ? 'Stop Voice mode'
+            : voiceModeEnabled
+            ? 'Start Voice mode'
+            : 'Start server to use Voice mode',
+        child: FilledButton(
+          onPressed: (voiceModeActive || voiceModeEnabled)
+              ? onToggleVoiceMode
+              : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: activeBg,
+            foregroundColor: activeFg,
+            disabledBackgroundColor: scheme.onSurface.withValues(alpha: 0.12),
+            disabledForegroundColor: scheme.onSurface.withValues(alpha: 0.38),
+            shape: const CircleBorder(),
+            elevation: 0,
+            shadowColor: Colors.transparent,
+            padding: EdgeInsets.zero,
+            minimumSize: Size.zero,
+            fixedSize: const Size.square(34),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+          ),
+          child: voiceModeActive
+              ? const Icon(Icons.stop_rounded, size: 18)
+              : VoiceModeIcon(
+                  color: voiceModeEnabled
+                      ? activeFg
+                      : scheme.onSurface.withValues(alpha: 0.38),
+                  size: 20,
+                ),
+        ),
+      );
+    } else {
+      child = Tooltip(
+        key: buttonKey,
+        message: tooltipMessage,
+        child: FilledButton(
+          onPressed: hasContent ? onSubmit : null,
+          style: FilledButton.styleFrom(
+            shape: ExpressiveShape.border(ExpressiveShape.small),
+            padding: EdgeInsets.zero,
+            minimumSize: Size.zero,
+            fixedSize: const Size.square(34),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+          ),
+          child: Icon(buttonIcon, size: 18),
+        ),
+      );
+    }
+
     return AnimatedSwitcher(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : ExpressiveMotion.durationFast,
       switchInCurve: ExpressiveMotion.emphasizedDecelerate,
       switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-      transitionBuilder: (child, anim) => ScaleTransition(
+      transitionBuilder: (c, anim) => ScaleTransition(
         scale: Tween<double>(begin: 0.82, end: 1.0).animate(anim),
-        child: FadeTransition(opacity: anim, child: child),
+        child: FadeTransition(opacity: anim, child: c),
       ),
-      child: (generating && !hasContent)
-          ? Tooltip(
-              key: const ValueKey('btn_stop'),
-              message: 'Stop generation',
-              child: FilledButton(
-                onPressed: onCancel,
-                style: FilledButton.styleFrom(
-                  backgroundColor: scheme.error,
-                  foregroundColor: scheme.onError,
-                  shape: ExpressiveShape.border(ExpressiveShape.small),
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  fixedSize: const Size.square(34),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.standard,
-                ),
-                child: const Icon(Icons.stop_rounded, size: 18),
-              ),
-            )
-          : Tooltip(
-              key: buttonKey,
-              message: tooltipMessage,
-              child: FilledButton(
-                onPressed: hasContent ? onSubmit : null,
-                style: FilledButton.styleFrom(
-                  shape: ExpressiveShape.border(ExpressiveShape.small),
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  fixedSize: const Size.square(34),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.standard,
-                ),
-                child: Icon(buttonIcon, size: 18),
-              ),
-            ),
+      child: child,
     );
   }
 }

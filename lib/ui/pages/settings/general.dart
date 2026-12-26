@@ -549,7 +549,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             const SettingsHeading(
               'Voice Input',
               subtitle:
-                  'Live speech dictation streamed through Antigravity language_server.',
+                  'Live speech dictation and two-way Voice mode streamed through Antigravity language_server.',
             ),
             SettingsGroup(
               children: [
@@ -557,6 +557,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                   _buildErrorTile(context, ctrl, error),
                 _buildMicrophoneTile(context, ctrl, settings, status),
                 _buildLanguageTile(context, ctrl, settings),
+                _buildVoiceModeVoiceTile(context, ctrl, settings),
+                _buildVoiceModeSpeedTile(context, ctrl, settings),
               ],
             ),
           ],
@@ -692,6 +694,64 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         items: [
           for (final entry in _languages)
             PopupMenuItem<String>(value: entry.$1, child: Text(entry.$2)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoiceModeVoiceTile(
+    BuildContext context,
+    AgyController ctrl,
+    ClientSettings settings,
+  ) {
+    final current = settings.voiceModeVoice;
+    final label =
+        kVoiceModeVoices
+            .where((entry) => entry.$1 == current)
+            .map((entry) => entry.$2)
+            .firstOrNull ??
+        current;
+    return settingTile(
+      context,
+      title: 'Voice mode voice',
+      subtitle: 'Assistant voice used in two-way Voice mode sessions.',
+      action: _buildMenuButton<String>(
+        context,
+        label: label,
+        initialValue: current,
+        onSelected: (v) => ctrl.updateClientSettings(
+          ctrl.settings.copyWith(voiceModeVoice: v),
+        ),
+        items: [
+          for (final entry in kVoiceModeVoices)
+            PopupMenuItem<String>(value: entry.$1, child: Text(entry.$2)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoiceModeSpeedTile(
+    BuildContext context,
+    AgyController ctrl,
+    ClientSettings settings,
+  ) {
+    final current = settings.voiceModeSpeed;
+    String formatSpeed(double speed) =>
+        (speed - speed.roundToDouble()).abs() < 0.01
+        ? '${speed.toStringAsFixed(1)}x'
+        : '${speed.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')}x';
+    return settingTile(
+      context,
+      title: 'Voice mode speed',
+      subtitle: 'Speech playback speed during Voice mode responses.',
+      action: _buildMenuButton<double>(
+        context,
+        label: formatSpeed(current),
+        initialValue: current,
+        onSelected: ctrl.setVoiceModeSpeed,
+        items: [
+          for (final speed in kVoiceModeSpeeds)
+            PopupMenuItem<double>(value: speed, child: Text(formatSpeed(speed))),
         ],
       ),
     );

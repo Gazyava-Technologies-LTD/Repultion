@@ -1,5 +1,9 @@
 pub mod audio;
+pub mod live_mode;
+pub mod playback;
 pub mod stream;
+
+pub use live_mode::{VoiceModeController, VoiceModeStartRequest, VoiceModeState};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
