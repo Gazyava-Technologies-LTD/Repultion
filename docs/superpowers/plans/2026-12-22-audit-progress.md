@@ -1,6 +1,6 @@
 # Исправления по аудиту Repultion от 22.12.2026
 
-Ветка `fix/audit-2026-12-22` создана от `origin/main` на `8d4778c581ab252a79465e05da17e7ef3fa56bdb`. На момент старта ветка `claude/relaxed-mayer-hvpetx` отсутствовала в origin, документы получены от владельца отдельно.
+Ветка `fix/audit-2026-12-22` создана от `origin/main` на `8d4778c581ab252a79465e05da17e7ef3fa56bdb`. На момент старта указанная исходная ветка отсутствовала в origin, документы получены от владельца отдельно.
 
 По заголовкам плана найдено 71 задание (2 + 21 + 26 + 5 + 13 + 4). В запросе указано 72. Сверено 341 обозначение в аудите, включая девять X, повторы и снятую RP-1. Без RP-1 остаются 340. Повторы указаны у канонической задачи, пересечения возможны.
 
@@ -445,12 +445,46 @@ CI раунда 2 (`release.yml`):
 
 ## Раунд 3
 
+Пять свежих независимых ревьюеров (шаблон C, без передачи находок раундов 1–2) проверили всю ветку `8d4778c..2154224` (404 файла) и выполнили **77 мутационных проверок** (61 `KILLED`, 16 `SURVIVED`):
+- Срез 1 (Rust, нативные раннеры, CI, `tool/`, Nix — 78 файлов): 15 уникальных мутаций (13 `KILLED`, 1 пробел `M1`, 1 эквивалентная `M8`). Найдены `R3-1-1` (`high`, позже опровергнута по контракту `DT-26`), `R3-1-2` (`medium`), `R3-1-3` (`medium`, `PLAUSIBLE`), `R3-1-4`–`R3-1-10` (`low`/`nit`).
+- Срез 2 (`lib/core/{cluster,controllers,plugins,services,api}` и парные тесты — 62 файла): 13 уникальных мутаций (11 `KILLED`, 3 `SURVIVED`). Найдены `R3-2-1`–`R3-2-3` (`medium`), `R3-2-4`–`R3-2-11` (`low`/`nit`).
+- Срез 3 (оставшиеся `lib/core/*`, `docs/`, `pubspec.*` — 106 файлов): 17 чистых мутаций (14 `KILLED`, 3 `SURVIVED`). Найдены `R3-3-1`–`R3-3-3` (`medium`), `R3-3-4`–`R3-3-16` (`low`/`nit`).
+- Срез 4 (`lib/ui/pages/`, `lib/ui/shell/` и парные тесты — 86 файлов): 17 поведенческих мутаций (11 `KILLED`, 6 `SURVIVED`). Найдены `R3-4-1`–`R3-4-3` (`medium`), `R3-4-4`–`R3-4-8` (`low`/`nit`).
+- Срез 5 (`lib/ui/widgets/`, `app_shell.dart`, `theme.dart` и оставшиеся тесты — 72 файла): 15 мутаций (12 `KILLED`, 3 `SURVIVED`). Найдены `R3-5-1`–`R3-5-5` (`medium`), `R3-5-6`–`R3-5-15` (`low`/`nit`).
+
+Слитые пакеты исправлений раунда 3 (все прошли ревью шаблон B и перебазированы на `fix/audit-2026-12-22`):
+- `R3.1` (`2a68858`, свежий ревьюер, 1 цикл `APPROVE`): изолированный кейс HTTPS→HTTP downgrade на loopback (`stt.rs`, `R3-1-2`), ограничение и дренирование `stdout`/`stderr` до 4 MiB в `run_command_cancellable` (`voice/mod.rs`, `R3-1-6`), явная ошибка `"Expected string body"` в `showNotification` (`flutter_window.cpp`, `R3-1-9`).
+- `R3.3` (`1f7f2a0`, `cee5631`, 2 цикла ревью `APPROVE`): сброс `_loading*` в `plugin_detail_view.dart` (`R3-4-1`), проверка `mounted`/поколения/снимка и защита от double-click при откате ханка (`review.dart`, `R3-4-2`), остановка `_skipTruncatedOscTail` на CSI `ESC [` с `sawBoundary` и тестом `> 768 KiB` (`candidates.dart`, `R3-4-3`), исправление ложнозелёного теста `untrustedReadme` через `runAsync` (`R3-5-1`), `followLinks: false` в `_readBoardTail` и строгая проверка файла/15 MiB/пустого `baseDir` в `_resolveContainedScreenshotFile` (`swarm_panel.dart`, `R3-5-2`/`R3-5-3`), устранение flake с `debugIsOpeningScreenshot`, `.catchError` в `command_palette_dialog.dart` (`R3-5-4`), `popRouteOnce` в `ssh_host_dialog.dart` и `automations.dart` (`R3-5-5`/`R3-4-6`), лимиты `_parseMermaidDiagram` + CRLF и валидный граф в тесте (`rich_renderers.dart`, `R3-5-6`), `onOpenFile` в `markdown_view.dart` (`R3-5-9`), усиленные тесты `R3-4-5` и `R3-5-10`.
+- `R3.2` (`aa80ce9`, `df1b98d`, 2 цикла ревью `APPROVE`): перенос сброса `_pendingBatchRefresh`/`_batchUpdating` под `context == _session.serverContext` (`marketplace.dart`, `R3-2-1`), удаление зомби-записи в `cluster_worktrees.json` при `exitCode == 1` (`run_worktrees.dart`, `R3-2-2`), общий `stripWindowsVerbatimPrefix` (`\\?\` и `\\?\UNC\`) + срез хвостовых разделителей в `_normalizeBusyKey` и `resolveSymbolicLinksSync()` в `removeEmptyTempRoot` (`R3-2-3`), ручной цикл редиректов в `transfer.dart` с запретом `https -> http`, лимитом 5 хопов и защитой от дублирующегося `Location` (`R3-3-1`), выравнивание `ModelOption.fromJson` с `quota.dart` и `parseTimestamp` для proto-`Map` (`R3-3-2`), проверка `providesSymbol` в `ffi_symbols_test.dart` (`R3-3-3`), оба шага с чужим `clientMessageId` (`R3-3-5`), `R3-2-6`, `R3-3-6`, `R3-3-8`, `R3-3-9`.
+
+Откат ложного срабатывания после полных ворот:
+- `a0b2aef` (`linux/runner/my_application.cc`): на первом прогоне ворот упал `audit_new_window_test.dart:179` (`isNot(contains('gtk_drag_finish('))`). Проверка документации GTK3 подтвердила, что при `GTK_DEST_DEFAULT_ALL` (`GTK_DEST_DEFAULT_DROP`) `gtk_drag_finish()` вызывается самим GTK3. Удаление в `8237500` (`DT-26`) было намеренным, `R3-1-1` признана ложным срабатыванием и откачена.
+
+Финальные полные локальные ворота раунда 3 (`a0b2aef`):
+- `flutter pub get --offline --enforce-lockfile`: OK
+- `flutter analyze --no-pub`: 0 issues (4.1s)
+- `test/core`: `+790 ~3` (exit 0, 01:54)
+- `test/ui test/widget_test.dart`: `+720` (exit 0, 05:36) — всего Flutter `+1510 ~3`
+- `cargo test --locked`: `202 + 1 ignored` (`182` lib + `4` `managed_backend_discovery` + `16` `settings_persistence` + `1` ignored `live_ls`)
+- Linux Clippy (`--all-targets -- -D warnings`): 0 warnings (2.35s)
+- Windows Clippy (`x86_64-pc-windows-gnu --all-targets -- -D warnings`): 0 warnings (2.19s)
+- `tool/compute_version_test.sh`: OK
+- `tool/check_doc_links.sh`: 24/24 OK
+- Nix lock parity (`yq '.' pubspec.lock | jq -S .` vs `nix/pubspec.lock.json`): OK
+- Диск: `22G/98G (23%)`, AI/co-author меток в коммитах `8d4778c..HEAD` нет
+- `cargo-audit`: не установлен на VM, проверка `darwin-clippy` выполняется на CI `release.yml`
+- Строка 3 журнала нейтрализована (`R3-3-10`)
+
+Финальный CI раунда 3 (`release.yml`): запускается сразу после коммита этого журнала.
+
 ## Отложено
 
 - Часть 0.1 (X-2, RC-6, RP-20 и остаток UP-2) заблокирована. Доработка обхода региональной авторизации исключена проверкой безопасности. Механизм не удалён, гарантии неизменности оригинала при его работе нет. Вошли только независимые защитные изменения 0.1-safe. Технический риск прежнего механизма остаётся.
 - Живые проверки против реального `language_server` (`CH-4`, `RC-15`, `RP-21`) отложены на ручной прогон владельцем (в среде нет локального бинарника `language_server`).
 - Протокольные и UI-расширения без готового контракта (`R1-1-6` retry UI, `R1-1-3` Linux focus notifications, `CL-28` file watcher для swarm, `UP-11` отдельный workflow, `CH-15`/`UC-13` протокольные/UI-фичи, `R1-2-17` старый формат side-question, `RC-4` stream request `Value`, `RC-13` opt-in idle, `X-3` кэш `alpha_patch.rs`, `R1-1-2` flock для ротации логов, `R1-1-9` тег `POOL[{profile_id}]`) отложены как требующие новых решений или отдельного объёма.
 - Отложено из раунда 2 как низкоприоритетные/широкие рефакторинги: `R2-4-13` (перевод 4 списков на ленивый `ListView.builder`), `R2-4-14` (асинхронный дисковый I/O для `quota`/`remote`/`cluster/history`), отсоединение `capture.cancel_and_join()` в `VoiceController::cancel()` (`R2-2-9`), пустой невалидный UTF-8 (`R2-1-10`) и компромисс `4706e9a` для `read_settings()` во время `save_settings_with::persist` (`R2-2-3`).
-- Неблокирующие `low`/`nit` из ревью раунда 2: `_canonicalPath` lowercase только в fallback (`run_worktrees.dart:66-70`), `\\?\UNC\` префикс (`git.dart:55-56`), post-await тест `R2-2-2` и отдельный тест `R2-2-6`, `candidates.dart:366-414` (незакрытый OSC > 768 KiB), `markdown_view.dart:1706` (ранний коммит `$$`/`\[` > 16 строк при стриминге), `ansi_terminal_view.dart:609-654` (удержание до 2x буфера до компактизации и ложный overlap на повторяющихся строках).
+- Неблокирующие `low`/`nit` из раунда 2 (часть закрыта в раунде 3): `\\?\UNC\` префикс в `git.dart:56` и `_canonicalPath` закрыты в `R3.2` (`df1b98d`). Остаются: post-await тест `R2-2-2`, отдельный тест `R2-2-6`, `markdown_view.dart:1706` (ранний коммит `$$`/`\[` > 16 строк при стриминге), `ansi_terminal_view.dart:609-654` (удержание до 2x буфера до компактизации и ложный overlap на повторяющихся строках).
+- Отложено из раунда 3 (`low`/`nit`/`PLAUSIBLE`, без блокеров и без риска менять нетестируемый на Linux IPC/regex): `R3-1-3` (`windows/runner/main.cpp` медленный старт primary IPC), `R3-1-4` (коды возврата `setpgid`/`prctl`), `R3-1-5` (`#[allow(dead_code)] retry_last_transcription`), `R3-1-7` (`cancel_rx.changed()` при drop), `R3-1-8` (fallback PNG→DIB), `R3-2-4` (порядок `closeCustomStreamsForProfile` и `_advanceServerContext`), `R3-2-5` (`stop()` при ошибке pipe в `android_sidecar`/`git_process`), `R3-2-7` (`WAITING` без `waitingStep` в poll path), `R3-3-4` (`draftRevisions[to]` в `moveDraft`), `R3-3-7` (`stepCount` и `runStatusIsActive` в `trajectory.dart`), `R3-4-4` (суффиксы в `diagnostics.dart`, требуется синхронная ReDoS-проверка с `diag_log.rs`), `R3-4-7` (промежуточные `.join()` в `previews.dart` и синхронный `allMatches` в `files.dart`), `R3-5-7` (`isRootRelative` в `command_palette_dialog`/`swarm_panel`/`editor_tools` и ADS), `R3-5-8` (`submitted` в `confirmAndInstallMarketplaceItem` и обработка исключения `onConfirm` в `dialog_lifecycle.dart`).
 - `R1.2` `low` из раунда 1 (`retryNode`/`approvePlanAndExecute` без `_isSwitchingProfile`) закрыт в `R2.2` (`2656bb6`).
+
 
