@@ -266,19 +266,27 @@ impl AgyService {
     }
 
     pub fn read_settings(&self) -> CoreResult<ClientSettings> {
+        self.read_settings_with(load_settings)
+    }
+
+    fn read_settings_with(
+        &self,
+        load: impl FnOnce(Option<&std::path::Path>) -> std::io::Result<ClientSettings>,
+    ) -> CoreResult<ClientSettings> {
         let (dir, start_epoch, start_write_seq) = {
             let dir = lock_or_recover(&self.data_dir).clone();
             let epoch = self.settings_epoch.load(Ordering::Relaxed);
             let write_seq = self.settings_write_seq.load(Ordering::Relaxed);
             (dir, epoch, write_seq)
         };
-        let loaded = load_settings(dir.as_deref())?;
+        let loaded = load(dir.as_deref())?;
         {
             let current_dir = lock_or_recover(&self.data_dir);
             let mut current = lock_or_recover(&self.settings);
             if *current_dir == dir
                 && self.settings_epoch.load(Ordering::Relaxed) == start_epoch
                 && self.settings_write_seq.load(Ordering::Relaxed) == start_write_seq
+                && *current != loaded
             {
                 if current.prevent_sleep != loaded.prevent_sleep {
                     apply_prevent_sleep(loaded.prevent_sleep);

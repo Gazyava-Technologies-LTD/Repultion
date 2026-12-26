@@ -354,37 +354,43 @@ fn save_does_not_clobber_concurrent_read_or_init_settings() {
 fn read_settings_old_does_not_prevent_concurrent_save_commit() {
     let (dir, service) = test_service();
     let settings_path = crate::config::settings_file_path(Some(dir.path()));
+    // In-memory state starts at default ("system"), while disk has OLD ("light").
+    // Even though OLD != in-memory default, a read started before save_settings
+    // must not commit OLD or bump settings_epoch once save_settings starts.
     std::fs::write(
         &settings_path,
         r#"{"themeMode":"light","preventSleep":false}"#,
     )
     .unwrap();
-    let old = service.read_settings().unwrap();
-    assert_eq!(old.theme_mode, "light");
-    assert!(!old.prevent_sleep);
+    assert_eq!(service.get_settings().theme_mode, "system");
 
-    // Simulate the R2-2-3 interleaving:
-    // 1. read_settings starts and observes OLD epoch/write_seq (before save starts).
-    // 2. save_settings starts, bumps settings_write_seq, persists NEW to disk.
-    // 3. read_settings attempts to commit OLD (with its stale start_write_seq).
-    // 4. save_settings commits NEW and calls apply_prevent_sleep(true).
-    let dir_opt = Some(dir.path().to_path_buf());
-    let start_epoch = service.settings_epoch.load(Ordering::Relaxed);
-    let start_write_seq = service.settings_write_seq.load(Ordering::Relaxed);
-    let loaded_old = crate::config::load_settings(dir_opt.as_deref()).unwrap();
-
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (reader_entered_tx, reader_entered_rx) = std::sync::mpsc::channel();
+    let (reader_release_tx, reader_release_rx) = std::sync::mpsc::channel();
+    let (writer_entered_tx, writer_entered_rx) = std::sync::mpsc::channel();
+    let (writer_release_tx, writer_release_rx) = std::sync::mpsc::channel();
     let applied_sleep: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
     let applied_for_writer = Arc::clone(&applied_sleep);
     let service_ref = &service;
     let new_settings = crate::config::ClientSettings {
         theme_mode: "dark".to_string(),
         prevent_sleep: true,
-        ..old.clone()
+        ..service.get_settings()
     };
 
-    let saved = std::thread::scope(|scope| {
+    let (loaded, saved) = std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            service_ref
+                .read_settings_with(|d| {
+                    let old = crate::config::load_settings(d)?;
+                    reader_entered_tx.send(()).unwrap();
+                    reader_release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(old)
+                })
+                .unwrap()
+        });
+
+        reader_entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
         let writer = scope.spawn(move || {
             service_ref
                 .save_settings_with(
@@ -392,8 +398,8 @@ fn read_settings_old_does_not_prevent_concurrent_save_commit() {
                     new_settings,
                     |d, before, after| {
                         let persisted = crate::config::save_settings(d, before, after)?;
-                        entered_tx.send(()).unwrap();
-                        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                        writer_entered_tx.send(()).unwrap();
+                        writer_release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
                         Ok(persisted)
                     },
                     move |enabled| {
@@ -403,24 +409,63 @@ fn read_settings_old_does_not_prevent_concurrent_save_commit() {
                 .unwrap()
         });
 
-        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        writer_entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
 
-        // Execute the exact commit guard of read_settings() with the pre-save snapshot.
-        {
-            let current_dir = lock_or_recover(&service_ref.data_dir);
-            let mut current = lock_or_recover(&service_ref.settings);
-            if *current_dir == dir_opt
-                && service_ref.settings_epoch.load(Ordering::Relaxed) == start_epoch
-                && service_ref.settings_write_seq.load(Ordering::Relaxed) == start_write_seq
-            {
-                *current = loaded_old.clone();
-                service_ref.settings_epoch.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        // Let read_settings finish committing first; settings_write_seq must suppress it.
+        reader_release_tx.send(()).unwrap();
+        let loaded = reader.join().unwrap();
 
-        release_tx.send(()).unwrap();
-        writer.join().unwrap()
+        writer_release_tx.send(()).unwrap();
+        let saved = writer.join().unwrap();
+        (loaded, saved)
     });
+
+    assert_eq!(loaded.theme_mode, "light");
+    assert_eq!(saved.theme_mode, "dark");
+    assert!(saved.prevent_sleep);
+    assert_eq!(service.get_settings().theme_mode, "dark");
+    assert!(service.get_settings().prevent_sleep);
+    assert_eq!(*lock_or_recover(&applied_sleep), vec![true]);
+}
+
+#[test]
+fn read_started_during_persist_does_not_clobber_save() {
+    let (dir, service) = test_service();
+    let settings_path = crate::config::settings_file_path(Some(dir.path()));
+    std::fs::write(
+        &settings_path,
+        r#"{"themeMode":"light","preventSleep":false}"#,
+    )
+    .unwrap();
+    let old = service.read_settings().unwrap();
+    assert_eq!(old.theme_mode, "light");
+    assert!(!old.prevent_sleep);
+
+    let applied_sleep: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let applied_for_writer = Arc::clone(&applied_sleep);
+    let service_ref = &service;
+    let new_settings = crate::config::ClientSettings {
+        theme_mode: "dark".to_string(),
+        prevent_sleep: true,
+        ..old.clone()
+    };
+
+    let saved = service_ref
+        .save_settings_with(
+            None,
+            new_settings,
+            |d, before, after| {
+                // While persist() is in flight, disk still contains OLD ("light").
+                let during_persist = service_ref.read_settings().unwrap();
+                assert_eq!(during_persist.theme_mode, "light");
+                assert!(!during_persist.prevent_sleep);
+                crate::config::save_settings(d, before, after)
+            },
+            move |enabled| {
+                lock_or_recover(&applied_for_writer).push(enabled);
+            },
+        )
+        .unwrap();
 
     assert_eq!(saved.theme_mode, "dark");
     assert!(saved.prevent_sleep);
