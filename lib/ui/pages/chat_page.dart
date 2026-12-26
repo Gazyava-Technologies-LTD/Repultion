@@ -996,7 +996,7 @@ class _ChatPageState extends State<_ChatPageContent> {
       final step = entries[i].step;
       if (step?.kind != ChatStepKind.userInput) continue;
       turnNo++;
-      final firstLine = step!.text
+      final firstLine = step!.displayUserText
           .trim()
           .split('\n')
           .first

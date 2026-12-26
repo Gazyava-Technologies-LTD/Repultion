@@ -11,6 +11,7 @@ import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../pages/chat/composer.dart'
     show InlineSideQuestionMentionChip, kConversationMentionPattern;
+import '../pages/chat/voice_controls.dart' show VoiceModeIcon;
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
 import 'file_icon.dart';
@@ -284,19 +285,23 @@ class _ChatStepCardState extends State<ChatStepCard> {
   Widget _buildUserBubble(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
     final actionsVisible = _hovered || _actionsFocused;
+    final voiceMsg = step.voiceUserMessage;
+    final visibleMedia = step.visibleUserMedia;
+    final displayText = step.displayUserText;
+    final talkerLines = voiceMsg?.talkerLines ?? const <VoiceContextLine>[];
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (step.mediaBase64.isNotEmpty) ...[
+          if (visibleMedia.isNotEmpty) ...[
             Wrap(
               spacing: 8,
               runSpacing: 8,
               alignment: WrapAlignment.end,
               children: [
-                for (final att in step.mediaBase64)
+                for (final att in visibleMedia)
                   if (att.isImage)
                     _buildImageThumb(context, att)
                   else
@@ -337,7 +342,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             ),
             const SizedBox(height: 6),
           ],
-          if (step.text.isNotEmpty)
+          if (displayText.isNotEmpty)
             Align(
               alignment: Alignment.centerRight,
               child: ConstrainedBox(
@@ -379,7 +384,31 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           buttonItems: items,
                         );
                       },
-                      child: _buildUserMessageText(context, step.text),
+                      child: voiceMsg != null
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Tooltip(
+                                    message: 'Voice mode',
+                                    child: VoiceModeIcon(
+                                      color: scheme.onSurfaceVariant,
+                                      size: 16,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: _buildUserMessageText(
+                                    context,
+                                    displayText,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : _buildUserMessageText(context, displayText),
                     ),
                   ),
                 ),
@@ -407,7 +436,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             ? Icons.check_rounded
                             : Icons.copy_rounded,
                         tooltip: 'Copy message',
-                        onTap: () => _copyText(step.text),
+                        onTap: () => _copyText(displayText),
                       ),
                       if (widget.onEditMessage != null) ...[
                         const SizedBox(width: 2),
@@ -433,6 +462,37 @@ class _ChatStepCardState extends State<ChatStepCard> {
               ),
             ),
           ),
+          if (talkerLines.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(
+                        Icons.graphic_eq_rounded,
+                        size: 14,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        talkerLines.map((l) => l.text).join('\n'),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

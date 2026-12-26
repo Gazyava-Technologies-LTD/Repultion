@@ -143,7 +143,10 @@ class ChatTimelineEntry {
     var lines = 0;
     var inFence = false;
     var fences = 0;
-    for (final line in step.text.split('\n')) {
+    final effectiveText = step.kind == ChatStepKind.userInput
+        ? step.displayUserText
+        : step.text;
+    for (final line in effectiveText.split('\n')) {
       if (line.trimLeft().startsWith('```') ||
           line.trimLeft().startsWith('~~~')) {
         inFence = !inFence;

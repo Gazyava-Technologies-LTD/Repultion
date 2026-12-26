@@ -3,6 +3,7 @@ import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/pages/chat/voice_controls.dart';
 import 'package:agy_client/ui/pages/settings/general.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/chat_step_card.dart';
 import 'package:agy_client/ui/widgets/split_chat_pane.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -486,6 +487,60 @@ void main() {
       await tester.tap(find.byTooltip('Dismiss Voice mode error'));
       await tester.pump();
       expect(ctrl.voiceModeError, isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ChatStepCard strips <voice_instructions> and synthetic wav chip from Voice mode user turns',
+    (tester) async {
+      const rawVoicePrompt = '''
+<voice_instructions>
+With <talker_agent_context>, a live voice handles casual chat, sends tasks here, and speaks your reply.
+</voice_instructions>
+<talker_agent_context>
+[2026-12-26T11:49:31-08:00] user: "Проверь, сколько места на диске C."
+[2026-12-26T11:49:33-08:00] talker: "Проверяю состояние вашей памяти."
+</talker_agent_context>''';
+
+      const step = ChatStep(
+        index: 0,
+        kind: ChatStepKind.userInput,
+        rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        text: rawVoicePrompt,
+        mediaBase64: [
+          PendingAttachment(
+            name: 'uploaded_media_1798314574319.wav',
+            mimeType: 'audio/wav',
+            base64Data: '',
+          ),
+        ],
+      );
+
+      expect(step.voiceUserMessage, isNotNull);
+      expect(step.displayUserText, 'Проверь, сколько места на диске C.');
+      expect(step.visibleUserMedia, isEmpty);
+
+      await tester.pumpWidget(
+        _wrap(
+          const SizedBox(
+            width: 680,
+            child: ChatStepCard(
+              step: step,
+              codeFontSize: 13.0,
+              showThinking: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Проверь, сколько места на диске C.'), findsOneWidget);
+      expect(find.text('Проверяю состояние вашей памяти.'), findsOneWidget);
+      expect(find.byType(VoiceModeIcon), findsOneWidget);
+      expect(find.textContaining('<voice_instructions>'), findsNothing);
+      expect(find.textContaining('uploaded_media_1798314574319.wav'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

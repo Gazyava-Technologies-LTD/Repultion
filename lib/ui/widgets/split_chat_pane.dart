@@ -335,8 +335,11 @@ class _SplitHistoryState extends State<_SplitHistory> {
     if (inheritedVisible.isNotEmpty) {
       for (var i = inheritedVisible.length - 1; i >= 0; i--) {
         final s = inheritedVisible[i];
-        if (s.kind == ChatStepKind.userInput && s.text.trim().isNotEmpty) {
-          startedFromSnippet = s.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (s.kind == ChatStepKind.userInput &&
+            s.displayUserText.trim().isNotEmpty) {
+          startedFromSnippet = s.displayUserText
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
           break;
         }
       }

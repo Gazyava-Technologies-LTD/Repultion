@@ -396,6 +396,25 @@ class ChatStep {
     return null;
   }
 
+  /// Parsed Antigravity Voice Mode payload when `userInput` wraps spoken lines
+  /// inside `<voice_instructions>` / `<talker_agent_context>`.
+  VoiceUserMessage? get voiceUserMessage =>
+      kind == ChatStepKind.userInput ? parseVoiceUserMessage(text) : null;
+
+  /// User-facing text for `userInput` steps, stripping internal Voice Mode
+  /// `<voice_instructions>` / `<talker_agent_context>` wrappers.
+  String get displayUserText => voiceUserMessage?.userText ?? text;
+
+  /// Attachments shown above a user bubble, hiding synthetic Voice Mode
+  /// `uploaded_media_*.wav` audio clips automatically attached by the server.
+  List<PendingAttachment> get visibleUserMedia {
+    if (voiceUserMessage == null || mediaBase64.isEmpty) return mediaBase64;
+    return [
+      for (final att in mediaBase64)
+        if (!isInternalVoiceAudioAttachment(att)) att,
+    ];
+  }
+
   static bool isTerminalStepStatus(String status) {
     const prefix = 'CORTEX_STEP_STATUS_';
     final normalized = status.trim().toUpperCase();
@@ -1586,4 +1605,136 @@ String _prettyStepType(String raw) {
       .split(' ')
       .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}')
       .join(' ');
+}
+
+class VoiceContextLine {
+  const VoiceContextLine({
+    required this.speaker,
+    required this.text,
+    this.timestamp,
+  });
+
+  final String speaker; // 'user' | 'talker'
+  final String text;
+  final String? timestamp;
+
+  bool get isUser => speaker == 'user';
+  bool get isTalker => speaker == 'talker';
+}
+
+class VoiceUserMessage {
+  const VoiceUserMessage({
+    required this.lines,
+    this.extraText = '',
+  });
+
+  final List<VoiceContextLine> lines;
+  final String extraText;
+
+  List<VoiceContextLine> get userLines => [
+    for (final line in lines)
+      if (line.isUser && line.text.isNotEmpty) line,
+  ];
+
+  List<VoiceContextLine> get talkerLines => [
+    for (final line in lines)
+      if (line.isTalker && line.text.isNotEmpty) line,
+  ];
+
+  String get userText {
+    final parts = <String>[
+      for (final line in userLines) line.text,
+      if (extraText.trim().isNotEmpty) extraText.trim(),
+    ];
+    if (parts.isNotEmpty) return parts.join('\n');
+    return 'Voice message';
+  }
+}
+
+final RegExp _kVoiceInstructionsBlockPattern = RegExp(
+  r'<voice_instructions\b[^>]*>[\s\S]*?</voice_instructions>',
+  caseSensitive: false,
+);
+
+final RegExp _kTalkerContextBlockPattern = RegExp(
+  r'<talker_agent_context\b[^>]*>([\s\S]*?)</talker_agent_context>',
+  caseSensitive: false,
+);
+
+final RegExp _kTalkerContextLinePattern = RegExp(
+  r'^(?:\[([^\]]+)\]\s*)?(user|talker)\s*:\s*(.*)$',
+  caseSensitive: false,
+);
+
+final RegExp _kInternalVoiceAudioNamePattern = RegExp(
+  r'^uploaded_media_\d+\.(wav|pcm|ogg|mp3|m4a|webm)$',
+  caseSensitive: false,
+);
+
+bool isInternalVoiceAudioAttachment(PendingAttachment att) {
+  final mime = att.mimeType.trim().toLowerCase();
+  if (mime.startsWith('audio/')) return true;
+  return _kInternalVoiceAudioNamePattern.hasMatch(att.name.trim());
+}
+
+String _unquoteVoiceUtterance(String raw) {
+  var trimmed = raw.trim();
+  if (trimmed.length >= 2 &&
+      trimmed.startsWith('"') &&
+      trimmed.endsWith('"')) {
+    trimmed = trimmed.substring(1, trimmed.length - 1);
+    trimmed = trimmed.replaceAll(r'\"', '"').replaceAll(r'\\', r'\');
+  }
+  return trimmed.trim();
+}
+
+VoiceUserMessage? parseVoiceUserMessage(String rawText) {
+  if (!rawText.contains('<voice_instructions') &&
+      !rawText.contains('<talker_agent_context')) {
+    return null;
+  }
+
+  final lines = <VoiceContextLine>[];
+  for (final match in _kTalkerContextBlockPattern.allMatches(rawText)) {
+    final body = match.group(1) ?? '';
+    for (final rawLine in body.split('\n')) {
+      final trimmed = rawLine.trim();
+      if (trimmed.isEmpty) continue;
+      final parsed = _kTalkerContextLinePattern.firstMatch(trimmed);
+      if (parsed != null) {
+        final ts = parsed.group(1)?.trim();
+        final speaker = parsed.group(2)!.toLowerCase();
+        final utterance = _unquoteVoiceUtterance(parsed.group(3) ?? '');
+        if (utterance.isNotEmpty) {
+          lines.add(
+            VoiceContextLine(
+              speaker: speaker,
+              text: utterance,
+              timestamp: ts,
+            ),
+          );
+        }
+      } else if (lines.isNotEmpty) {
+        final prev = lines.removeLast();
+        final cont = _unquoteVoiceUtterance(trimmed);
+        lines.add(
+          VoiceContextLine(
+            speaker: prev.speaker,
+            text: cont.isEmpty ? prev.text : '${prev.text}\n$cont',
+            timestamp: prev.timestamp,
+          ),
+        );
+      }
+    }
+  }
+
+  final stripped = rawText
+      .replaceAll(_kVoiceInstructionsBlockPattern, '')
+      .replaceAll(_kTalkerContextBlockPattern, '')
+      .trim();
+
+  if (lines.isEmpty && stripped.isEmpty) {
+    return const VoiceUserMessage(lines: []);
+  }
+  return VoiceUserMessage(lines: lines, extraText: stripped);
 }
