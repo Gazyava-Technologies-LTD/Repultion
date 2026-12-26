@@ -247,6 +247,22 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
 }
 
 Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
+  final unavailableReason = ctrl.cloudUnavailableReason?.trim();
+  final hasUnavailable =
+      unavailableReason != null && unavailableReason.isNotEmpty;
+  final capsuleCount = ctrl.cloudEnvironments.where((e) => e.isCapsule).length;
+  final backendSubtitle = !ctrl.serverStatus.isRunning
+      ? 'Start language_server to check Cloud availability.'
+      : (hasUnavailable
+            ? unavailableReason
+            : (ctrl.cloudEnvironments.isNotEmpty
+                  ? 'Ready: ${ctrl.cloudEnvironments.map((e) => e.displayLabel).join(', ')}'
+                  : 'Ready: Antigravity Cloud (ACE on-demand)'));
+  final targetSubtitle = hasUnavailable
+      ? unavailableReason
+      : (capsuleCount > 0
+            ? '$capsuleCount Capsule environment(s) + ACE Cloud ready.'
+            : 'Local machine or Antigravity Cloud sandbox (ACE on-demand).');
   return pageShell(
     context,
     page: SettingsPageId.environment,
@@ -259,9 +275,7 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
           settingTile(
             context,
             title: 'New conversations run on',
-            subtitle: ctrl.cloudEnvironments.isNotEmpty
-                ? '${ctrl.cloudEnvironments.length} Capsule environment(s) + ACE Cloud ready.'
-                : 'Local machine or Cloud sandbox (ACE / Production backend).',
+            subtitle: targetSubtitle,
             action: choiceGroup(
               context,
               options: const [
@@ -275,9 +289,7 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
           settingTile(
             context,
             title: 'Cloud sandbox backend',
-            subtitle: ctrl.cloudEnvironments.isNotEmpty
-                ? 'Capsule: ${ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')}'
-                : 'Antigravity Cloud (BACKEND_TYPE_REMOTE_AICODE)',
+            subtitle: backendSubtitle,
             action: TextButton(
               onPressed: ctrl.serverStatus.isRunning
                   ? ctrl.refreshCloudEnvironments

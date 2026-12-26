@@ -18,6 +18,7 @@ class ServerPreferences {
     required this._refreshCloudEnvironments,
     required this._refreshSlashCommands,
     required this._readSelectedModelOption,
+    this._clearDraftProject,
   });
 
   final ServerSession _session;
@@ -31,6 +32,7 @@ class ServerPreferences {
   final Future<void> Function() _refreshCloudEnvironments;
   final Future<void> Function() _refreshSlashCommands;
   final ModelOption? Function() _readSelectedModelOption;
+  final void Function()? _clearDraftProject;
 
   String _confirmedGlobalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
@@ -73,7 +75,23 @@ class ServerPreferences {
   void setExecutionMode(String mode) {
     if (mode != 'local' && mode != 'cloud') return;
     final changed = _session.settings.executionMode != mode;
+    final draftProject = _state.draftProject;
+    final clearIncompatibleDraft =
+        draftProject != null && draftProject.isCloud != (mode == 'cloud');
     updateClientSettings(_session.settings.copyWith(executionMode: mode));
+    if (clearIncompatibleDraft) {
+      if (_clearDraftProject != null) {
+        _clearDraftProject();
+      } else {
+        _state.draftProject = null;
+      }
+    }
+    if (changed || clearIncompatibleDraft) {
+      _notify({
+        ChangeSlice.mainConversation,
+        if (clearIncompatibleDraft) ChangeSlice.sidebar,
+      });
+    }
     if (changed && _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());
     }
@@ -182,18 +200,27 @@ class ServerPreferences {
       final list = (resp['environments'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(CloudEnvironmentInfo.fromJson)
-          .where((e) => e.capsuleId.isNotEmpty)
+          .where((e) => e.isCapsule || e.isAce)
           .toList();
       _session.cloudEnvironments = list;
-      _cloudUnavailableReason = list.isEmpty
-          ? 'No active Cloud sandbox (Capsule) environments returned for this account.'
-          : null;
+      // An empty successful ListEnvironments response means the account has no
+      // pre-existing Capsules yet, while on-demand ACE Cloud sandboxes are ready.
+      _cloudUnavailableReason = null;
     } catch (e) {
       if (_session.disposed || context != _session.serverContext) return;
       _session.cloudEnvironments = const [];
       final msg = e.toString().toLowerCase();
       if (msg.contains('unimplemented')) {
-        _cloudUnavailableReason = 'Cloud sandboxes are not supported by standalone local language_server (local backend only).';
+        _cloudUnavailableReason =
+            'Cloud sandboxes are not supported by standalone local language_server (local backend only).';
+      } else if (msg.contains('remote_agent_not_available') ||
+          msg.contains('cloud conversations are not enabled')) {
+        _cloudUnavailableReason =
+            'Cloud sandboxes are not enabled for this account.';
+      } else if (msg.contains('unauthenticated') ||
+          msg.contains('permission_denied')) {
+        _cloudUnavailableReason =
+            'Sign in with an eligible account to use Cloud sandboxes.';
       } else {
         _cloudUnavailableReason =
             'Cloud environments unavailable: ${userMessage(e)}';

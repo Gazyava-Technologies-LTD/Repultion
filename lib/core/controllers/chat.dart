@@ -108,6 +108,12 @@ class ChatController {
   String? _pendingDraftPromotionCascadeId;
 
   void setDraftProject(ProjectItem? proj) {
+    if (proj != null) {
+      final targetMode = proj.isCloud ? 'cloud' : 'local';
+      if (_session.settings.executionMode != targetMode) {
+        _setExecutionMode(targetMode);
+      }
+    }
     final oldKey = _drafts.draftKey(null);
     if (_state.draftProject?.id != proj?.id) {
       _drafts.newDraftRevision++;
@@ -120,7 +126,7 @@ class ChatController {
     if (oldKey != newKey) {
       _drafts.moveDraft(oldKey, newKey);
     }
-    if (proj != null && proj.workspaceUris.isNotEmpty) {
+    if (proj != null && !proj.isCloud && proj.workspaceUris.isNotEmpty) {
       unawaited(_openWorkspace(proj.workspaceUris.first));
     }
     _notify({ChangeSlice.mainConversation}, shellVisible: true);
@@ -270,7 +276,6 @@ class ChatController {
       try {
         final response = await _rpc('ReadProjects', {
           'ids': [createdId],
-          if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
         });
         if (!current()) return (ok: true, project: null, error: null);
         final raw = response['projects'] as List<dynamic>? ?? const [];
@@ -574,7 +579,7 @@ class ChatController {
         : null;
     try {
       final isCloud = _session.settings.executionMode == 'cloud';
-      final CloudEnvironmentInfo? selectedCapsule =
+      final CloudEnvironmentInfo? selectedCloudEnv =
           isCloud && _session.cloudEnvironments.isNotEmpty
           ? _session.cloudEnvironments.firstWhere(
               (e) => e.isDefault,
@@ -601,11 +606,12 @@ class ChatController {
           'projectEnvConfig': {'projectId': proj.id},
         if (isCloud) ...{
           'backend': 'BACKEND_TYPE_REMOTE_AICODE',
-          if (selectedCapsule != null)
-            'cloudOptions': {
-              'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
-              'capsuleId': selectedCapsule.capsuleId,
-            },
+          'cloudOptions': selectedCloudEnv != null && selectedCloudEnv.isCapsule
+              ? {
+                  'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
+                  'capsuleId': selectedCloudEnv.capsuleId,
+                }
+              : const {'environmentType': 'ENVIRONMENT_TYPE_ACE'},
         },
       };
       final resp = await _rpc('StartCascade', body);
@@ -648,7 +654,10 @@ class ChatController {
         if (isCloud) {
           _state.sessionCloudConversations[id] = tempSummary;
           unawaited(
-            _rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((Object e) {
+            _rpc('WarmUpEnvironment', {
+              'cascadeId': id,
+              if (projectId.isNotEmpty) 'projectId': projectId,
+            }).catchError((Object e) {
               _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
               return const <String, dynamic>{};
             }),

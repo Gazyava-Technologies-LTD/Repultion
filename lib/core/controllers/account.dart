@@ -46,6 +46,8 @@ class AccountController {
     required this._launchExternalUrl,
     required this._refreshOnConnect,
     required this._removeProfileDir,
+    this._refreshCloudEnvironments,
+    this._hasCloudUnavailableReason,
     this._isClusterRunActive,
   });
 
@@ -85,6 +87,8 @@ class AccountController {
   final Future<void> Function(String) _launchExternalUrl;
   final Future<void> Function() _refreshOnConnect;
   final Future<bool> Function(String) _removeProfileDir;
+  final Future<void> Function()? _refreshCloudEnvironments;
+  final bool Function()? _hasCloudUnavailableReason;
   final bool Function()? _isClusterRunActive;
   Timer? _modelsRetryTimer;
   int _modelsRetryAttempts = 0;
@@ -311,6 +315,7 @@ class AccountController {
           embeddedModelConfig = rawModelCfg;
         }
       }
+      final wasAuthValid = authStatus.hasValidAuth;
       if (!authValid ||
           (email.isNotEmpty && email != _readActiveAccount().email)) {
         _quota.forgetActiveQuota();
@@ -344,7 +349,15 @@ class AccountController {
 
       // Fetch quota summary asynchronously so network latency never stalls
       // the account pill, plan badge, or bootstrap completion.
-      if (authValid) unawaited(_refreshQuota(forceRefresh: false));
+      if (authValid) {
+        unawaited(_refreshQuota(forceRefresh: false));
+        if (!wasAuthValid || (_hasCloudUnavailableReason?.call() ?? false)) {
+          final refreshCloud = _refreshCloudEnvironments;
+          if (refreshCloud != null) {
+            unawaited(refreshCloud());
+          }
+        }
+      }
     } catch (e) {
       _reportCaught('AUTH_STATUS', e);
     }

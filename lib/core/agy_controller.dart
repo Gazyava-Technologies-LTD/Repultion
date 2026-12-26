@@ -895,6 +895,7 @@ class AgyController extends ControllerNotifications
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
     readSelectedModelOption: () => selectedModelOption,
+    clearDraftProject: () => setDraftProject(null),
   );
 
   @override
@@ -1011,6 +1012,8 @@ class AgyController extends ControllerNotifications
     launchExternalUrl: _launchExternalUrl,
     refreshOnConnect: _refreshOnConnect,
     removeProfileDir: _removeProfileDir,
+    refreshCloudEnvironments: refreshCloudEnvironments,
+    hasCloudUnavailableReason: () => cloudUnavailableReason != null,
     isClusterRunActive: () =>
         harness.isRunning || harness.phase == HarnessPhase.awaitingPlanApproval,
   );
