@@ -4,7 +4,7 @@
 
 # Repultion
 
-**A desktop client for Antigravity 2.0 on Windows and Linux.**
+**A desktop client for Antigravity on Windows and Linux.**
 
 Chat with your agent, review changes and run tests in one window. Use Repultion Cluster to split a task across multiple accounts.
 
@@ -39,7 +39,7 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repult
 - **Windows** — Install [Git for Windows](https://git-scm.com/downloads/win) for Git operations. If the app reports a missing MSVC runtime, install the [Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 - **Ubuntu 24.04** — Install the base runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git` (in the [Nix package](flake.nix), `git` is included via `extraWrapProgramArgs` and `libglvnd` for OpenGL via `runtimeDependencies`).
   - **Optional for features**:
-    - **Bundled in the [Nix package](flake.nix):** `extraWrapProgramArgs` — `xdg-utils` (`xdg-open`, opening links and files), `wl-clipboard` (`wl-paste` on Wayland) and `xclip` (on X11, pasting images and files with `Ctrl+V`), `gnutar` (`tar`) and `bzip2` (extracting `sherpa-onnx` voice models and runtime); `runtimeDependencies` — `libpulseaudio` (`libpulse-simple.so.0`) and `alsa-lib` (`libasound.so.2`) for microphone capture.
+    - **Bundled in the [Nix package](flake.nix):** `extraWrapProgramArgs` — `xdg-utils` (`xdg-open`, opening links and files), `wl-clipboard` (`wl-paste` on Wayland) and `xclip` (on X11, pasting images and files with `Ctrl+V`), `gnutar` (`tar`) and `bzip2` (archive extraction); `runtimeDependencies` — `libpulseaudio` (`libpulse-simple.so.0`) and `alsa-lib` (`libasound.so.2`) for microphone capture.
     - **System CLI fallbacks (not bundled in `flake.nix`):** `pw-record` (`pipewire-bin`), `parec` / `pactl` (`pulseaudio-utils`), and `arecord` (`alsa-utils`).
 
 Each release includes `SHA256SUMS`. Check the downloaded file with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
@@ -152,13 +152,14 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to op
 | --- | --- |
 | Give the agent context | Type `@` to attach files, folders or symbols. Use `@git` for repository context and `@terminal` for terminal context. |
 | Plan a change | Choose **Planning** or **Fast** in the composer, or start a message with `/plan`. Follow live step checklists and focus status in chat, and expand work steps to inspect tool calls and command output. |
-| Dictate a prompt | Click the microphone button beside **Send** in the main or split composer to record and transcribe speech automatically (`Esc` cancels). Configure offline `sherpa-onnx` models or an OpenAI-compatible API in **Settings → General → Voice Input**. |
-| Switch accounts | Open the account switcher in the bottom-left corner. Each Google profile has separate sign-in credentials and shows its plan when available. |
+| Dictate a prompt | Click the microphone button beside **Send** in the main or split composer for live streaming speech transcription via Antigravity (`Esc` cancels). Configure the microphone and language in **Settings → General → Voice Input**. |
+| Talk in Voice mode | Click the voice wave button beside **Send** to start a two-way live voice conversation with audio playback, speed control, mute and barge-in interruption (`language_server >= 2.43.0`). |
+| Switch accounts | Open the account switcher in the bottom-left corner. Each Google profile has separate sign-in credentials and shows its plan and Gemini quota rings (`5h` / `7d`) when available. |
 | Run a task across accounts | Open **Account Cluster** from the account switcher. Use **Auto-Split** to divide the task, **Custom** to assign work yourself or **Broadcast** to send the same prompt to each account. |
 | Control file access in a cluster | Select **Read-Only**, isolate changes in Git **Worktrees** or use a **Shared** workspace. Review permission requests and results for each account. |
-| Create projects | Choose **This Computer** to attach local folders or **Remote** to create a cloud project. |
-| Set where new chats run | In **Settings → Environment**, choose **This Computer** or **Cloud** under **New conversations run on**. |
-| Ask a side question | Type `/btw` to open a second conversation with its own composer and model picker. |
+| Create projects | Choose **This Computer** for local folders, **SSH** for a remote host over a client-side SOCKS5 tunnel, or **Remote** to create a Cloud project. |
+| Set where new chats run | Use the environment picker in the composer or **Settings → Environment** to switch between **This Computer**, **Remote** (Antigravity Cloud ACE on-demand / Capsule sandboxes) and connected **SSH** hosts. |
+| Ask a side question | Type `/btw` to fork a side conversation with its own composer and model picker, and insert its answer back into the main conversation. |
 | Manage a long session | Search the conversation, use `/compact` to summarize earlier work, or export the chat as Markdown. |
 | Review edits | Compare text or images, comment on individual lines and accept or revert a file or a single hunk. |
 | Work with files | Expand folders in **Files**, search by name or content, jump to definitions and edit code beside the chat. Preview Markdown and notebooks in the same panel. |
