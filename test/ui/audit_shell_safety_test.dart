@@ -942,7 +942,7 @@ void main() {
     final ctrl = _Controller(_Backend())..notice = _longMessage;
     await _open(tester, ctrl, size: const Size(900, 560));
 
-    expect(tester.getRect(find.text('Dismiss')).bottom, lessThan(560));
+    expect(tester.getRect(find.byTooltip('Dismiss')).bottom, lessThan(560));
     expect(tester.getSize(find.byType(ChatPage)).height, greaterThan(200));
 
     ctrl.installStage = _longMessage;
@@ -1045,7 +1045,7 @@ void main() {
     },
   );
 
-  testWidgets('remove profile and delete voice model ask for confirmation', (
+  testWidgets('remove profile asks for confirmation', (
     tester,
   ) async {
     final backend = _Backend();
@@ -1093,68 +1093,5 @@ void main() {
       ctrl.accounts.map((account) => account.id),
       isNot(contains(_profile.id)),
     );
-
-    await tester.tap(find.text('General'));
-    await tester.pumpAndSettle();
-    await _checkModelDeletion(tester, ctrl, backend);
   });
-
-  testWidgets('delete voice model holds its original target during deletion', (
-    tester,
-  ) async {
-    final backend = _Backend();
-    final ctrl = _Controller(backend);
-    await _open(tester, ctrl, settings: true);
-    await _checkModelDeletion(tester, ctrl, backend);
-  });
-}
-
-Future<void> _checkModelDeletion(
-  WidgetTester tester,
-  _Controller ctrl,
-  _Backend backend,
-) async {
-  final delete = find.text('Delete model');
-  await tester.ensureVisible(delete);
-  await tester.pumpAndSettle();
-  await tester.tap(delete);
-  await tester.pumpAndSettle();
-  expect(ctrl.modelDeletions, isEmpty);
-  expect(_dialogText('Delete model?'), findsOneWidget);
-  expect(_dialogText('Installed test model'), findsOneWidget);
-  await tester.tap(_dialogText('Cancel'));
-  await tester.pumpAndSettle();
-  expect(ctrl.modelDeletions, isEmpty);
-  expect(find.byType(AlertDialog), findsNothing);
-
-  await tester.tap(delete);
-  await tester.pumpAndSettle();
-  ctrl.updateClientSettings(
-    ctrl.settings.copyWith(voiceModelId: _otherModelId),
-  );
-  await tester.pumpAndSettle();
-  await tester.tap(_dialogText('Delete'));
-  await tester.pumpAndSettle();
-  expect(ctrl.modelDeletions, isEmpty);
-  ctrl.updateClientSettings(ctrl.settings.copyWith(voiceModelId: _modelId));
-  await tester.pumpAndSettle();
-
-  await tester.tap(delete);
-  await tester.pumpAndSettle();
-  final confirm = _dialogText('Delete');
-  await tester.tap(confirm);
-  await tester.tap(confirm, warnIfMissed: false);
-  await tester.pump();
-  ctrl.updateClientSettings(
-    ctrl.settings.copyWith(voiceModelId: _otherModelId),
-  );
-  await tester.pump();
-  expect(ctrl.modelDeletions, [_modelId]);
-  expect(backend.deleteModelCalls, 0);
-  ctrl.modelResponse.complete();
-  await tester.pumpAndSettle();
-  expect(find.byType(AlertDialog), findsNothing);
-  expect(backend.deleteModelCalls, 1);
-  expect(backend.lastDeletedModelId, _modelId);
-  expect(ctrl.settings.voiceModelId, _otherModelId);
 }

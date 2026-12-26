@@ -190,9 +190,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('ghp_github'), findsOneWidget);
-    expect(find.text('1 tools · CONNECTED'), findsOneWidget);
+    expect(find.text('1 tools · Ready'), findsOneWidget);
     expect(find.text('github'), findsNothing);
-    expect(find.text('2 tools · CONNECTED'), findsNothing);
+    expect(find.text('2 tools · Ready'), findsNothing);
   });
 
   testWidgets('plugin detail MCP section ignores user server matching originalServerName', (tester) async {

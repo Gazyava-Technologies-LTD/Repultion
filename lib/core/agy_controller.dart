@@ -1209,6 +1209,7 @@ class AgyController extends ControllerNotifications
     readActiveCascadeId: () => activeCascadeId,
     readServerRunning: () => serverStatus.isRunning,
     createNewConversation: createNewConversation,
+    readSettings: () => settings,
     updateClientSettings: updateClientSettings,
   );
 

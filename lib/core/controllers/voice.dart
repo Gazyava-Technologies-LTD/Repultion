@@ -22,6 +22,7 @@ class VoiceController {
     this._readActiveCascadeId,
     this._readServerRunning,
     this._createNewConversation,
+    this._readSettings,
     this._updateClientSettings,
   });
 
@@ -36,6 +37,7 @@ class VoiceController {
   final String? Function()? _readActiveCascadeId;
   final bool Function()? _readServerRunning;
   final Future<String?> Function()? _createNewConversation;
+  final ClientSettings Function()? _readSettings;
   final void Function(ClientSettings)? _updateClientSettings;
 
   final Map<String, VoiceTranscriptHandler> _transcriptHandlers = {};
@@ -574,8 +576,9 @@ class VoiceController {
   void setVoiceModeSpeed(double speed) {
     if (_session.disposed) return;
     final clamped = speed.clamp(0.5, 2.5);
+    final currentSettings = _readSettings?.call() ?? _session.settings;
     _updateClientSettings?.call(
-      _session.settings.copyWith(voiceModeSpeed: clamped),
+      currentSettings.copyWith(voiceModeSpeed: clamped),
     );
     if (!voiceModeState.isActive) {
       voiceModeState = VoiceModeState(

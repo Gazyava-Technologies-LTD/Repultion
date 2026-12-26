@@ -145,7 +145,7 @@ class McpServerItem {
           dir = parent;
         }
       } catch (_) {
-        // Ignore unreadable/non-existent paths.
+        // ignore-silent-catch: Best-effort local package.json version lookup may hit missing or unreadable paths.
       }
     }
     return '';
