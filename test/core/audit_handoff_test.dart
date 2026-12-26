@@ -56,6 +56,9 @@ class _FakeRequest implements HttpClientRequest {
   @override
   final _FakeHeaders headers = _FakeHeaders();
 
+  @override
+  bool followRedirects = true;
+
   final Future<HttpClientResponse> Function(_FakeHeaders headers) _closeHandler;
 
   @override

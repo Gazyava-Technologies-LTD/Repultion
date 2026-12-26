@@ -657,10 +657,12 @@ class PluginMarketplace {
       }
       return updatedCount;
     } finally {
-      _pendingBatchRefresh = false;
-      _batchUpdating = false;
-      if (!_session.disposed && context == _session.serverContext) {
-        _notify({ChangeSlice.extensions});
+      if (context == _session.serverContext) {
+        _pendingBatchRefresh = false;
+        _batchUpdating = false;
+        if (!_session.disposed) {
+          _notify({ChangeSlice.extensions});
+        }
       }
     }
   }

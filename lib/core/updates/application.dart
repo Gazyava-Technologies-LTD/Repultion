@@ -358,6 +358,7 @@ class AppUpdateController extends ChangeNotifier {
             isNixInstall: currentResult.isNixInstall,
             checkedAt: currentResult.checkedAt,
             isSkipped:
+                currentResult.latestVersion.isNotEmpty &&
                 compareSemver(normalized, currentResult.latestVersion) == 0,
           );
     _emit(

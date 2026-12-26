@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import '../diag_reporter.dart';
 
 import 'integrity.dart';
+import 'releases.dart';
+
+const int _kMaxRedirects = 5;
 
 const int _kMaxMetadataBytes = 4 * 1024 * 1024;
 
@@ -129,7 +132,8 @@ class AppUpdateTransfer {
             e is SocketException ||
             (e is HttpException &&
                 !e.message.startsWith('HTTP ') &&
-                !e.message.contains('exceeds'));
+                !e.message.contains('exceeds') &&
+                !e.message.toLowerCase().contains('redirect'));
         if (attempt > 0 || !retryable) rethrow;
       }
     }
@@ -138,26 +142,105 @@ class AppUpdateTransfer {
   Future<String> getText(String url, {int? generation}) async =>
       utf8.decode(await getBytes(url, generation: generation));
 
+  static bool _isRedirectStatus(int statusCode) =>
+      statusCode == HttpStatus.movedPermanently ||
+      statusCode == HttpStatus.found ||
+      statusCode == HttpStatus.seeOther ||
+      statusCode == HttpStatus.temporaryRedirect ||
+      statusCode == HttpStatus.permanentRedirect;
+
+  static Duration _minTimeout(Duration a, Duration b) => a < b ? a : b;
+
+  Future<({HttpClientResponse response, Uri uri})> _openGet(
+    HttpClient client,
+    Uri initialUri, {
+    required Stopwatch elapsed,
+    required Duration deadline,
+    required Duration requestTimeout,
+    int? generation,
+    required void Function(HttpClientRequest request, Uri uri) configureHeaders,
+  }) async {
+    final requireHttps = initialUri.scheme.toLowerCase() == 'https';
+    var currentUri = initialUri;
+    for (var hop = 0; ; hop++) {
+      if (generation != null && _isCancelled(generation)) {
+        throw const AppUpdateCancelledException();
+      }
+      if (requireHttps && !isSafeHttpsUpdateUrl(currentUri.toString())) {
+        throw HttpException(
+          'Blocked unsafe update redirect from HTTPS to ${currentUri.scheme}.',
+          uri: currentUri,
+        );
+      }
+      final request = await client
+          .getUrl(currentUri)
+          .timeout(_minTimeout(_remaining(deadline, elapsed), requestTimeout));
+      request.followRedirects = false;
+      configureHeaders(request, currentUri);
+      final response = await request.close().timeout(
+        _minTimeout(_remaining(deadline, elapsed), requestTimeout),
+      );
+      if (!_isRedirectStatus(response.statusCode)) {
+        return (response: response, uri: currentUri);
+      }
+      final location = response.headers.value(HttpHeaders.locationHeader)?.trim();
+      if (location == null || location.isEmpty) {
+        return (response: response, uri: currentUri);
+      }
+      final sub = response.listen((_) {});
+      await sub.cancel();
+      if (hop >= _kMaxRedirects) {
+        throw HttpException(
+          'Too many redirects (max $_kMaxRedirects).',
+          uri: currentUri,
+        );
+      }
+      final nextUri = currentUri.resolve(location);
+      if (requireHttps && !isSafeHttpsUpdateUrl(nextUri.toString())) {
+        throw HttpException(
+          'Blocked unsafe update redirect from HTTPS to ${nextUri.scheme}.',
+          uri: nextUri,
+        );
+      }
+      final scheme = nextUri.scheme.toLowerCase();
+      if (!requireHttps && scheme != 'http' && scheme != 'https') {
+        throw HttpException(
+          'Unsupported update redirect scheme: ${nextUri.scheme}.',
+          uri: nextUri,
+        );
+      }
+      currentUri = nextUri;
+    }
+  }
+
   Future<Uint8List> _httpGetBytes(String url, {int? generation}) async {
-    final uri = Uri.parse(url);
+    final initialUri = Uri.parse(url);
     final client = _httpClientFactory()..connectionTimeout = _kMetadataTimeout;
     if (generation != null) _activeDownloadClient = client;
     final elapsed = Stopwatch()..start();
     try {
-      final request = await client.getUrl(uri).timeout(_kMetadataTimeout);
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Repultion/${_currentVersion()}',
+      final result = await _openGet(
+        client,
+        initialUri,
+        elapsed: elapsed,
+        deadline: _kMetadataTimeout,
+        requestTimeout: _kMetadataTimeout,
+        generation: generation,
+        configureHeaders: (request, uri) {
+          request.headers.set(
+            HttpHeaders.userAgentHeader,
+            'Repultion/${_currentVersion()}',
+          );
+          if (uri.host == 'api.github.com') {
+            request.headers.set(
+              HttpHeaders.acceptHeader,
+              'application/vnd.github+json',
+            );
+          }
+        },
       );
-      if (uri.host == 'api.github.com') {
-        request.headers.set(
-          HttpHeaders.acceptHeader,
-          'application/vnd.github+json',
-        );
-      }
-      final response = await request.close().timeout(
-        _remaining(_kMetadataTimeout, elapsed),
-      );
+      final response = result.response;
+      final uri = result.uri;
       if (response.statusCode == 403 || response.statusCode == 429) {
         throw HttpException(
           _formatStatusError(response, uri, DateTime.now().toUtc()),
@@ -195,7 +278,7 @@ class AppUpdateTransfer {
     required int generation,
     required void Function(int received, int total) onProgress,
   }) async {
-    final uri = Uri.parse(url);
+    final initialUri = Uri.parse(url);
     final client = _httpClientFactory()
       ..autoUncompress = false
       ..connectionTimeout = _kDownloadIdleTimeout;
@@ -203,12 +286,22 @@ class AppUpdateTransfer {
     final elapsed = Stopwatch()..start();
     RandomAccessFile? sink;
     try {
-      final request = await client.getUrl(uri).timeout(_kDownloadIdleTimeout);
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Repultion/${_currentVersion()}',
+      final result = await _openGet(
+        client,
+        initialUri,
+        elapsed: elapsed,
+        deadline: _kDownloadDeadline,
+        requestTimeout: _kDownloadIdleTimeout,
+        generation: generation,
+        configureHeaders: (request, _) {
+          request.headers.set(
+            HttpHeaders.userAgentHeader,
+            'Repultion/${_currentVersion()}',
+          );
+        },
       );
-      final response = await request.close().timeout(_kDownloadIdleTimeout);
+      final response = result.response;
+      final uri = result.uri;
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException(
           'Download failed (HTTP ${response.statusCode}).',

@@ -53,7 +53,7 @@ class GitService {
   Future<ProcessResult> Function(String workspace)? debugGitRootRunner;
 
   static String _normalizeRepoKey(String key) =>
-      key.startsWith(r'\\?\') ? key.substring(4) : key;
+      stripWindowsVerbatimPrefix(key);
 
   static bool _repoKeysMatchOrOverlap(String candidate, String repoKey) {
     final normCandidate = _normalizeRepoKey(candidate);

@@ -1,3 +1,5 @@
+import 'parsing.dart';
+
 class ModelOption {
   const ModelOption({
     required this.label,
@@ -53,7 +55,7 @@ class ModelOption {
     return {'model': id};
   }
 
-  factory ModelOption.fromJson(Map<String, dynamic> json) {
+  factory ModelOption.fromJson(Map<String, dynamic> json, {DateTime? now}) {
     final moa = json['modelOrAlias'] as Map<String, dynamic>?;
     final modelEnum = moa?['model'];
     final alias = moa?['alias'];
@@ -73,9 +75,14 @@ class ModelOption {
       },
       _ => null,
     };
+    final resetTimeStr = quota?['resetTime']?.toString();
+    final resetTime = parseTimestamp(resetTimeStr);
+    final isActiveResetWindow =
+        resetTime != null && resetTime.isAfter(now ?? DateTime.now());
     final double? quotaRemainingFraction = quota == null
         ? null
-        : (parsedFraction ?? (rawFraction == null ? 0.0 : null));
+        : (parsedFraction ??
+              (rawFraction == null && isActiveResetWindow ? 0.0 : null));
     return ModelOption(
       label: json['label']?.toString() ?? modelId,
       id: modelId,
@@ -90,7 +97,7 @@ class ModelOption {
       disabled: json['disabled'] == true,
       supportsImages: json['supportsImages'] == true,
       quotaRemainingFraction: quotaRemainingFraction,
-      quotaResetTime: quota?['resetTime']?.toString(),
+      quotaResetTime: resetTimeStr,
     );
   }
 }

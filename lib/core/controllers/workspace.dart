@@ -157,41 +157,58 @@ class WorkspaceController {
   bool get gitWorkingTreeBusy =>
       isGitWorkingTreeBusyFor(_session.settings.activeWorkspaceUri);
 
+  static String _normalizeBusyKey(String key) {
+    final stripped = stripWindowsVerbatimPrefix(key);
+    return Platform.isWindows ? stripped.toLowerCase() : stripped;
+  }
+
   bool isGitWorkingTreeBusyFor(String? workspaceUriOrPath) {
     if (activeWorkingTreeOps.isEmpty) return false;
     if (workspaceUriOrPath == null || workspaceUriOrPath.isEmpty) return false;
-    final wsKey = fileKey(workspaceUriOrPath);
-    final resolvedWsKey = resolvedWorkspaceKeys[wsKey];
+    final rawWsKey = fileKey(workspaceUriOrPath);
+    final wsKey = _normalizeBusyKey(rawWsKey);
+    final rawResolvedWsKey =
+        resolvedWorkspaceKeys[rawWsKey] ?? resolvedWorkspaceKeys[wsKey];
+    final resolvedWsKey = rawResolvedWsKey == null
+        ? null
+        : _normalizeBusyKey(rawResolvedWsKey);
     String? repoKey;
     for (final entry in gitRoots.entries) {
-      final entryKey = fileKey(entry.key);
+      final entryKey = _normalizeBusyKey(fileKey(entry.key));
       if (entryKey == wsKey ||
           (resolvedWsKey != null && entryKey == resolvedWsKey)) {
-        repoKey = fileKey(entry.value);
+        repoKey = _normalizeBusyKey(fileKey(entry.value));
         break;
       }
     }
     for (final entry in activeWorkingTreeOps.entries) {
       final op = entry.value;
-      final opAlias = activeWorkingTreeAliases[entry.key];
-      final opKey = op.repoKey ?? op.workspaceKey;
+      final opWsKey = _normalizeBusyKey(op.workspaceKey);
+      final opRepoKey = op.repoKey == null
+          ? null
+          : _normalizeBusyKey(op.repoKey!);
+      final rawOpAlias = activeWorkingTreeAliases[entry.key];
+      final opAlias = rawOpAlias == null
+          ? null
+          : _normalizeBusyKey(rawOpAlias);
+      final opKey = opRepoKey ?? opWsKey;
       final matchesWorkspace =
-          wsKey == op.workspaceKey ||
-          (resolvedWsKey != null && resolvedWsKey == op.workspaceKey) ||
+          wsKey == opWsKey ||
+          (resolvedWsKey != null && resolvedWsKey == opWsKey) ||
           (opAlias != null &&
               (wsKey == opAlias ||
                   (resolvedWsKey != null && resolvedWsKey == opAlias))) ||
-          (op.repoKey != null &&
-              (wsKey == op.repoKey ||
-                  p.isWithin(op.repoKey!, wsKey) ||
+          (opRepoKey != null &&
+              (wsKey == opRepoKey ||
+                  p.isWithin(opRepoKey, wsKey) ||
                   (resolvedWsKey != null &&
-                      (resolvedWsKey == op.repoKey ||
-                          p.isWithin(op.repoKey!, resolvedWsKey)))));
+                      (resolvedWsKey == opRepoKey ||
+                          p.isWithin(opRepoKey, resolvedWsKey)))));
       final matchesRepo =
           repoKey != null &&
           (repoKey == opKey ||
               p.isWithin(opKey, repoKey) ||
-              (op.repoKey == null && p.isWithin(repoKey, op.workspaceKey)));
+              (opRepoKey == null && p.isWithin(repoKey, opWsKey)));
       if (matchesWorkspace || matchesRepo) {
         return true;
       }

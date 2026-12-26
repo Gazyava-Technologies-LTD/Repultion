@@ -298,6 +298,9 @@ void main() {
     final otherClientStep = _userStep(
       'hello',
       clientMessageId: 'other-client-id',
+      media: const [
+        {'mimeType': '  IMAGE/PNG', 'inlineData': 'YQ=='},
+      ],
     );
     final matchingCidStep = _userStep(
       'hello',
@@ -622,7 +625,13 @@ void main() {
       'modelId': 'm4',
       'quotaInfo': <String, dynamic>{},
     });
-    expect(omitted.quotaRemainingFraction, 0.0);
+    expect(omitted.quotaRemainingFraction, isNull);
+
+    final activeWindow = ModelOption.fromJson({
+      'modelId': 'm5',
+      'quotaInfo': {'resetTime': '2026-12-27T00:00:00Z'},
+    }, now: DateTime.utc(2026, 12, 26, 0, 0));
+    expect(activeWindow.quotaRemainingFraction, 0.0);
   });
 }
 

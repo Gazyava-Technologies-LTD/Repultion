@@ -15,7 +15,10 @@ String _decodeToFixedPoint(String input, {int maxIterations = 3}) {
   return current;
 }
 
-bool _matchesInternalNormalized(String candidate) {
+bool _matchesInternalNormalized(
+  String candidate, {
+  bool includePluginPrefix = true,
+}) {
   final norm = p.posix.normalize(candidate);
   final dirNorm = norm.endsWith('/') ? norm : '$norm/';
   final rootedDirNorm = dirNorm.startsWith('/') ? dirNorm : '/$dirNorm';
@@ -27,7 +30,7 @@ bool _matchesInternalNormalized(String candidate) {
       norm.contains('android-cli-plugin/compose-preview') ||
       norm.contains('swarm/swarm_board') ||
       norm == 'swarm_board' ||
-      norm.contains('antigravity-plugins-');
+      (includePluginPrefix && norm.contains('antigravity-plugins-'));
 }
 
 bool isInternalAntigravityPath(String pathOrName) {
@@ -38,19 +41,22 @@ bool isInternalAntigravityPath(String pathOrName) {
   if (raw.isEmpty) return false;
   if (raw.startsWith('file://')) {
     final rest = raw.substring('file://'.length);
-    if (_matchesInternalNormalized(rest)) {
-      return true;
-    }
     if (rest.startsWith('/')) {
-      return false;
+      return _matchesInternalNormalized(rest);
     }
     if (rest.startsWith('localhost/')) {
       return _matchesInternalNormalized(rest.substring('localhost'.length));
     }
     final slash = rest.indexOf('/');
     final afterAuthority = slash >= 0 ? rest.substring(slash) : '';
-    return afterAuthority.isNotEmpty &&
-        _matchesInternalNormalized(afterAuthority);
+    if (afterAuthority.isNotEmpty &&
+        _matchesInternalNormalized(afterAuthority)) {
+      return true;
+    }
+    // Malformed two-slash file:// URIs may place internal roots (.gemini,
+    // swarm, android-cli-plugin) in the authority slot, but arbitrary hostnames
+    // must not trigger the broad antigravity-plugins- substring match.
+    return _matchesInternalNormalized(rest, includePluginPrefix: false);
   }
   return _matchesInternalNormalized(raw);
 }

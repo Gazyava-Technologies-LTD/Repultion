@@ -231,12 +231,28 @@ void main() {
         'Gemini Exhausted',
         quotaInfo: {'resetTime': futureReset.toIso8601String()},
       ),
+      now: now,
     );
     final unknownModel = ModelOption.fromJson(
       _modelJson('unknown', 'Claude Unknown'),
+      now: now,
+    );
+    final emptyQuotaModel = ModelOption.fromJson(
+      _modelJson('empty-quota', 'Empty Quota', quotaInfo: const {}),
+      now: now,
+    );
+    final expiredQuotaModel = ModelOption.fromJson(
+      _modelJson(
+        'expired-quota',
+        'Expired Quota',
+        quotaInfo: {'resetTime': pastReset.toIso8601String()},
+      ),
+      now: now,
     );
     expect(exhaustedModel.quotaRemainingFraction, 0.0);
     expect(unknownModel.quotaRemainingFraction, isNull);
+    expect(emptyQuotaModel.quotaRemainingFraction, isNull);
+    expect(expiredQuotaModel.quotaRemainingFraction, isNull);
 
     await tester.pumpWidget(
       MaterialApp(

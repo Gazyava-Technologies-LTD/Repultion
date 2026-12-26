@@ -408,11 +408,23 @@ class GitWorktrees {
   void removeEmptyTempRoot(String wtPath) {
     final root = Directory(wtPath).parent;
     if (!p.basename(root.path).startsWith('repultion_wt_')) return;
-    if (p.normalize(root.parent.path) !=
-        p.normalize(Directory.systemTemp.path)) {
+    if (!p.equals(
+      _canonicalTempParent(root.parent),
+      _canonicalTempParent(Directory.systemTemp),
+    )) {
       return;
     }
     _deleteEmptyTempRootSync(root);
+  }
+
+  static String _canonicalTempParent(Directory dir) {
+    String path;
+    try {
+      path = dir.resolveSymbolicLinksSync();
+    } on FileSystemException {
+      path = dir.path;
+    }
+    return p.normalize(stripWindowsVerbatimPrefix(path));
   }
 
   void _deleteEmptyTempRootSync(Directory root) {

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../diag_reporter.dart';
+import '../models.dart';
 
 import 'history.dart';
 import 'models.dart';
@@ -61,6 +62,7 @@ class RunWorktrees {
     } on FileSystemException {
       path = p.normalize(rawPath);
     }
+    path = stripWindowsVerbatimPrefix(p.normalize(path));
     path = p.normalize(path);
     if (_windowsDrivePrefixRe.hasMatch(path)) {
       path = resolved
@@ -957,6 +959,18 @@ class RunWorktrees {
     required bool force,
   }) async {
     try {
+      var branchMissing = false;
+      if (wt.removed && !wt.detached) {
+        final verify = await _gitRunner([
+          '-C',
+          wt.repo,
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          'refs/heads/${wt.branch}',
+        ]);
+        branchMissing = verify.exitCode == 1;
+      }
       if (!force) {
         if (!wt.removed) {
           final status = await _gitRunner([
@@ -976,7 +990,7 @@ class RunWorktrees {
             );
           }
         }
-        if (!wt.detached) {
+        if (!wt.detached && !branchMissing) {
           final branchRef = 'refs/heads/${wt.branch}';
           // A worktree may have checked out another branch or a detached HEAD.
           for (final (dir, source, target) in [
@@ -1037,7 +1051,7 @@ class RunWorktrees {
         }
       }
       try {
-        if (!wt.detached) {
+        if (!wt.detached && !branchMissing) {
           final deleteFlag = force ? '-D' : '-d';
           final result = await _gitRunner([
             '-C',

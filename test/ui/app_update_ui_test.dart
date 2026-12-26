@@ -72,6 +72,9 @@ class _TestRequest implements HttpClientRequest {
   @override
   final HttpHeaders headers = _TestHeaders();
 
+  @override
+  bool followRedirects = true;
+
   final Future<HttpClientResponse> Function() _onClose;
 
   @override

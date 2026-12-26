@@ -731,6 +731,11 @@ void main() {
           isFalse,
           reason: 'gitDiscardFile should reject $badPath',
         );
+        expect(
+          discard.output,
+          contains('Expected a file inside the active workspace'),
+          reason: 'gitDiscardFile should reject $badPath via workspace guard',
+        );
       }
     },
   );

@@ -11,12 +11,17 @@ void main() {
       r"""lookupFunction<.*?>\(\s*'(agy_core_[a-z0-9_]+)'\s*(?:,[^)]*)?\)""",
       dotAll: true,
     );
+    final dartProvidesRe = RegExp(
+      r"""providesSymbol\(\s*'(agy_core_[a-z0-9_]+)'\s*\)""",
+    );
     final rustExportRe = RegExp(
       r'pub\s+(?:unsafe\s+)?extern\s+"C"\s+fn\s+(agy_core_[a-z0-9_]+)\s*\(',
     );
 
     final dartSymbols = {
       for (final match in dartLookupRe.allMatches(dartSource)) match.group(1)!,
+      for (final match in dartProvidesRe.allMatches(dartSource))
+        match.group(1)!,
     };
     final rustSymbols = {
       for (final match in rustExportRe.allMatches(rustSource)) match.group(1)!,

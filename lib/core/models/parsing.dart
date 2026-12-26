@@ -72,12 +72,25 @@ bool _isWindowsDevicePath(String path) {
   return false;
 }
 
+/// Strips a Windows extended-length (`\\?\` or `\\?\UNC\`) prefix from [path].
+String stripWindowsVerbatimPrefix(String path) {
+  if (path.startsWith(r'\\?\') && path.length > 4) {
+    if (path.length >= 8 && path.substring(4, 8).toLowerCase() == r'unc\') {
+      return r'\\' + path.substring(8);
+    }
+    return path.substring(4);
+  }
+  return path;
+}
+
 /// Returns true when [uri] is a local `file:` URI using a POSIX root path
 /// rather than a Windows drive-letter path (for example remote SSH hosts).
 bool isPosixFileUri(String uri) {
   final parsed = Uri.tryParse(uri);
   if (parsed == null || parsed.scheme.toLowerCase() != 'file') return false;
-  if (parsed.host.isNotEmpty && parsed.host != 'localhost') return false;
+  if (parsed.authority.isNotEmpty && parsed.authority != 'localhost') {
+    return false;
+  }
   final decodedPath = safeDecodeUri(parsed.path);
   return decodedPath.startsWith('/') &&
       !RegExp(r'^/[a-zA-Z]:(?:$|/)').hasMatch(decodedPath);
