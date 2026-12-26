@@ -249,10 +249,36 @@ void main() {
       ),
       now: now,
     );
+    final mapFutureQuotaModel = ModelOption.fromJson(
+      _modelJson(
+        'map-future',
+        'Map Future Quota',
+        quotaInfo: {
+          'resetTime': {'seconds': futureReset.millisecondsSinceEpoch ~/ 1000},
+        },
+      ),
+      now: now,
+    );
+    final mapPastQuotaModel = ModelOption.fromJson(
+      _modelJson(
+        'map-past',
+        'Map Past Quota',
+        quotaInfo: {
+          'resetTime': {'seconds': pastReset.millisecondsSinceEpoch ~/ 1000},
+        },
+      ),
+      now: now,
+    );
     expect(exhaustedModel.quotaRemainingFraction, 0.0);
     expect(unknownModel.quotaRemainingFraction, isNull);
     expect(emptyQuotaModel.quotaRemainingFraction, isNull);
     expect(expiredQuotaModel.quotaRemainingFraction, isNull);
+    expect(mapFutureQuotaModel.quotaRemainingFraction, 0.0);
+    expect(
+      mapFutureQuotaModel.quotaResetTime,
+      futureReset.toUtc().toIso8601String(),
+    );
+    expect(mapPastQuotaModel.quotaRemainingFraction, isNull);
 
     await tester.pumpWidget(
       MaterialApp(

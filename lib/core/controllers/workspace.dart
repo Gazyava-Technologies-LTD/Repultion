@@ -159,7 +159,13 @@ class WorkspaceController {
 
   static String _normalizeBusyKey(String key) {
     final stripped = stripWindowsVerbatimPrefix(key);
-    return Platform.isWindows ? stripped.toLowerCase() : stripped;
+    final normalized = Platform.isWindows ? stripped.toLowerCase() : stripped;
+    // Trim trailing separators without collapsing roots (`/` or `C:\`).
+    final trimmed = normalized.replaceFirst(
+      RegExp(r'(?<![A-Za-z]:)[\\/]+$'),
+      '',
+    );
+    return trimmed.isEmpty ? normalized : trimmed;
   }
 
   bool isGitWorkingTreeBusyFor(String? workspaceUriOrPath) {

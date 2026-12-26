@@ -34,7 +34,14 @@ class _FakeHttpHeaders implements HttpHeaders {
   }
 
   @override
-  String? value(String name) => values[name.toLowerCase()]?.firstOrNull;
+  String? value(String name) {
+    final list = values[name.toLowerCase()];
+    if (list == null || list.isEmpty) return null;
+    if (list.length > 1) {
+      throw HttpException('More than one value for header $name');
+    }
+    return list.first;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -319,7 +326,7 @@ void main() {
       ws.activeWorkingTreeOps
         ..clear()
         ..[3] = (workspaceKey: r'C:\Other', repoKey: null);
-      ws.activeWorkingTreeAliases[3] = r'\\?\UNC\srv\sh\alias';
+      ws.activeWorkingTreeAliases[3] = r'\\?\UNC\srv\sh\alias\';
       expect(ws.isGitWorkingTreeBusyFor(r'\\srv\sh\alias'), isTrue);
     });
 
@@ -454,6 +461,64 @@ void main() {
         throwsA(isA<HttpException>()),
       );
       expect(recorded, hasLength(6));
+    });
+
+    test('rejects unsafe initial https URL without calling it a redirect', () async {
+      final recorded = <_RecordedRequest>[];
+      final transfer = AppUpdateTransfer(
+        httpClientFactory: () => _FakeHttpClient(
+          (uri, _) => _FakeHttpResponse(statusCode: HttpStatus.ok),
+          recorded,
+        ),
+        currentVersion: () => '0.2.9',
+        isCancelled: (_) => false,
+      );
+
+      await expectLater(
+        transfer.getBytes('https://example.com/bad|url'),
+        throwsA(
+          isA<HttpException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('Blocked unsafe HTTPS update URL'),
+              isNot(contains('redirect')),
+            ),
+          ),
+        ),
+      );
+      expect(recorded, isEmpty);
+    });
+
+    test('rejects duplicate Location header without retrying', () async {
+      final recorded = <_RecordedRequest>[];
+      final transfer = AppUpdateTransfer(
+        httpClientFactory: () => _FakeHttpClient(
+          (uri, _) {
+            final res = _FakeHttpResponse(statusCode: HttpStatus.found);
+            (res.headers as _FakeHttpHeaders).values['location'] = [
+              'https://cdn1.example.com/a',
+              'https://cdn2.example.com/b',
+            ];
+            return res;
+          },
+          recorded,
+        ),
+        currentVersion: () => '0.2.9',
+        isCancelled: (_) => false,
+      );
+
+      await expectLater(
+        transfer.getBytes('https://api.github.com/releases'),
+        throwsA(
+          isA<HttpException>().having(
+            (e) => e.message.toLowerCase(),
+            'message',
+            contains('redirect'),
+          ),
+        ),
+      );
+      expect(recorded, hasLength(1));
     });
   });
 

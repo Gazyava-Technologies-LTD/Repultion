@@ -75,10 +75,13 @@ class ModelOption {
       },
       _ => null,
     };
-    final resetTimeStr = quota?['resetTime']?.toString();
-    final resetTime = parseTimestamp(resetTimeStr);
+    final rawResetTime = quota?['resetTime'];
+    final resetTime = parseTimestamp(rawResetTime);
     final isActiveResetWindow =
         resetTime != null && resetTime.isAfter(now ?? DateTime.now());
+    final resetTimeStr = rawResetTime is String
+        ? rawResetTime
+        : resetTime?.toUtc().toIso8601String();
     final double? quotaRemainingFraction = quota == null
         ? null
         : (parsedFraction ??

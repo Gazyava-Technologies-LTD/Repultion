@@ -294,13 +294,18 @@ void main() {
     await pumpUntil(() => ctrl.queuedMessages.isEmpty);
     expect(ctrl.sendCount, 1);
 
-    // Explicitly verify mismatched clientMessageId is excluded from ambiguity.
-    final otherClientStep = _userStep(
+    // Explicitly verify mismatched clientMessageId is excluded from both
+    // _matchesStep (with matching media) and ambiguity checks (without media).
+    final otherClientStepWithMedia = _userStep(
       'hello',
       clientMessageId: 'other-client-id',
       media: const [
         {'mimeType': '  IMAGE/PNG', 'inlineData': 'YQ=='},
       ],
+    );
+    final otherClientStepNoMedia = _userStep(
+      'hello',
+      clientMessageId: 'other-client-id-no-media',
     );
     final matchingCidStep = _userStep(
       'hello',
@@ -309,7 +314,12 @@ void main() {
         {'mimeType': '  IMAGE/PNG', 'inlineData': 'YQ=='},
       ],
     );
-    ctrl.stepsById['a'] = [brokenNonUserStep, otherClientStep, matchingCidStep];
+    ctrl.stepsById['a'] = [
+      brokenNonUserStep,
+      otherClientStepWithMedia,
+      otherClientStepNoMedia,
+      matchingCidStep,
+    ];
     final landed = await ctrl.queue.reconcileSendForTest(
       'a',
       PendingTurn(

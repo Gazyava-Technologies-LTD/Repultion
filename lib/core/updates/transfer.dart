@@ -132,6 +132,7 @@ class AppUpdateTransfer {
             e is SocketException ||
             (e is HttpException &&
                 !e.message.startsWith('HTTP ') &&
+                !e.message.startsWith('Blocked ') &&
                 !e.message.contains('exceeds') &&
                 !e.message.toLowerCase().contains('redirect'));
         if (attempt > 0 || !retryable) rethrow;
@@ -161,16 +162,16 @@ class AppUpdateTransfer {
     required void Function(HttpClientRequest request, Uri uri) configureHeaders,
   }) async {
     final requireHttps = initialUri.scheme.toLowerCase() == 'https';
+    if (requireHttps && !isSafeHttpsUpdateUrl(initialUri.toString())) {
+      throw HttpException(
+        'Blocked unsafe HTTPS update URL.',
+        uri: initialUri,
+      );
+    }
     var currentUri = initialUri;
     for (var hop = 0; ; hop++) {
       if (generation != null && _isCancelled(generation)) {
         throw const AppUpdateCancelledException();
-      }
-      if (requireHttps && !isSafeHttpsUpdateUrl(currentUri.toString())) {
-        throw HttpException(
-          'Blocked unsafe update redirect from HTTPS to ${currentUri.scheme}.',
-          uri: currentUri,
-        );
       }
       final request = await client
           .getUrl(currentUri)
@@ -183,7 +184,16 @@ class AppUpdateTransfer {
       if (!_isRedirectStatus(response.statusCode)) {
         return (response: response, uri: currentUri);
       }
-      final location = response.headers.value(HttpHeaders.locationHeader)?.trim();
+      final String? location;
+      try {
+        location = response.headers.value(HttpHeaders.locationHeader)?.trim();
+      } on HttpException catch (e) {
+        await response.listen((_) {}).cancel();
+        throw HttpException(
+          'Invalid redirect Location header: ${e.message}',
+          uri: currentUri,
+        );
+      }
       if (location == null || location.isEmpty) {
         return (response: response, uri: currentUri);
       }
@@ -197,10 +207,10 @@ class AppUpdateTransfer {
       }
       final nextUri = currentUri.resolve(location);
       if (requireHttps && !isSafeHttpsUpdateUrl(nextUri.toString())) {
-        throw HttpException(
-          'Blocked unsafe update redirect from HTTPS to ${nextUri.scheme}.',
-          uri: nextUri,
-        );
+        final msg = nextUri.scheme.toLowerCase() == 'https'
+            ? 'Blocked unsafe update redirect URL.'
+            : 'Blocked unsafe update redirect from HTTPS to ${nextUri.scheme}.';
+        throw HttpException(msg, uri: nextUri);
       }
       final scheme = nextUri.scheme.toLowerCase();
       if (!requireHttps && scheme != 'http' && scheme != 'https') {
