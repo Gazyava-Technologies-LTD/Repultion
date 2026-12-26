@@ -438,7 +438,10 @@ CI раунда 1 (`release.yml`):
 - Nix lock parity (`yq '.' pubspec.lock | jq -S .` vs `nix/pubspec.lock.json`): OK
 - Диск: `21G/98G (23%)`, AI/co-author меток в коммитах `8d4778c..HEAD` нет
 
-CI раунда 2 (`release.yml`): ожидает запуска.
+CI раунда 2 (`release.yml`):
+- Первый прогон `51915847150` (`111cc4f`): `Darwin Clippy` (41s), `nix` (4m11s), `Build linux x64` (9m51s) **success**; `Build windows x64` упал на 1 тесте (`1460 passed, 1 failed, 16 skipped` — `R2-3-4` в `test/core/r2_2_regression_test.dart:682` из-за короткого пути `RUNNER~1` vs `resolveSymbolicLinksSync()` -> `runneradmin`).
+- Исправлено в `bac167e`: `realRepo.resolveSymbolicLinksSync()` в фикстуре теста `R2-3-4`.
+- Финальный прогон `51917071042` (`bac167e`): `Darwin Clippy (x86_64-apple-darwin)` **success** (27s), `nix` **success** (4m48s), `Build linux x64` **success** (9m04s), `Build windows x64` **success** (15m19s, Flutter `1461 passed, 16 skipped`, Rust `149 + 2 + 15 + 1 ignored`, `Windows portable handoff script tests passed`), `publish` **skipped**.
 
 ## Раунд 3
 
