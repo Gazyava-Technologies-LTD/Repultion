@@ -464,6 +464,10 @@ class SwarmPanel extends StatefulWidget {
 
   final AgyController controller;
 
+  @visibleForTesting
+  static bool debugIsOpeningScreenshot(State<SwarmPanel> state) =>
+      (state as _SwarmPanelState)._openingScreenshot;
+
   @override
   State<SwarmPanel> createState() => _SwarmPanelState();
 }

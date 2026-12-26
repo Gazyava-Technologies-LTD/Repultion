@@ -674,9 +674,16 @@ void main() {
       findsOneWidget,
     );
 
+    final swarmState = tester.state<State<SwarmPanel>>(find.byType(SwarmPanel));
     await tester.runAsync(() async {
       await tester.tap(find.bySemanticsLabel('Open screenshot: Escaped shot'));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final closeDeadline = DateTime.now().add(const Duration(seconds: 5));
+      while (SwarmPanel.debugIsOpeningScreenshot(swarmState) &&
+          DateTime.now().isBefore(closeDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
+      }
+      expect(SwarmPanel.debugIsOpeningScreenshot(swarmState), isFalse);
       await tester.pump();
     });
     expect(find.byType(Dialog), findsNothing);

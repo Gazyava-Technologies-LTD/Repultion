@@ -887,13 +887,12 @@ MermaidGraph _parseMermaidDiagram(String source) {
   var start = 0;
   while (start <= source.length && lines.length <= _mermaidMaxLines) {
     final nl = source.indexOf('\n', start);
-    final end = nl == -1 ? source.length : nl;
+    var end = nl == -1 ? source.length : nl;
+    if (end > start && source.codeUnitAt(end - 1) == 0x0D) {
+      end--;
+    }
     if (end - start <= _mermaidLineLimit) {
-      var line = source.substring(start, end);
-      if (line.endsWith('\r')) {
-        line = line.substring(0, line.length - 1);
-      }
-      lines.add(line);
+      lines.add(source.substring(start, end));
     }
     if (nl == -1) break;
     start = nl + 1;

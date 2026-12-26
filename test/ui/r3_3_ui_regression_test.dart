@@ -217,6 +217,30 @@ void main() {
         matchingMentions(ctrl, 'terminal').first.insertText,
       );
       expect(body2.endsWith('IMPORTANT'), isTrue);
+
+      // > 768 KiB with no boundary in the 512 KiB lookback before scanStart,
+      // so _skipTruncatedOscTail enters the forward scan (minBack > 0 &&
+      // !sawBoundary). ESC [ before IMPORTANT must stop the forward scan
+      // before the later BEL so IMPORTANT is not swallowed.
+      final forwardOscCsi =
+          '${'a' * (540 * 1024)}'
+          '${'p' * 20}'
+          '\x1B[0m'
+          'IMPORTANT'
+          '${'b' * 100}'
+          '\x07'
+          '${'\x1B[0m' * 65500}'
+          'TAIL';
+      ctrl.activeTerminal = TerminalSession(
+        terminalId: 't3',
+        title: 'Build',
+        output: forwardOscCsi,
+      );
+      final body3 = bodyOf(
+        matchingMentions(ctrl, 'terminal').first.insertText,
+      );
+      expect(body3.contains('IMPORTANT'), isTrue);
+      expect(body3.endsWith('TAIL'), isTrue);
     },
   );
 
@@ -403,18 +427,24 @@ void main() {
   test(
     'R3-5-6: parseMermaidDiagram bounds oversized input and line count before splitting',
     () {
-      final hugeComments = '%% x\n' * 200000;
+      final hugeComments = '${'%% x\n' * 200000}graph TD\nA --> B\n';
       final hugeGraph = parseMermaidDiagram(hugeComments);
       expect(hugeGraph.isRenderable, isFalse);
       expect(hugeGraph.nodes, isEmpty);
       expect(hugeGraph.edges, isEmpty);
 
       // Also under 64 KiB but far above _mermaidMaxLines (2048).
-      final manyLines = '%% x\n' * 5000;
+      final manyLines = '${'%% x\n' * 5000}graph TD\nA --> B\n';
       final manyLinesGraph = parseMermaidDiagram(manyLines);
       expect(manyLinesGraph.isRenderable, isFalse);
       expect(manyLinesGraph.nodes, isEmpty);
       expect(manyLinesGraph.edges, isEmpty);
+
+      // CRLF line whose content without '\r' is exactly 4096 chars must be kept.
+      final atLimitCrlf = 'A --> ${'B' * (4096 - 6)}';
+      final crlfGraph = parseMermaidDiagram('graph TD\r\n$atLimitCrlf\r\n');
+      expect(crlfGraph.isRenderable, isTrue);
+      expect(crlfGraph.edges.single.to.length, 4096 - 6);
     },
   );
 

@@ -369,21 +369,26 @@ int _skipTruncatedOscTail(String output, int scanStart, int end) {
       ? scanStart - _kMaxTerminalOscLookback
       : 0;
   var inOsc = false;
+  var sawBoundary = false;
   for (var i = scanStart - 1; i >= minBack; i--) {
     final code = output.codeUnitAt(i);
     if (code == 0x07 || code == 0x0A) {
+      sawBoundary = true;
       break;
     }
     if (code == 0x5C && i > 0 && output.codeUnitAt(i - 1) == 0x1B) {
+      sawBoundary = true;
       break;
     }
     if (code == 0x1B && i + 1 < scanStart) {
       final next = output.codeUnitAt(i + 1);
       if (next == 0x5D) {
         inOsc = true;
+        sawBoundary = true;
         break;
       }
       if (next == 0x5B) {
+        sawBoundary = true;
         break;
       }
     }
@@ -403,7 +408,7 @@ int _skipTruncatedOscTail(String output, int scanStart, int end) {
     }
     return end;
   }
-  if (minBack > 0) {
+  if (minBack > 0 && !sawBoundary) {
     for (var i = scanStart; i < end; i++) {
       final code = output.codeUnitAt(i);
       if (code == 0x0A) break;
