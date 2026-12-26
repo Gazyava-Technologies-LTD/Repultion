@@ -286,24 +286,41 @@ void main() {
   });
 
   testWidgets(
-    'each period shows the lowest quota and details from both groups',
+    'each period prefers Gemini quota and lists details from all groups',
     (tester) async {
       final controller = _QuotaController();
       final now = DateTime.now();
-      final gemini = _group('Gemini', fiveHour: 0.9, weekly: 0.2, now: now);
-      final claude = _group('Claude', fiveHour: 0.3, weekly: 0.8, now: now);
-      controller.publishQuota(_primary, [gemini, claude]);
+      final gemini = _group(
+        'Gemini Models',
+        fiveHour: 0.99,
+        weekly: 0.99,
+        now: now,
+      );
+      final claude = _group(
+        'Claude and GPT models',
+        fiveHour: 1.0,
+        weekly: 0.0,
+        now: now,
+      );
+      controller.publishQuota(_primary, [claude, gemini]);
+      // Without a Gemini group, fall back to the lowest available pool.
+      final otherA = _group('Claude', fiveHour: 0.3, weekly: 0.8, now: now);
+      final otherB = _group('GPT', fiveHour: 0.9, weekly: 0.2, now: now);
+      controller.publishQuota(_secondary, [otherA, otherB]);
       await _pumpPill(tester, controller);
       await _openMenu(tester);
 
-      final fiveHour = _expectQuota(tester, _primary, '5h', '30%');
-      final weekly = _expectQuota(tester, _primary, '7d', '20%');
+      final fiveHour = _expectQuota(tester, _primary, '5h', '99%');
+      final weekly = _expectQuota(tester, _primary, '7d', '99%');
       for (final message in [fiveHour, weekly]) {
         expect(message, contains(gemini.displayName));
         expect(message, contains(claude.displayName));
       }
-      expect(fiveHour, allOf(contains('90%'), contains('30%')));
-      expect(weekly, allOf(contains('20%'), contains('80%')));
+      expect(fiveHour, allOf(contains('99%'), contains('100%')));
+      expect(weekly, allOf(contains('99%'), contains('0%')));
+
+      expect(_expectQuota(tester, _secondary, '5h', '30%'), contains('30%'));
+      expect(_expectQuota(tester, _secondary, '7d', '20%'), contains('20%'));
     },
   );
 
