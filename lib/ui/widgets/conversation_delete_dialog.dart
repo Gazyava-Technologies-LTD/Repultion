@@ -3,6 +3,7 @@ import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import 'dialog_lifecycle.dart';
 
 Future<void> confirmConversationDeletion(
   BuildContext context,
@@ -34,7 +35,7 @@ Future<void> confirmConversationDeletion(
       actions: [
         TextButton(
           autofocus: true,
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: () => popRouteOnce(context, false),
           child: const Text('Cancel'),
         ),
         FilledButton(
@@ -42,7 +43,7 @@ Future<void> confirmConversationDeletion(
             backgroundColor: scheme.error,
             foregroundColor: scheme.onError,
           ),
-          onPressed: () => Navigator.of(context).pop(true),
+          onPressed: () => popRouteOnce(context, true),
           child: const Text('Delete'),
         ),
       ],

@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
@@ -121,6 +120,9 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   ScrollController get _scrollCtrl =>
       widget.scrollController ?? _ownedScrollController;
   (TextStyle, bool, Color)? _parserStyle;
+  (TextStyle, TextScaler, TextDirection)? _metricsKey;
+  double _lineHeight = 0;
+  double _charWidth = 0;
   _AnsiLineBuffer? _buffer;
   String _parsedOutput = '';
   int _parsedCodeUnits = 0;
@@ -129,6 +131,26 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   bool _focused = false;
   int _focusRevision = 0;
   String? _selectedText;
+
+  void _ensureLineMetrics(
+    TextStyle baseStyle,
+    TextScaler scaler,
+    TextDirection direction,
+  ) {
+    final key = (baseStyle, scaler, direction);
+    if (_metricsKey == key) return;
+    const sample = 'MMMMMMMMMM';
+    final painter = TextPainter(
+      text: TextSpan(text: sample, style: baseStyle),
+      textDirection: direction,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    _lineHeight = painter.height;
+    _charWidth = painter.width / sample.length;
+    painter.dispose();
+    _metricsKey = key;
+  }
 
   @override
   void initState() {
@@ -297,12 +319,25 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     );
 
     final parserStyle = (baseStyle, isDark, background);
-    if (_parserStyle != parserStyle ||
-        (widget.output != _parsedOutput &&
-            !widget.output.startsWith(_parsedOutput))) {
+    final existing = _buffer;
+    if (existing == null || _parserStyle != parserStyle) {
       _parserStyle = parserStyle;
       _buffer = _AnsiLineBuffer(baseStyle, isDark, background);
       _parsedOutput = '';
+    } else if (widget.output != _parsedOutput &&
+        !widget.output.startsWith(_parsedOutput)) {
+      final overlap = _findTrimmedSuffixOverlap(_parsedOutput, widget.output);
+      if (overlap != null) {
+        final appended = widget.output.substring(overlap);
+        if (appended.isNotEmpty) {
+          existing.append(appended);
+          _parsedCodeUnits += appended.length;
+        }
+        _parsedOutput = widget.output;
+      } else {
+        _buffer = _AnsiLineBuffer(baseStyle, isDark, background);
+        _parsedOutput = '';
+      }
     }
     final buffer = _buffer!;
     if (widget.output != _parsedOutput) {
@@ -314,9 +349,13 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     final tail = buffer.tail;
     final lineCount = buffer.lines.length + 1;
     final interactive = widget.onSendInput != null;
+    final pad = interactive ? 12.0 : 8.0;
     final hintStyle = baseStyle.copyWith(
       color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
     );
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    _ensureLineMetrics(baseStyle, scaler, direction);
     final output = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification is UserScrollNotification &&
@@ -327,33 +366,46 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       },
       child: SelectionArea(
         onSelectionChanged: (content) => _selectedText = content?.plainText,
-        child: ListView.builder(
-          controller: _scrollCtrl,
-          padding: EdgeInsets.all(interactive ? 12 : 8),
-          itemCount: lineCount,
-          itemBuilder: (context, index) {
-            final spans = index < buffer.lines.length
-                ? buffer.lines.elementAt(index).spans
-                : tail;
-            if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
-              return Text(
-                'Type directly. Ctrl+Shift+Tab moves focus out.',
-                style: hintStyle,
-              );
-            }
-            if (!interactive && lineCount == 1) {
-              return SelectableText.rich(
-                TextSpan(children: spans),
-                style: baseStyle,
-              );
-            }
-            final row = Text.rich(
-              TextSpan(children: spans, text: spans.isEmpty ? '\u200b' : null),
-              style: baseStyle,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxWidth = constraints.maxWidth - pad * 2;
+            final canUseFixedExtent =
+                !buffer.hasNonAscii &&
+                _lineHeight > 0 &&
+                _charWidth > 0 &&
+                maxWidth.isFinite &&
+                maxWidth > 0 &&
+                buffer.maxVisibleCells * _charWidth * 1.15 <= maxWidth;
+            return ListView.builder(
+              controller: _scrollCtrl,
+              padding: EdgeInsets.all(pad),
+              itemCount: lineCount,
+              itemExtent: canUseFixedExtent ? _lineHeight : null,
+              itemBuilder: (context, index) {
+                final spans = index < buffer.lines.length
+                    ? buffer.lines[index].spans
+                    : tail;
+                if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
+                  return Text(
+                    'Type directly. Ctrl+Shift+Tab moves focus out.',
+                    style: hintStyle,
+                  );
+                }
+                if (!interactive && lineCount == 1) {
+                  return SelectableText.rich(
+                    TextSpan(children: spans),
+                    style: baseStyle,
+                  );
+                }
+                final row = Text.rich(
+                  TextSpan(children: spans, text: spans.isEmpty ? '\u200b' : null),
+                  style: baseStyle,
+                );
+                return index < buffer.lines.length
+                    ? _TerminalSelectableLine(empty: spans.isEmpty, child: row)
+                    : row;
+              },
             );
-            return index < buffer.lines.length
-                ? _TerminalSelectableLine(empty: spans.isEmpty, child: row)
-                : row;
           },
         ),
       ),
@@ -536,6 +588,71 @@ Color _readableAnsiForeground(Color foreground, Color background) {
 /// Parses ANSI text for callers that need a single sequence of styled spans.
 /// Pass [maxColumn] as `null` when displaying static tool output that must not
 /// silently truncate lines wider than the default live-terminal limit (4096).
+class _IndexedLineBuffer<T> {
+  final _items = <T>[];
+  int _head = 0;
+
+  int get length => _items.length - _head;
+  bool get isEmpty => _head >= _items.length;
+  bool get isNotEmpty => _head < _items.length;
+
+  T operator [](int index) {
+    final i = _head + index;
+    if (index < 0 || i >= _items.length) {
+      throw RangeError.index(index, this, 'index', null, length);
+    }
+    return _items[i];
+  }
+
+  void addLast(T value) => _items.add(value);
+
+  T removeFirst() {
+    if (isEmpty) throw StateError('No element');
+    final value = _items[_head++];
+    if (_head >= _items.length) {
+      _items.clear();
+      _head = 0;
+    } else if (_head >= 1024 && _head * 2 >= _items.length) {
+      _items.removeRange(0, _head);
+      _head = 0;
+    }
+    return value;
+  }
+
+  void clear() {
+    _items.clear();
+    _head = 0;
+  }
+}
+
+bool _regionsEqual(String a, int aStart, String b, int bStart, int length) {
+  for (var i = length - 1; i >= 0; i--) {
+    if (a.codeUnitAt(aStart + i) != b.codeUnitAt(bStart + i)) return false;
+  }
+  return true;
+}
+
+int? _findTrimmedSuffixOverlap(String previous, String next) {
+  const minOverlap = 256;
+  const anchorLen = 128;
+  final prevLen = previous.length;
+  final nextLen = next.length;
+  if (prevLen < minOverlap || nextLen < minOverlap) return null;
+  final anchor = next.substring(0, anchorLen);
+  var searchFrom = math.max(1, prevLen - nextLen);
+  for (var attempts = 0; attempts < 16; attempts++) {
+    final drop = previous.indexOf(anchor, searchFrom);
+    if (drop < 0) return null;
+    final overlap = prevLen - drop;
+    if (overlap < minOverlap) return null;
+    if (overlap <= nextLen && _regionsEqual(previous, drop, next, 0, overlap)) {
+      return overlap;
+    }
+    searchFrom = drop + 1;
+  }
+  return null;
+}
+
 List<TextSpan> parseAnsiToTextSpans(
   String raw, {
   bool liveTerminal = false,
@@ -556,9 +673,9 @@ List<TextSpan> parseAnsiToTextSpans(
     buffer.eraseLine(0);
   }
   return [
-    for (final line in buffer.lines) ...[
-      ...line.spans,
-      TextSpan(text: '\n', style: line.breakStyle),
+    for (var i = 0; i < buffer.lines.length; i++) ...[
+      ...buffer.lines[i].spans,
+      TextSpan(text: '\n', style: buffer.lines[i].breakStyle),
     ],
     ...buffer.tail,
   ];
@@ -586,9 +703,12 @@ class _AnsiLineBuffer {
   final List<Color> standard;
   final List<Color> bright;
   final lines =
-      ListQueue<({List<TextSpan> spans, TextStyle breakStyle, int cells})>();
+      _IndexedLineBuffer<({List<TextSpan> spans, TextStyle breakStyle, int cells})>();
   final _line = <({int rune, TextStyle style})>[];
   int _historyCells = 0;
+  int _maxHistoryLineCells = 0;
+  bool hasNonAscii = false;
+  int get maxVisibleCells => math.max(_maxHistoryLineCells, _line.length);
   int _linePaddingCells = 0;
   List<TextSpan>? _tail;
   TextStyle? _style;
@@ -676,6 +796,9 @@ class _AnsiLineBuffer {
             _historyCells -= lines.removeFirst().cells;
           }
           if (_historyCells < 0) _historyCells = 0;
+          if (_line.length > _maxHistoryLineCells) {
+            _maxHistoryLineCells = _line.length;
+          }
           lines.addLast((spans: tail, breakStyle: style, cells: cells));
           _historyCells += cells;
           _line.clear();
@@ -690,6 +813,7 @@ class _AnsiLineBuffer {
               (colLimit != null && column >= colLimit)) {
             continue;
           }
+          if (rune == 0x09 || rune >= 0x80) hasNonAscii = true;
           // Limit the work that one cursor jump (or repeated jumps when
           // maxColumn is null) can cause on the active line.
           final maxPad = colLimit == null
@@ -738,6 +862,8 @@ class _AnsiLineBuffer {
   void _clearHistory() {
     lines.clear();
     _historyCells = 0;
+    _maxHistoryLineCells = 0;
+    hasNonAscii = false;
   }
 
   void append(String appended) {

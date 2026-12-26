@@ -28,7 +28,7 @@ Future<void> _confirmRevokeGrant(
         ),
         actions: [
           TextButton(
-            onPressed: submitted ? null : () => Navigator.of(ctx).pop(false),
+            onPressed: submitted ? null : () => popRouteOnce(ctx, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
@@ -40,7 +40,7 @@ Future<void> _confirmRevokeGrant(
                 ? null
                 : () {
                     setState(() => submitted = true);
-                    Navigator.of(ctx).pop(true);
+                    popRouteOnce(ctx, true);
                   },
             child: const Text('Revoke'),
           ),

@@ -278,10 +278,14 @@ bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
 bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
 
 bool _allWhitespace(String text, int start, int end) {
-  for (var i = start; i < end; i++) {
+  if (end <= start) return true;
+  final limit = end - start > _kMaxTerminalAnsiScanChars
+      ? end - _kMaxTerminalAnsiScanChars
+      : start;
+  for (var i = end - 1; i >= limit; i--) {
     if (!_isWhitespaceCodeUnit(text.codeUnitAt(i))) return false;
   }
-  return true;
+  return limit == start;
 }
 
 int _utf8ByteLengthForRune(int rune) {
@@ -335,20 +339,75 @@ int _trailingLinesStart(String text, int end, int maxLines) {
   return 0;
 }
 
-int _findAnsiPrefixStart(String output, int scanStart) {
+({int start, bool sawBoundary}) _findAnsiPrefixStart(
+  String output,
+  int scanStart,
+) {
   final minIndex = scanStart > _kMaxAnsiPrefixLookback
       ? scanStart - _kMaxAnsiPrefixLookback
       : 0;
   for (var i = scanStart - 1; i >= minIndex; i--) {
     final code = output.codeUnitAt(i);
     if (code == 0x07 || code == 0x0A) {
-      return scanStart;
+      return (start: scanStart, sawBoundary: true);
     }
     if (code == 0x5C && i > 0 && output.codeUnitAt(i - 1) == 0x1B) {
-      return scanStart;
+      return (start: scanStart, sawBoundary: true);
     }
     if (code == 0x1B) {
-      return i;
+      return (start: i, sawBoundary: true);
+    }
+  }
+  return (start: scanStart, sawBoundary: false);
+}
+
+const int _kMaxTerminalOscLookback = 512 * 1024;
+
+int _skipTruncatedOscTail(String output, int scanStart, int end) {
+  // Check bounded lookback for an unclosed ESC ] opener before scanStart.
+  final minBack = scanStart > _kMaxTerminalOscLookback
+      ? scanStart - _kMaxTerminalOscLookback
+      : 0;
+  var inOsc = false;
+  for (var i = scanStart - 1; i >= minBack; i--) {
+    final code = output.codeUnitAt(i);
+    if (code == 0x07 || code == 0x0A) {
+      break;
+    }
+    if (code == 0x5C && i > 0 && output.codeUnitAt(i - 1) == 0x1B) {
+      break;
+    }
+    if (code == 0x1B && i + 1 < scanStart && output.codeUnitAt(i + 1) == 0x5D) {
+      inOsc = true;
+      break;
+    }
+  }
+  // If we hit the lookback limit without a boundary, still skip a leading
+  // OSC terminator (BEL or ST) that precedes any newline or new ESC ] opener.
+  if (inOsc) {
+    for (var i = scanStart; i < end; i++) {
+      final code = output.codeUnitAt(i);
+      if (code == 0x07) return i + 1;
+      if (code == 0x1B) {
+        if (i + 1 < end && output.codeUnitAt(i + 1) == 0x5C) {
+          return i + 2;
+        }
+        return i;
+      }
+    }
+    return end;
+  }
+  if (minBack > 0) {
+    for (var i = scanStart; i < end; i++) {
+      final code = output.codeUnitAt(i);
+      if (code == 0x0A) break;
+      if (code == 0x07) return i + 1;
+      if (code == 0x1B) {
+        if (i + 1 < end && output.codeUnitAt(i + 1) == 0x5C) {
+          return i + 2;
+        }
+        if (i + 1 < end && output.codeUnitAt(i + 1) == 0x5D) break;
+      }
     }
   }
   return scanStart;
@@ -382,10 +441,16 @@ String _extractTerminalTailSnippet(String output) {
       ? end - _kMaxTerminalAnsiScanChars
       : 0;
   if (scanStart > 0) {
-    final prefixEsc = _findAnsiPrefixStart(output, scanStart);
-    scanStart = prefixEsc < scanStart
-        ? prefixEsc
-        : _adjustSurrogateStart(output, scanStart, end);
+    final prefix = _findAnsiPrefixStart(output, scanStart);
+    if (prefix.start < scanStart) {
+      scanStart = prefix.start;
+    } else {
+      if (!prefix.sawBoundary) {
+        scanStart = _skipTruncatedOscTail(output, scanStart, end);
+        if (scanStart >= end) return '';
+      }
+      scanStart = _adjustSurrogateStart(output, scanStart, end);
+    }
   }
   final escIndex = output.indexOf('\x1b', scanStart);
   if (escIndex != -1 && escIndex < end) {
@@ -419,9 +484,10 @@ String _extractTerminalTailSnippet(String output) {
     );
   }
 
-  var windowStart = end > _kMaxTerminalSnippetBytes
+  final rawWindowStart = end > _kMaxTerminalSnippetBytes
       ? end - _kMaxTerminalSnippetBytes
       : 0;
+  var windowStart = rawWindowStart < scanStart ? scanStart : rawWindowStart;
   windowStart = _adjustSurrogateStart(output, windowStart, end);
   final rawTail = output.substring(windowStart, end);
   final startInTail = _trailingLinesStart(

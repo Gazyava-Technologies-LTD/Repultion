@@ -1701,6 +1701,9 @@ _ParseTailResult _parseBlocksRange(
   var safeListIndentLevel = initialListIndentLevel;
   var safeSawBlankAfterList = initialSawBlankAfterList;
   var unclosedMathOpen = false;
+  var unclosedMathStartLine = -1;
+  var unclosedMathBlankLines = 0;
+  const maxUnclosedMathLines = 16;
   var noClosingDoubleDollar = false;
   var noClosingDisplayBracket = false;
 
@@ -1719,7 +1722,13 @@ _ParseTailResult _parseBlocksRange(
   }
 
   void markSafeAfterLine(int lineIdx) {
-    if (!trackCommitPoint || unclosedMathOpen) return;
+    if (!trackCommitPoint) return;
+    if (unclosedMathOpen) {
+      if (lineIdx - unclosedMathStartLine < maxUnclosedMathLines) return;
+      unclosedMathOpen = false;
+      unclosedMathStartLine = -1;
+      unclosedMathBlankLines = 0;
+    }
     final endOffset = lineEnds[lineIdx];
     if (endOffset == -1) return;
     safeOffset = endOffset;
@@ -1730,7 +1739,13 @@ _ParseTailResult _parseBlocksRange(
   }
 
   void markSafeBeforeLine(int lineIdx) {
-    if (!trackCommitPoint || unclosedMathOpen) return;
+    if (!trackCommitPoint) return;
+    if (unclosedMathOpen) {
+      if (lineIdx - unclosedMathStartLine < maxUnclosedMathLines) return;
+      unclosedMathOpen = false;
+      unclosedMathStartLine = -1;
+      unclosedMathBlankLines = 0;
+    }
     final start = lineStarts[lineIdx];
     if (start <= safeOffset) return;
     safeOffset = start;
@@ -1773,6 +1788,15 @@ _ParseTailResult _parseBlocksRange(
       flushParagraph();
       if (activeListContentIndent != null) {
         sawBlankAfterList = true;
+      }
+      if (unclosedMathOpen) {
+        unclosedMathBlankLines++;
+        if (unclosedMathBlankLines >= 2 ||
+            cur - unclosedMathStartLine >= maxUnclosedMathLines) {
+          unclosedMathOpen = false;
+          unclosedMathStartLine = -1;
+          unclosedMathBlankLines = 0;
+        }
       }
       markSafeAfterLine(cur);
       continue;
@@ -1853,7 +1877,10 @@ _ParseTailResult _parseBlocksRange(
       } else {
         noClosingDisplayBracket = true;
       }
-      unclosedMathOpen = true;
+      if (!unclosedMathOpen) {
+        unclosedMathOpen = true;
+        unclosedMathStartLine = cur;
+      }
     }
 
     if (_mdDividerRe.hasMatch(trimmed)) {
@@ -2169,12 +2196,27 @@ class _MermaidDiagramCard extends StatefulWidget {
 
 class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
   bool _showSource = false;
+  late MermaidGraph _graph;
+
+  @override
+  void initState() {
+    super.initState();
+    _graph = parseMermaidDiagram(widget.source);
+  }
+
+  @override
+  void didUpdateWidget(covariant _MermaidDiagramCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source != widget.source) {
+      _graph = parseMermaidDiagram(widget.source);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final graph = parseMermaidDiagram(widget.source);
+    final graph = _graph;
     final canRenderVisual = graph.isRenderable;
 
     return Material(
@@ -2254,6 +2296,7 @@ final RegExp _markdownLineFragmentRe = RegExp(
   final trimmed = raw.trim();
   if (trimmed.isEmpty ||
       !p.isAbsolute(baseDirectory) ||
+      p.isRootRelative(baseDirectory) ||
       trimmed.startsWith('#') ||
       trimmed.startsWith('/') ||
       trimmed.startsWith(r'\') ||
@@ -2279,7 +2322,8 @@ final RegExp _markdownLineFragmentRe = RegExp(
   var bound = baseNorm;
   if (workspaceRoot != null &&
       workspaceRoot.isNotEmpty &&
-      p.isAbsolute(workspaceRoot)) {
+      p.isAbsolute(workspaceRoot) &&
+      !p.isRootRelative(workspaceRoot)) {
     final wsNorm = p.normalize(workspaceRoot);
     if (p.equals(wsNorm, baseNorm) || p.isWithin(wsNorm, baseNorm)) {
       bound = wsNorm;
@@ -2301,7 +2345,7 @@ String? resolveMarkdownImagePath(
 }) {
   final cleaned = raw.replaceAll('"', '').trim();
   final path = fileUriToPath(cleaned);
-  if (p.isAbsolute(path)) return path;
+  if (p.isAbsolute(path) && !p.isRootRelative(path)) return path;
   if (baseDirectory == null || baseDirectory.isEmpty) return null;
   return resolveRelativeMarkdownPath(
     cleaned,
@@ -2334,7 +2378,7 @@ Future<File?> _statLocalImageFile(
   String localPath, {
   String? allowedRoot,
 }) async {
-  if (!p.isAbsolute(localPath)) return null;
+  if (!p.isAbsolute(localPath) || p.isRootRelative(localPath)) return null;
   try {
     final file = File(localPath);
     final stat = await file.stat();

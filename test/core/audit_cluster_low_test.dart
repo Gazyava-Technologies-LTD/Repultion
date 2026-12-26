@@ -1336,8 +1336,10 @@ void main() {
       );
 
       final backend = _LowAuditBackend(settings: _twoAccounts());
+      debugSwarmBrainRoot = p.dirname(tmpDir.path);
+      addTearDown(() => debugSwarmBrainRoot = null);
       final ctrl = _LowAuditController(backend: backend)
-        ..setActiveCascadeIdForTest(tmpDir.path);
+        ..setActiveCascadeIdForTest(p.basename(tmpDir.path));
       addTearDown(ctrl.dispose);
 
       await tester.runAsync(() async {

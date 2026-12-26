@@ -97,6 +97,23 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
     var widest = '';
     var bestScore = -1;
     for (final line in _lines) {
+      final len = line.length;
+      if (len * 4 <= bestScore) continue;
+      var hasSpecial = false;
+      for (var i = 0; i < len; i++) {
+        final cu = line.codeUnitAt(i);
+        if (cu == 0x09 || cu >= 0x1100) {
+          hasSpecial = true;
+          break;
+        }
+      }
+      if (!hasSpecial) {
+        if (len > bestScore) {
+          bestScore = len;
+          widest = line;
+        }
+        continue;
+      }
       var score = 0;
       for (final rune in line.runes) {
         if (rune == 0x09) {

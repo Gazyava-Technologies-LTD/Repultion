@@ -810,8 +810,10 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
   }
 
   const decoder = Utf8Decoder(allowMalformed: true);
+  final stdoutRaw = process.stdout;
+  var stdoutStarted = false;
   final stdoutLines = StreamIterator(
-    process.stdout.transform(decoder).transform(const LineSplitter()),
+    stdoutRaw.transform(decoder).transform(const LineSplitter()),
   );
   final stderrBuf = StringBuffer();
   var stderrBytes = 0;
@@ -851,12 +853,26 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
 
   var timedOut = false;
   var stoppedEarly = false;
+  var processStopped = false;
+  var completedNormally = false;
   final hits = <WorkspaceGrepHit>[];
 
+  void cancelPipe() {
+    if (stdoutStarted) {
+      stdoutLines.cancel().ignore();
+    } else {
+      stdoutRaw.listen(null).cancel().ignore();
+    }
+  }
+
   void stopProcess() {
+    if (processStopped) return;
+    processStopped = true;
     process.kill(ProcessSignal.sigkill);
-    unawaited(stdoutLines.cancel());
-    unawaited(stderrSub.cancel());
+    cancelPipe();
+    stderrSub.cancel().ignore();
+    process.exitCode.ignore();
+    stderrDone.ignore();
   }
 
   final timer = Timer(_kGitGrepTimeout, () {
@@ -870,6 +886,7 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
       stopProcess();
       return (handled: true, hits: const <WorkspaceGrepHit>[]);
     }
+    stdoutStarted = true;
     while (await stdoutLines.moveNext()) {
       if (isCurrent?.call() == false) {
         stoppedEarly = true;
@@ -890,11 +907,11 @@ Future<({bool handled, List<WorkspaceGrepHit> hits})> _grepWithGit(
         break;
       }
     }
+    completedNormally = true;
   } finally {
     timer.cancel();
-    if (stoppedEarly || timedOut) {
-      process.exitCode.ignore();
-      stderrDone.ignore();
+    if (!completedNormally || stoppedEarly || timedOut) {
+      stopProcess();
     } else {
       await stdoutLines.cancel();
     }

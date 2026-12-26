@@ -10,6 +10,7 @@ import '../../core/chat/interaction_decision.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import 'chat_step_card.dart' show AskQuestionCard, resolveAskQuestionSpec;
+import 'dialog_lifecycle.dart';
 import 'markdown_view.dart';
 
 /// Multi-account parallel compute harness panel ("Repultion Cluster").
@@ -171,11 +172,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: () => popRouteOnce(ctx, false),
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: () => popRouteOnce(ctx, true),
               child: const Text('Force clean'),
             ),
           ],
@@ -209,11 +210,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
+            onPressed: () => popRouteOnce(ctx, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
+            onPressed: () => popRouteOnce(ctx, true),
             child: const Text('Discard'),
           ),
         ],
@@ -246,11 +247,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: () => popRouteOnce(ctx, false),
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: () => popRouteOnce(ctx, true),
               child: const Text('Start run'),
             ),
           ],
@@ -272,11 +273,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: () => popRouteOnce(ctx, false),
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: () => popRouteOnce(ctx, true),
               child: const Text('Clear run'),
             ),
           ],

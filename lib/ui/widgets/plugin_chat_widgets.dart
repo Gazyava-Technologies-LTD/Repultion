@@ -32,12 +32,26 @@ typedef OpenMcpAppCallback = void Function(
 });
 
 const int _kLogoCacheMaxEntries = 64;
+const int _kLogoMissingCacheMaxEntries = 128;
 final LinkedHashMap<String, Uint8List> _logoBytesCache = LinkedHashMap();
+final LinkedHashSet<String> _logoMissingCache = LinkedHashSet();
 final _logoLoadFutures = <String, Future<Uint8List?>>{};
+int _logoCacheGeneration = 0;
 
 void clearPluginLogoCache() {
+  _logoCacheGeneration++;
   _logoBytesCache.clear();
+  _logoMissingCache.clear();
   _logoLoadFutures.clear();
+}
+
+void _recordMissingLogo(String cacheKey, int generation) {
+  if (generation != _logoCacheGeneration) return;
+  _logoMissingCache.remove(cacheKey);
+  while (_logoMissingCache.length >= _kLogoMissingCacheMaxEntries) {
+    _logoMissingCache.remove(_logoMissingCache.first);
+  }
+  _logoMissingCache.add(cacheKey);
 }
 
 String _logoCacheKey(String filePath, String? trustedRootPath) =>
@@ -53,13 +67,21 @@ Future<Uint8List?> _loadLocalLogoBytes(
     _logoBytesCache[cacheKey] = cached;
     return Future.value(cached);
   }
+  if (_logoMissingCache.remove(cacheKey)) {
+    _logoMissingCache.add(cacheKey);
+    return Future.value(null);
+  }
   final inFlight = _logoLoadFutures[cacheKey];
   if (inFlight != null) return inFlight;
 
+  final generation = _logoCacheGeneration;
   final future = () async {
     try {
       final type = await FileSystemEntity.type(filePath, followLinks: false);
-      if (type != FileSystemEntityType.file) return null;
+      if (type != FileSystemEntityType.file) {
+        _recordMissingLogo(cacheKey, generation);
+        return null;
+      }
       final file = File(filePath);
       final realFile = await file.resolveSymbolicLinks();
       final rootTrimmed = trustedRootPath?.trim() ?? '';
@@ -67,23 +89,36 @@ Future<Uint8List?> _loadLocalLogoBytes(
         final rootDir = Directory(rootTrimmed);
         if (await FileSystemEntity.type(rootTrimmed, followLinks: false) ==
             FileSystemEntityType.notFound) {
+          _recordMissingLogo(cacheKey, generation);
           return null;
         }
         final realRoot = await rootDir.resolveSymbolicLinks();
-        if (!p.context.isWithin(realRoot, realFile)) return null;
+        if (!p.context.isWithin(realRoot, realFile)) {
+          _recordMissingLogo(cacheKey, generation);
+          return null;
+        }
       }
       final resolvedFile = File(realFile);
       final stat = await resolvedFile.stat();
-      if (stat.size <= 0 || stat.size > 2 * 1024 * 1024) return null;
-      final bytes = await resolvedFile.readAsBytes();
-      if (bytes.isEmpty) return null;
-      while (_logoBytesCache.length >= _kLogoCacheMaxEntries) {
-        _logoBytesCache.remove(_logoBytesCache.keys.first);
+      if (stat.size <= 0 || stat.size > 2 * 1024 * 1024) {
+        _recordMissingLogo(cacheKey, generation);
+        return null;
       }
-      _logoBytesCache[cacheKey] = bytes;
+      final bytes = await resolvedFile.readAsBytes();
+      if (bytes.isEmpty) {
+        _recordMissingLogo(cacheKey, generation);
+        return null;
+      }
+      if (generation == _logoCacheGeneration) {
+        while (_logoBytesCache.length >= _kLogoCacheMaxEntries) {
+          _logoBytesCache.remove(_logoBytesCache.keys.first);
+        }
+        _logoBytesCache[cacheKey] = bytes;
+      }
       return bytes;
     } catch (e, st) {
       reportCaughtError('PLUGIN_LOGO', e, st, 'DEBUG');
+      _recordMissingLogo(cacheKey, generation);
       return null;
     } finally {
       _logoLoadFutures.remove(cacheKey);
@@ -165,7 +200,8 @@ class PluginLogoAvatar extends StatelessWidget {
 
     Widget child;
     if (cleanLocal.isNotEmpty && _isRasterExtension(cleanLocal)) {
-      final cached = _logoBytesCache[_logoCacheKey(cleanLocal, trustedRootPath)];
+      final cacheKey = _logoCacheKey(cleanLocal, trustedRootPath);
+      final cached = _logoBytesCache[cacheKey];
       if (cached != null) {
         child = Image.memory(
           cached,
@@ -176,6 +212,8 @@ class PluginLogoAvatar extends StatelessWidget {
           cacheHeight: cachePx,
           errorBuilder: (_, _, _) => fallback(),
         );
+      } else if (_logoMissingCache.contains(cacheKey)) {
+        child = fallback();
       } else {
         child = FutureBuilder<Uint8List?>(
           future: _loadLocalLogoBytes(

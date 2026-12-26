@@ -253,7 +253,9 @@ void main() {
     );
     File(p.join(directory.path, 'swarm', 'plan.json'))
         .writeAsStringSync('{"goal":{"title":"Review layouts"}}');
-    final controller = _SwarmController(directory.path);
+    debugSwarmBrainRoot = p.dirname(directory.path);
+    addTearDown(() => debugSwarmBrainRoot = null);
+    final controller = _SwarmController(p.basename(directory.path));
     addTearDown(controller.dispose);
     await tester.runAsync(() async {
       await _pump(

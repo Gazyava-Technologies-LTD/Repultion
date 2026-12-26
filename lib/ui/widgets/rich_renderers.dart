@@ -196,6 +196,7 @@ class LatexMatrix extends LatexNode {
 
 const int _latexMaxLength = 64 * 1024;
 const int _latexMaxDepth = 256;
+const int _latexMaxNodes = 2048;
 
 const Map<String, String> _kLatexAccents = {
   'hat': 'ˆ',
@@ -214,8 +215,8 @@ const Map<String, String> _kLatexAccents = {
   'underline': '_',
 };
 
-class _LatexDepthExceeded implements Exception {
-  const _LatexDepthExceeded();
+class _LatexLimitExceeded implements Exception {
+  const _LatexLimitExceeded();
 }
 
 /// Parses a LaTeX math expression into a renderable [LatexNode] tree.
@@ -227,7 +228,7 @@ LatexNode parseLatexExpression(String input) {
   LatexNode parse() {
     try {
       return _LatexParser(source).parseSequence();
-    } on _LatexDepthExceeded {
+    } on _LatexLimitExceeded {
       return LatexText(source);
     }
   }
@@ -238,10 +239,22 @@ LatexNode parseLatexExpression(String input) {
 }
 
 class _LatexParser {
-  _LatexParser(this.src, {int initialDepth = 0}) : _depth = initialDepth;
+  _LatexParser(this.src, {int initialDepth = 0, int initialNodes = 0})
+    : _depth = initialDepth,
+      _nodes = initialNodes;
   final String src;
   int pos = 0;
   int _depth;
+  int _nodes;
+
+  static bool _isAsciiLetter(int cu) =>
+      (cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A);
+  static bool _isDigitOrDot(int cu) =>
+      (cu >= 0x30 && cu <= 0x39) || cu == 0x2E;
+
+  void _countNode() {
+    if (++_nodes > _latexMaxNodes) throw const _LatexLimitExceeded();
+  }
 
   bool get eof => pos >= src.length;
   String get peek => eof ? '' : src[pos];
@@ -253,7 +266,7 @@ class _LatexParser {
   }
 
   LatexNode parseSequence({String? stopChar, String? stopCmd}) {
-    if (++_depth > _latexMaxDepth) throw const _LatexDepthExceeded();
+    if (++_depth > _latexMaxDepth) throw const _LatexLimitExceeded();
     try {
       final nodes = <LatexNode>[];
       while (!eof) {
@@ -313,7 +326,7 @@ class _LatexParser {
       pos++;
       return parseSequence(stopChar: '}');
     }
-    if (++_depth > _latexMaxDepth) throw const _LatexDepthExceeded();
+    if (++_depth > _latexMaxDepth) throw const _LatexLimitExceeded();
     try {
       return _parseAtom(singleToken: true) ?? const LatexText('');
     } finally {
@@ -323,7 +336,7 @@ class _LatexParser {
 
   String _readCommandName() {
     final start = pos;
-    while (!eof && RegExp(r'[A-Za-z]').hasMatch(src[pos])) {
+    while (!eof && _isAsciiLetter(src.codeUnitAt(pos))) {
       pos++;
     }
     if (pos == start && !eof) {
@@ -335,6 +348,7 @@ class _LatexParser {
   LatexNode? _parseAtom({bool singleToken = false}) {
     skipSpaces();
     if (eof) return null;
+    _countNode();
     final ch = peek;
 
     if (ch == '{') {
@@ -457,17 +471,18 @@ class _LatexParser {
     }
 
     // Numbers or identifiers or operators
-    if (RegExp(r'[A-Za-z]').hasMatch(ch)) {
+    final cu = ch.codeUnitAt(0);
+    if (_isAsciiLetter(cu)) {
       pos++;
       return LatexText(ch, italic: true);
     }
-    if (RegExp(r'[0-9.]').hasMatch(ch)) {
+    if (_isDigitOrDot(cu)) {
       if (singleToken) {
         pos++;
         return LatexText(ch);
       }
       final start = pos;
-      while (!eof && RegExp(r'[0-9.]').hasMatch(src[pos])) {
+      while (!eof && _isDigitOrDot(src.codeUnitAt(pos))) {
         pos++;
       }
       return LatexText(src.substring(start, pos));
@@ -501,7 +516,7 @@ class _LatexParser {
   }
 
   LatexNode _parseEnvironment(String env) {
-    if (++_depth > _latexMaxDepth) throw const _LatexDepthExceeded();
+    if (++_depth > _latexMaxDepth) throw const _LatexLimitExceeded();
     try {
       final beginTag = '\\begin{$env}';
       final endTag = '\\end{$env}';
@@ -535,13 +550,20 @@ class _LatexParser {
           .map((r) => r.trim())
           .where((r) => r.isNotEmpty)
           .toList();
-      final rows = <List<LatexNode>>[
-        for (final r in rawRows)
-          [
-            for (final cell in _splitEnvTopLevel(r, '&'))
-              _LatexParser(cell.trim(), initialDepth: _depth).parseSequence(),
-          ],
-      ];
+      final rows = <List<LatexNode>>[];
+      for (final r in rawRows) {
+        final row = <LatexNode>[];
+        for (final cell in _splitEnvTopLevel(r, '&')) {
+          final sub = _LatexParser(
+            cell.trim(),
+            initialDepth: _depth,
+            initialNodes: _nodes,
+          );
+          row.add(sub.parseSequence());
+          _nodes = sub._nodes;
+        }
+        rows.add(row);
+      }
 
       final (left, right) = switch (env) {
         'bmatrix' => ('[', ']'),
@@ -648,6 +670,21 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
   bool _showSource = false;
   bool _copied = false;
   Timer? _copyReset;
+  late LatexNode _ast;
+
+  @override
+  void initState() {
+    super.initState();
+    _ast = parseLatexExpression(widget.source);
+  }
+
+  @override
+  void didUpdateWidget(covariant NativeLatexMathView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source != widget.source) {
+      _ast = parseLatexExpression(widget.source);
+    }
+  }
 
   Future<void> _copySource() async {
     await Clipboard.setData(ClipboardData(text: widget.source));
@@ -668,7 +705,7 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final ast = parseLatexExpression(widget.source);
+    final ast = _ast;
 
     return Material(
       color: scheme.surfaceContainerLow,
@@ -826,6 +863,18 @@ MermaidGraph parseMermaidDiagram(String source) {
 @visibleForTesting
 MermaidGraph parseMermaidForTest(String source) => parseMermaidDiagram(source);
 
+const _mermaidMaxNodes = 128;
+const _mermaidMaxEdges = 256;
+
+MermaidGraph _emptyMermaidGraph(MermaidDiagramKind kind, bool horizontal) =>
+    MermaidGraph._parsed(
+      false,
+      kind: kind,
+      horizontal: horizontal,
+      nodes: const [],
+      edges: const [],
+    );
+
 MermaidGraph _parseMermaidDiagram(String source) {
   final lines = const LineSplitter()
       .convert(source)
@@ -854,21 +903,29 @@ MermaidGraph _parseMermaidDiagram(String source) {
 
   final nodeMap = <String, MermaidNode>{};
   final edges = <MermaidEdge>[];
-  MermaidGraph graph({required bool horizontal}) => MermaidGraph._parsed(
-    source.length <= _richCacheSourceLimit,
-    kind: kind,
-    horizontal: horizontal,
-    nodes: nodeMap.values,
-    edges: edges,
-  );
+  var limitExceeded = false;
+  MermaidGraph graph({required bool horizontal}) => limitExceeded
+      ? _emptyMermaidGraph(kind, horizontal)
+      : MermaidGraph._parsed(
+          source.length <= _richCacheSourceLimit,
+          kind: kind,
+          horizontal: horizontal,
+          nodes: nodeMap.values,
+          edges: edges,
+        );
 
   void ensureNode(String id, [String? label, MermaidNodeShape? shape]) {
+    if (limitExceeded) return;
     final cleanId = id.trim();
     if (cleanId.isEmpty) return;
     final cleanLabel =
         (label ?? '').trim().replaceAll('"', '').replaceAll("'", '');
     final existing = nodeMap[cleanId];
     if (existing == null) {
+      if (nodeMap.length >= _mermaidMaxNodes) {
+        limitExceeded = true;
+        return;
+      }
       nodeMap[cleanId] = MermaidNode(
         id: cleanId,
         label: cleanLabel.isNotEmpty ? cleanLabel : cleanId,
@@ -886,10 +943,20 @@ MermaidGraph _parseMermaidDiagram(String source) {
     }
   }
 
+  void addEdge(MermaidEdge edge) {
+    if (limitExceeded) return;
+    if (edges.length >= _mermaidMaxEdges) {
+      limitExceeded = true;
+      return;
+    }
+    edges.add(edge);
+  }
+
   if (kind == MermaidDiagramKind.sequence) {
     final partRe = RegExp(r'^(?:participant|actor)\s+([A-Za-z0-9_]+)(?:\s+as\s+(.+))?$');
     final msgRe = RegExp(r'^([A-Za-z0-9_]+)\s*(--?>>?|--?>|->)\s*([A-Za-z0-9_]+)\s*:\s*(.*)$');
     for (final raw in lines) {
+      if (limitExceeded) break;
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('%%') || line.startsWith('sequenceDiagram')) {
         continue;
@@ -907,7 +974,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
         final label = (mm.group(4) ?? '').trim();
         ensureNode(from, null, MermaidNodeShape.rect);
         ensureNode(to, null, MermaidNodeShape.rect);
-        edges.add(MermaidEdge(
+        addEdge(MermaidEdge(
           from: from,
           to: to,
           label: label,
@@ -921,6 +988,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
   if (kind == MermaidDiagramKind.state) {
     final stateRe = RegExp(r'^(\[\*\]|[A-Za-z0-9_]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_]+)(?:\s*:\s*(.*))?$');
     for (final raw in lines) {
+      if (limitExceeded) break;
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('%%') || line.startsWith('stateDiagram')) {
         continue;
@@ -932,7 +1000,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
         final label = (sm.group(3) ?? '').trim();
         ensureNode(from, from == '[*]' ? 'Start' : from);
         ensureNode(to, to == '[*]' ? 'End' : to);
-        edges.add(MermaidEdge(from: from, to: to, label: label));
+        addEdge(MermaidEdge(from: from, to: to, label: label));
       }
     }
     return graph(horizontal: false);
@@ -954,6 +1022,7 @@ MermaidGraph _parseMermaidDiagram(String source) {
       };
 
   for (final raw in lines) {
+    if (limitExceeded) break;
     final line = raw.trim();
     if (line.isEmpty ||
         line.startsWith('%%') ||
@@ -966,17 +1035,18 @@ MermaidGraph _parseMermaidDiagram(String source) {
       continue;
     }
     for (final statement in _mermaidFlowStatements(line)) {
+      if (limitExceeded) break;
       final firstNode = nodeRe.matchAsPrefix(statement);
       if (firstNode == null) continue;
       var segment = edgeRe.matchAsPrefix(statement, firstNode.end);
       if (segment == null) continue;
       var from = firstNode.group(1)!;
       ensureNode(from, firstNode.group(3), shapeFromOpen(firstNode.group(2)));
-      while (segment != null) {
+      while (segment != null && !limitExceeded) {
         final arrow = segment.group(1)!;
         final to = segment.group(3)!;
         ensureNode(to, segment.group(5), shapeFromOpen(segment.group(4)));
-        edges.add(
+        addEdge(
           MermaidEdge(
             from: from,
             to: to,

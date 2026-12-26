@@ -409,6 +409,7 @@ class GeneralSettings extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     Future<void> promptAdd() async {
+      if (ModalRoute.of(context)?.isCurrent != true) return;
       final textCtrl = TextEditingController();
       String? added;
       try {
@@ -420,15 +421,15 @@ class GeneralSettings extends StatelessWidget {
               controller: textCtrl,
               autofocus: true,
               decoration: agyFieldDecoration(ctx, hintText: hintText),
-              onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+              onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.of(ctx).pop(),
+                onPressed: () => popRouteOnce(ctx),
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(textCtrl.text.trim()),
+                onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
                 child: const Text('Add'),
               ),
             ],
@@ -1163,15 +1164,15 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           autofocus: true,
           obscureText: obscureText,
           decoration: agyFieldDecoration(ctx, hintText: hintText),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(textCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
             child: const Text('Save'),
           ),
         ],

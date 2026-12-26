@@ -35,17 +35,25 @@ class _WorkspaceFileTree extends ChangeNotifier {
         : ctrl.currentDirUri;
   }
 
+  static void _evict(AgyController ctrl) {
+    final previous = _trees[ctrl];
+    if (previous == null) return;
+    _trees[ctrl] = null;
+    previous._evictAndDispose();
+  }
+
   static _WorkspaceFileTree? forController(AgyController ctrl) {
     final root = _workspaceRoot(ctrl);
     if (root == null) {
-      _trees[ctrl] = null;
+      _evict(ctrl);
       return null;
     }
     final cached = _trees[ctrl];
     if (cached != null && cached.isCurrent(ctrl)) return cached;
+    _evict(ctrl);
     if (_listeningControllers[ctrl] != true) {
       _listeningControllers[ctrl] = true;
-      ctrl.cacheEvictionSignal.addListener(() => _trees[ctrl] = null);
+      ctrl.cacheEvictionSignal.addListener(() => _evict(ctrl));
     }
     return _trees[ctrl] = _WorkspaceFileTree(root, ctrl.workspaceGeneration);
   }
@@ -59,6 +67,36 @@ class _WorkspaceFileTree extends ChangeNotifier {
   List<WorkspaceEntry>? _rowsRoot;
   List<_FileTreeRow>? _rows;
   bool refreshing = false;
+  bool _disposed = false;
+
+  void _clear() {
+    _children.clear();
+    _expanded.clear();
+    _requests.clear();
+    _failed.clear();
+    _rows = null;
+    _rowsRoot = null;
+  }
+
+  void _evictAndDispose() {
+    _clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed) dispose();
+    });
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _clear();
+    super.dispose();
+  }
 
   bool isCurrent(AgyController ctrl) =>
       identical(_trees[ctrl], this) &&

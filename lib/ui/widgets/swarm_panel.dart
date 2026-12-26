@@ -339,6 +339,70 @@ Future<File?> _resolveContainedScreenshotFile(
   }
 }
 
+const int _kMaxSwarmFileBytes = 2 * 1024 * 1024;
+
+@visibleForTesting
+String? debugSwarmBrainRoot;
+
+bool _isSafeCascadeSegment(String cascadeId) {
+  if (cascadeId.isEmpty || cascadeId == '.' || cascadeId == '..') {
+    return false;
+  }
+  if (cascadeId.contains('/') ||
+      cascadeId.contains(r'\') ||
+      cascadeId.contains('\x00') ||
+      p.isAbsolute(cascadeId) ||
+      p.isRootRelative(cascadeId)) {
+    return false;
+  }
+  return p.basename(cascadeId) == cascadeId;
+}
+
+Future<String?> _readBoardTail(File file) async {
+  if (!await file.exists()) return null;
+  final raf = await file.open();
+  try {
+    final total = await raf.length();
+    if (total <= 0) return '';
+    final truncated = total > _kMaxSwarmFileBytes;
+    final start = truncated ? total - _kMaxSwarmFileBytes : 0;
+    if (start > 0) await raf.setPosition(start);
+    final bytes = await raf.read(total - start);
+    var text = utf8.decode(bytes, allowMalformed: true);
+    if (truncated) {
+      final nl = text.indexOf('\n');
+      text = nl >= 0 ? text.substring(nl + 1) : '';
+    }
+    return text;
+  } finally {
+    await raf.close();
+  }
+}
+
+Future<Map<String, dynamic>?> _readBoundedSwarmJson(
+  File file,
+  String diagTag,
+) async {
+  final stat = await file.stat();
+  if (stat.type != FileSystemEntityType.file) return null;
+  if (stat.size > _kMaxSwarmFileBytes) {
+    reportCaughtError(
+      diagTag,
+      'Swarm metadata exceeds $_kMaxSwarmFileBytes bytes (${stat.size})',
+      null,
+      'WARN',
+    );
+    return null;
+  }
+  try {
+    final dec = jsonDecode(await file.readAsString());
+    return dec is Map<String, dynamic> ? dec : null;
+  } catch (e) {
+    reportCaughtError(diagTag, e, null, 'DEBUG');
+    return null;
+  }
+}
+
 Future<SwarmSnapshot> _parseSwarmBoard(
   String boardPath,
   Map<String, dynamic>? swarmJson,
@@ -348,7 +412,7 @@ Future<SwarmSnapshot> _parseSwarmBoard(
   return SwarmSnapshot.parse(
     swarmJson: swarmJson,
     planJson: planJson,
-    boardJsonl: await file.exists() ? await file.readAsString() : null,
+    boardJsonl: await _readBoardTail(file),
     baseDir: p.dirname(boardPath),
   );
 });
@@ -373,6 +437,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
   late Listenable _scopeChanges;
   int _loadRequest = 0;
   bool _loading = false;
+  bool _openingScreenshot = false;
   SwarmSnapshot _snapshot = const SwarmSnapshot();
   String _filterWorker = '';
   final Map<(String, String?), Future<File?>> _screenshotFileFutures = {};
@@ -429,12 +494,22 @@ class _SwarmPanelState extends State<SwarmPanel> {
   }
 
   Future<Directory?> _resolveSwarmDir(String cascadeId) async {
-    final home =
-        Platform.environment['USERPROFILE'] ??
-        Platform.environment['HOME'] ??
-        '';
-    if (home.isEmpty) return null;
-    final brainDir = p.join(home, '.gemini', 'antigravity', 'brain', cascadeId);
+    if (!_isSafeCascadeSegment(cascadeId)) return null;
+    final overrideRoot = debugSwarmBrainRoot;
+    final String brainRoot;
+    if (overrideRoot != null && overrideRoot.isNotEmpty) {
+      brainRoot = overrideRoot;
+    } else {
+      final home =
+          Platform.environment['USERPROFILE'] ??
+          Platform.environment['HOME'] ??
+          '';
+      if (home.isEmpty) return null;
+      brainRoot = p.join(home, '.gemini', 'antigravity', 'brain');
+    }
+    final normRoot = p.normalize(brainRoot);
+    final brainDir = p.normalize(p.join(normRoot, cascadeId));
+    if (!p.isWithin(normRoot, brainDir)) return null;
     final candidates = [
       Directory(p.join(brainDir, '.system_generated', 'swarm')),
       Directory(p.join(brainDir, 'swarm')),
@@ -469,24 +544,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
       SwarmSnapshot? parsed;
 
       if (dir != null) {
-        final swarmFile = File(p.join(dir.path, 'swarm.json'));
-        if (await swarmFile.exists()) {
-          try {
-            final dec = jsonDecode(await swarmFile.readAsString());
-            if (dec is Map<String, dynamic>) swarmJson = dec;
-          } catch (e) {
-            reportCaughtError('SWARM_JSON', e, null, 'DEBUG');
-          }
-        }
-        final planFile = File(p.join(dir.path, 'plan.json'));
-        if (await planFile.exists()) {
-          try {
-            final dec = jsonDecode(await planFile.readAsString());
-            if (dec is Map<String, dynamic>) planJson = dec;
-          } catch (e) {
-            reportCaughtError('SWARM_PLAN', e, null, 'DEBUG');
-          }
-        }
+        swarmJson = await _readBoundedSwarmJson(
+          File(p.join(dir.path, 'swarm.json')),
+          'SWARM_JSON',
+        );
+        planJson = await _readBoundedSwarmJson(
+          File(p.join(dir.path, 'plan.json')),
+          'SWARM_PLAN',
+        );
         if (!isCurrent()) return;
         try {
           parsed = await _parseSwarmBoard(
@@ -960,55 +1025,61 @@ class _SwarmPanelState extends State<SwarmPanel> {
           ),
         );
         Future<void> openScreenshot() async {
-          final scope = _currentScope;
-          final request = _loadRequest;
-          final resolvedFile = await _resolveContainedScreenshotFile(
-            s.path,
-            s.baseDir,
-          );
-          if (resolvedFile == null ||
-              !context.mounted ||
-              !mounted ||
-              scope != _currentScope ||
-              request != _loadRequest) {
-            return;
-          }
-          await showManagedDialog<void>(
-            context: context,
-            builder: (dialogContext) => Dialog(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: InteractiveViewer(
-                      child: Image.file(
-                        resolvedFile,
-                        fit: BoxFit.contain,
-                        cacheWidth: boundedImageCachePxForDpr(
-                          1920,
-                          MediaQuery.devicePixelRatioOf(
-                            dialogContext,
+          if (_openingScreenshot) return;
+          _openingScreenshot = true;
+          try {
+            final scope = _currentScope;
+            final request = _loadRequest;
+            final resolvedFile = await _resolveContainedScreenshotFile(
+              s.path,
+              s.baseDir,
+            );
+            if (resolvedFile == null ||
+                !context.mounted ||
+                !mounted ||
+                scope != _currentScope ||
+                request != _loadRequest) {
+              return;
+            }
+            await showManagedDialog<void>(
+              context: context,
+              builder: (dialogContext) => Dialog(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: InteractiveViewer(
+                        child: Image.file(
+                          resolvedFile,
+                          fit: BoxFit.contain,
+                          cacheWidth: boundedImageCachePxForDpr(
+                            1920,
+                            MediaQuery.devicePixelRatioOf(
+                              dialogContext,
+                            ),
+                            maxPx: 2560,
                           ),
-                          maxPx: 2560,
+                          errorBuilder: (context, _, _) =>
+                              unavailable(context),
                         ),
-                        errorBuilder: (context, _, _) =>
-                            unavailable(context),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(
-                      '${s.caption} (@${s.author})',
-                      style: Theme.of(dialogContext)
-                          .textTheme
-                          .bodySmall,
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        '${s.caption} (@${s.author})',
+                        style: Theme.of(dialogContext)
+                            .textTheme
+                            .bodySmall,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
+            );
+          } finally {
+            _openingScreenshot = false;
+          }
         }
         return Container(
           margin: const EdgeInsets.only(bottom: 10),

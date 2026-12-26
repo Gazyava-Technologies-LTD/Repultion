@@ -220,7 +220,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       },
       pageBuilder: (context, animation, secondaryAnimation) {
         final scheme = Theme.of(context).colorScheme;
-        void close() => Navigator.of(context).pop();
+        void close() => popRouteOnce(context);
         return CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.comma, control: true):
@@ -1076,15 +1076,15 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           controller: textCtrl,
           autofocus: true,
           decoration: agyFieldDecoration(ctx, hintText: 'Title'),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(textCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
             child: const Text('Save'),
           ),
         ],

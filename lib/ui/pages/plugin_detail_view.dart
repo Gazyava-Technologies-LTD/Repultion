@@ -438,30 +438,39 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     }
   }
 
+  bool _confirmingUninstall = false;
+
   Future<void> _confirmUninstall(PluginItem plugin) async {
-    final confirmed = await showManagedDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Uninstall ${plugin.effectiveDisplayName}?'),
-        content: Text(
-          'This removes "${plugin.effectiveDirName}" and disconnects its bundled skills, MCP servers, rules, and hooks.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
+    if (_confirmingUninstall || _busyAction) return;
+    _confirmingUninstall = true;
+    bool? confirmed;
+    try {
+      confirmed = await showManagedDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Uninstall ${plugin.effectiveDisplayName}?'),
+          content: Text(
+            'This removes "${plugin.effectiveDirName}" and disconnects its bundled skills, MCP servers, rules, and hooks.',
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-              foregroundColor: Theme.of(ctx).colorScheme.onError,
+          actions: [
+            TextButton(
+              onPressed: () => popRouteOnce(ctx, false),
+              child: const Text('Cancel'),
             ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Uninstall'),
-          ),
-        ],
-      ),
-    );
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError,
+              ),
+              onPressed: () => popRouteOnce(ctx, true),
+              child: const Text('Uninstall'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _confirmingUninstall = false;
+    }
     if (confirmed != true || !mounted) return;
     setState(() => _busyAction = true);
     try {
@@ -529,11 +538,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               child: const Text('Setup guide'),
             ),
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(secretCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, secretCtrl.text.trim()),
             child: const Text('Connect'),
           ),
         ],
@@ -571,11 +580,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(labelCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, labelCtrl.text.trim()),
             child: const Text('Save'),
           ),
         ],
@@ -625,7 +634,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         ),
         actions: [
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Close'),
           ),
         ],

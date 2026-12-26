@@ -132,7 +132,7 @@ class InspectorGitActions {
 
     Future<void> commit(BuildContext dialog, StateSetter update) async {
       if (!isGitScopeCurrent(scope)) {
-        Navigator.of(dialog).pop();
+        popRouteOnce(dialog);
         return;
       }
       final message = msgCtrl.text.trim();
@@ -154,7 +154,7 @@ class InspectorGitActions {
             return;
           }
           if (commitCtrl.text == initialDraft) commitCtrl.clear();
-          Navigator.of(dialog).pop();
+          popRouteOnce(dialog);
           try {
             await Future.wait([
               ctrl.refreshActiveDiffs(),
@@ -228,9 +228,7 @@ class InspectorGitActions {
             ),
             actions: [
               TextButton(
-                onPressed: committing
-                    ? null
-                    : () => Navigator.of(dialogCtx).pop(),
+                onPressed: committing ? null : () => popRouteOnce(dialogCtx),
                 child: const Text('Cancel'),
               ),
               FilledButton(
@@ -331,15 +329,15 @@ class InspectorGitActions {
             labelText: 'New branch name',
             hintText: 'feat/my-task',
           ),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => popRouteOnce(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(branchCtrl.text.trim()),
+            onPressed: () => popRouteOnce(ctx, branchCtrl.text.trim()),
             child: const Text('Create'),
           ),
         ],
@@ -537,15 +535,15 @@ class InspectorGitActions {
           controller: nameCtrl,
           autofocus: true,
           decoration: agyFieldDecoration(dCtx, hintText: 'feature/my-branch'),
-          onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
+          onSubmitted: (v) => popRouteOnce(dCtx, v.trim()),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
+            onPressed: () => popRouteOnce(dCtx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(nameCtrl.text.trim()),
+            onPressed: () => popRouteOnce(dCtx, nameCtrl.text.trim()),
             child: const Text('Create'),
           ),
         ],

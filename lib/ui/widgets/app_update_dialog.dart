@@ -102,6 +102,7 @@ class AppUpdateDialog extends StatefulWidget {
 
 class _AppUpdateDialogState extends State<AppUpdateDialog> {
   bool _startedHere = false;
+  bool _openingReleasePage = false;
 
   @override
   void dispose() {
@@ -116,9 +117,15 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     final result = state.result;
     if (result == null) return;
     if (result.openInBrowser) {
-      final opened = await widget.updater.openReleasePage();
-      if (opened && mounted) {
-        Navigator.of(context).pop();
+      if (_openingReleasePage) return;
+      _openingReleasePage = true;
+      try {
+        final opened = await widget.updater.openReleasePage();
+        if (opened && mounted) {
+          popRouteOnce(context);
+        }
+      } finally {
+        _openingReleasePage = false;
       }
       return;
     }
@@ -358,7 +365,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     ? null
                     : () async {
                         await widget.updater.skipCurrentVersion();
-                        if (context.mounted) Navigator.of(context).pop();
+                        if (context.mounted) popRouteOnce(context);
                       },
                 child: Text(
                   'Skip this version',
@@ -370,7 +377,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     ? null
                     : () {
                         widget.updater.dismissBanner();
-                        Navigator.of(context).pop();
+                        popRouteOnce(context);
                       },
                 child: const Text('Later'),
               ),

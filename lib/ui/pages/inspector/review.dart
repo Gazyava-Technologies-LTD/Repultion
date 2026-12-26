@@ -603,11 +603,11 @@ class InspectorReviewTab extends StatelessWidget {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(dCtx).pop(false),
+                  onPressed: () => popRouteOnce(dCtx, false),
                   child: const Text('Cancel'),
                 ),
                 FilledButton(
-                  onPressed: () => Navigator.of(dCtx).pop(true),
+                  onPressed: () => popRouteOnce(dCtx, true),
                   child: const Text('Revert'),
                 ),
               ],
@@ -666,11 +666,11 @@ class InspectorReviewTab extends StatelessWidget {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(dCtx).pop(false),
+                  onPressed: () => popRouteOnce(dCtx, false),
                   child: const Text('Cancel'),
                 ),
                 FilledButton(
-                  onPressed: () => Navigator.of(dCtx).pop(true),
+                  onPressed: () => popRouteOnce(dCtx, true),
                   child: const Text('Revert'),
                 ),
               ],

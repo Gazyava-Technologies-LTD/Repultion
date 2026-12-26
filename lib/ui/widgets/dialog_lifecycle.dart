@@ -24,6 +24,20 @@ Future<T?> showManagedDialog<T>({
   return result;
 }
 
+final _poppedRoutes = Expando<bool>('poppedDialogRoutes');
+
+/// Pops [context]'s enclosing route at most once while it is still current,
+/// preventing double-pop crashes from same-frame taps or Enter + click races.
+void popRouteOnce<T>(BuildContext context, [T? result]) {
+  if (!context.mounted) return;
+  final route = ModalRoute.of(context);
+  if (route == null || !route.isCurrent || _poppedRoutes[route] == true) {
+    return;
+  }
+  _poppedRoutes[route] = true;
+  Navigator.of(context).pop<T>(result);
+}
+
 final _destructiveDialogOpen = Expando<bool>();
 
 /// Keeps one confirmation open per navigator until its action finishes.

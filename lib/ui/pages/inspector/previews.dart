@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,15 +22,8 @@ class FilePreviews {
   FilePreviews(this.readController);
 
   final AgyController Function() readController;
-  String? _notebookJson;
-  List<_ParsedNotebookCell> _notebookCells = const [];
-  Object? _notebookError;
 
-  void clear() {
-    _notebookJson = null;
-    _notebookCells = const [];
-    _notebookError = null;
-  }
+  void clear() {}
 
   Future<void> _revealInFileManager(String fsPath) async {
     final cmd = buildRevealInFileManagerCommand(fsPath, isDirectory: false);
@@ -363,29 +358,241 @@ class FilePreviews {
     double codeFontSize, {
     String? baseDirectory,
     String? workspaceRoot,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    if (_notebookJson != rawJson) {
-      _notebookJson = rawJson;
-      _notebookCells = const [];
-      _notebookError = null;
-      try {
-        final decoded = jsonDecode(rawJson);
-        final rawCells = decoded is Map ? decoded['cells'] : null;
-        if (rawCells is List) {
-          _notebookCells = [
-            for (final rawCell in rawCells)
-              _ParsedNotebookCell.fromJson(
-                rawCell is Map ? rawCell : const <Object?, Object?>{},
-              ),
-          ];
+  }) => _NotebookPreviewBody(
+    rawJson: rawJson,
+    codeFontSize: codeFontSize,
+    baseDirectory: baseDirectory,
+    workspaceRoot: workspaceRoot,
+    onOpenFile: readController().openFile,
+  );
+}
+
+const int _kAsyncNotebookParseThreshold = 16 * 1024;
+const int _kMaxNotebookImages = 32;
+const int _kMaxNotebookImageBase64Chars = 6 * 1024 * 1024;
+const int _kMaxNotebookTotalImageBytes = 32 * 1024 * 1024;
+
+typedef _RawNotebookCell = ({
+  String cellType,
+  String source,
+  Object? executionCount,
+  String stdout,
+  String stderr,
+  List<Uint8List> imageBytes,
+});
+
+typedef _RawNotebookParseResult = ({
+  List<_RawNotebookCell> cells,
+  List<String> imageErrors,
+});
+
+_RawNotebookParseResult _parseNotebookRaw(String rawJson) {
+  final decoded = jsonDecode(rawJson);
+  final rawCells = decoded is Map ? decoded['cells'] : null;
+  if (rawCells is! List) {
+    return (cells: const <_RawNotebookCell>[], imageErrors: const <String>[]);
+  }
+  final cells = <_RawNotebookCell>[];
+  final imageErrors = <String>[];
+  var totalImages = 0;
+  var totalImageBytes = 0;
+  final ansiRe = _ParsedNotebookCell._ansiRe;
+  final whitespaceRe = _ParsedNotebookCell._whitespaceRe;
+
+  for (final rawCell in rawCells) {
+    final cell = rawCell is Map ? rawCell : const <Object?, Object?>{};
+    final type = cell['cell_type']?.toString() ?? 'code';
+    final rawSrc = cell['source'];
+    final src = rawSrc is List
+        ? rawSrc.map((e) => e.toString()).join()
+        : (rawSrc?.toString() ?? '');
+    if (type == 'markdown') {
+      cells.add((
+        cellType: type,
+        source: src,
+        executionCount: null,
+        stdout: '',
+        stderr: '',
+        imageBytes: const [],
+      ));
+      continue;
+    }
+    final execCount = cell['execution_count'];
+    final rawOutputs = cell['outputs'];
+    final outputs = rawOutputs is List ? rawOutputs : const <Object?>[];
+    final outText = StringBuffer();
+    final errText = StringBuffer();
+    final outImageBytes = <Uint8List>[];
+    for (final o in outputs) {
+      if (o is! Map) continue;
+      if (o['output_type'] == 'error') {
+        final ename = o['ename']?.toString() ?? 'Error';
+        final evalue = o['evalue']?.toString() ?? '';
+        errText.writeln('$ename: $evalue');
+        final tb = o['traceback'];
+        if (tb is List) {
+          for (final line in tb) {
+            errText.writeln(line.toString().replaceAll(ansiRe, ''));
+          }
+        } else if (tb != null) {
+          errText.writeln(tb.toString().replaceAll(ansiRe, ''));
         }
-      } catch (error) {
-        _notebookError = error;
+        continue;
+      }
+      final t = o['text'];
+      if (t is List) {
+        outText.write(t.map((e) => e.toString()).join());
+      } else if (t != null) {
+        outText.write(t.toString());
+      }
+      final data = o['data'];
+      if (data is Map) {
+        final tp = data['text/plain'];
+        if (tp != null) {
+          outText.write(tp is List ? tp.join() : tp.toString());
+        }
+        final rawImg = data['image/png'] ?? data['image/jpeg'];
+        if (rawImg != null) {
+          if (totalImages >= _kMaxNotebookImages) {
+            imageErrors.add('Skipped image: exceeds limit ($_kMaxNotebookImages)');
+            continue;
+          }
+          final joined = rawImg is List ? rawImg.join() : rawImg.toString();
+          if (joined.length > _kMaxNotebookImageBase64Chars * 2) {
+            imageErrors.add('Skipped image: encoded payload too large');
+            continue;
+          }
+          final b64 = joined.replaceAll(whitespaceRe, '');
+          if (b64.length > _kMaxNotebookImageBase64Chars) {
+            imageErrors.add('Skipped image: base64 exceeds limit');
+            continue;
+          }
+          try {
+            final bytes = base64Decode(b64);
+            if (bytes.isEmpty) continue;
+            if (totalImageBytes + bytes.length > _kMaxNotebookTotalImageBytes) {
+              imageErrors.add('Skipped image: total decoded budget exceeded');
+              continue;
+            }
+            totalImages++;
+            totalImageBytes += bytes.length;
+            outImageBytes.add(bytes);
+          } catch (e) {
+            imageErrors.add(e.toString());
+          }
+        }
       }
     }
-    final error = _notebookError;
+    cells.add((
+      cellType: type,
+      source: src,
+      executionCount: execCount,
+      stdout: outText.toString().trimRight(),
+      stderr: errText.toString().trimRight(),
+      imageBytes: outImageBytes,
+    ));
+  }
+  return (cells: cells, imageErrors: imageErrors);
+}
+
+List<_ParsedNotebookCell> _materializeNotebookCells(
+  _RawNotebookParseResult parsed,
+) {
+  for (final err in parsed.imageErrors) {
+    reportCaughtError('NOTEBOOK_IMAGE', err, null, 'DEBUG');
+  }
+  return [
+    for (final c in parsed.cells)
+      _ParsedNotebookCell(
+        cellType: c.cellType,
+        source: c.source,
+        executionCount: c.executionCount,
+        stdout: c.stdout,
+        stderr: c.stderr,
+        images: [for (final bytes in c.imageBytes) MemoryImage(bytes)],
+      ),
+  ];
+}
+
+class _NotebookPreviewBody extends StatefulWidget {
+  const _NotebookPreviewBody({
+    required this.rawJson,
+    required this.codeFontSize,
+    required this.onOpenFile,
+    this.baseDirectory,
+    this.workspaceRoot,
+  });
+
+  final String rawJson;
+  final double codeFontSize;
+  final ValueChanged<String> onOpenFile;
+  final String? baseDirectory;
+  final String? workspaceRoot;
+
+  @override
+  State<_NotebookPreviewBody> createState() => _NotebookPreviewBodyState();
+}
+
+class _NotebookPreviewBodyState extends State<_NotebookPreviewBody> {
+  int _parseSeq = 0;
+  bool _loading = false;
+  List<_ParsedNotebookCell> _cells = const [];
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _parse(widget.rawJson);
+  }
+
+  @override
+  void didUpdateWidget(covariant _NotebookPreviewBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rawJson != widget.rawJson) {
+      _parse(widget.rawJson);
+    }
+  }
+
+  void _parse(String rawJson) {
+    final seq = ++_parseSeq;
+    _cells = const [];
+    _error = null;
+    if (rawJson.length < _kAsyncNotebookParseThreshold) {
+      _loading = false;
+      try {
+        _cells = _materializeNotebookCells(_parseNotebookRaw(rawJson));
+      } catch (error) {
+        _error = error;
+      }
+      return;
+    }
+    _loading = true;
+    unawaited(() async {
+      try {
+        final raw = await Isolate.run(() => _parseNotebookRaw(rawJson));
+        if (!mounted || seq != _parseSeq) return;
+        setState(() {
+          _loading = false;
+          _cells = _materializeNotebookCells(raw);
+        });
+      } catch (error) {
+        if (!mounted || seq != _parseSeq) return;
+        setState(() {
+          _loading = false;
+          _error = error;
+        });
+      }
+    }());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final error = _error;
     if (error != null) {
       return Center(
         child: Padding(
@@ -397,7 +604,7 @@ class FilePreviews {
         ),
       );
     }
-    final cells = _notebookCells;
+    final cells = _cells;
     if (cells.isEmpty) {
       return Center(
         child: Text(
@@ -413,10 +620,10 @@ class FilePreviews {
       itemBuilder: (context, idx) => _NotebookCell(
         key: ValueKey(idx),
         parsed: cells[idx],
-        codeFontSize: codeFontSize,
-        baseDirectory: baseDirectory,
-        workspaceRoot: workspaceRoot,
-        onOpenFile: readController().openFile,
+        codeFontSize: widget.codeFontSize,
+        baseDirectory: widget.baseDirectory,
+        workspaceRoot: widget.workspaceRoot,
+        onOpenFile: widget.onOpenFile,
       ),
     );
   }
@@ -443,81 +650,6 @@ class _ParsedNotebookCell {
   final String stdout;
   final String stderr;
   final List<MemoryImage> images;
-
-  factory _ParsedNotebookCell.fromJson(Map<Object?, Object?> cell) {
-    final type = cell['cell_type']?.toString() ?? 'code';
-    final rawSrc = cell['source'];
-    final src = rawSrc is List
-        ? rawSrc.map((e) => e.toString()).join()
-        : (rawSrc?.toString() ?? '');
-    if (type == 'markdown') {
-      return _ParsedNotebookCell(
-        cellType: type,
-        source: src,
-        executionCount: null,
-        stdout: '',
-        stderr: '',
-        images: const [],
-      );
-    }
-    final execCount = cell['execution_count'];
-    final rawOutputs = cell['outputs'];
-    final outputs = rawOutputs is List ? rawOutputs : const <Object?>[];
-    final outText = StringBuffer();
-    final errText = StringBuffer();
-    final outImages = <MemoryImage>[];
-    for (final o in outputs) {
-      if (o is! Map) continue;
-      if (o['output_type'] == 'error') {
-        final ename = o['ename']?.toString() ?? 'Error';
-        final evalue = o['evalue']?.toString() ?? '';
-        errText.writeln('$ename: $evalue');
-        final tb = o['traceback'];
-        if (tb is List) {
-          for (final line in tb) {
-            errText.writeln(line.toString().replaceAll(_ansiRe, ''));
-          }
-        } else if (tb != null) {
-          errText.writeln(tb.toString().replaceAll(_ansiRe, ''));
-        }
-        continue;
-      }
-      final t = o['text'];
-      if (t is List) {
-        outText.write(t.map((e) => e.toString()).join());
-      } else if (t != null) {
-        outText.write(t.toString());
-      }
-      final data = o['data'];
-      if (data is Map) {
-        final tp = data['text/plain'];
-        if (tp != null) {
-          outText.write(tp is List ? tp.join() : tp.toString());
-        }
-        final rawImg = data['image/png'] ?? data['image/jpeg'];
-        if (rawImg != null) {
-          final b64 = (rawImg is List ? rawImg.join() : rawImg.toString())
-              .replaceAll(_whitespaceRe, '');
-          try {
-            final bytes = base64Decode(b64);
-            if (bytes.isNotEmpty) {
-              outImages.add(MemoryImage(bytes));
-            }
-          } catch (e) {
-            reportCaughtError('NOTEBOOK_IMAGE', e, null, 'DEBUG');
-          }
-        }
-      }
-    }
-    return _ParsedNotebookCell(
-      cellType: type,
-      source: src,
-      executionCount: execCount,
-      stdout: outText.toString().trimRight(),
-      stderr: errText.toString().trimRight(),
-      images: outImages,
-    );
-  }
 }
 
 class _NotebookCell extends StatefulWidget {

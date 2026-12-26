@@ -454,7 +454,10 @@ void main() {
           'body': 'Screenshot: ${image.path} | Review preview',
         }),
       );
-      final controller = _Controller()..activeCascadeId = directory.path;
+      debugSwarmBrainRoot = p.dirname(directory.path);
+      addTearDown(() => debugSwarmBrainRoot = null);
+      final controller = _Controller()
+        ..activeCascadeId = p.basename(directory.path);
       addTearDown(controller.dispose);
       final semantics = tester.ensureSemantics();
       try {

@@ -6,6 +6,7 @@ import '../../../core/agy_controller.dart';
 import '../../../core/chat/interaction_decision.dart';
 import '../../../core/models.dart';
 import '../../theme.dart' show agyFieldDecoration;
+import '../../widgets/dialog_lifecycle.dart';
 
 enum _RevertChoice { conversationOnly, conversationAndFiles }
 
@@ -57,11 +58,11 @@ Future<void> editPastUserMessage(
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
+            onPressed: () => popRouteOnce(dCtx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(text.trim()),
+            onPressed: () => popRouteOnce(dCtx, text.trim()),
             child: const Text('Resend'),
           ),
         ],
@@ -121,11 +122,11 @@ Future<void> editQueuedMessageDialog(
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
+            onPressed: () => popRouteOnce(dCtx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(text.trim()),
+            onPressed: () => popRouteOnce(dCtx, text.trim()),
             child: const Text('Save'),
           ),
         ],
@@ -155,16 +156,15 @@ Future<void> confirmRevert(
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
+          onPressed: () => popRouteOnce(ctx),
           child: const Text('Cancel'),
         ),
         TextButton(
-          onPressed: () => Navigator.of(ctx).pop(_RevertChoice.conversationOnly),
+          onPressed: () => popRouteOnce(ctx, _RevertChoice.conversationOnly),
           child: const Text('Conversation only'),
         ),
         FilledButton(
-          onPressed: () =>
-              Navigator.of(ctx).pop(_RevertChoice.conversationAndFiles),
+          onPressed: () => popRouteOnce(ctx, _RevertChoice.conversationAndFiles),
           child: const Text('Revert'),
         ),
       ],

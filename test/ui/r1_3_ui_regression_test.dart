@@ -595,7 +595,10 @@ void main() {
       }
     });
 
-    final controller = _SwarmTestController()..activeCascadeId = tmp.path;
+    debugSwarmBrainRoot = p.dirname(tmp.path);
+    addTearDown(() => debugSwarmBrainRoot = null);
+    final controller = _SwarmTestController()
+      ..activeCascadeId = p.basename(tmp.path);
     addTearDown(controller.dispose);
 
     await tester.runAsync(() async {
