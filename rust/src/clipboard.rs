@@ -672,6 +672,15 @@ mod linux {
         ClipboardMedia::none()
     }
 
+    fn parse_target_lines(raw_targets: &[u8]) -> Vec<&str> {
+        raw_targets
+            .split(|&b| b == b'\n')
+            .filter_map(|line| std::str::from_utf8(line).ok())
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
     /// Returns `Some(media)` when the backend responded with a valid target list
     /// (even if no image/file targets matched, so we avoid stalling on XWayland xclip),
     /// or `None` when the backend was unavailable/errored/timed out.
@@ -679,12 +688,7 @@ mod linux {
         let program = tool.program();
         let raw_targets =
             run_cmd_bounded(program, tool.list_args(), CMD_TIMEOUT, MAX_TARGETS_BYTES)?;
-        let targets_text = std::str::from_utf8(&raw_targets).ok()?;
-        let targets: Vec<&str> = targets_text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
+        let targets = parse_target_lines(&raw_targets);
 
         let file_targets = matching_file_list_targets(&targets);
         let image_targets = matching_image_mimes(&targets);
@@ -936,6 +940,15 @@ mod linux {
             assert_eq!(paths.len(), 12);
             assert_eq!(paths[0], "/tmp/f0.txt");
             assert_eq!(paths[11], "/tmp/f11.txt");
+        }
+
+        #[test]
+        fn parses_target_lines_skips_invalid_utf8() {
+            let raw = b"TARGETS\n\xff\xfe\n  image/png\r\n\ntext/plain;charset=utf-8\n\x80bad\n";
+            assert_eq!(
+                parse_target_lines(raw),
+                vec!["TARGETS", "image/png", "text/plain;charset=utf-8"]
+            );
         }
 
         #[test]

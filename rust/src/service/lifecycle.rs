@@ -518,10 +518,25 @@ impl AgyService {
                 }
             }
             let binary_path = binary?;
-            let in_process_lease = tokio::select! {
+            let in_process_lease = match tokio::select! {
                 biased;
                 _ = cancelled.wait_for(|cancelled| *cancelled) => return Err(CoreError::StartSuperseded),
-                lease = profile_lock.lock_owned() => lease,
+                result = tokio::time::timeout(TERMINATING_WAIT_TIMEOUT, profile_lock.lock_owned()) => result,
+            } {
+                Ok(lease) => lease,
+                Err(_) => {
+                    let message = format!(
+                        "timed out waiting for in-process profile lease after {}s",
+                        TERMINATING_WAIT_TIMEOUT.as_secs()
+                    );
+                    let tag = pool_log_profile
+                        .as_deref()
+                        .map(|id| format!("POOL[{id}]"))
+                        .unwrap_or_else(|| "SERVER".to_string());
+                    crate::diag_log::log_line("ERROR", &tag, &message);
+                    startup.fail(message.clone());
+                    return Err(CoreError::Transport(message));
+                }
             };
             {
                 let current = lock_or_recover(&server);

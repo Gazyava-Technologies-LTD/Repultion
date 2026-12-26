@@ -1,6 +1,7 @@
 use super::{
     AgyService, MAX_BATCH_EVENTS_BYTES, MAX_EVENT_QUEUE, MAX_OPEN_URLS, MAX_STREAM_BYTES,
     MAX_STREAM_BYTES_PER_ID, MAX_STREAM_EVENTS, MAX_STREAM_EVENTS_PER_ID,
+    VOICE_TRANSCRIPT_RESERVE,
 };
 use crate::lock_or_recover;
 use crate::server::{bounded_log_line, ServerStatus, MAX_LOG_BYTES};
@@ -133,6 +134,7 @@ fn evicts_stream_on_overflow(event: &CoreEvent) -> bool {
         CoreEvent::RpcResult { .. }
             | CoreEvent::StreamClosed { .. }
             | CoreEvent::ServerStatus { .. }
+            | CoreEvent::PoolWorkerStatus { .. }
             | CoreEvent::VoiceTranscript { .. }
     )
 }
@@ -256,6 +258,7 @@ pub(crate) struct EventQueue {
     pub(super) events: VecDeque<QueuedEvent>,
     pub(super) log_count: usize,
     pub(super) url_count: usize,
+    pub(super) transcript_count: usize,
     pub(super) streams: StreamBacklog,
     pub(super) stream_backlogs: HashMap<(EventOwner, String), StreamBacklog>,
     pub(super) stream_capacity: Arc<Notify>,
@@ -272,6 +275,7 @@ impl Default for EventQueue {
             events: VecDeque::new(),
             log_count: 0,
             url_count: 0,
+            transcript_count: 0,
             streams: StreamBacklog::default(),
             stream_backlogs: HashMap::new(),
             stream_capacity: Arc::new(Notify::new()),
@@ -334,6 +338,17 @@ impl EventQueue {
                     .events
                     .iter()
                     .position(|item| matches!(item.event, CoreEvent::OpenExternalUrl { .. }))
+                {
+                    self.remove(index);
+                }
+            }
+            CoreEvent::VoiceTranscript { .. }
+                if self.transcript_count >= VOICE_TRANSCRIPT_RESERVE =>
+            {
+                if let Some(index) = self
+                    .events
+                    .iter()
+                    .position(|item| matches!(item.event, CoreEvent::VoiceTranscript { .. }))
                 {
                     self.remove(index);
                 }
@@ -467,6 +482,7 @@ impl EventQueue {
         match &item.event {
             CoreEvent::LogLine { .. } => self.log_count += 1,
             CoreEvent::OpenExternalUrl { .. } => self.url_count += 1,
+            CoreEvent::VoiceTranscript { .. } => self.transcript_count += 1,
             CoreEvent::StreamMessage { stream_id, .. } => {
                 let backlog = self
                     .stream_backlogs
@@ -492,6 +508,7 @@ impl EventQueue {
         match &item.event {
             CoreEvent::LogLine { .. } => self.log_count -= 1,
             CoreEvent::OpenExternalUrl { .. } => self.url_count -= 1,
+            CoreEvent::VoiceTranscript { .. } => self.transcript_count -= 1,
             CoreEvent::StreamMessage { stream_id, .. } => {
                 self.streams.count -= 1;
                 self.streams.bytes -= item.stream_bytes;

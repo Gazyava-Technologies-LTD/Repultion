@@ -887,10 +887,9 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
         for index in 0..MAX_EVENT_QUEUE {
             queue.push_owned(
                 EventOwner::Global,
-                CoreEvent::VoiceTranscript {
-                    target_key: "main".to_owned(),
-                    text: format!("t{index}"),
-                    generation: index as u64,
+                CoreEvent::StreamClosed {
+                    stream_id: format!("s{index}"),
+                    error: None,
                 },
             );
         }
@@ -963,10 +962,9 @@ fn dropped_event_logging_is_rate_limited_and_deferred_outside_lock() {
     for index in 0..MAX_EVENT_QUEUE {
         queue.push_owned(
             EventOwner::Global,
-            CoreEvent::VoiceTranscript {
-                target_key: "main".to_owned(),
-                text: format!("t{index}"),
-                generation: index as u64,
+            CoreEvent::StreamClosed {
+                stream_id: format!("s{index}"),
+                error: None,
             },
         );
     }
@@ -1011,10 +1009,9 @@ fn event_notice_merge_preserves_multiple_drop_logs() {
     for index in 0..MAX_EVENT_QUEUE {
         queue.push_owned(
             EventOwner::Global,
-            CoreEvent::VoiceTranscript {
-                target_key: "main".to_owned(),
-                text: format!("t{index}"),
-                generation: index as u64,
+            CoreEvent::StreamClosed {
+                stream_id: format!("s{index}"),
+                error: None,
             },
         );
     }
@@ -1041,6 +1038,69 @@ fn event_notice_merge_preserves_multiple_drop_logs() {
     assert_eq!(merged.drop_logs.len(), 2, "got {:?}", merged.drop_logs);
     assert!(merged.drop_logs[0].contains("serverStatus"));
     assert!(merged.drop_logs[1].contains("voiceTranscript"));
+}
+
+#[test]
+fn voice_transcript_is_capped_at_reserve_and_pool_status_evicts_stream() {
+    use super::super::VOICE_TRANSCRIPT_RESERVE;
+    let mut queue = EventQueue::default();
+    let total = VOICE_TRANSCRIPT_RESERVE + 5;
+    for index in 0..total {
+        let notice = queue.push_owned(
+            EventOwner::Global,
+            CoreEvent::VoiceTranscript {
+                target_key: "main".to_owned(),
+                text: format!("t{index}"),
+                generation: index as u64,
+            },
+        );
+        assert!(notice.drop_logs.is_empty());
+    }
+    assert_eq!(queue.transcript_count, VOICE_TRANSCRIPT_RESERVE);
+    assert_eq!(queue.events.len(), VOICE_TRANSCRIPT_RESERVE);
+    let generations: Vec<u64> = queue
+        .drain_batch()
+        .into_iter()
+        .map(|ev| match ev {
+            CoreEvent::VoiceTranscript { generation, .. } => generation,
+            other => panic!("unexpected event: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        generations,
+        (5..total as u64).collect::<Vec<_>>(),
+        "expected oldest VoiceTranscript events to be evicted"
+    );
+    assert_eq!(queue.transcript_count, 0);
+
+    // PoolWorkerStatus must evict oldest StreamMessage when queue is full of stream messages.
+    for index in 0..MAX_EVENT_QUEUE {
+        let mut item = QueuedEvent::new(TEST_OWNER, stream_message("s", json!(index)));
+        item.stream_generation = Some(1);
+        item.stream_bytes = 3;
+        assert!(queue.insert(item).0.is_none());
+    }
+    let notice = queue.push_owned(
+        EventOwner::Pool {
+            profile_id: "p1".to_owned(),
+            generation: 1,
+        },
+        CoreEvent::PoolWorkerStatus {
+            profile_id: "p1".to_owned(),
+            status: ServerStatus {
+                state: "running".to_owned(),
+                ..ServerStatus::default()
+            },
+        },
+    );
+    assert!(notice.drop_logs.is_empty());
+    assert_eq!(queue.events.len(), MAX_EVENT_QUEUE);
+    assert_eq!(queue.streams.count, MAX_EVENT_QUEUE - 1);
+    assert!(matches!(
+        queue.events.back().map(|item| &item.event),
+        Some(CoreEvent::PoolWorkerStatus { profile_id, status })
+            if profile_id == "p1" && status.state == "running"
+    ));
 }
 
 #[test]

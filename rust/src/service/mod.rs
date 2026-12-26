@@ -125,6 +125,7 @@ pub struct AgyService {
     settings: Mutex<ClientSettings>,
     settings_write: Mutex<()>,
     settings_epoch: AtomicU64,
+    settings_write_seq: AtomicU64,
     active_profile_id: Mutex<String>,
     server: Arc<Mutex<ServerState>>,
     pool: Mutex<HashMap<String, Arc<Mutex<ServerState>>>>,
@@ -173,6 +174,7 @@ impl AgyService {
             settings: Mutex::new(settings),
             settings_write: Mutex::new(()),
             settings_epoch: AtomicU64::new(0),
+            settings_write_seq: AtomicU64::new(0),
             active_profile_id: Mutex::new(active_profile_id),
             server: Arc::new(Mutex::new(ServerState::default())),
             pool: Mutex::new(HashMap::new()),
@@ -229,6 +231,7 @@ impl AgyService {
             *data_dir = dir;
             *settings = loaded.clone();
             self.settings_epoch.fetch_add(1, Ordering::Relaxed);
+            self.settings_write_seq.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(backup_path) = recovered_backup {
             let warning = format!(
@@ -263,16 +266,20 @@ impl AgyService {
     }
 
     pub fn read_settings(&self) -> CoreResult<ClientSettings> {
-        let (dir, start_epoch) = {
+        let (dir, start_epoch, start_write_seq) = {
             let dir = lock_or_recover(&self.data_dir).clone();
             let epoch = self.settings_epoch.load(Ordering::Relaxed);
-            (dir, epoch)
+            let write_seq = self.settings_write_seq.load(Ordering::Relaxed);
+            (dir, epoch, write_seq)
         };
         let loaded = load_settings(dir.as_deref())?;
         {
             let current_dir = lock_or_recover(&self.data_dir);
             let mut current = lock_or_recover(&self.settings);
-            if *current_dir == dir && self.settings_epoch.load(Ordering::Relaxed) == start_epoch {
+            if *current_dir == dir
+                && self.settings_epoch.load(Ordering::Relaxed) == start_epoch
+                && self.settings_write_seq.load(Ordering::Relaxed) == start_write_seq
+            {
                 if current.prevent_sleep != loaded.prevent_sleep {
                     apply_prevent_sleep(loaded.prevent_sleep);
                 }
@@ -308,6 +315,9 @@ impl AgyService {
             let current = lock_or_recover(&self.settings);
             let base = before.unwrap_or_else(|| current.clone());
             let epoch = self.settings_epoch.load(Ordering::Relaxed);
+            // Mark a write in flight before releasing locks so an older read_settings
+            // that started earlier cannot commit stale data and invalidate this save.
+            self.settings_write_seq.fetch_add(1, Ordering::Relaxed);
             (dir, base, epoch)
         };
         let merged = persist(dir.as_deref(), &base, &next)?;

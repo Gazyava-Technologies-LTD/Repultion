@@ -810,20 +810,27 @@ impl VoiceController {
     }
 
     pub fn shutdown(&self) {
-        let (capture, cancel_tx) = {
+        let (capture, cancel_tx, active_task) = {
             let mut inner = lock_or_recover(&self.inner);
             inner.generation = inner.generation.wrapping_add(1);
             inner.active_task_gen = None;
-            inner.active_task = None;
+            let active_task = inner.active_task.take();
             inner.last_failed_recording = None;
             inner.state = VoiceState {
                 generation: inner.generation,
                 ..VoiceState::default()
             };
-            (inner.active_capture.take(), inner.cancel_task.take())
+            (
+                inner.active_capture.take(),
+                inner.cancel_task.take(),
+                active_task,
+            )
         };
         if let Some(tx) = cancel_tx {
             let _ = tx.send(true);
+        }
+        if let Some(task) = active_task {
+            task.abort();
         }
         if let Some(capture) = capture {
             capture.cancel_and_join();
@@ -1258,6 +1265,50 @@ mod tests {
         assert!(!controller
             .delete_model("whisper-tiny", Some(dir.path()))
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn shutdown_aborts_active_task() {
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        let controller = VoiceController::new();
+        let events = Arc::new(Mutex::new(EventQueue::default()));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_wait = Arc::clone(&started);
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let initial = controller
+            .install_local_with(
+                &Handle::current(),
+                Arc::clone(&events),
+                move |_cancel_rx, _on_progress| async move {
+                    let _guard = DropSignal(Some(dropped_tx));
+                    started.notify_one();
+                    // Deliberately ignore cancel_rx to prove shutdown aborts the task.
+                    std::future::pending::<()>().await;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(initial.phase, "installing");
+
+        tokio::time::timeout(Duration::from_secs(10), started_wait.notified())
+            .await
+            .expect("install task did not start");
+
+        controller.shutdown();
+        tokio::time::timeout(Duration::from_secs(5), dropped_rx)
+            .await
+            .expect("shutdown did not abort active_task")
+            .unwrap();
+        assert_eq!(controller.current_state().phase, "idle");
     }
 
     #[tokio::test]

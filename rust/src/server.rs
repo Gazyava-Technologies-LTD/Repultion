@@ -803,9 +803,8 @@ pub(crate) fn redact_server_secrets(line: &str, csrf_token: &str) -> String {
     } else {
         line.to_owned()
     };
-    BEARER_TOKEN_REGEX
-        .replace_all(&after_csrf, "Bearer [REDACTED]")
-        .into_owned()
+    let after_bearer = BEARER_TOKEN_REGEX.replace_all(&after_csrf, "Bearer [REDACTED]");
+    crate::diag_log::redact_line(&after_bearer).into_owned()
 }
 
 fn append_bounded(buf: &Mutex<VecDeque<String>>, line: &str, max_lines: usize) {
@@ -2293,6 +2292,14 @@ mod tests {
             "missing case-insensitive bearer mask: {err}"
         );
         assert_eq!(redact_server_secrets("short12 token", "short12"), "short12 token");
+        assert_eq!(
+            redact_server_secrets("Cookie: SID=abc; HSID=def", ""),
+            "Cookie: [REDACTED]"
+        );
+        assert_eq!(
+            redact_server_secrets("OPENAI_API_KEY=sk-secret user=a@example.com", ""),
+            "OPENAI_API_KEY=[REDACTED] user=[REDACTED_EMAIL]"
+        );
 
         let utf8_tail = Mutex::new(VecDeque::from(["🦀".repeat(1000)]));
         let long_err =

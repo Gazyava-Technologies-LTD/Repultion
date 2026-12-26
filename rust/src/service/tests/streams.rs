@@ -219,7 +219,12 @@ fn monitor_server_aborts_active_streams_on_process_exit() {
         .unwrap();
 
         assert!(lock_or_recover(&service.server).subscriptions.is_empty());
-        assert!(parked.await.unwrap_err().is_cancelled());
+        let parked_result = parked.await;
+        assert!(
+            matches!(parked_result, Err(ref err) if err.is_cancelled())
+                || matches!(parked_result, Ok(Err(CoreError::StartSuperseded))),
+            "expected parked stream task to be cancelled or superseded, got {parked_result:?}"
+        );
 
         assert!(matches!(
             service.poll_events().as_slice(),

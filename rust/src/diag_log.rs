@@ -42,7 +42,8 @@ static ACTIVE_FFI: Lazy<Mutex<Option<(&'static str, u64)>>> = Lazy::new(|| Mutex
 static WATCHDOG_THREAD: Mutex<Option<Watchdog>> = Mutex::new(None);
 
 static COOKIE_HEADER_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(\b(?:set-)?cookie[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*").expect("cookie regex")
+    Regex::new(r"(?i)(\b(?:set-)?cookie[ \t]*:[ \t]*)[^ \t\r\n](?:[^\r\n]|\r+[^\r\n])*")
+        .expect("cookie regex")
 });
 static BEARER_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\bBearer(?:[ \t]+|%20)(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+")
@@ -65,21 +66,25 @@ static QUERY_PARAM_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?i)([?&](?:code_challenge|access_token|refresh_token|code|state)=)[^&\s#"'<>\\]+"#)
         .expect("query param regex")
 });
-static QUOTED_PASSWORD_ESCAPED_DQ_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)\\?"[ \t]*[:=][ \t]*\\")((?:\\\\\\\\|\\\\\\"|\\\\|\\[^"\\\r\n]|[^"\\\r\n])*)(\\"|[\r\n]|$)"#)
-        .expect("escaped quoted password regex")
+static AUTH_SCHEME_PREFIX_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20)")
+        .expect("auth scheme prefix regex")
 });
-static QUOTED_PASSWORD_DQ_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)"?[ \t]*[:=][ \t]*")((?:\\.|[^"\\\r\n])*)("|[\r\n]|$)"#)
-        .expect("double-quoted password regex")
+static QUOTED_SENSITIVE_ESCAPED_DQ_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(\b(?:[A-Za-z0-9_]*(?:api[_-]?key|password|token|secret)|(?:csrf|access|refresh|id|auth)[_-]?token|client[_-]?secret|(?:set[_-]?)?cookie|authorization|passphrase|pass|pwd)(?:\\?")?[ \t]*[:=][ \t]*\\")((?:\\\\\\\\|\\\\\\"|\\\\[^"\\\r\n]|\\[^"\\\r\n]|[^"\\\r\n])*)(\\"|\\\\$|[\r\n]|$)"#)
+        .expect("escaped quoted sensitive regex")
 });
-static QUOTED_PASSWORD_SQ_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?i)(\b(?:password|passphrase|pass|pwd)'?[ \t]*[:=][ \t]*')((?:\\.|[^'\\\r\n])*)('|[\r\n]|$)"#)
-        .expect("single-quoted password regex")
+static QUOTED_SENSITIVE_DQ_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(\b(?:[A-Za-z0-9_]*(?:api[_-]?key|password|token|secret)|(?:csrf|access|refresh|id|auth)[_-]?token|client[_-]?secret|(?:set[_-]?)?cookie|authorization|passphrase|pass|pwd)"?[ \t]*[:=][ \t]*")((?:\\.|[^"\\\r\n])*)("|[\r\n]|$)"#)
+        .expect("double-quoted sensitive regex")
+});
+static QUOTED_SENSITIVE_SQ_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(\b(?:[A-Za-z0-9_]*(?:api[_-]?key|password|token|secret)|(?:csrf|access|refresh|id|auth)[_-]?token|client[_-]?secret|(?:set[_-]?)?cookie|authorization|passphrase|pass|pwd)'?[ \t]*[:=][ \t]*')((?:\\.|[^'\\\r\n])*)('|[\r\n]|$)"#)
+        .expect("single-quoted sensitive regex")
 });
 static SENSITIVE_FIELD_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r#"(?i)\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token|password|passphrase|pass|pwd)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+"#,
+        r#"(?i)\b((?:[A-Za-z0-9_]*(?:api[_-]?key|password|token|secret)|(?:csrf|access|refresh|id|auth)[_-]?token|client[_-]?secret|(?:set[_-]?)?cookie|authorization|passphrase|pass|pwd)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)(?:[^\s"',}\]\)>&;#\\]|\\[^"'\s])+"#,
     )
     .expect("sensitive field regex")
 });
@@ -229,16 +234,32 @@ where
     }
 }
 
-fn redact_quoted_password(caps: &Captures<'_>) -> String {
+fn is_password_like_prefix(prefix: &str) -> bool {
+    let key = prefix
+        .trim_end_matches([' ', '\t', ':', '=', '"', '\'', '\\'])
+        .to_ascii_lowercase();
+    key.ends_with("password") || matches!(key.as_str(), "passphrase" | "pass" | "pwd")
+}
+
+fn redact_quoted_sensitive(caps: &Captures<'_>) -> String {
     let full = caps.get(0).map_or("", |m| m.as_str());
     let prefix = caps.get(1).map_or("", |m| m.as_str());
     let value = caps.get(2).map_or("", |m| m.as_str());
     let close = caps.get(3).map_or("", |m| m.as_str());
-    if value.is_empty() || value == "[REDACTED]" {
-        full.to_owned()
-    } else {
-        format!("{prefix}[REDACTED]{close}")
+    if value.is_empty() || value == "[REDACTED]" || value == "[REDACTED_API_KEY]" {
+        return full.to_owned();
     }
+    if !is_password_like_prefix(prefix) {
+        if let Some(m) = AUTH_SCHEME_PREFIX_RE.find(value) {
+            let scheme = m.as_str();
+            let rest = &value[m.end()..];
+            if rest.is_empty() || rest == "[REDACTED]" {
+                return full.to_owned();
+            }
+            return format!("{prefix}{scheme}[REDACTED]{close}");
+        }
+    }
+    format!("{prefix}[REDACTED]{close}")
 }
 
 fn redact_emails(input: Cow<'_, str>) -> Cow<'_, str> {
@@ -294,9 +315,13 @@ pub fn redact_line(s: &str) -> Cow<'_, str> {
             format!("{prefix}[REDACTED]")
         }
     });
-    let out = apply_replace(out, &QUOTED_PASSWORD_ESCAPED_DQ_RE, redact_quoted_password);
-    let out = apply_replace(out, &QUOTED_PASSWORD_DQ_RE, redact_quoted_password);
-    let out = apply_replace(out, &QUOTED_PASSWORD_SQ_RE, redact_quoted_password);
+    let out = apply_replace(
+        out,
+        &QUOTED_SENSITIVE_ESCAPED_DQ_RE,
+        redact_quoted_sensitive,
+    );
+    let out = apply_replace(out, &QUOTED_SENSITIVE_DQ_RE, redact_quoted_sensitive);
+    let out = apply_replace(out, &QUOTED_SENSITIVE_SQ_RE, redact_quoted_sensitive);
     let out = apply_replace(out, &SENSITIVE_FIELD_RE, |caps: &Captures<'_>| {
         let full = caps.get(0).map_or("", |m| m.as_str());
         let prefix = caps.get(1).map_or("", |m| m.as_str());
@@ -550,9 +575,13 @@ fn format_entry(level: &str, tag: &str, message: &str) -> String {
 
     let ts = format_utc_now();
     let sanitized = message.trim_end_matches(['\r', '\n']);
-    let mut lines = sanitized
-        .split('\n')
-        .map(|line| redact_line(line.trim_end_matches('\r')));
+    let mut lines = sanitized.split('\n').map(|line| {
+        let trimmed = line.trim_end_matches('\r');
+        // Bound input before running the redaction regex stack so huge single-line
+        // entries do not scan megabytes that will be truncated anyway.
+        let bounded = utf8_prefix(trimmed, MAX_LOG_ENTRY_BYTES + 1024);
+        redact_line(bounded)
+    });
     let first = lines.next().unwrap_or(Cow::Borrowed(""));
     let mut out = BoundedEntry(String::new());
     if writeln!(out, "[{ts}] [{level}] [{tag}] {first}")
@@ -1039,6 +1068,82 @@ mod tests {
         stop_watchdog();
         assert_eq!(LAST_HEARTBEAT_MS.load(Ordering::SeqCst), 0);
         assert!(!FREEZE_ACTIVE.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn r2_1_1_redact_line_handles_escaped_quoted_prefixed_cookie_backslash_and_cr() {
+        let cases = [
+            (r#"password=\"my secret\""#, r#"password=\"[REDACTED]\""#),
+            (
+                r#"password=\"abc\\\"def\""#,
+                r#"password=\"[REDACTED]\""#,
+            ),
+            (r#"api_key="my secret key""#, r#"api_key="[REDACTED]""#),
+            (r#"token="my secret token""#, r#"token="[REDACTED]""#),
+            (
+                r#"client_secret="my secret value""#,
+                r#"client_secret="[REDACTED]""#,
+            ),
+            (
+                r#"authorization="Bearer tok extra""#,
+                r#"authorization="Bearer [REDACTED]""#,
+            ),
+            (
+                r#"payload="{\"authorization\":\"Bearer tok extra\"}""#,
+                r#"payload="{\"authorization\":\"Bearer [REDACTED]\"}""#,
+            ),
+            ("OPENAI_API_KEY=sk-live-12345", "OPENAI_API_KEY=[REDACTED]"),
+            ("voiceApiKey=vk-secret", "voiceApiKey=[REDACTED]"),
+            ("voice_api_key=vk-secret", "voice_api_key=[REDACTED]"),
+            ("DB_PASSWORD=supersecret", "DB_PASSWORD=[REDACTED]"),
+            (
+                r#"{"Cookie":"SID=secret; HSID=def"}"#,
+                r#"{"Cookie":"[REDACTED]"}"#,
+            ),
+            (
+                r#"{"Set-Cookie":"session=abc; HttpOnly"}"#,
+                r#"{"Set-Cookie":"[REDACTED]"}"#,
+            ),
+            (r#"password=foo\bar"#, "password=[REDACTED]"),
+            (r#"password=foo\bar next=ok"#, "password=[REDACTED] next=ok"),
+            ("Cookie: SID=abc\rHSID=def", "Cookie: [REDACTED]"),
+            ("Cookie: [REDACTED]\rHSID=def", "Cookie: [REDACTED]"),
+            ("Cookie: SID=abc\r\n", "Cookie: [REDACTED]\r\n"),
+            ("Cookie: [REDACTED]\r\n", "Cookie: [REDACTED]\r\n"),
+            (
+                "max_tokens=4096 token_count=12 tokenizer=cl100k",
+                "max_tokens=4096 token_count=12 tokenizer=cl100k",
+            ),
+        ];
+        for (input, expected) in cases {
+            let actual = redact_line(input);
+            assert_eq!(actual, expected, "input={input:?}");
+            assert_eq!(
+                redact_line(&actual),
+                actual,
+                "redaction not idempotent for {input:?} -> {actual:?}"
+            );
+        }
+
+        // Guard against backtracking ReDoS on repeated backslashes inside escaped quotes.
+        let redos_input = format!(r#"password=\"{}"x"#, r#"\\"#.repeat(40));
+        let started = Instant::now();
+        let _ = redact_line(&redos_input);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "escaped quoted redaction took {:?}",
+            started.elapsed()
+        );
+
+        // R2-4-9: huge single-line entry without newlines is bounded and redacted cleanly.
+        let huge = format!("password=secret123 {}", "a".repeat(256 * 1024));
+        let started = Instant::now();
+        let entry = format_entry("INFO", "TEST", &huge);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(entry.contains("password=[REDACTED]"));
+        assert!(!entry.contains("secret123"));
+        assert!(entry.len() <= MAX_LOG_ENTRY_BYTES);
+        assert!(entry.ends_with(TRUNCATED));
     }
 }
 

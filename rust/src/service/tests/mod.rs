@@ -349,3 +349,82 @@ fn save_does_not_clobber_concurrent_read_or_init_settings() {
         "apply_prevent_sleep must execute while data_dir and settings locks are held"
     );
 }
+
+#[test]
+fn read_settings_old_does_not_prevent_concurrent_save_commit() {
+    let (dir, service) = test_service();
+    let settings_path = crate::config::settings_file_path(Some(dir.path()));
+    std::fs::write(
+        &settings_path,
+        r#"{"themeMode":"light","preventSleep":false}"#,
+    )
+    .unwrap();
+    let old = service.read_settings().unwrap();
+    assert_eq!(old.theme_mode, "light");
+    assert!(!old.prevent_sleep);
+
+    // Simulate the R2-2-3 interleaving:
+    // 1. read_settings starts and observes OLD epoch/write_seq (before save starts).
+    // 2. save_settings starts, bumps settings_write_seq, persists NEW to disk.
+    // 3. read_settings attempts to commit OLD (with its stale start_write_seq).
+    // 4. save_settings commits NEW and calls apply_prevent_sleep(true).
+    let dir_opt = Some(dir.path().to_path_buf());
+    let start_epoch = service.settings_epoch.load(Ordering::Relaxed);
+    let start_write_seq = service.settings_write_seq.load(Ordering::Relaxed);
+    let loaded_old = crate::config::load_settings(dir_opt.as_deref()).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let applied_sleep: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let applied_for_writer = Arc::clone(&applied_sleep);
+    let service_ref = &service;
+    let new_settings = crate::config::ClientSettings {
+        theme_mode: "dark".to_string(),
+        prevent_sleep: true,
+        ..old.clone()
+    };
+
+    let saved = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            service_ref
+                .save_settings_with(
+                    None,
+                    new_settings,
+                    |d, before, after| {
+                        let persisted = crate::config::save_settings(d, before, after)?;
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                        Ok(persisted)
+                    },
+                    move |enabled| {
+                        lock_or_recover(&applied_for_writer).push(enabled);
+                    },
+                )
+                .unwrap()
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        // Execute the exact commit guard of read_settings() with the pre-save snapshot.
+        {
+            let current_dir = lock_or_recover(&service_ref.data_dir);
+            let mut current = lock_or_recover(&service_ref.settings);
+            if *current_dir == dir_opt
+                && service_ref.settings_epoch.load(Ordering::Relaxed) == start_epoch
+                && service_ref.settings_write_seq.load(Ordering::Relaxed) == start_write_seq
+            {
+                *current = loaded_old.clone();
+                service_ref.settings_epoch.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        release_tx.send(()).unwrap();
+        writer.join().unwrap()
+    });
+
+    assert_eq!(saved.theme_mode, "dark");
+    assert!(saved.prevent_sleep);
+    assert_eq!(service.get_settings().theme_mode, "dark");
+    assert!(service.get_settings().prevent_sleep);
+    assert_eq!(*lock_or_recover(&applied_sleep), vec![true]);
+}
