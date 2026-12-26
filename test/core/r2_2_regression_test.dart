@@ -653,11 +653,12 @@ void main() {
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
 
-      final realKey = WorkspaceController.fileKey(realRepo.path);
+      final canonicalRealRepo = realRepo.resolveSymbolicLinksSync();
+      final realKey = WorkspaceController.fileKey(canonicalRealRepo);
       final aliasKey = WorkspaceController.fileKey(aliasLink.path);
-      ctrl.ws.gitRoots[realRepo.path] = realRepo.path;
+      ctrl.ws.gitRoots[canonicalRealRepo] = canonicalRealRepo;
       ctrl.setDebugGitRootRunner(
-        (ws) async => ProcessResult(0, 0, '${realRepo.path}\n', ''),
+        (ws) async => ProcessResult(0, 0, '$canonicalRealRepo\n', ''),
       );
 
       // Case 1: busy via activeWorkingTreeAliases.
