@@ -1,5 +1,90 @@
+import 'package:clock/clock.dart';
+
 import '../../l10n/messages.dart';
 import 'parsing.dart';
+
+const _enShortMonths = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+const _ruShortMonths = [
+  'янв', 'фев', 'мар', 'апр', 'мая', 'июн',
+  'июл', 'авг', 'сен', 'окт', 'ноя', 'дек',
+];
+const _lvShortMonths = [
+  'janv.', 'febr.', 'marts', 'apr.', 'maijs', 'jūn.',
+  'jūl.', 'aug.', 'sept.', 'okt.', 'nov.', 'dec.',
+];
+
+String _formatLocalClockTime(DateTime localTime, String language) {
+  final minute = localTime.minute.toString().padLeft(2, '0');
+  if (language == 'ru' || language == 'lv') {
+    final hour = localTime.hour.toString().padLeft(2, '0');
+    return '$hour:$minute';
+  }
+  final hour12 = localTime.hour % 12 == 0 ? 12 : localTime.hour % 12;
+  final period = localTime.hour >= 12 ? 'PM' : 'AM';
+  return '$hour12:$minute $period';
+}
+
+String _formatLocalShortDay(DateTime localTime, String language) {
+  final monthIdx = (localTime.month - 1).clamp(0, 11);
+  return switch (language) {
+    'ru' => '${localTime.day} ${_ruShortMonths[monthIdx]}',
+    'lv' => '${localTime.day}. ${_lvShortMonths[monthIdx]}',
+    _ => '${_enShortMonths[monthIdx]} ${localTime.day}',
+  };
+}
+
+/// Formats relative countdown to [resetTime] using [clock.now()].
+String formatQuotaResetRelative(DateTime? resetTime, String language) {
+  if (resetTime == null) return '';
+  final diff = resetTime.toUtc().difference(clock.now().toUtc());
+  if (diff.isNegative) return translate(language, 'Resets soon');
+  final days = diff.inDays;
+  final hours = diff.inHours % 24;
+  final mins = diff.inMinutes % 60;
+  if (days > 0) return translate(language, 'Resets in {0}d {1}h', [days, hours]);
+  if (hours > 0) {
+    return translate(language, 'Resets in {0}h {1}m', [hours, mins]);
+  }
+  if (mins == 0) return translate(language, 'Resets in <1m');
+  return translate(language, 'Resets in {0}m', [mins]);
+}
+
+/// Formats absolute local reset time (time only for today, otherwise day + time;
+/// 24-hour clock for ru/lv). Returns `'Resets soon'` for past timestamps and
+/// `''` when [resetTime] is null.
+String formatQuotaResetAbsolute(DateTime? resetTime, String language) {
+  if (resetTime == null) return '';
+  final now = clock.now();
+  if (!resetTime.toUtc().isAfter(now.toUtc())) {
+    return translate(language, 'Resets soon');
+  }
+  final nowLocal = now.toLocal();
+  final rtLocal = resetTime.toLocal();
+  final timeStr = _formatLocalClockTime(rtLocal, language);
+  final dayDiff = DateTime.utc(rtLocal.year, rtLocal.month, rtLocal.day)
+      .difference(DateTime.utc(nowLocal.year, nowLocal.month, nowLocal.day))
+      .inDays;
+  if (dayDiff == 0) {
+    return translate(language, 'Resets at {0}', [timeStr]);
+  }
+  if (dayDiff == 1) {
+    return translate(language, 'Resets tomorrow, {0}', [timeStr]);
+  }
+  final dayStr = _formatLocalShortDay(rtLocal, language);
+  return translate(language, 'Resets {0}, {1}', [dayStr, timeStr]);
+}
+
+/// Combines absolute local reset time with relative countdown when in future.
+String formatQuotaResetCombined(DateTime? resetTime, String language) {
+  final absolute = formatQuotaResetAbsolute(resetTime, language);
+  if (absolute.isEmpty) return '';
+  final relative = formatQuotaResetRelative(resetTime, language);
+  if (relative.isEmpty || relative == absolute) return absolute;
+  return '$absolute ($relative)';
+}
 
 class QuotaBucketInfo {
   const QuotaBucketInfo({
@@ -26,19 +111,14 @@ class QuotaBucketInfo {
 
   String get resetRelativeLabel => resetLabel('en');
 
-  String resetLabel(String language) {
-    final rt = resetTime;
-    if (rt == null) return '';
-    final diff = rt.toUtc().difference(DateTime.now().toUtc());
-    if (diff.isNegative) return translate(language, 'Resets soon');
-    final days = diff.inDays;
-    final hours = diff.inHours % 24;
-    final mins = diff.inMinutes % 60;
-    if (days > 0) return translate(language, 'Resets in {0}d {1}h', [days, hours]);
-    if (hours > 0) return translate(language, 'Resets in {0}h {1}m', [hours, mins]);
-    if (mins == 0) return translate(language, 'Resets in <1m');
-    return translate(language, 'Resets in {0}m', [mins]);
-  }
+  String resetLabel(String language) =>
+      formatQuotaResetRelative(resetTime, language);
+
+  String resetAbsoluteLabel(String language) =>
+      formatQuotaResetAbsolute(resetTime, language);
+
+  String resetCombinedLabel(String language) =>
+      formatQuotaResetCombined(resetTime, language);
 
   Map<String, dynamic> toJson() => {
         'bucketId': bucketId,
@@ -94,7 +174,7 @@ class QuotaSummaryGroup {
               }
               if (!requireFraction) return true;
               final reset = parseTimestamp(bucket['resetTime']);
-              return reset != null && reset.isAfter(now ?? DateTime.now());
+              return reset != null && reset.isAfter(now ?? clock.now());
             })
             .map(QuotaBucketInfo.fromJson)
             .toList(),
@@ -160,7 +240,7 @@ class AccountQuotaSnapshot {
   }
 
   factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json, {DateTime? fetchedAt}) {
-    final effectiveFetchedAt = fetchedAt ?? DateTime.now();
+    final effectiveFetchedAt = fetchedAt ?? clock.now();
     final response = (json['response'] as Map<String, dynamic>?) ?? json;
     final groups = response['groups'] as List? ?? const [];
     return AccountQuotaSnapshot(

@@ -1,6 +1,9 @@
 // English source messages with positional placeholders for runtime values.
 const latvian = <String, String>{
   'Resets soon': 'Drīz atjaunosies',
+  'Resets at {0}': 'Atjaunosies plkst. {0}',
+  'Resets tomorrow, {0}': 'Atjaunosies rīt plkst. {0}',
+  'Resets {0}, {1}': 'Atjaunosies {0} plkst. {1}',
   'Resets in {0}d {1}h': 'Atjaunosies pēc {0} d. un {1} st.',
   'Resets in {0}h {1}m': 'Atjaunosies pēc {0} st. un {1} min.',
   'Resets in <1m': 'Atjaunosies pēc nepilnas minūtes',

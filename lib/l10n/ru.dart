@@ -262,6 +262,9 @@ String? translateRussianPlural(String message, List<Object?> values) {
 // English source messages with positional placeholders for runtime values.
 const russian = <String, String>{
   'Resets soon': 'Скоро сбросится',
+  'Resets at {0}': 'Сброс в {0}',
+  'Resets tomorrow, {0}': 'Сброс завтра в {0}',
+  'Resets {0}, {1}': 'Сброс {0} в {1}',
   'Resets in {0}d {1}h': 'Сброс через {0} д {1} ч',
   'Resets in {0}h {1}m': 'Сброс через {0} ч {1} мин',
   'Resets in <1m': 'Сброс менее чем через минуту',

@@ -770,7 +770,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget _quotaBucketRow(BuildContext context, QuotaBucketInfo bucket) {
     final textTheme = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final resetLabel = bucket.resetLabel(context.uiLanguage);
+    final lang = context.uiLanguage;
+    final absoluteLabel = bucket.resetAbsoluteLabel(lang);
+    final relativeLabel = bucket.resetLabel(lang);
+    final showSecondary =
+        relativeLabel.isNotEmpty && relativeLabel != absoluteLabel;
     return _quotaRow(
       context,
       fraction: bucket.remainingFraction,
@@ -778,11 +782,21 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(context.tr(bucket.shortWindowLabel), style: textTheme.bodySmall),
-          if (resetLabel.isNotEmpty)
+          if (absoluteLabel.isNotEmpty)
+            Tooltip(
+              message: showSecondary ? relativeLabel : '',
+              child: Text(
+                absoluteLabel,
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          if (showSecondary)
             Text(
-              resetLabel,
+              relativeLabel,
               style: textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
               ),
             ),
         ],
@@ -791,12 +805,39 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   }
 
   Widget _fallbackQuotaRow(BuildContext context, ModelFamilyGroup group) {
+    final textTheme = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final resetTime = group.parsedQuotaResetTime;
+    final lang = context.uiLanguage;
+    final absoluteLabel = formatQuotaResetAbsolute(resetTime, lang);
+    final relativeLabel = formatQuotaResetRelative(resetTime, lang);
+    final showSecondary =
+        relativeLabel.isNotEmpty && relativeLabel != absoluteLabel;
     return _quotaRow(
       context,
       fraction: group.quotaRemainingFraction,
-      label: Text(
-        group.familyName,
-        style: Theme.of(context).textTheme.bodySmall,
+      label: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(group.familyName, style: textTheme.bodySmall),
+          if (absoluteLabel.isNotEmpty)
+            Tooltip(
+              message: showSecondary ? relativeLabel : '',
+              child: Text(
+                absoluteLabel,
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          if (showSecondary)
+            Text(
+              relativeLabel,
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+              ),
+            ),
+        ],
       ),
     );
   }
