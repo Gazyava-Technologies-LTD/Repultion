@@ -204,7 +204,8 @@ class TrajectoryController {
               continue;
             }
             if (step.kind == ChatStepKind.userInput &&
-                _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
+                (_state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput ||
+                    _state.optimisticUserStep != null)) {
               step = _queue.confirmUserStep(step);
             }
             _state.activeStepsByIndex[i] = step;
@@ -378,7 +379,8 @@ class TrajectoryController {
             if (resolved == null) continue;
             var step = resolved;
             if (step.kind == ChatStepKind.userInput &&
-                _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
+                (_state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput ||
+                    _state.optimisticSplitStep != null)) {
               step = _queue.confirmUserStep(step, split: true);
             }
             _state.splitStepsByIndex[i] = step;
@@ -694,10 +696,13 @@ class TrajectoryController {
         var step = resolved;
         final alreadyKnownUser =
             _queue.knownSteps[splitId]?.userInputs[stepIdx] == step.text.trim();
-        if (step.kind == ChatStepKind.userInput &&
-            _state.splitStepsByIndex[stepIdx]?.kind != ChatStepKind.userInput) {
-          if (!alreadyKnownUser) newUserStep = true;
-          step = _queue.confirmUserStep(step, split: true);
+        if (step.kind == ChatStepKind.userInput) {
+          final isFirstUserAtIndex =
+              _state.splitStepsByIndex[stepIdx]?.kind != ChatStepKind.userInput;
+          if (isFirstUserAtIndex && !alreadyKnownUser) newUserStep = true;
+          if (isFirstUserAtIndex || _state.optimisticSplitStep != null) {
+            step = _queue.confirmUserStep(step, split: true);
+          }
         }
         _state.splitStepsByIndex[stepIdx] = step;
         _state.invalidateSteps(split: true);
@@ -835,11 +840,14 @@ class TrajectoryController {
           final alreadyKnownUser =
               _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
               parsedStep.text.trim();
-          if (parsedStep.kind == ChatStepKind.userInput &&
-              _state.activeStepsByIndex[stepIdx]?.kind !=
-                  ChatStepKind.userInput) {
-            if (!alreadyKnownUser) newUserStep = true;
-            parsedStep = _queue.confirmUserStep(parsedStep);
+          if (parsedStep.kind == ChatStepKind.userInput) {
+            final isFirstUserAtIndex =
+                _state.activeStepsByIndex[stepIdx]?.kind !=
+                ChatStepKind.userInput;
+            if (isFirstUserAtIndex && !alreadyKnownUser) newUserStep = true;
+            if (isFirstUserAtIndex || _state.optimisticUserStep != null) {
+              parsedStep = _queue.confirmUserStep(parsedStep);
+            }
           }
           _state.activeStepsByIndex[stepIdx] = parsedStep;
           _state.invalidateSteps(split: false);

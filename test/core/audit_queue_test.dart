@@ -306,7 +306,7 @@ void main() {
           () => controller.queue.messageQueues['n1'] == null,
         );
 
-        // Mismatched attachment in history must not clear the optimistic bubble.
+        // Mismatched attachment count in history must not clear the optimistic bubble.
         final holdMedia = backend.hold('SendUserCascadeMessage', 'n1');
         final sendMedia = controller.sendMessage('same', attachments: [_attA]);
         await pumpUntil(
@@ -314,7 +314,7 @@ void main() {
         );
         controller.history.mergeTrajectoryHistory(
           controller.state.activeStepsByIndex,
-          [_userStep('hello'), _userStep('same', media: [_attB])],
+          [_userStep('hello'), _userStep('same', media: [_attA, _attB])],
           cascadeId: 'n1',
         );
         expect(controller.state.optimisticUserStep, isNotNull);
@@ -322,7 +322,7 @@ void main() {
           controller.state.activeStepsByIndex,
           [
             _userStep('hello'),
-            _userStep('same', media: [_attB]),
+            _userStep('same', media: [_attA, _attB]),
             _userStep('same', media: [_attA]),
           ],
           cascadeId: 'n1',

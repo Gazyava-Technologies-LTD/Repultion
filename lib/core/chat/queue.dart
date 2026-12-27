@@ -85,11 +85,15 @@ bool _attachmentsMatchByContent(
 
 String? _extractClientMessageId(Map<String, dynamic> raw) {
   final input = raw['userInput'];
+  final meta = raw['metadata'];
   final value =
       raw['clientMessageId'] ??
       raw['client_message_id'] ??
       (input is Map
           ? (input['clientMessageId'] ?? input['client_message_id'])
+          : null) ??
+      (meta is Map
+          ? (meta['clientMessageId'] ?? meta['client_message_id'])
           : null);
   final id = value?.toString().trim() ?? '';
   return id.isEmpty ? null : id;
@@ -111,6 +115,7 @@ class PendingTurn {
   final int baselineSummaryStepCount;
   final int createdAgentStateEpoch;
   final String? clientMessageId;
+  bool confirmed = false;
 
   bool matchesStep(ChatStep step) =>
       _matchesStep(step, text, attachments, clientMessageId: clientMessageId);
@@ -194,6 +199,7 @@ class PendingTurn {
   }
 
   bool isObservedInSteps(Iterable<ChatStep> steps) {
+    if (confirmed) return true;
     if (clientMessageId != null &&
         steps.any(
           (step) =>
@@ -285,6 +291,10 @@ class MessageQueue {
   final Map<String, int> agentStateEpochs = {};
   ({ChatStep step, PendingTurn turn})? _optimisticMain;
   ({ChatStep step, PendingTurn turn})? _optimisticSplit;
+  int _clientMessageSeq = 0;
+
+  String _generateClientMessageId() =>
+      'agy-${DateTime.now().microsecondsSinceEpoch}-${++_clientMessageSeq}';
 
   bool get splitIsRunning {
     if (!_session.serverStatus.isRunning) return false;
@@ -988,18 +998,12 @@ class MessageQueue {
   }
 
   static bool _attachmentsMatchForConfirm(ChatStep optimistic, ChatStep step) {
-    // LS echo updates can omit media fields, so empty step media falls back to
-    // matching text/turn and lets confirmUserStep copy optimistic attachments.
+    // LS echo updates can omit media fields, persist inlineData to a file URI,
+    // re-encode images, or reorder media. Match by attachment count (without
+    // byte-for-byte comparison) while letting empty echo media fall back so
+    // confirmUserStep can preserve optimistic previews.
     if (step.mediaBase64.isEmpty) return true;
-    final optMedia = [
-      for (final attachment in optimistic.mediaBase64)
-        _attachmentIdentity(attachment),
-    ];
-    final stepMedia = [
-      for (final attachment in step.mediaBase64)
-        _attachmentIdentity(attachment),
-    ];
-    return listEquals(optMedia, stepMedia);
+    return optimistic.mediaBase64.length == step.mediaBase64.length;
   }
 
   ChatStep confirmUserStep(ChatStep step, {bool split = false}) {
@@ -1030,6 +1034,7 @@ class MessageQueue {
         return step;
       }
     }
+    activeTurn?.confirmed = true;
     if (split) {
       _state.optimisticSplitStep = null;
       _optimisticSplit = null;
@@ -1334,7 +1339,8 @@ class MessageQueue {
         'Cannot send an empty message without valid attachments.',
       );
     }
-    final clientMessageId = _extractClientMessageId(message._request);
+    final clientMessageId =
+        _extractClientMessageId(message._request) ?? _generateClientMessageId();
     final turn = _createPendingTurn(
       cascadeId,
       text,
@@ -1369,6 +1375,7 @@ class MessageQueue {
       final response = _rpc('SendUserCascadeMessage', {
         ...message._request,
         'cascadeId': cascadeId,
+        'clientMessageId': clientMessageId,
         'items': buildUserMessageItems(text),
         if (sendableAttachments.isNotEmpty)
           'media': [
