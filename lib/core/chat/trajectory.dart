@@ -959,12 +959,11 @@ class TrajectoryController {
       }
       slices.add(ChangeSlice.mainConversation);
       final runChanged = previousRun != _state.stateFor(activeId);
-      if (runChanged) slices.add(ChangeSlice.sidebar);
-      if (activeId == _state.splitCascadeId &&
-          (runChanged ||
-              hadPendingTurns !=
-                  (_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
-                      true))) {
+      final pendingChanged =
+          hadPendingTurns !=
+          (_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true);
+      if (runChanged || pendingChanged) slices.add(ChangeSlice.sidebar);
+      if (activeId == _state.splitCascadeId && (runChanged || pendingChanged)) {
         slices.add(ChangeSlice.splitConversation);
       }
       return;

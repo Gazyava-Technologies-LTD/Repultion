@@ -295,30 +295,11 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                           ),
                         ),
                       )
-                    else if (widget.item.isRunning ||
-                        widget.item.isWaitingForUser)
-                      Tooltip(
-                        message: widget.item.isRunning
-                            ? context.tr('Running')
-                            : context.tr('Waiting for input'),
-                        child: Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: widget.item.isRunning
-                                ? (widget.selected ? secondary : scheme.primary)
-                                : AgyStatusColors.warning(context),
-                          ),
-                        ),
-                      )
-                    else if (widget.item.shortAgeLabel.isNotEmpty)
-                      Text(
-                        widget.item.shortAgeLabel,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: secondary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                    else
+                      ListenableBuilder(
+                        listenable: widget.controller.draftPresenceChanges,
+                        builder: (context, _) =>
+                            _buildTrailingIndicator(context, secondary),
                       ),
                   ],
                 ),
@@ -331,5 +312,74 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
         ),
       ),
     );
+  }
+
+  Widget _buildTrailingIndicator(BuildContext context, Color secondary) {
+    final indicator = widget.controller.indicatorFor(widget.item);
+    switch (indicator) {
+      case ConversationIndicator.waitingForUser:
+        final label = context.tr('Waiting for input');
+        return Tooltip(
+          message: label,
+          child: Semantics(
+            label: label,
+            child: Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AgyStatusColors.warning(context),
+              ),
+            ),
+          ),
+        );
+      case ConversationIndicator.generating:
+        final label = context.tr('Generating response');
+        return Tooltip(
+          message: label,
+          child: AgyFourDotSpinner(
+            size: 13,
+            color: secondary,
+            semanticsLabel: label,
+          ),
+        );
+      case ConversationIndicator.backgroundTask:
+        final label = context.tr('Background task running');
+        return Tooltip(
+          message: label,
+          child: Semantics(
+            label: label,
+            child: Icon(
+              Icons.terminal_rounded,
+              size: 15,
+              color: secondary,
+            ),
+          ),
+        );
+      case ConversationIndicator.draft:
+        final label = context.tr('Has unsent draft');
+        return Tooltip(
+          message: label,
+          child: Semantics(
+            label: label,
+            child: Icon(
+              Icons.drive_file_rename_outline_outlined,
+              size: 15,
+              color: secondary,
+            ),
+          ),
+        );
+      case ConversationIndicator.none:
+        if (widget.item.shortAgeLabel.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Text(
+          widget.item.shortAgeLabel,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: secondary,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        );
+    }
   }
 }

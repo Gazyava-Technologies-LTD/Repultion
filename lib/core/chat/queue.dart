@@ -329,6 +329,53 @@ class MessageQueue {
           _readActiveBackgroundTaskCount() > 0 ||
           _readActiveHasRunningSubagents());
 
+  /// Resolves the sidebar indicator for [item] (active, background, or Cloud).
+  /// Priority: waitingForUser > generating > backgroundTask > draft > none.
+  ConversationIndicator indicatorFor(ConversationSummary item) {
+    final id = item.cascadeId;
+    final serverRunning = _session.serverStatus.isRunning;
+    final liveRun = _state.conversationRunStates[id];
+    final summary = _state.summaryFor(id) ?? item;
+
+    final liveStatusUpper = liveRun?.status.trim().toUpperCase() ?? '';
+    final isWaiting =
+        serverRunning &&
+        (summary.isWaitingForUser ||
+            liveStatusUpper.contains('WAITING') ||
+            (id == _state.activeCascadeId &&
+                _state.activeWaitingForInteraction));
+    if (isWaiting) return ConversationIndicator.waitingForUser;
+
+    final hasPendingTurn =
+        serverRunning &&
+        messageQueues[id]?.pendingTurns.isNotEmpty == true;
+    final bgCount = summary.backgroundTaskCount;
+    final hasSubagents = summary.hasRunningSubagents;
+    final liveGenerating =
+        liveRun != null &&
+        !liveRun.idle &&
+        (bgCount == 0 ||
+            hasSubagents ||
+            summary.isActivelyGenerating ||
+            ((id == _state.activeCascadeId || id == _state.splitCascadeId) &&
+                runStatusIsActive(liveRun.status) &&
+                !(bgCount > 0 && runStatusIsIdle(summary.status))));
+    final isGenerating =
+        serverRunning &&
+        (hasPendingTurn || summary.isActivelyGenerating || liveGenerating);
+    if (isGenerating) return ConversationIndicator.generating;
+
+    if (serverRunning && bgCount > 0) {
+      return ConversationIndicator.backgroundTask;
+    }
+
+    if (_drafts.hasDraft(id)) {
+      return ConversationIndicator.draft;
+    }
+
+    return ConversationIndicator.none;
+  }
+
   bool isConversationGenerating(String cascadeId) {
     if (messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true) {
       return true;
@@ -385,7 +432,10 @@ class MessageQueue {
       queue.messages.add(
         QueuedChatMessage._(cascadeId, trimmed, const [], request),
       );
-      _notify(_state.conversationSlicesFor(cascadeId));
+      _notify({
+        ..._state.conversationSlicesFor(cascadeId),
+        ChangeSlice.sidebar,
+      });
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
@@ -818,7 +868,10 @@ class MessageQueue {
       queue.messages.add(
         QueuedChatMessage._(cascadeId, trimmed, staged, request),
       );
-      _notify(_state.conversationSlicesFor(cascadeId));
+      _notify({
+        ..._state.conversationSlicesFor(cascadeId),
+        ChangeSlice.sidebar,
+      });
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
@@ -1323,7 +1376,10 @@ class MessageQueue {
               attachment.toMediaJson(),
           ],
       });
-      _notify(_state.conversationSlicesFor(cascadeId));
+      _notify({
+        ..._state.conversationSlicesFor(cascadeId),
+        ChangeSlice.sidebar,
+      });
       _scheduleNextPoll();
       final rpcResp = await response;
       if (current()) {

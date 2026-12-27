@@ -120,6 +120,14 @@ mixin ChatApi {
 
   Listenable get draftChanges => chatDrafts.draftChanges;
 
+  Listenable get draftPresenceChanges => chatDrafts.draftPresenceChanges;
+
+  bool hasDraft(String? cascadeId, {bool split = false}) =>
+      chatDrafts.hasDraft(cascadeId, split: split);
+
+  ConversationIndicator indicatorFor(ConversationSummary item) =>
+      messageQueue.indicatorFor(item);
+
   String getDraftText(String? cascadeId, {bool split = false}) =>
       chatDrafts.getDraftText(cascadeId, split: split);
 

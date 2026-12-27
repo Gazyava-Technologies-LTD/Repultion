@@ -80,6 +80,7 @@ bool sameSidebarSummary(ConversationSummary? a, ConversationSummary? b) =>
         a.lastModifiedTime == b.lastModifiedTime &&
         a.createdTime == b.createdTime &&
         a.isRunning == b.isRunning &&
+        a.isActivelyGenerating == b.isActivelyGenerating &&
         a.isWaitingForUser == b.isWaitingForUser &&
         a.pinned == b.pinned &&
         a.starred == b.starred &&
