@@ -1159,6 +1159,7 @@ const latvian = <String, String>{
       'Redzami 8 no {0} konfigurētajiem SSH resursdatoriem',
   'Showing latest {0} messages': 'Jaunāko ziņojumu skaits — {0}',
   'Side Question': 'Papildjautājums',
+  'Side Question: {0}': 'Papildjautājums: {0}',
   'Side Question (/btw)': 'Papildjautājums (/btw)',
   'Side Questions': 'Papildjautājumi',
   'Side-by-Side': 'Blakus',

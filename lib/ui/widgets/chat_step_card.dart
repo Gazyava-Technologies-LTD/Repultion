@@ -133,6 +133,7 @@ class ChatStepCard extends StatefulWidget {
     this.onRevertHere,
     this.onEditMessage,
     this.onInsertToMain,
+    this.userBubbleHeader,
   });
 
   final ChatStep step;
@@ -162,6 +163,7 @@ class ChatStepCard extends StatefulWidget {
   final VoidCallback? onRevertHere;
   final VoidCallback? onEditMessage;
   final VoidCallback? onInsertToMain;
+  final Widget? userBubbleHeader;
 
   @override
   State<ChatStepCard> createState() => _ChatStepCardState();
@@ -343,73 +345,108 @@ class _ChatStepCardState extends State<ChatStepCard> {
             ),
             const SizedBox(height: 6),
           ],
-          if (displayText.isNotEmpty)
+          if (displayText.isNotEmpty || widget.userBubbleHeader != null)
             Align(
               alignment: Alignment.centerRight,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 680),
                 child: Material(
                   color: scheme.surfaceContainerHigh,
-                  borderRadius: const BorderRadius.only(
-                    topLeft: Radius.circular(24),
-                    topRight: Radius.circular(8),
-                    bottomLeft: Radius.circular(24),
-                    bottomRight: Radius.circular(24),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: widget.userBubbleHeader != null
+                        ? ExpressiveShape.radius(ExpressiveShape.large)
+                        : const BorderRadius.only(
+                            topLeft: Radius.circular(24),
+                            topRight: Radius.circular(8),
+                            bottomLeft: Radius.circular(24),
+                            bottomRight: Radius.circular(24),
+                          ),
+                    side: widget.userBubbleHeader != null
+                        ? BorderSide(
+                            color: scheme.outlineVariant.withValues(alpha: 0.45),
+                          )
+                        : BorderSide.none,
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-                    child: SelectionArea(
-                      onSelectionChanged: (content) {
-                        _userSelectedText = content?.plainText.trim() ?? '';
-                      },
-                      contextMenuBuilder: (ctx, selectableRegionState) {
-                        final items = List<ContextMenuButtonItem>.from(
-                          selectableRegionState.contextMenuButtonItems,
-                        );
-                        if (widget.onAddToChat != null &&
-                            _userSelectedText.isNotEmpty) {
-                          final quote = _userSelectedText;
-                          items.insert(
-                            0,
-                            ContextMenuButtonItem(
-                              label: context.tr('Add to Chat'),
-                              onPressed: () {
-                                ContextMenuController.removeAny();
-                                widget.onAddToChat!(quote);
+                    padding: widget.userBubbleHeader != null
+                        ? const EdgeInsets.fromLTRB(12, 10, 12, 13)
+                        : const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 13,
+                          ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (widget.userBubbleHeader != null) ...[
+                          widget.userBubbleHeader!,
+                          if (displayText.isNotEmpty) const SizedBox(height: 10),
+                        ],
+                        if (displayText.isNotEmpty)
+                          Padding(
+                            padding: widget.userBubbleHeader != null
+                                ? const EdgeInsets.symmetric(horizontal: 4)
+                                : EdgeInsets.zero,
+                            child: SelectionArea(
+                              onSelectionChanged: (content) {
+                                _userSelectedText =
+                                    content?.plainText.trim() ?? '';
                               },
-                            ),
-                          );
-                        }
-                        return AdaptiveTextSelectionToolbar.buttonItems(
-                          anchors: selectableRegionState.contextMenuAnchors,
-                          buttonItems: items,
-                        );
-                      },
-                      child: voiceMsg != null
-                          ? Row(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 3),
-                                  child: Tooltip(
-                                    message: 'Voice mode',
-                                    child: VoiceModeIcon(
-                                      color: scheme.onSurfaceVariant,
-                                      size: 16,
+                              contextMenuBuilder: (ctx, selectableRegionState) {
+                                final items = List<ContextMenuButtonItem>.from(
+                                  selectableRegionState.contextMenuButtonItems,
+                                );
+                                if (widget.onAddToChat != null &&
+                                    _userSelectedText.isNotEmpty) {
+                                  final quote = _userSelectedText;
+                                  items.insert(
+                                    0,
+                                    ContextMenuButtonItem(
+                                      label: context.tr('Add to Chat'),
+                                      onPressed: () {
+                                        ContextMenuController.removeAny();
+                                        widget.onAddToChat!(quote);
+                                      },
                                     ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: _buildUserMessageText(
-                                    context,
-                                    displayText,
-                                  ),
-                                ),
-                              ],
-                            )
-                          : _buildUserMessageText(context, displayText),
+                                  );
+                                }
+                                return AdaptiveTextSelectionToolbar.buttonItems(
+                                  anchors: selectableRegionState
+                                      .contextMenuAnchors,
+                                  buttonItems: items,
+                                );
+                              },
+                              child: voiceMsg != null
+                                  ? Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 3,
+                                          ),
+                                          child: Tooltip(
+                                            message: 'Voice mode',
+                                            child: VoiceModeIcon(
+                                              color: scheme.onSurfaceVariant,
+                                              size: 16,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: _buildUserMessageText(
+                                            context,
+                                            displayText,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : _buildUserMessageText(context, displayText),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -739,7 +776,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 _miniAction(
                   context,
                   icon: Icons.subdirectory_arrow_left_rounded,
-                  tooltip: 'Insert into main conversation',
+                  tooltip: context.tr('Insert to main conversation'),
                   onTap: widget.onInsertToMain!,
                 ),
               if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[

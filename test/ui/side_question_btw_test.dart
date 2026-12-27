@@ -342,5 +342,228 @@ void main() {
         expect(openedId, 'sq-9');
       },
     );
+
+    test(
+      'partitionSideQuestionSteps handles both boundary orders, missing boundary, and optimistic step',
+      () {
+        ChatStep mkUser(int idx, String text, {bool forked = false}) =>
+            ChatStep.fromJson(idx, {
+              'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+              'status': 'CORTEX_STEP_STATUS_DONE',
+              if (forked)
+                'metadata': {
+                  'sourceTrajectoryStepInfo': {'cascadeId': 'parent-1'},
+                },
+              'userInput': {
+                'items': [
+                  {'text': text},
+                ],
+              },
+            });
+        ChatStep mkReply(int idx, String text, {bool forked = false}) =>
+            ChatStep.fromJson(idx, {
+              'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              'status': 'CORTEX_STEP_STATUS_DONE',
+              if (forked)
+                'metadata': {
+                  'sourceTrajectoryStepInfo': {'cascadeId': 'parent-1'},
+                },
+              'plannerResponse': {'response': text},
+            });
+        ChatStep mkBoundary(int idx) => ChatStep.fromJson(idx, {
+          'type': 'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE',
+          'status': 'CORTEX_STEP_STATUS_DONE',
+          'ephemeralMessage': {
+            'content': 'Side question boundary',
+            'metadata': {'side_question_boundary': 'true'},
+          },
+        });
+
+        // 1. Forked parent + boundary BEFORE question.
+        final allBefore = [
+          mkUser(0, 'Parent Q', forked: true),
+          mkReply(1, 'Parent A', forked: true),
+          mkBoundary(2),
+          mkUser(3, 'Side Q'),
+          mkReply(4, 'Side A'),
+        ];
+        final visBefore = allBefore.where((s) => !s.isInternalStep).toList();
+        final p1 = partitionSideQuestionSteps(allBefore, visBefore);
+        expect(p1.inherited.map((s) => s.index).toList(), [0, 1]);
+        expect(p1.own.map((s) => s.index).toList(), [3, 4]);
+
+        // 2. Forked parent + boundary AFTER question.
+        final allAfter = [
+          mkUser(0, 'Parent Q', forked: true),
+          mkReply(1, 'Parent A', forked: true),
+          mkUser(2, 'Side Q'),
+          mkBoundary(3),
+          mkReply(4, 'Side A'),
+        ];
+        final visAfter = allAfter.where((s) => !s.isInternalStep).toList();
+        final p2 = partitionSideQuestionSteps(allAfter, visAfter);
+        expect(p2.inherited.map((s) => s.index).toList(), [0, 1]);
+        expect(p2.own.map((s) => s.index).toList(), [2, 4]);
+
+        // 3. No fork metadata, boundary AFTER question.
+        final noForkAfter = [
+          mkUser(0, 'Parent Q'),
+          mkReply(1, 'Parent A'),
+          mkUser(2, 'Side Q'),
+          mkBoundary(3),
+          mkReply(4, 'Side A'),
+        ];
+        final visNoForkAfter =
+            noForkAfter.where((s) => !s.isInternalStep).toList();
+        final p3 = partitionSideQuestionSteps(noForkAfter, visNoForkAfter);
+        expect(p3.inherited.map((s) => s.index).toList(), [0, 1]);
+        expect(p3.own.map((s) => s.index).toList(), [2, 4]);
+
+        // 4. No explicit boundary, fork metadata present.
+        final noBoundary = [
+          mkUser(0, 'Parent Q', forked: true),
+          mkReply(1, 'Parent A', forked: true),
+          mkUser(2, 'Side Q'),
+          mkReply(3, 'Side A'),
+        ];
+        final p4 = partitionSideQuestionSteps(noBoundary, noBoundary);
+        expect(p4.inherited.map((s) => s.index).toList(), [0, 1]);
+        expect(p4.own.map((s) => s.index).toList(), [2, 3]);
+
+        // 5. Optimistic step (index -1) is always in own, never inherited.
+        final optimistic = mkUser(-1, 'тест');
+        final whileGenerating = [
+          mkUser(0, 'Parent Q', forked: true),
+          mkReply(1, 'Parent A', forked: true),
+          mkBoundary(2),
+          optimistic,
+        ];
+        final visGen = whileGenerating.where((s) => !s.isInternalStep).toList();
+        final p5 = partitionSideQuestionSteps(whileGenerating, visGen);
+        expect(p5.inherited.map((s) => s.index).toList(), [0, 1]);
+        expect(p5.own.map((s) => s.text).toList(), ['тест']);
+      },
+    );
+
+    testWidgets(
+      'SplitChatPane shows Side Question: <parent title> header, inline Started from chip inside user bubble, and question visible without Show',
+      (tester) async {
+        final backend = FakeNativeBackend(
+          nativeLoaded: false,
+          serverState: 'running',
+          supportsEventWakeup: true,
+          initialSettings: const ClientSettings(autoStartServer: false),
+        );
+        final ctrl = _BtwTestController(
+          backend: backend,
+          rpcHandler: (method, body, _, _) async {
+            if (method == 'GetAllCascadeTrajectories') {
+              return {
+                'trajectorySummaries': {
+                  'parent-1': {'summary': 'Test Conversation', 'stepCount': 2},
+                },
+              };
+            }
+            if (method == 'GetCascadeTrajectorySteps') {
+              // Simulate boundary arriving AFTER the side question userInput.
+              return {
+                'steps': [
+                  {
+                    'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+                    'status': 'CORTEX_STEP_STATUS_DONE',
+                    'metadata': {
+                      'sourceTrajectoryStepInfo': {'cascadeId': 'parent-1'},
+                    },
+                    'userInput': {
+                      'items': [
+                        {'text': 'Parent message snippet'},
+                      ],
+                    },
+                  },
+                  {
+                    'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                    'status': 'CORTEX_STEP_STATUS_DONE',
+                    'metadata': {
+                      'sourceTrajectoryStepInfo': {'cascadeId': 'parent-1'},
+                    },
+                    'plannerResponse': {'response': 'Parent hidden answer'},
+                  },
+                  {
+                    'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+                    'status': 'CORTEX_STEP_STATUS_DONE',
+                    'userInput': {
+                      'items': [
+                        {'text': 'тест'},
+                      ],
+                    },
+                  },
+                  {
+                    'type': 'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE',
+                    'status': 'CORTEX_STEP_STATUS_DONE',
+                    'ephemeralMessage': {
+                      'content': 'Side question boundary',
+                      'metadata': {'side_question_boundary': 'true'},
+                    },
+                  },
+                  {
+                    'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                    'status': 'CORTEX_STEP_STATUS_DONE',
+                    'plannerResponse': {'response': 'На связи.'},
+                  },
+                ],
+              };
+            }
+            return const {};
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.initialize();
+        await ctrl.refreshConversations();
+        await ctrl.openSplitConversation('sq-after-1', isSideQuestion: true);
+
+        await tester.pumpWidget(
+          _wrap(
+            SizedBox(
+              width: 480,
+              height: 600,
+              child: SplitChatPane(controller: ctrl, onOpenFile: (_) {}),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Header shows "Side Question: <parent title>".
+        expect(find.text('Side Question: Test Conversation'), findsOneWidget);
+        // No extra bottom "Insert to main conversation" text button.
+        expect(find.text('Insert to main conversation'), findsNothing);
+        // Question is visible immediately without pressing Show.
+        expect(find.text('тест'), findsOneWidget);
+        expect(find.text('На связи.'), findsOneWidget);
+        expect(find.text('Parent hidden answer'), findsNothing);
+        // Started from chip uses parent snippet and sits inside the user's ChatStepCard.
+        final userCard = find.ancestor(
+          of: find.text('тест'),
+          matching: find.byType(ChatStepCard),
+        );
+        expect(
+          find.descendant(
+            of: userCard,
+            matching: find.text('Started from "Parent message snippet"'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: userCard, matching: find.text('Show')),
+          findsOneWidget,
+        );
+
+        // Tapping Show reveals only the inherited parent history.
+        await tester.tap(find.text('Show'));
+        await tester.pump();
+        expect(find.text('Parent hidden answer'), findsOneWidget);
+        expect(find.text('Hide'), findsOneWidget);
+      },
+    );
   });
 }

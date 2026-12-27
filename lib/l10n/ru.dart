@@ -1438,6 +1438,7 @@ const russian = <String, String>{
       'Показано 8 из {0} настроенных SSH-хостов',
   'Showing latest {0} messages': 'Показаны последние {0} сообщений',
   'Side Question': 'Побочный вопрос',
+  'Side Question: {0}': 'Побочный вопрос: {0}',
   'Side Question (/btw)': 'Побочный вопрос (/btw)',
   'Side Questions': 'Побочные вопросы',
   'Side-by-Side': 'Рядом',

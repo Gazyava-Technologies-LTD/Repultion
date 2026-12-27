@@ -215,6 +215,7 @@ class ConversationState {
   ModelOption? splitModelOverride;
 
   final List<({String cascadeId, String title})> sideQuestionEntries = [];
+  final Map<String, String> sideQuestionParentIds = {};
   final Map<String, String> conversationAnswerSnippets = {};
 
   static String cleanSnippet(String raw, {int maxChars = 40}) {

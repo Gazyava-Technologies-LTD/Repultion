@@ -1006,6 +1006,7 @@ class ChatController {
         (_, target) => target.cascadeId == cascadeId,
       );
       _state.sideQuestionEntries.removeWhere((q) => q.cascadeId == cascadeId);
+      _state.sideQuestionParentIds.remove(cascadeId);
       _state.conversations = _state.conversations
           .where((c) => c.cascadeId != cascadeId)
           .toList();
@@ -1335,6 +1336,7 @@ class ChatController {
     _state.loadingConversation = false;
     _state.busy = false;
     _state.sideQuestionEntries.clear();
+    _state.sideQuestionParentIds.clear();
     _closeSplitConversation(notify: false);
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;

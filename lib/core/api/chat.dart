@@ -49,6 +49,28 @@ mixin ChatApi {
   List<({String cascadeId, String title})> get sideQuestions =>
       conversationState.sideQuestions;
 
+  String? parentConversationIdFor(String? cascadeId) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    final recorded = conversationState.sideQuestionParentIds[cascadeId];
+    if (recorded != null && recorded.isNotEmpty) return recorded;
+    final summaryParent = conversationState
+        .summaryFor(cascadeId)
+        ?.parentConversationId
+        .trim();
+    if (summaryParent != null && summaryParent.isNotEmpty) {
+      return summaryParent;
+    }
+    if (cascadeId == conversationState.splitCascadeId) {
+      for (final step in conversationState.splitSteps) {
+        final src = step.forkSourceCascadeId;
+        if (src != null && src.isNotEmpty && src != cascadeId) {
+          return src;
+        }
+      }
+    }
+    return null;
+  }
+
   void recordConversationSnippet(String cascadeId, String rawText) =>
       conversationState.recordConversationSnippet(cascadeId, rawText);
 

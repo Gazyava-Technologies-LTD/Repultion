@@ -83,7 +83,6 @@ class _SplitChatPaneState extends State<SplitChatPane> {
                       onOpenMcpAppInSidePane: widget.onOpenMcpAppInSidePane,
                     ),
                   ),
-                  _SplitInsertBanner(controller),
                   _SplitQueue(
                     controller,
                     maxHeight: constraints.maxHeight * 0.24,
@@ -106,6 +105,117 @@ class _SplitChatPaneState extends State<SplitChatPane> {
       ),
     );
   }
+}
+
+/// Partitions visible steps of a `/btw` side question into inherited parent
+/// history and steps belonging to the side question itself.
+///
+/// Optimistic steps (`index < 0`) are always classified as own steps.
+/// Prefers `metadata.sourceTrajectoryStepInfo` (`isInheritedFromFork`) over
+/// ephemeral boundary heuristics so that boundaries arriving after the user
+/// question never swallow the `/btw` question into inherited history.
+@visibleForTesting
+({List<ChatStep> inherited, List<ChatStep> own}) partitionSideQuestionSteps(
+  List<ChatStep> allSteps,
+  List<ChatStep> visibleSteps,
+) {
+  var lastForkIdx = -1;
+  for (final s in allSteps) {
+    if (s.index >= 0 && s.isInheritedFromFork && s.index > lastForkIdx) {
+      lastForkIdx = s.index;
+    }
+  }
+  if (lastForkIdx >= 0) {
+    final inherited = <ChatStep>[];
+    final own = <ChatStep>[];
+    for (final s in visibleSteps) {
+      if (s.index >= 0 && (s.isInheritedFromFork || s.index <= lastForkIdx)) {
+        inherited.add(s);
+      } else {
+        own.add(s);
+      }
+    }
+    return (inherited: inherited, own: own);
+  }
+
+  var firstExplicitBoundary = -1;
+  var firstHeuristicBoundary = -1;
+  for (final s in allSteps) {
+    if (s.index < 0) continue;
+    if (s.isExplicitSideQuestionBoundary) {
+      if (firstExplicitBoundary < 0 || s.index < firstExplicitBoundary) {
+        firstExplicitBoundary = s.index;
+      }
+    } else if (s.isSideQuestionBoundary) {
+      if (firstHeuristicBoundary < 0 || s.index < firstHeuristicBoundary) {
+        firstHeuristicBoundary = s.index;
+      }
+    }
+  }
+  final boundaryIdx = firstExplicitBoundary >= 0
+      ? firstExplicitBoundary
+      : firstHeuristicBoundary;
+  if (boundaryIdx < 0) {
+    return (inherited: const <ChatStep>[], own: visibleSteps);
+  }
+
+  final hasUserAfterBoundary = visibleSteps.any(
+    (s) =>
+        s.kind == ChatStepKind.userInput &&
+        (s.index < 0 || s.index > boundaryIdx),
+  );
+  if (!hasUserAfterBoundary) {
+    var questionIdx = -1;
+    for (final s in visibleSteps) {
+      if (s.index >= 0 &&
+          s.index < boundaryIdx &&
+          s.kind == ChatStepKind.userInput &&
+          s.index > questionIdx) {
+        questionIdx = s.index;
+      }
+    }
+    if (questionIdx >= 0) {
+      final inherited = <ChatStep>[];
+      final own = <ChatStep>[];
+      for (final s in visibleSteps) {
+        if (s.index >= 0 && s.index < questionIdx) {
+          inherited.add(s);
+        } else {
+          own.add(s);
+        }
+      }
+      return (inherited: inherited, own: own);
+    }
+  }
+
+  final inherited = <ChatStep>[];
+  final own = <ChatStep>[];
+  for (final s in visibleSteps) {
+    if (s.index >= 0 && s.index < boundaryIdx) {
+      inherited.add(s);
+    } else {
+      own.add(s);
+    }
+  }
+  return (inherited: inherited, own: own);
+}
+
+String _resolveSideQuestionHeaderTitle(
+  BuildContext context,
+  AgyController ctrl,
+  String? cid,
+) {
+  final parentId = ctrl.parentConversationIdFor(cid) ?? ctrl.activeCascadeId;
+  if (parentId != null && parentId.isNotEmpty && parentId != cid) {
+    final parentConv = ctrl.conversations
+        .where((c) => c.cascadeId == parentId)
+        .firstOrNull;
+    final parentTitle = parentConv?.title.trim() ?? '';
+    if (parentTitle.isNotEmpty && parentTitle != 'New Conversation') {
+      return context.tr('Side Question: {0}', [parentTitle]);
+    }
+  }
+  return context.tr('Side Question');
 }
 
 String _resolveSideQuestionTitle(AgyController ctrl, String? cid) {
@@ -171,7 +281,11 @@ class _SplitHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.splitConversationChanges,
+    listenable: Listenable.merge([
+      ctrl.splitConversationChanges,
+      ctrl.sidebarChanges,
+      ctrl.mainConversationChanges,
+    ]),
     builder: (context, _) => _buildHeader(context),
   );
 
@@ -183,27 +297,27 @@ class _SplitHeader extends StatelessWidget {
         .where((c) => c.cascadeId == cid)
         .firstOrNull;
     final title = ctrl.splitIsSideQuestion
-        ? context.tr(_resolveSideQuestionTitle(ctrl, cid))
+        ? _resolveSideQuestionHeaderTitle(context, ctrl, cid)
         : (conv?.title ?? context.tr('Split View'));
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
       child: Row(
         children: [
-          Icon(
-            ctrl.splitIsSideQuestion
-                ? Icons.add_comment_outlined
-                : Icons.vertical_split_rounded,
-            color: scheme.onSurfaceVariant,
-            size: 16,
-          ),
-          const SizedBox(width: 8),
+          if (!ctrl.splitIsSideQuestion) ...[
+            Icon(
+              Icons.vertical_split_rounded,
+              color: scheme.onSurfaceVariant,
+              size: 16,
+            ),
+            const SizedBox(width: 8),
+          ],
           Expanded(
             child: Tooltip(
               message: title,
               child: Text(
                 title,
-                maxLines: 2,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.titleSmall?.copyWith(
                   color: scheme.onSurface,
@@ -256,7 +370,8 @@ class _SplitHistoryState extends State<_SplitHistory> {
   final _scrollController = SmoothScrollController(keepScrollOffset: false);
   List<ChatStep>? _cachedSteps;
   bool _cachedShowInherited = false;
-  int _cachedBoundaryIdx = -1;
+  int _cachedInheritedCount = 0;
+  bool _cachedIsSideQuestion = false;
   String? _lastHistoryCascadeId;
   bool _showInheritedContext = false;
   List<ChatTimelineEntry> _entries = const [];
@@ -283,18 +398,68 @@ class _SplitHistoryState extends State<_SplitHistory> {
   List<ChatTimelineEntry> _buildEntries(List<ChatStep> visible) =>
       buildChatTimelineEntries(visible);
 
-  int _findSideQuestionBoundaryIndex(List<ChatStep> allSteps) {
-    if (!ctrl.splitIsSideQuestion) return -1;
-    var explicitBoundary = -1;
-    var lastInherited = -1;
-    for (final s in allSteps) {
-      if (s.isSideQuestionBoundary) {
-        explicitBoundary = s.index;
-      } else if (s.isInheritedFromFork) {
-        lastInherited = s.index;
-      }
-    }
-    return explicitBoundary >= 0 ? explicitBoundary : lastInherited;
+  Widget _buildStartedFromChip(
+    BuildContext context, {
+    required String snippet,
+    required int inheritedCount,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.subdirectory_arrow_left_rounded,
+            size: 13,
+            color: scheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              snippet.isNotEmpty
+                  ? context.tr('Started from "{0}"', [snippet])
+                  : context.tr(
+                      'Started from parent conversation ({0} steps)',
+                      [inheritedCount],
+                    ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => setState(
+              () => _showInheritedContext = !_showInheritedContext,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Text(
+                _showInheritedContext
+                    ? context.tr('Hide')
+                    : context.tr('Show'),
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildHistory(BuildContext context) {
@@ -306,16 +471,24 @@ class _SplitHistoryState extends State<_SplitHistory> {
       _showInheritedContext = false;
     }
     final visible = ctrl.splitVisibleSteps;
-    final boundaryIdx = _findSideQuestionBoundaryIndex(ctrl.splitSteps);
-    final inheritedVisible = boundaryIdx >= 0
-        ? visible.where((s) => s.index <= boundaryIdx).toList(growable: false)
-        : const <ChatStep>[];
-    final effectiveVisible = (boundaryIdx >= 0 && !_showInheritedContext)
-        ? visible.where((s) => s.index > boundaryIdx).toList(growable: false)
-        : visible;
+    final isSideQuestion = ctrl.splitIsSideQuestion;
+    final partitioned = isSideQuestion
+        ? partitionSideQuestionSteps(ctrl.splitSteps, visible)
+        : (inherited: const <ChatStep>[], own: visible);
+    final inheritedVisible = partitioned.inherited;
+    final ownVisible = partitioned.own;
+    final effectiveVisible = (inheritedVisible.isNotEmpty &&
+            !_showInheritedContext)
+        ? ownVisible
+        : (inheritedVisible.isNotEmpty
+              ? [...inheritedVisible, ...ownVisible]
+              : visible);
+    final firstOwnUserStep = isSideQuestion
+        ? ownVisible.where((s) => s.kind == ChatStepKind.userInput).firstOrNull
+        : null;
 
-    if (ctrl.splitIsSideQuestion && cascadeId != null && cascadeId.isNotEmpty) {
-      final latestReply = _latestSplitReplySnippet(effectiveVisible);
+    if (isSideQuestion && cascadeId != null && cascadeId.isNotEmpty) {
+      final latestReply = _latestSplitReplySnippet(ownVisible);
       if (latestReply.isNotEmpty) {
         ctrl.recordConversationSnippet(cascadeId, latestReply);
       }
@@ -323,10 +496,12 @@ class _SplitHistoryState extends State<_SplitHistory> {
 
     if (!identical(_cachedSteps, visible) ||
         _cachedShowInherited != _showInheritedContext ||
-        _cachedBoundaryIdx != boundaryIdx) {
+        _cachedInheritedCount != inheritedVisible.length ||
+        _cachedIsSideQuestion != isSideQuestion) {
       _cachedSteps = visible;
       _cachedShowInherited = _showInheritedContext;
-      _cachedBoundaryIdx = boundaryIdx;
+      _cachedInheritedCount = inheritedVisible.length;
+      _cachedIsSideQuestion = isSideQuestion;
       _entries = _buildEntries(effectiveVisible).reversed.toList(growable: false);
       final ids = ChatTimelineEntry.idsFor(_entries.reversed);
       _entryIds = [for (final entry in _entries) ids[entry]!];
@@ -364,7 +539,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 260),
             child: Text(
-              ctrl.splitIsSideQuestion
+              isSideQuestion
                   ? context.tr('Ask a side question without interrupting the main chat.')
                   : context.tr('Waiting for response…'),
               textAlign: TextAlign.center,
@@ -376,6 +551,11 @@ class _SplitHistoryState extends State<_SplitHistory> {
         ),
       );
     }
+
+    final showInlineChip =
+        isSideQuestion &&
+        inheritedVisible.isNotEmpty &&
+        firstOwnUserStep != null;
 
     final timeline = LayoutBuilder(
       builder: (context, constraints) => ChatTimelineView(
@@ -420,6 +600,9 @@ class _SplitHistoryState extends State<_SplitHistory> {
             );
           }
 
+          final attachStartedFrom =
+              showInlineChip && identical(step, firstOwnUserStep);
+
           return ChatStepCard(
             step: step,
             showThinking: ctrl.settings.showThinking,
@@ -429,7 +612,14 @@ class _SplitHistoryState extends State<_SplitHistory> {
             turnTiming: isReply(entry)
                 ? TurnElapsedTiming.forStep(ctrl.splitSteps, step.index)
                 : null,
-            onInsertToMain: (ctrl.splitIsSideQuestion && isReply(entry))
+            userBubbleHeader: attachStartedFrom
+                ? _buildStartedFromChip(
+                    context,
+                    snippet: startedFromSnippet,
+                    inheritedCount: inheritedVisible.length,
+                  )
+                : null,
+            onInsertToMain: (isSideQuestion && isReply(entry))
                 ? () => _insertSideQuestionToMain(
                     context,
                     ctrl,
@@ -483,124 +673,54 @@ class _SplitHistoryState extends State<_SplitHistory> {
       ),
     );
 
-    if (inheritedVisible.isEmpty) return timeline;
+    final showGeneratingFooter =
+        isSideQuestion &&
+        ctrl.splitIsRunning &&
+        (entries.isEmpty ||
+            entries.first.step?.kind == ChatStepKind.userInput);
+
+    final showFallbackBanner =
+        isSideQuestion && inheritedVisible.isNotEmpty && !showInlineChip;
+
+    if (!showFallbackBanner && !showGeneratingFooter) return timeline;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHigh.withValues(alpha: 0.65),
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-              border: Border.all(
-                color: scheme.outlineVariant.withValues(alpha: 0.4),
-              ),
+        if (showFallbackBanner)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+            child: _buildStartedFromChip(
+              context,
+              snippet: startedFromSnippet,
+              inheritedCount: inheritedVisible.length,
             ),
+          ),
+        Expanded(child: timeline),
+        if (showGeneratingFooter)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.subdirectory_arrow_left_rounded,
+                AgyFourDotSpinner(
                   size: 13,
                   color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    startedFromSnippet.isNotEmpty
-                        ? context.tr('Started from "{0}"', [startedFromSnippet])
-                        : context.tr(
-                            'Started from parent conversation ({0} steps)',
-                            [inheritedVisible.length],
-                          ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
+                  semanticsLabel: context.tr('Working…'),
                 ),
                 const SizedBox(width: 8),
-                InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: () => setState(
-                    () => _showInheritedContext = !_showInheritedContext,
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    child: Text(
-                      _showInheritedContext
-                          ? context.tr('Hide')
-                          : context.tr('Show'),
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                Text(
+                  context.tr('Working…'),
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
               ],
             ),
           ),
-        ),
-        Expanded(child: timeline),
       ],
     );
   }
-}
-
-class _SplitInsertBanner extends StatelessWidget {
-  const _SplitInsertBanner(this.ctrl);
-
-  final AgyController ctrl;
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.splitConversationChanges,
-    builder: (context, _) {
-      final cid = ctrl.splitCascadeId;
-      if (!ctrl.splitIsSideQuestion ||
-          cid == null ||
-          cid.isEmpty ||
-          ctrl.splitVisibleSteps.isEmpty) {
-        return const SizedBox.shrink();
-      }
-      final scheme = Theme.of(context).colorScheme;
-      final textTheme = Theme.of(context).textTheme;
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
-        child: Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: OutlinedButton.icon(
-            onPressed: () => _insertSideQuestionToMain(context, ctrl, cid),
-            style: OutlinedButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              side: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.7),
-              ),
-              shape: ExpressiveShape.border(ExpressiveShape.small),
-            ),
-            icon: Icon(Icons.reply_rounded, size: 14, color: scheme.primary),
-            label: Text(
-              context.tr('Insert to main conversation'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: textTheme.labelSmall?.copyWith(
-                color: scheme.onSurface,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
-      );
-    },
-  );
 }
 
 class _SplitQueue extends StatelessWidget {
