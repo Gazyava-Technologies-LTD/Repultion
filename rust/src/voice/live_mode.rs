@@ -17,7 +17,9 @@ use crate::error::{CoreError, CoreResult};
 use crate::lock_or_recover;
 use crate::service::{CoreEvent, EventOwner, EventQueue};
 
-use super::audio::{spawn_capture_with_chunks, CaptureHandle, PcmChunkCallback, VOICE_SAMPLE_RATE};
+use super::audio::{
+    spawn_capture_configured, CaptureConfig, CaptureHandle, PcmChunkCallback, VOICE_SAMPLE_RATE,
+};
 use super::playback::VoicePlaybackHandle;
 use super::stream::pcm16_to_le_bytes;
 
@@ -439,7 +441,20 @@ async fn run_voice_mode_session(
     .await
     .map_err(|_| CoreError::Transport("Timed out connecting to Voice mode.".to_string()))??;
 
-    let (mut ws_reader, mut ws_writer) = ws_stream.split();
+    let (ws_reader, mut ws_writer) = ws_stream.split();
+    // Run `read_frame()` inside a dedicated task so `tokio::select!` only polls
+    // cancellation-safe `mpsc::Receiver::recv()` and never drops partial WS reads.
+    let (frame_tx, mut frame_rx) = mpsc::channel::<CoreResult<ws::WsFrame>>(64);
+    let reader_task = tokio::spawn(async move {
+        let mut ws_reader = ws_reader;
+        loop {
+            let res = ws_reader.read_frame().await;
+            let is_terminal = matches!(res, Err(_) | Ok(ws::WsFrame::Close(_, _)));
+            if frame_tx.send(res).await.is_err() || is_terminal {
+                break;
+            }
+        }
+    });
 
     let (mic_tx, mut mic_rx) = mpsc::channel::<Vec<u8>>(128);
     let mic_level_shared = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -454,7 +469,7 @@ async fn run_voice_mode_session(
     });
 
     let mic_muted_for_progress = Arc::clone(&muted_flag);
-    let capture: CaptureHandle = spawn_capture_with_chunks(
+    let capture: CaptureHandle = match spawn_capture_configured(
         input_device,
         move |level, _elapsed_ms| {
             let effective = if mic_muted_for_progress.load(Ordering::Acquire) {
@@ -465,7 +480,15 @@ async fn run_voice_mode_session(
             mic_level_for_cb.store(effective.to_bits(), Ordering::Release);
         },
         Some(on_chunk),
-    )?;
+        CaptureConfig::LIVE_STREAM,
+    ) {
+        Ok(handle) => handle,
+        Err(err) => {
+            reader_task.abort();
+            playback.stop();
+            return Err(err);
+        }
+    };
 
     let mut mic_seq: i64 = 0;
     let mut server_phase = "connecting".to_string();
@@ -517,7 +540,10 @@ async fn run_voice_mode_session(
                     break;
                 }
             }
-            frame_res = ws_reader.read_frame() => {
+            maybe_frame = frame_rx.recv() => {
+                let Some(frame_res) = maybe_frame else {
+                    break;
+                };
                 match frame_res {
                     Ok(ws::WsFrame::Binary(data)) => {
                         match proto::decode_server_messages(&data) {
@@ -729,7 +755,8 @@ async fn run_voice_mode_session(
         }
     }
 
-    // Stop capture and playback cleanly off the async worker thread.
+    // Stop reader, capture, and playback cleanly off the async worker thread.
+    reader_task.abort();
     capture.request_cancel();
     std::thread::spawn(move || capture.cancel_and_join());
     playback.stop();
@@ -1183,6 +1210,7 @@ mod ws {
 
     const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
+    #[derive(Debug)]
     pub enum WsFrame {
         Text,
         Binary(Vec<u8>),
@@ -2051,5 +2079,102 @@ mod tests {
         let close = reader.read_frame().await.unwrap();
         assert!(matches!(close, ws::WsFrame::Close(1000, _)));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dedicated_ws_reader_task_preserves_partial_frames_during_concurrent_select_events() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let key = req
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    if k.eq_ignore_ascii_case("sec-websocket-key") {
+                        Some(v.trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let accept = ws::compute_ws_accept(&key);
+            let resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\n\
+                 Upgrade: websocket\r\n\
+                 Connection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {accept}\r\n\
+                 Sec-WebSocket-Protocol: jetski-voice-proto\r\n\r\n"
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+
+            // Drip-feed a binary frame byte-by-byte while the client services timer ticks.
+            let payload: Vec<u8> = (0u8..48).collect();
+            let mut frame = vec![0x82, payload.len() as u8];
+            frame.extend_from_slice(&payload);
+            for byte in frame {
+                sock.write_all(&[byte]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            sock.write_all(&[0x88, 0x02, 0x03, 0xe8]).await.unwrap();
+        });
+
+        let conn = ws::connect_voice_ws(
+            &format!("http://127.0.0.1:{}", addr.port()),
+            "test-csrf",
+            &VoiceWsParams {
+                conversation_id: "conv-partial".to_string(),
+                voice_name: None,
+                playback_speed: 1.0,
+                plan_model: None,
+                language: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (ws_reader, _writer) = conn.split();
+        let (frame_tx, mut frame_rx) = mpsc::channel::<CoreResult<ws::WsFrame>>(8);
+        let reader_task = tokio::spawn(async move {
+            let mut ws_reader = ws_reader;
+            loop {
+                let res = ws_reader.read_frame().await;
+                let is_terminal = matches!(res, Err(_) | Ok(ws::WsFrame::Close(_, _)));
+                if frame_tx.send(res).await.is_err() || is_terminal {
+                    break;
+                }
+            }
+        });
+
+        let mut tick = tokio::time::interval(Duration::from_millis(1));
+        let mut tick_count = 0usize;
+        let mut received = Vec::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = tick.tick() => {
+                    tick_count += 1;
+                }
+                maybe_frame = frame_rx.recv() => {
+                    match maybe_frame {
+                        Some(Ok(ws::WsFrame::Binary(bytes))) => received.push(bytes),
+                        Some(Ok(ws::WsFrame::Close(1000, _))) | None => break,
+                        Some(other) => panic!("unexpected ws frame: {other:?}"),
+                    }
+                }
+            }
+        }
+        reader_task.abort();
+        server.await.unwrap();
+
+        assert!(tick_count >= 5, "select! should have fired concurrent ticks");
+        assert_eq!(received, vec![(0u8..48).collect::<Vec<u8>>()]);
     }
 }

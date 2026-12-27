@@ -458,4 +458,82 @@ void main() {
     ctrl.dismissVoiceModeError();
     expect(ctrl.voiceModeError, isNull);
   });
+
+  test(
+    'switching conversations or starting a new draft stops an active Voice mode session',
+    () async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        supportsVoiceMode: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+
+      await ctrl.selectConversation('conv-1');
+      await ctrl.startVoiceMode();
+      expect(ctrl.isVoiceModeActive, isTrue);
+      expect(ctrl.voiceModeState.cascadeId, 'conv-1');
+
+      // Switching to another conversation disconnects Voice mode from conv-1.
+      await ctrl.selectConversation('conv-2');
+      expect(ctrl.isVoiceModeActive, isFalse);
+      expect(backend.stopVoiceModeCalls, 1);
+
+      // Starting a new draft also stops an active Voice mode session.
+      await ctrl.startVoiceMode();
+      expect(ctrl.isVoiceModeActive, isTrue);
+      expect(ctrl.voiceModeState.cascadeId, 'conv-2');
+      ctrl.startNewDraft();
+      expect(ctrl.isVoiceModeActive, isFalse);
+      expect(backend.stopVoiceModeCalls, 2);
+    },
+  );
+
+  test(
+    'multiple final transcript fragments after Stop stay bound to the captured draft',
+    () async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+      final ctrl = _VoiceTestController(backend);
+      addTearDown(ctrl.dispose);
+
+      ctrl.setDraftText('conv-1', 'Base');
+      ctrl.activeCascadeId = 'conv-1';
+      await ctrl.toggleVoiceInput(targetKey: 'main');
+      expect(ctrl.voiceState.isRecording, isTrue);
+
+      // User stops recording (phase -> transcribing) and switches to conv-2.
+      await ctrl.stopVoiceRecording();
+      expect(ctrl.voiceState.isTranscribing, isTrue);
+      ctrl.activeCascadeId = 'conv-2';
+
+      // Multiple final fragments arrive before voiceState returns to idle.
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'first part',
+        'isFinal': true,
+      });
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'second part',
+        'isFinal': true,
+      });
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': VoiceState(
+          phase: VoicePhase.idle,
+          generation: ctrl.voiceState.generation,
+        ).toJson(),
+      });
+
+      expect(ctrl.getDraftText('conv-1'), 'Base first part second part');
+      expect(ctrl.getDraftText('conv-2'), '');
+    },
+  );
 }

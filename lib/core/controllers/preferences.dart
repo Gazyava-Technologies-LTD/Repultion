@@ -298,7 +298,9 @@ class ServerPreferences {
       return;
     }
     final context = _session.serverContext;
-    final desiredPreset = effectivePermissionPreset;
+    // Sync only the user's global preset so a chat-specific local override
+    // (saveAsGlobal: false) never leaks into the SSH host's global settings.
+    final desiredPreset = _globalPermissionPreset;
     try {
       final ps = await rpc('GetPermissionSettings');
       if (_session.disposed || context != _session.serverContext) return;

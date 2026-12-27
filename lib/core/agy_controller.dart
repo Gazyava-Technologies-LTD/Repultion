@@ -802,6 +802,7 @@ class AgyController extends ControllerNotifications
     callForkConversation: forkConversation,
     callExportConversationMarkdown: exportConversationMarkdown,
     refreshSlashCommands: refreshSlashCommands,
+    onActiveConversationChanged: voiceController.handleActiveConversationChanged,
     interactionNow: _interactionNow,
     interactionAnswerTimeout: _interactionAnswerTimeout,
   );

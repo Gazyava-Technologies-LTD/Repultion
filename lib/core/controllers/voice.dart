@@ -65,6 +65,7 @@ class VoiceController {
   bool _droppedAfterCancel = false;
   bool _startingRecording = false;
   bool _startingVoiceMode = false;
+  String? _startingVoiceModeCascadeId;
 
   bool get supportsVoiceMode => _backend.supportsVoiceMode;
   bool get isRecording => state.isRecording;
@@ -458,6 +459,12 @@ class VoiceController {
         if (_session.disposed || _voiceModeCancelEpoch != cancelEpoch) {
           return;
         }
+        final activeAfterCreate = _readActiveCascadeId?.call();
+        if (activeAfterCreate != null &&
+            activeAfterCreate.isNotEmpty &&
+            activeAfterCreate != cascadeId) {
+          return;
+        }
       }
       if (cascadeId == null || cascadeId.trim().isEmpty) {
         voiceModeState = VoiceModeState(
@@ -473,6 +480,7 @@ class VoiceController {
         return;
       }
 
+      _startingVoiceModeCascadeId = cascadeId;
       final started = await _backend.startVoiceModeAsync(
         cascadeId: cascadeId,
         voiceName: settings.voiceModeVoice.isEmpty
@@ -491,7 +499,12 @@ class VoiceController {
         }
         return;
       }
-      if (_voiceModeCancelEpoch != cancelEpoch) {
+      final currentActiveId = _readActiveCascadeId?.call();
+      final switchedAway =
+          currentActiveId != null &&
+          currentActiveId.isNotEmpty &&
+          currentActiveId != cascadeId;
+      if (_voiceModeCancelEpoch != cancelEpoch || switchedAway) {
         if (started.isActive) {
           try {
             final stopped = _backend.stopVoiceMode();
@@ -526,7 +539,24 @@ class VoiceController {
       _emit();
     } finally {
       _startingVoiceMode = false;
+      _startingVoiceModeCascadeId = null;
     }
+  }
+
+  /// Stops an active or connecting Voice mode session when the user switches
+  /// to a different conversation or starts a fresh draft so audio never stays
+  /// bound to the previous conversation.
+  void handleActiveConversationChanged(String? nextCascadeId) {
+    if (_session.disposed) return;
+    if (!voiceModeState.isActive && !_startingVoiceMode) return;
+    final boundId = voiceModeState.cascadeId ?? _startingVoiceModeCascadeId;
+    if (nextCascadeId != null &&
+        nextCascadeId.isNotEmpty &&
+        boundId != null &&
+        boundId == nextCascadeId) {
+      return;
+    }
+    stopVoiceMode();
   }
 
   void stopVoiceMode() {
@@ -682,7 +712,7 @@ class VoiceController {
           (next.error == null || next.error!.isEmpty)) {
         _deliverTranscript(targetKey, leftoverInterim, clearTarget: true);
       } else if (_capturedTargetGeneration == null ||
-          next.generation > _capturedTargetGeneration!) {
+          next.generation >= _capturedTargetGeneration!) {
         _clearCapturedTarget();
       }
       if (previousPhase == VoicePhase.installing ||
@@ -714,10 +744,13 @@ class VoiceController {
     }
     if (text.isEmpty) return;
 
+    // Keep the captured draft target until the voice session transitions to
+    // idle (or is cancelled) so multiple final fragments after Stop stay bound
+    // to the originating draft even if the user switched conversations.
     _deliverTranscript(
       targetKey,
       text,
-      clearTarget: !state.isRecording,
+      clearTarget: false,
     );
   }
 

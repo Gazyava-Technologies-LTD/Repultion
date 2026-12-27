@@ -50,6 +50,7 @@ class ChatController {
     required this._callForkConversation,
     required this._callExportConversationMarkdown,
     required this._refreshSlashCommands,
+    this._onActiveConversationChanged,
     DateTime Function()? interactionNow,
     Duration? interactionAnswerTimeout,
   }) : _interactionNow = interactionNow ?? DateTime.now,
@@ -103,6 +104,7 @@ class ChatController {
   final Future<void> Function(String) _callForkConversation;
   final Future<String?> Function(String) _callExportConversationMarkdown;
   final Future<void> Function() _refreshSlashCommands;
+  final void Function(String? nextCascadeId)? _onActiveConversationChanged;
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
@@ -434,7 +436,10 @@ class ChatController {
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
-    if (switching) _releaseInactiveCaches();
+    if (switching) {
+      _onActiveConversationChanged?.call(cascadeId);
+      _releaseInactiveCaches();
+    }
     if (_state.activeIsCloud != prevIsCloud) {
       unawaited(_refreshSlashCommands());
     }
@@ -561,7 +566,10 @@ class ChatController {
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
-    if (switching) _releaseInactiveCaches();
+    if (switching) {
+      _onActiveConversationChanged?.call(null);
+      _releaseInactiveCaches();
+    }
     if (_state.activeIsCloud != prevIsCloud && _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());
     }

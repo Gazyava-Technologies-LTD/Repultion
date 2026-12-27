@@ -97,6 +97,50 @@ void main() {
     },
   );
 
+  test(
+    'chat-specific Turbo override does not leak into global SSH permission settings',
+    () async {
+      final backend = _RoutingBackend();
+      final controller = await _initializeController(backend);
+
+      // Local global preset stays AUTO; only the current local chat overrides Turbo.
+      await controller.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_AUTO',
+        saveAsGlobal: true,
+      );
+      await controller.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_TURBO',
+        saveAsGlobal: false,
+      );
+      expect(
+        controller.globalPermissionPreset,
+        'AGENT_PERMISSION_PRESET_AUTO',
+      );
+      expect(
+        controller.effectivePermissionPreset,
+        'AGENT_PERMISSION_PRESET_TURBO',
+      );
+
+      backend.rpcCalls.clear();
+      backend.rpcBodies.clear();
+
+      await controller.selectRemoteHost('rem-1');
+
+      expect(
+        backend.rpcCalls,
+        contains(('GetPermissionSettings', _firstRemoteService)),
+      );
+      expect(
+        backend.rpcCalls,
+        isNot(contains(('UpdatePermissionSettings', _firstRemoteService))),
+      );
+      expect(
+        controller.globalPermissionPreset,
+        'AGENT_PERMISSION_PRESET_AUTO',
+      );
+    },
+  );
+
   test('permission and environment RPCs keep their remote routing', () async {
     final backend = _RoutingBackend();
     final controller = await _initializeController(backend);
