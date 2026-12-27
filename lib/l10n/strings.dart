@@ -2,9 +2,9 @@ import 'package:flutter/widgets.dart';
 
 import 'messages.dart';
 
-export 'messages.dart' show translate;
+export 'messages.dart' show russianPlural, translate;
 
-const supportedUiLocales = [Locale('en'), Locale('lv')];
+const supportedUiLocales = [Locale('en'), Locale('lv'), Locale('ru')];
 
 extension LocalizedText on BuildContext {
   String get uiLanguage =>
