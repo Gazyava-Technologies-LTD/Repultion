@@ -68,6 +68,7 @@ jobs:
         shell: bash
         run: |
           bash tool/compute_version_test.sh
+          bash tool/prepare_gentoo_test.sh
           bash tool/check_doc_links.sh
       - name: Test Windows portable handoff script
         if: runner.os == 'Windows'
@@ -176,6 +177,10 @@ jobs:
           pattern: desktop-*
           merge-multiple: true
           path: dist
+      - name: Prepare the Gentoo repository from the tested bundle
+        env:
+          TAG: ${{ needs.desktop.outputs.tag }}
+        run: bash tool/prepare_gentoo.sh "$TAG" dist
       - name: Publish the tested main commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -214,6 +219,7 @@ jobs:
           cd dist
           assets=(
             Repultion-linux-x64.tar.gz
+            repultion-gentoo.zip
             Repultion-windows-x64.zip
             Repultion-windows-x64-setup.exe
           )
