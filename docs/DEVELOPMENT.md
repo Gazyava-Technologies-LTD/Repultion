@@ -1,3 +1,5 @@
+[English](DEVELOPMENT.en.md) · **Русский** · [Latviešu](DEVELOPMENT.lv.md)
+
 # Разработка и сборка
 
 ## Необходимые инструменты
@@ -84,6 +86,8 @@ flutter analyze --no-pub
 flutter test --no-pub
 ```
 
+Для проверки английского и латышского интерфейса запустите `flutter test --no-pub test/ui/localization_test.dart test/ui/layout_sweep_test.dart`. Тесты проверяют сохранение языка, поиск по настройкам, подстановку значений и обе темы при разных размерах окна и масштабах текста.
+
 Проверку снимка зависимостей Nix запустите в Bash. Для сравнения снимка нужны `yq` v4 и `jq`.
 
 ```bash
@@ -124,3 +128,6 @@ diff -u <(yq -o=json '.' pubspec.lock | jq -S .) <(jq -S . nix/pubspec.lock.json
 5. **Примечание про Authenticode для Windows (`setup.exe`)**:
    - Подпись `minisign` защищает целостность и подлинность `SHA256SUMS` внутри автообновления Repultion, но не заменяет подпись Windows Authenticode для `Repultion-windows-x64-setup.exe` и `repultion.exe`. Чтобы убрать предупреждения SmartScreen при ручной установке, потребуется отдельный сертификат подписи кода (OV/EV или Azure Trusted Signing) и шаг `signtool` в Windows-сборке.
 
+## Gentoo
+
+[Установка и обновление через Portage](../tool/gentoo/README.ru.md). Задание `publish` запускает `bash tool/prepare_gentoo.sh "$TAG" dist` до вычисления контрольных сумм. Скрипт проверяет структуру Linux-архива, обновляет версию ebuild и `Manifest` во временной копии, затем создаёт `dist/repultion-gentoo.zip`. Отдельная ветка не нужна. Для проверки запустите `bash tool/prepare_gentoo_test.sh` и `bash tool/check_doc_links.sh`.
