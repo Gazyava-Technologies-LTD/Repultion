@@ -712,7 +712,7 @@ class VoiceController {
           (next.error == null || next.error!.isEmpty)) {
         _deliverTranscript(targetKey, leftoverInterim, clearTarget: true);
       } else if (_capturedTargetGeneration == null ||
-          next.generation >= _capturedTargetGeneration!) {
+          next.generation > _capturedTargetGeneration!) {
         _clearCapturedTarget();
       }
       if (previousPhase == VoicePhase.installing ||
