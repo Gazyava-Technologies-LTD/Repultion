@@ -28,7 +28,9 @@ HTML_ATTR_RE = re.compile(r"""\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')""", r
 def collect_markdown_files(args: list[str]) -> list[Path]:
     if args:
         return [Path(a) for a in args]
-    files = [Path("README.md"), Path("CONTRIBUTING.md")]
+    files = sorted(Path(".").glob("README*.md"))
+    files.extend(sorted(Path(".").glob("CONTRIBUTING*.md")))
+    files.extend(sorted(Path("tool/gentoo").glob("README*.md")))
     docs_dir = Path("docs")
     if docs_dir.is_dir():
         files.extend(sorted(docs_dir.rglob("*.md")))

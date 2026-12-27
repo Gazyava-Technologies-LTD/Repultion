@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../l10n/messages.dart';
 import '../agy_ffi.dart';
 import '../session.dart';
 
@@ -108,6 +109,11 @@ class TrayLifecycle {
     required String title,
     required String body,
   }) => _invoke('showNotification', {'title': title, 'body': body});
+
+  Future<void> setMenuLanguage(String language) => _invoke('setMenuLabels', [
+    translate(language, 'Open Repultion'),
+    translate(language, 'Quit Repultion'),
+  ]);
 
   Future<void> setThemeMode(String mode) async {
     if (_session.disposed) return;

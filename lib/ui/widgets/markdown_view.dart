@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -613,7 +614,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
           items.insert(
             0,
             ContextMenuButtonItem(
-              label: 'Add to Chat',
+              label: context.tr('Add to Chat'),
               onPressed: () {
                 ContextMenuController.removeAny();
                 widget.onAddToChat!(quote);
@@ -2249,7 +2250,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
-                    child: Text(_showSource ? 'Diagram' : 'Source'),
+                    child: Text(_showSource ? context.tr('Diagram') : context.tr('Source')),
                   ),
                   const SizedBox(width: 4),
                 ],
@@ -2591,7 +2592,7 @@ class _MarkdownImageCard extends StatelessWidget {
           fit: BoxFit.contain,
           errorBuilder: (_, _, _) => _brokenPlaceholder(
             context,
-            'Unable to load image from ${remoteUri.host}',
+            context.tr('Unable to load image from {0}', [remoteUri.host]),
           ),
         );
       }
@@ -2688,7 +2689,7 @@ class _MarkdownImageCard extends StatelessWidget {
                                           Navigator.of(dialogContext).pop();
                                           unawaited(openVerifiedFile());
                                         },
-                                        child: const Text('Open in Inspector'),
+                                        child: Text(dialogContext.tr('Open in Inspector')),
                                       ),
                                   ],
                                 ),
@@ -2733,7 +2734,7 @@ class _MarkdownImageCard extends StatelessWidget {
                             vertical: 2,
                           ),
                           child: Text(
-                            'Inspect',
+                            context.tr('Inspect'),
                             style: textTheme.labelSmall?.copyWith(
                               color: scheme.primary,
                               fontWeight: FontWeight.w600,
@@ -2861,7 +2862,7 @@ class _QuietCopyButtonState extends State<_QuietCopyButton> {
             ),
             const SizedBox(width: 4),
             Text(
-              _copied ? 'Copied' : 'Copy',
+              _copied ? context.tr('Copied') : context.tr('Copy'),
               style: textTheme.labelSmall?.copyWith(
                 color: _copied ? scheme.primary : scheme.onSurfaceVariant,
               ),

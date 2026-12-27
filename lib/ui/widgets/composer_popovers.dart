@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/strings.dart';
 import '../../core/models.dart';
 import 'agy_search_field.dart';
 import 'popover_motion.dart';
@@ -63,7 +64,7 @@ class _AddContextButtonState extends State<AddContextButton> {
         button: true,
         enabled: widget.enabled,
         child: Tooltip(
-          message: 'Add context',
+          message: context.tr('Add context'),
           child: Material(
             color: _portalCtrl.isShowing
                 ? scheme.surfaceContainerHigh
@@ -123,14 +124,14 @@ class _AddContextButtonState extends State<AddContextButton> {
                       Padding(
                         padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
                         child: Text(
-                          'Add Context',
+                          context.tr('Add Context'),
                           style: Theme.of(context).textTheme.titleSmall,
                         ),
                       ),
                       _row(
                         context,
                         icon: Icons.attach_file_rounded,
-                        label: 'Files',
+                        label: context.tr('Files'),
                         onTap: () {
                           _close();
                           widget.onPickFiles();
@@ -139,7 +140,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       _row(
                         context,
                         icon: Icons.folder_outlined,
-                        label: 'Folder',
+                        label: context.tr('Folder'),
                         onTap: () {
                           _close();
                           widget.onPickFolder();
@@ -148,7 +149,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       _row(
                         context,
                         icon: Icons.alternate_email_rounded,
-                        label: 'Mentions',
+                        label: context.tr('Mentions'),
                         onTap: () {
                           _close();
                           widget.onInsertMention();
@@ -157,7 +158,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       _row(
                         context,
                         icon: Icons.edit_note_rounded,
-                        label: 'Actions',
+                        label: context.tr('Actions'),
                         onTap: () {
                           _close();
                           widget.onInsertAction();
@@ -166,7 +167,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       _row(
                         context,
                         icon: Icons.language_rounded,
-                        label: 'Browser',
+                        label: context.tr('Browser'),
                         onTap: () {
                           _close();
                           widget.onInsertBrowser();
@@ -177,7 +178,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                         icon: Icons.add_to_drive_rounded,
                         label: 'Drive',
                         trailing: Text(
-                          'Set up',
+                          context.tr('Set up'),
                           textAlign: TextAlign.end,
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                 color: scheme.primary,
@@ -309,7 +310,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
 
     final label = isSsh
         ? activeSsh.displayName
-        : (isCloud ? 'Remote' : 'This Computer');
+        : (isCloud ? context.tr('Remote') : context.tr('This Computer'));
     final icon = isSsh
         ? Icons.terminal_rounded
         : (isCloud ? Icons.cloud_outlined : Icons.desktop_windows_outlined);
@@ -441,8 +442,8 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                       _envOption(
                         context,
                         icon: Icons.desktop_windows_outlined,
-                        title: 'This Computer',
-                        subtitle: 'Run locally with your files and tools.',
+                        title: context.tr('This Computer'),
+                        subtitle: context.tr('Run locally with your files and tools.'),
                         selected: !isSsh && !widget.isCloud,
                         onTap: () {
                           _close();
@@ -461,12 +462,12 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                           return _envOption(
                             context,
                             icon: Icons.cloud_outlined,
-                            title: 'Remote',
+                            title: context.tr('Remote'),
                             subtitle: cloudEnabled
-                                ? 'Run in a remote sandbox environment.'
+                                ? context.tr('Run in a remote sandbox environment.')
                                 : (reason != null && reason.isNotEmpty
                                       ? reason
-                                      : 'Remote sandbox environment is unavailable.'),
+                                      : context.tr('Remote sandbox environment is unavailable.')),
                             selected: !isSsh && widget.isCloud,
                             enabled: cloudEnabled,
                             onTap: () {
@@ -496,7 +497,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                           Padding(
                             padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
                             child: Text(
-                              'SSH Hosts',
+                              context.tr('SSH Hosts'),
                               style: textTheme.labelSmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                                 fontWeight: FontWeight.w600,
@@ -560,7 +561,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        'Connect to SSH Host…',
+                                        context.tr('Connect to SSH Host…'),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: textTheme.labelMedium?.copyWith(
@@ -657,7 +658,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
               ),
               if (onDisconnect != null)
                 Tooltip(
-                  message: 'Disconnect',
+                  message: context.tr('Disconnect'),
                   child: InkResponse(
                     radius: 14,
                     onTap: onDisconnect,
@@ -849,7 +850,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 160),
                     child: Text(
-                      sel != null ? sel.name : 'No Project',
+                      sel != null ? sel.name : context.tr('No Project'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -918,7 +919,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
                       child: AgySearchField(
                         controller: _searchCtrl,
-                        hintText: 'Search Projects',
+                        hintText: context.tr('Search Projects'),
                         focusNode: _searchFocus,
                         autofocus: true,
                         onChanged: (v) => setState(() => _query = v.trim()),
@@ -953,7 +954,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                                 vertical: 10,
                               ),
                               child: Text(
-                                'No matching projects',
+                                context.tr('No matching projects'),
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(color: scheme.onSurfaceVariant),
                               ),
@@ -970,7 +971,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           _projectRow(
                             context,
                             icon: Icons.create_new_folder_outlined,
-                            label: 'New Project',
+                            label: context.tr('New Project'),
                             selected: false,
                             onTap: () {
                               _close();
@@ -980,7 +981,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           _projectRow(
                             context,
                             icon: Icons.folder_off_outlined,
-                            label: 'No Project',
+                            label: context.tr('No Project'),
                             selected: widget.selected == null,
                             onTap: () {
                               _close();

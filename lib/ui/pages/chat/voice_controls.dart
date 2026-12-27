@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -90,13 +91,13 @@ class ComposerVoiceButton extends StatelessWidget {
 
         if (isRecordingHere) {
           onPressed = () => controller.stopVoiceRecording();
-          tooltip = 'Stop recording and transcribe (Esc to cancel)';
+          tooltip = context.tr('Stop recording and transcribe (Esc to cancel)');
           backgroundColor = scheme.errorContainer;
           foregroundColor = scheme.onErrorContainer;
           icon = const Icon(Icons.stop_rounded, size: 18);
         } else if (isTranscribingHere) {
           onPressed = () => controller.cancelVoiceInput();
-          tooltip = 'Transcribing… (click or Esc to cancel)';
+          tooltip = context.tr('Transcribing… (click or Esc to cancel)');
           backgroundColor = scheme.secondaryContainer;
           foregroundColor = scheme.onSecondaryContainer;
           icon = SizedBox(
@@ -115,7 +116,7 @@ class ComposerVoiceButton extends StatelessWidget {
           );
         } else if (isCancelling) {
           onPressed = null;
-          tooltip = 'Cancelling…';
+          tooltip = context.tr('Cancelling…');
           backgroundColor = scheme.surfaceContainerHigh;
           foregroundColor = scheme.onSurfaceVariant;
           icon = SizedBox(
@@ -134,7 +135,7 @@ class ComposerVoiceButton extends StatelessWidget {
           );
         } else if (activeElsewhere) {
           onPressed = null;
-          tooltip = 'Voice input is active in another pane';
+          tooltip = context.tr('Voice input is active in another pane');
           backgroundColor = Colors.transparent;
           foregroundColor = scheme.onSurface.withValues(alpha: 0.38);
           icon = const Icon(Icons.mic_off_outlined, size: 18);
@@ -145,7 +146,7 @@ class ComposerVoiceButton extends StatelessWidget {
                   isSplit: isSplit,
                 )
               : null;
-          tooltip = enabled ? 'Voice input' : 'Start server to use voice input';
+          tooltip = enabled ? context.tr('Voice input') : context.tr('Start server to use voice input');
           backgroundColor = Colors.transparent;
           foregroundColor = enabled
               ? scheme.onSurfaceVariant
@@ -327,7 +328,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                         vertical: 4,
                       ),
                     ),
-                    child: const Text('Cancel'),
+                    child: Text(context.tr('Cancel')),
                   ),
                   FilledButton.tonal(
                     onPressed: () => controller.stopVoiceRecording(),
@@ -340,7 +341,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                       backgroundColor: scheme.errorContainer,
                       foregroundColor: scheme.onErrorContainer,
                     ),
-                    child: const Text('Done'),
+                    child: Text(context.tr('Done')),
                   ),
                 ],
               ),
@@ -395,7 +396,7 @@ class ComposerVoiceStrip extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  state.statusMessage ?? 'Transcribing audio…',
+                  context.tr(state.statusMessage ?? 'Transcribing audio…'),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
@@ -409,7 +410,7 @@ class ComposerVoiceStrip extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             ),
-            child: const Text('Cancel'),
+            child: Text(context.tr('Cancel')),
           ),
         ],
       ),
@@ -443,7 +444,7 @@ class ComposerVoiceStrip extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              state.statusMessage ?? 'Cancelling…',
+              context.tr(state.statusMessage ?? 'Cancelling…'),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
@@ -479,7 +480,7 @@ class ComposerVoiceStrip extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           IconButton(
-            tooltip: 'Dismiss error',
+            tooltip: context.tr('Dismiss error'),
             visualDensity: VisualDensity.compact,
             padding: const EdgeInsets.all(4),
             constraints: const BoxConstraints(),
@@ -672,11 +673,14 @@ class ComposerVoiceModeBar extends StatelessWidget {
         : state.micLevel;
 
     final statusLabel = switch (state.phase) {
-      VoiceModePhase.connecting => state.statusMessage ?? 'Connecting…',
-      VoiceModePhase.retrying => state.statusMessage ?? 'Reconnecting…',
-      VoiceModePhase.stopping => state.statusMessage ?? 'Ending…',
-      VoiceModePhase.speaking => 'Speaking',
-      VoiceModePhase.listening => state.muted ? 'Muted' : 'Listening',
+      VoiceModePhase.connecting =>
+        context.tr(state.statusMessage ?? 'Connecting…'),
+      VoiceModePhase.retrying =>
+        context.tr(state.statusMessage ?? 'Reconnecting…'),
+      VoiceModePhase.stopping => context.tr(state.statusMessage ?? 'Ending…'),
+      VoiceModePhase.speaking => context.tr('Speaking'),
+      VoiceModePhase.listening =>
+        state.muted ? context.tr('Muted') : context.tr('Listening'),
       VoiceModePhase.idle => '',
     };
 
@@ -778,7 +782,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Tooltip(
-                      message: 'Playback speed (${state.formattedSpeed})',
+                      message: context.tr('Playback speed ({0})', [state.formattedSpeed]),
                       child: Material(
                         color: scheme.surfaceContainerHighest.withValues(
                           alpha: 0.7,
@@ -815,8 +819,8 @@ class ComposerVoiceModeBar extends StatelessWidget {
                     ),
                     Tooltip(
                       message: state.muted
-                          ? 'Unmute microphone'
-                          : 'Mute microphone',
+                          ? context.tr('Unmute microphone')
+                          : context.tr('Mute microphone'),
                       child: IconButton(
                         key: const ValueKey('btn_voice_mode_mute'),
                         onPressed: isStopping
@@ -846,7 +850,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
                       ),
                     ),
                     Tooltip(
-                      message: 'End Voice mode (Esc)',
+                      message: context.tr('End Voice mode (Esc)'),
                       child: FilledButton.tonalIcon(
                         key: const ValueKey('btn_voice_mode_end'),
                         onPressed: isStopping ? null : controller.stopVoiceMode,
@@ -867,7 +871,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
                           ),
                         ),
                         icon: const Icon(Icons.close_rounded, size: 15),
-                        label: const Text('End'),
+                        label: Text(context.tr('End')),
                       ),
                     ),
                   ],
@@ -927,7 +931,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
             ),
             const SizedBox(width: 4),
             IconButton(
-              tooltip: 'Dismiss Voice mode error',
+              tooltip: context.tr('Dismiss Voice mode error'),
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.all(4),
               constraints: const BoxConstraints(),

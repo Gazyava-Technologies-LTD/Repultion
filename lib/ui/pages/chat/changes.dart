@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -67,7 +68,7 @@ class TurnFilesChangedCard extends StatelessWidget {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            '${turnChanges.files} ${turnChanges.files == 1 ? 'file' : 'files'} changed',
+                            context.tr(turnChanges.files == 1 ? '{0} file changed' : '{0} files changed', [turnChanges.files]),
                             style: Theme.of(context).textTheme.labelMedium
                                 ?.copyWith(
                                   color: scheme.onSurface,
@@ -144,7 +145,7 @@ class TurnFilesChangedCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            'Review',
+                            context.tr('Review'),
                             style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(
                                   color: scheme.onSurface,

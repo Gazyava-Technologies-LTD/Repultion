@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Repultion</title>
+  <defs>
+    <mask id="outline-mask" maskUnits="userSpaceOnUse">
+      <rect width="1024" height="1024" fill="black"/>
+      <path d="M 216.15 307.03 L 216.15 796.93 A 96.77 96.77 0 0 0 409.70 796.93 L 409.70 667.54 A 17.13 17.13 0 0 1 440.58 657.31 L 603.38 876.00 A 43.15 43.15 0 0 0 637.99 893.39 L 779.21 893.39 A 35.54 35.54 0 0 0 807.87 836.83 L 667.60 645.55 A 17.77 17.77 0 0 1 672.96 619.71 A 261.45 261.45 0 0 0 541.06 132.52 L 410.34 132.52" fill="none" stroke="white" stroke-width="74.88" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 244.07 200.42 Q 266.92 167.42 303.72 149.65" fill="none" stroke="white" stroke-width="74.88" stroke-linecap="round"/>
+    </mask>
+
+    <clipPath id="inner-clip" clipPathUnits="userSpaceOnUse">
+      <path d="M 415.41 286.72 L 532.18 286.72 A 106.61 106.61 0 0 1 532.18 499.94 L 415.41 499.94 A 43.15 43.15 0 0 1 372.26 456.79 L 372.26 329.87 A 43.15 43.15 0 0 1 415.41 286.72 Z"/>
+    </clipPath>
+
+    <linearGradient id="outer-base" x1="20%" y1="90%" x2="80%" y2="10%">
+      <stop offset="0%" stop-color="#3B7EF5"/>
+      <stop offset="48%" stop-color="#48B294"/>
+      <stop offset="100%" stop-color="#F7B733"/>
+    </linearGradient>
+
+    <radialGradient id="lobe-blue-bot" cx="48%" cy="88%" r="48%">
+      <stop offset="0%" stop-color="#3B7EF5" stop-opacity="1"/>
+      <stop offset="52%" stop-color="#3E82F4" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#3E82F4" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lobe-green-left" cx="22%" cy="46%" r="36%">
+      <stop offset="0%" stop-color="#42BA7E" stop-opacity="1"/>
+      <stop offset="55%" stop-color="#45B686" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#45B686" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lobe-teal-peak" cx="44%" cy="66%" r="22%">
+      <stop offset="0%" stop-color="#45B39E" stop-opacity="0.92"/>
+      <stop offset="65%" stop-color="#45B39E" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#45B39E" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lobe-gold-top" cx="48%" cy="13%" r="34%">
+      <stop offset="0%" stop-color="#FCC12C" stop-opacity="1"/>
+      <stop offset="55%" stop-color="#F8B534" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#F8B534" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lobe-olive-pill" cx="26%" cy="20%" r="16%">
+      <stop offset="0%" stop-color="#A8C05E" stop-opacity="0.92"/>
+      <stop offset="60%" stop-color="#C2BF56" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#C2BF56" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lobe-coral-right" cx="84%" cy="40%" r="36%">
+      <stop offset="0%" stop-color="#F45549" stop-opacity="1"/>
+      <stop offset="52%" stop-color="#F3604D" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#F3604D" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lobe-mauve-waist" cx="68%" cy="63%" r="22%">
+      <stop offset="0%" stop-color="#8B78A3" stop-opacity="0.88"/>
+      <stop offset="60%" stop-color="#767BC0" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#767BC0" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="inner-base" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3E82F4"/>
+      <stop offset="50%" stop-color="#8CB584"/>
+      <stop offset="100%" stop-color="#F7A73B"/>
+    </linearGradient>
+
+    <radialGradient id="inner-green" cx="38%" cy="32%" r="19%">
+      <stop offset="0%" stop-color="#58BC7A" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#58BC7A" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="inner-blue" cx="44%" cy="49%" r="15%">
+      <stop offset="0%" stop-color="#3E80F5" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#3E80F5" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="inner-gold" cx="53%" cy="29%" r="16%">
+      <stop offset="0%" stop-color="#FCC12C" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#FCC12C" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="inner-coral" cx="62%" cy="41%" r="17%">
+      <stop offset="0%" stop-color="#F2564B" stop-opacity="1"/>
+      <stop offset="55%" stop-color="#ED6051" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#ED6051" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g mask="url(#outline-mask)">
+    <rect width="1024" height="1024" fill="url(#outer-base)"/>
+    <rect width="1024" height="1024" fill="url(#lobe-blue-bot)"/>
+    <rect width="1024" height="1024" fill="url(#lobe-green-left)"/>
+    <rect width="1024" height="1024" fill="url(#lobe-teal-peak)"/>
+    <rect width="1024" height="1024" fill="url(#lobe-gold-top)"/>
+    <rect width="1024" height="1024" fill="url(#lobe-olive-pill)"/>
+    <rect width="1024" height="1024" fill="url(#lobe-coral-right)"/>
+    <rect width="1024" height="1024" fill="url(#lobe-mauve-waist)"/>
+  </g>
+
+  <g clip-path="url(#inner-clip)">
+    <rect x="372.26" y="286.72" width="266.53" height="213.22" fill="url(#inner-base)"/>
+    <rect width="1024" height="1024" fill="url(#inner-green)"/>
+    <rect width="1024" height="1024" fill="url(#inner-blue)"/>
+    <rect width="1024" height="1024" fill="url(#inner-gold)"/>
+    <rect width="1024" height="1024" fill="url(#inner-coral)"/>
+  </g>
+</svg>

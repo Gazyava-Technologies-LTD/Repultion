@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,8 +22,8 @@ class AppearanceSettings extends StatelessWidget {
     return pageShell(
       context,
       page: SettingsPageId.appearance,
-      title: 'Appearance',
-      subtitle: 'Customize theme mode, dynamic color, and chat presentation.',
+      title: context.tr('Appearance'),
+      subtitle: context.tr('Customize theme mode, dynamic color, and chat presentation.'),
       children: [
         ..._buildTheme(context),
         ..._buildChatDisplay(context),
@@ -34,16 +35,16 @@ class AppearanceSettings extends StatelessWidget {
     final settings = ctrl.settings;
     final activePluginTheme = ctrl.activePluginTheme;
     return [
-      const SettingsHeading('Theme'),
+      SettingsHeading(context.tr('Theme')),
       if (activePluginTheme != null) ...[
         ExpressiveNotice(
           color: Theme.of(context).colorScheme.primary,
           icon: Icons.palette_outlined,
           text:
-              'Plugin theme active: ${activePluginTheme.label.isNotEmpty ? activePluginTheme.label : activePluginTheme.id}',
+              context.tr('Plugin theme active: {0}', [activePluginTheme.label.isNotEmpty ? activePluginTheme.label : activePluginTheme.id]),
           action: FilledButton.tonal(
             onPressed: () => ctrl.setActivePluginTheme(null),
-            child: const Text('Reset'),
+            child: Text(context.tr('Reset')),
           ),
         ),
         const SizedBox(height: 8),
@@ -52,14 +53,14 @@ class AppearanceSettings extends StatelessWidget {
         children: [
           settingTile(
             context,
-            title: 'Theme mode',
-            subtitle: 'Match your operating system or force Light / Dark.',
+            title: context.tr('Theme mode'),
+            subtitle: context.tr('Match your operating system or force Light / Dark.'),
             action: choiceGroup(
               context,
-              options: const [
-                ('system', 'System'),
-                ('light', 'Light'),
-                ('dark', 'Dark'),
+              options: [
+                ('system', context.tr('System')),
+                ('light', context.tr('Light')),
+                ('dark', context.tr('Dark')),
               ],
               selected: settings.themeMode,
               onSelected: (v) => ctrl.updateClientSettings(
@@ -89,7 +90,7 @@ class AppearanceSettings extends StatelessWidget {
                         children: [
                           Expanded(
                             child: Text(
-                              'Use system dynamic color',
+                              context.tr('Use system dynamic color'),
                               style: Theme.of(context).textTheme.bodyMedium
                                   ?.copyWith(fontWeight: FontWeight.w600),
                             ),
@@ -117,7 +118,7 @@ class AppearanceSettings extends StatelessWidget {
                   children: [
                     for (final (argb, label) in kAgySeedPalette)
                       _ColorOption(
-                        label: label,
+                        label: context.tr(label),
                         color: Color(argb),
                         selected:
                             activePluginTheme == null &&
@@ -144,13 +145,13 @@ class AppearanceSettings extends StatelessWidget {
   List<Widget> _buildChatDisplay(BuildContext context) {
     final settings = ctrl.settings;
     return [
-      const SettingsHeading('Chat Display'),
+      SettingsHeading(context.tr('Chat Display')),
       SettingsGroup(
         children: [
           switchTile(
             context,
-            title: 'Show model thinking blocks',
-            subtitle: 'Display collapsible Thought process timers in replies.',
+            title: context.tr('Show model thinking blocks'),
+            subtitle: context.tr('Display collapsible Thought process timers in replies.'),
             value: settings.showThinking,
             onChanged: (v) => ctrl.updateClientSettings(
               settings.copyWith(showThinking: v),
@@ -158,8 +159,8 @@ class AppearanceSettings extends StatelessWidget {
           ),
           switchTile(
             context,
-            title: 'Show tool execution steps',
-            subtitle: 'Show command runs, file reads, and MCP calls inline.',
+            title: context.tr('Show tool execution steps'),
+            subtitle: context.tr('Show command runs, file reads, and MCP calls inline.'),
             value: settings.showToolSteps,
             onChanged: (v) => ctrl.updateClientSettings(
               settings.copyWith(showToolSteps: v),
@@ -167,8 +168,8 @@ class AppearanceSettings extends StatelessWidget {
           ),
           switchTile(
             context,
-            title: 'Show context window indicator',
-            subtitle: 'Display remaining context window usage in the chat header.',
+            title: context.tr('Show context window indicator'),
+            subtitle: context.tr('Display remaining context window usage in the chat header.'),
             value: settings.showContextWindow,
             onChanged: (v) => ctrl.updateClientSettings(
               settings.copyWith(showContextWindow: v),
@@ -176,16 +177,16 @@ class AppearanceSettings extends StatelessWidget {
           ),
           settingTile(
             context,
-            title: 'Conversation width',
-            subtitle: 'Maximum reading column width for chat messages.',
+            title: context.tr('Conversation width'),
+            subtitle: context.tr('Maximum reading column width for chat messages.'),
             action: choiceGroup(
               context,
               selected: settings.conversationWidth,
-              options: const [
-                ('compact', 'Compact'),
-                ('standard', 'Standard'),
-                ('wide', 'Wide'),
-                ('full', 'Full'),
+              options: [
+                ('compact', context.tr('Compact')),
+                ('standard', context.tr('Standard')),
+                ('wide', context.tr('Wide')),
+                ('full', context.tr('Full')),
               ],
               onSelected: (v) => ctrl.updateClientSettings(
                 settings.copyWith(conversationWidth: v),
@@ -194,8 +195,8 @@ class AppearanceSettings extends StatelessWidget {
           ),
           settingTile(
             context,
-            title: 'Code font size',
-            subtitle: 'Applies to code blocks, diffs, and terminal.',
+            title: context.tr('Code font size'),
+            subtitle: context.tr('Applies to code blocks, diffs, and terminal.'),
             action: Row(
               mainAxisSize: MainAxisSize.min,
               children: [

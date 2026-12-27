@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -154,15 +155,16 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     ({String serial, String state, String model}) device,
   ) => switch (device.state) {
     'unauthorized' =>
-      '${device.model} (${device.serial}) is unauthorized. Unlock the device and accept the USB debugging prompt.',
+      context.tr('{0} ({1}) is unauthorized. Unlock the device and accept the USB debugging prompt.', [device.model, device.serial]),
     'offline' =>
-      '${device.model} (${device.serial}) is offline. Reconnect the device or restart ADB.',
+      context.tr('{0} ({1}) is offline. Reconnect the device or restart ADB.', [device.model, device.serial]),
     _ =>
-      '${device.model} (${device.serial}) is in "${device.state}" state and cannot capture screen.',
+      context.tr('{0} ({1}) is in "{2}" state and cannot capture screen.', [device.model, device.serial, device.state]),
   };
 
   Future<void> _refreshAndroidDevices() async {
     if (_loadingDevices) return;
+    final language = widget.controller.settings.uiLanguage;
     final workspace = _currentWorkspace;
     final request = ++_devicesRequest;
     final launchingAtStart = Set<String>.of(_launchingAvds);
@@ -184,7 +186,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         if (!isCurrent()) return;
         if (adbPath == null) {
           deviceError =
-              'adb not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH. Install Android SDK Platform-Tools.';
+              translate(language, 'adb not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH. Install Android SDK Platform-Tools.');
         } else {
           final res = await _runner.run(
             adbPath,
@@ -194,16 +196,16 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           );
           if (!isCurrent()) return;
           if (res.timedOut) {
-            deviceError = 'adb timed out while listing devices.';
+            deviceError = translate(language, 'adb timed out while listing devices.');
           } else if (res.exitCode == 0) {
             devices.addAll(parseAdbDevices(res.stdout));
           } else if (!res.cancelled) {
-            deviceError = 'adb exited with code ${res.exitCode}';
+            deviceError = translate(language, 'adb exited with code {0}', [res.exitCode]);
           }
         }
       } catch (e) {
         reportCaughtError('SIDECAR_ADB', e, null, 'DEBUG');
-        deviceError = 'adb failed to run: $e';
+        deviceError = translate(language, 'adb failed to run: {0}', [e]);
       }
       if (!isCurrent()) return;
       try {
@@ -358,7 +360,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         setState(() {
           _launchingAvds.remove(avdName);
           _deviceError =
-              'emulator not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH.';
+              context.tr('emulator not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH.');
         });
         return;
       }
@@ -371,7 +373,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       if (mounted && workspace == _currentWorkspace) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Starting AVD $avdName…'),
+            content: Text(context.tr('Starting AVD {0}…', [avdName])),
             duration: const Duration(seconds: 2),
           ),
         );
@@ -380,7 +382,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       if (mounted && workspace == _currentWorkspace) {
         setState(() {
           _launchingAvds.remove(avdName);
-          _deviceError = 'Could not start AVD: $e';
+          _deviceError = context.tr('Could not start AVD: {0}', [e]);
         });
       }
     } finally {
@@ -441,7 +443,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     bool isCurrent() =>
         mounted && workspace == _currentWorkspace && request == _renderRequest;
     setState(() {
-      _previewStatus = 'Rendering $fnName…';
+      _previewStatus = context.tr('Rendering {0}…', [fnName]);
       _previewPng = null;
     });
     Directory? tempDir;
@@ -454,7 +456,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       if (androidPath == null) {
         setState(() {
           _previewStatus =
-              'android CLI not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH. Install android-cli to render Compose @Preview.';
+              context.tr('android CLI not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH. Install android-cli to render Compose @Preview.');
         });
         return;
       }
@@ -479,7 +481,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       );
       if (!isCurrent()) return;
       if (res.timedOut) {
-        setState(() => _previewStatus = 'android preview render timed out.');
+        setState(() => _previewStatus = context.tr('android preview render timed out.'));
         return;
       }
       final outFile = File(tmpOut);
@@ -488,14 +490,14 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         if (isCurrent()) {
           setState(() {
             _previewPng = bytes;
-            _previewStatus = 'Rendered $fnName';
+            _previewStatus = context.tr('Rendered {0}', [fnName]);
           });
         }
       } else if (isCurrent()) {
         setState(() {
           _previewStatus = res.stderr.trim().isNotEmpty
               ? res.stderr.trim()
-              : 'android CLI exited with code ${res.exitCode}';
+              : context.tr('android CLI exited with code {0}', [res.exitCode]);
         });
       }
     } catch (e) {
@@ -503,7 +505,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       if (isCurrent()) {
         setState(() {
           _previewStatus =
-              'android CLI failed to render Compose @Preview: $e';
+              context.tr('android CLI failed to render Compose @Preview: {0}', [e]);
         });
       }
     } finally {
@@ -540,21 +542,21 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                   ? Axis.vertical
                   : Axis.horizontal,
               segments: [
-                const ButtonSegment(
+                ButtonSegment(
                   value: 0,
                   icon: Icon(Icons.phone_android_rounded, size: 16),
-                  label: Text('Device Hub'),
+                  label: Text(context.tr('Device Hub')),
                 ),
-                const ButtonSegment(
+                ButtonSegment(
                   value: 1,
                   icon: Icon(Icons.preview_rounded, size: 16),
-                  label: Text('Compose Preview'),
+                  label: Text(context.tr('Compose Preview')),
                 ),
                 if (showPluginPanels)
-                  const ButtonSegment(
+                  ButtonSegment(
                     value: 2,
                     icon: Icon(Icons.space_dashboard_outlined, size: 16),
-                    label: Text('Plugin Panels'),
+                    label: Text(context.tr('Plugin Panels')),
                   ),
               ],
               selected: {effectiveMode},
@@ -598,7 +600,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     await showManagedDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('${sidecar.effectiveDisplayName} logs'),
+        title: Text(ctx.tr('{0} logs', [sidecar.effectiveDisplayName])),
         content: SizedBox(
           width: 600,
           height: 360,
@@ -611,7 +613,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                   ),
                 )
               : logs.trim().isEmpty
-              ? const Center(child: Text('No logs available.'))
+              ? Center(child: Text(ctx.tr('No logs available.')))
               : SingleChildScrollView(
                   child: SelectableText(
                     logs,
@@ -626,7 +628,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         actions: [
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Close'),
+            child: Text(ctx.tr('Close')),
           ),
         ],
       ),
@@ -651,7 +653,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           children: [
             if (mcpApp != null) ...[
               Text(
-                'Active MCP App',
+                context.tr('Active MCP App'),
                 style: textTheme.labelMedium?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
@@ -678,14 +680,14 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
               children: [
                 Expanded(
                   child: Text(
-                    'UI Plugin Sidecars (${ordered.length})',
+                    context.tr('UI Plugin Sidecars ({0})', [ordered.length]),
                     style: textTheme.labelMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Refresh sidecars',
+                  tooltip: context.tr('Refresh sidecars'),
                   iconSize: 16,
                   onPressed: () => unawaited(ctrl.refreshTriggersAndSidecars()),
                   icon: const Icon(Icons.refresh_rounded),
@@ -697,7 +699,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Text(
-                  'No plugin sidecar panels are currently registered.',
+                  context.tr('No plugin sidecar panels are currently registered.'),
                   textAlign: TextAlign.center,
                   style: textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
@@ -750,7 +752,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                                   borderRadius: BorderRadius.circular(5),
                                 ),
                                 child: Text(
-                                  sidecar.shortStatus,
+                                  context.tr(sidecar.shortStatus),
                                   style: textTheme.labelSmall,
                                 ),
                               ),
@@ -799,7 +801,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                                     Icons.open_in_new_rounded,
                                     size: 14,
                                   ),
-                                  label: const Text('Open Web UI'),
+                                  label: Text(context.tr('Open Web UI')),
                                 ),
                               OutlinedButton(
                                 onPressed:
@@ -812,11 +814,11 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                                           'SIDECAR_ACTION_RESTART',
                                         ),
                                       ),
-                                child: const Text('Restart'),
+                                child: Text(context.tr('Restart')),
                               ),
                               TextButton(
                                 onPressed: () => _showSidecarLogs(sidecar),
-                                child: const Text('Logs'),
+                                child: Text(context.tr('Logs')),
                               ),
                             ],
                           ),
@@ -845,12 +847,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         _adbDevices.isEmpty &&
         _avds.isEmpty &&
         _deviceError == null) {
-      return 'Tap Refresh to detect Android devices and AVDs.';
+      return context.tr('Tap Refresh to detect Android devices and AVDs.');
     }
     if (_adbDevices.isEmpty) {
-      return 'No connected Android devices.';
+      return context.tr('No connected Android devices.');
     }
-    return 'Tap Refresh to capture device screen.';
+    return context.tr('Tap Refresh to capture device screen.');
   }
 
   Widget _buildDeviceHub(ColorScheme scheme, TextTheme textTheme) {
@@ -862,12 +864,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           children: [
             Expanded(
               child: Text(
-                'ADB Devices (${_adbDevices.length}) · AVDs (${_avds.length})',
+                context.tr('ADB Devices ({0}) · AVDs ({1})', [_adbDevices.length, _avds.length]),
                 style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
               ),
             ),
             IconButton(
-              tooltip: 'Refresh ADB & AVDs',
+              tooltip: context.tr('Refresh ADB & AVDs'),
               iconSize: 16,
               onPressed: _loadingDevices ? null : _refreshAndroidDevices,
               icon: const Icon(Icons.refresh_rounded),
@@ -959,22 +961,22 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                       spacing: 4,
                       children: [
                         IconButton(
-                          tooltip: 'Back',
+                          tooltip: context.tr('Back'),
                           onPressed: () => _sendAdbKeyEvent(4),
                           icon: const Icon(Icons.arrow_back_rounded, size: 18),
                         ),
                         IconButton(
-                          tooltip: 'Home',
+                          tooltip: context.tr('Home'),
                           onPressed: () => _sendAdbKeyEvent(3),
                           icon: const Icon(Icons.circle_outlined, size: 17),
                         ),
                         IconButton(
-                          tooltip: 'Recents',
+                          tooltip: context.tr('Recents'),
                           onPressed: () => _sendAdbKeyEvent(187),
                           icon: const Icon(Icons.crop_square_rounded, size: 17),
                         ),
                         IconButton(
-                          tooltip: 'Capture screen',
+                          tooltip: context.tr('Capture screen'),
                           onPressed: _captureAdbScreen,
                           icon: const Icon(Icons.camera_alt_outlined, size: 17),
                         ),
@@ -1010,14 +1012,14 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                     children: [
                       Expanded(
                         child: Text(
-                          '@Preview functions (${_composePreviews.length})',
+                          context.tr('@Preview functions ({0})', [_composePreviews.length]),
                           style: textTheme.labelMedium?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Rescan @Preview',
+                        tooltip: context.tr('Rescan @Preview'),
                         iconSize: 16,
                         onPressed: _loadingPreviews
                             ? null
@@ -1031,7 +1033,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Text(
-                      'No Jetpack Compose @Preview functions found in the active workspace.',
+                      context.tr('No Jetpack Compose @Preview functions found in the active workspace.'),
                       style: textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -1090,7 +1092,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                       )
                     : ComposePreviewStatus(
                         message: _previewStatus ??
-                            'Select a @Preview function to render.',
+                            context.tr('Select a @Preview function to render.'),
                       ),
               ),
             ),

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../l10n/messages.dart';
 import '../agy_ffi.dart';
 import '../controllers/settings.dart';
 import '../session.dart';
@@ -322,10 +323,14 @@ class DesktopService {
     final inBackground =
         _readInTray?.call() == true || _readWindowFocused?.call() == false;
     if (!_session.disposed && inBackground) {
+      final language = _session.settings.uiLanguage;
       final title = isPermission
-          ? 'Repultion — Confirmation needed'
+          ? translate(language, 'Repultion — Confirmation needed')
           : 'Repultion';
-      unawaited(_sendSystemNotification(title: title, body: message));
+      unawaited(_sendSystemNotification(
+        title: title,
+        body: translate(language, message),
+      ));
     }
     // Match original Antigravity: do not show an intrusive top in-app banner
     // whenever an agent finishes responding while the user is already viewing

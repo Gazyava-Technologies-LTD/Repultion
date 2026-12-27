@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../theme.dart' show kCodeFontFamily;
 
 import 'metrics.dart';
@@ -321,7 +322,7 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                               ),
                               Tooltip(
                                 message: widget.onAddLineComment != null
-                                    ? 'Comment on line $lineNo'
+                                    ? context.tr('Comment on line {0}', [lineNo])
                                     : '',
                                 waitDuration: const Duration(milliseconds: 500),
                                 child: InkWell(

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../l10n/strings.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import 'suggestions.dart';
@@ -220,6 +221,7 @@ class _MentionCache {
   String termSnippet = '';
 
   bool hasBaseItems = false;
+  String? baseLanguage;
   List<MentionCandidate>? baseSymbolsRef;
   String? baseTermId;
   String? baseTermTitle;
@@ -533,7 +535,9 @@ bool _hasValidBaseCache(
   List<MentionCandidate> symbols,
   List<String> workspaceFiles,
 ) {
-  if (!cache.hasBaseItems || !identical(cache.baseSymbolsRef, symbols)) {
+  if (!cache.hasBaseItems ||
+      cache.baseLanguage != ctrl.settings.uiLanguage ||
+      !identical(cache.baseSymbolsRef, symbols)) {
     return false;
   }
   final activeTerm = ctrl.activeTerminal;
@@ -711,8 +715,8 @@ List<MentionCandidate> matchingMentions(
       category: 'Context',
       label: 'terminal',
       subtitle: activeTerm != null
-          ? 'Active terminal (${activeTerm.title}) output'
-          : 'Include active terminal output',
+          ? translate(ctrl.settings.uiLanguage, 'Active terminal ({0}) output', [activeTerm.title])
+          : translate(ctrl.settings.uiLanguage, 'Include active terminal output'),
       insertText: termSnippet.isNotEmpty
           ? _formatTerminalFence(termSnippet)
           : '@terminal',
@@ -721,8 +725,8 @@ List<MentionCandidate> matchingMentions(
   );
   final vcs = ctrl.vcsState;
   final gitSummary = vcs.currentRef.isNotEmpty
-      ? 'Branch: ${vcs.currentRef} (staged: ${vcs.stagedChanges.length}, modified: ${vcs.workingChanges.length})'
-      : 'Insert @git reference';
+      ? translate(ctrl.settings.uiLanguage, 'Branch: {0} (staged: {1}, modified: {2})', [vcs.currentRef, vcs.stagedChanges.length, vcs.workingChanges.length])
+      : translate(ctrl.settings.uiLanguage, 'Insert @git reference');
   items.add(
     MentionCandidate(
       category: 'Context',
@@ -738,7 +742,7 @@ List<MentionCandidate> matchingMentions(
     MentionCandidate(
       category: 'Context',
       label: 'symbol',
-      subtitle: 'Symbols in open file',
+      subtitle: translate(ctrl.settings.uiLanguage, 'Symbols in open file'),
       insertText: '@symbol:',
       icon: Icons.data_object_rounded,
     ),
@@ -838,7 +842,7 @@ List<MentionCandidate> matchingMentions(
       MentionCandidate(
         category: 'MCP',
         label: srv.name,
-        subtitle: '${srv.tools.length} tools',
+        subtitle: translate(ctrl.settings.uiLanguage, '{0} tools', [srv.tools.length]),
         insertText: '@mcp:${srv.name}',
         icon: Icons.extension_outlined,
       ),
@@ -879,6 +883,7 @@ List<MentionCandidate> matchingMentions(
   cache.baseMcpServers = mcpServers;
   cache.baseMcpServersLen = mcpServers.length;
   cache.baseItems = items;
+  cache.baseLanguage = ctrl.settings.uiLanguage;
   cache.hasBaseItems = true;
 
   final result = List<MentionCandidate>.unmodifiable(
@@ -942,7 +947,7 @@ Map<String, SlashCommandItem> allSlashCommands(AgyController ctrl) {
           title: skill.effectiveDisplayName,
           description: skill.description.isNotEmpty
               ? '${skill.description} (${plugin.effectiveDisplayName})'
-              : 'From plugin ${plugin.effectiveDisplayName}',
+              : translate(ctrl.settings.uiLanguage, 'From plugin {0}', [plugin.effectiveDisplayName]),
           category: 'skill',
         ),
       );
@@ -965,7 +970,7 @@ List<SlashCommandItem> matchingSlashCommands(AgyController ctrl, String query) {
   if (query.isEmpty) return const [];
   final combined = allSlashCommands(ctrl);
 
-  final queryBody = query.length > 1 ? query.substring(1) : '';
+  final queryBody = query.length > 1 ? query.substring(1).toLowerCase() : '';
   if (queryBody.isEmpty) {
     return combined.values.toList();
   }
@@ -977,7 +982,11 @@ List<SlashCommandItem> matchingSlashCommands(AgyController ctrl, String query) {
     if (lower.startsWith(queryBody)) {
       starts.add(item);
     } else if (lower.contains(queryBody) ||
-        item.description.toLowerCase().contains(queryBody)) {
+        item.description.toLowerCase().contains(queryBody) ||
+        (item.category == 'builtin' &&
+            translate(ctrl.settings.uiLanguage, item.description)
+                .toLowerCase()
+                .contains(queryBody))) {
       contains.add(item);
     }
   }

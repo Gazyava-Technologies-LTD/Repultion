@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart';
@@ -25,8 +26,8 @@ class AccountSettings extends StatelessWidget {
     return pageShell(
       context,
       page: SettingsPageId.account,
-      title: 'Account & Authentication',
-      subtitle: 'Switch locally between saved Google / Pro accounts in 1 click.',
+      title: context.tr('Account & Authentication'),
+      subtitle: context.tr('Switch locally between saved Google / Pro accounts in 1 click.'),
       children: [
         SettingsGroup(
           children: [
@@ -47,7 +48,7 @@ class AccountSettings extends StatelessWidget {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      'Add another account (Google / Pro)',
+                      context.tr('Add another account (Google / Pro)'),
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: scheme.primary,
                             fontWeight: FontWeight.w600,
@@ -92,8 +93,8 @@ class AccountSettings extends StatelessWidget {
                     auth.hasValidAuth
                         ? (auth.userEmail.isNotEmpty
                             ? auth.userEmail
-                            : 'Signed in')
-                        : 'Not signed in',
+                            : context.tr('Signed in'))
+                        : context.tr('Not signed in'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context)
@@ -152,7 +153,7 @@ class AccountSettings extends StatelessWidget {
           children: [
             if (auth.hasValidAuth) ...[
               IconButton(
-                tooltip: 'Refresh plan & quota',
+                tooltip: context.tr('Refresh plan & quota'),
                 onPressed: ctrl.serverStatus.isRunning
                     ? () {
                         ctrl.refreshAuthAndProfile();
@@ -165,14 +166,14 @@ class AccountSettings extends StatelessWidget {
                 onPressed: ctrl.serverStatus.isRunning && !ctrl.isLoggingOut
                     ? ctrl.logout
                     : null,
-                child: Text(ctrl.isLoggingOut ? 'Signing out…' : 'Sign out'),
+                child: Text(ctrl.isLoggingOut ? context.tr('Signing out…') : context.tr('Sign out')),
               ),
             ] else
               FilledButton(
                 onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
                     ? ctrl.startLogin
                     : null,
-                child: Text(ctrl.loginInProgress ? 'Signing in…' : 'Sign in'),
+                child: Text(ctrl.loginInProgress ? context.tr('Signing in…') : context.tr('Sign in')),
               ),
           ],
         ),
@@ -200,7 +201,7 @@ class AccountSettings extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Waiting for Google OAuth sign-in…',
+                    context.tr('Waiting for Google OAuth sign-in…'),
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
@@ -215,11 +216,11 @@ class AccountSettings extends StatelessWidget {
               children: [
                 TextButton(
                   onPressed: ctrl.reopenLoginUrl,
-                  child: const Text('Open browser'),
+                  child: Text(context.tr('Open browser')),
                 ),
                 TextButton(
                   onPressed: ctrl.cancelLogin,
-                  child: const Text('Cancel'),
+                  child: Text(context.tr('Cancel')),
                 ),
               ],
             ),
@@ -235,13 +236,13 @@ class AccountSettings extends StatelessWidget {
                   : ctrl.submitAuthCode,
               textAlignVertical: TextAlignVertical.center,
               style: Theme.of(context).textTheme.bodyMedium,
-              decoration: agyFieldDecoration(context, hintText: 'Paste OAuth code…'),
+              decoration: agyFieldDecoration(context, hintText: context.tr('Paste OAuth code…')),
             ),
             action: FilledButton.tonal(
               onPressed: ctrl.isSubmittingAuthCode
                   ? null
                   : () => ctrl.submitAuthCode(authCodeCtrl.text),
-              child: Text(ctrl.isSubmittingAuthCode ? 'Submitting…' : 'Submit'),
+              child: Text(ctrl.isSubmittingAuthCode ? context.tr('Submitting…') : context.tr('Submit')),
             ),
           ),
         ],
@@ -271,7 +272,7 @@ class AccountSettings extends StatelessWidget {
                 ? scheme.primaryContainer
                 : scheme.surfaceContainerHighest,
             child: Text(
-              acct.displayTitle.characters.firstOrNull?.toUpperCase() ?? 'A',
+              acct.displayTitleFor(context.uiLanguage).characters.firstOrNull?.toUpperCase() ?? 'A',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: active
@@ -289,7 +290,7 @@ class AccountSettings extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        acct.displayTitle,
+                        acct.displayTitleFor(context.uiLanguage),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -342,7 +343,7 @@ class AccountSettings extends StatelessWidget {
           ),
           if (active)
             Text(
-              'Active',
+              context.tr('Active'),
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: scheme.primary,
                     fontWeight: FontWeight.w600,
@@ -351,17 +352,17 @@ class AccountSettings extends StatelessWidget {
           else ...[
             TextButton(
               onPressed: () => ctrl.switchAccount(acct.id),
-              child: const Text('Switch'),
+              child: Text(context.tr('Switch')),
             ),
             if (acct.id != 'default')
               IconButton(
-                tooltip: 'Remove profile',
+                tooltip: context.tr('Remove profile'),
                 visualDensity: VisualDensity.compact,
                 onPressed: () => showDestructiveActionDialog(
                   context: context,
-                  title: 'Remove profile?',
-                  target: acct.displayTitle,
-                  actionLabel: 'Remove',
+                  title: context.tr('Remove profile?'),
+                  target: acct.displayTitleFor(context.uiLanguage),
+                  actionLabel: context.tr('Remove'),
                   onConfirm: () async {
                     if (!context.mounted ||
                         ctrl.activeAccount.id == acct.id ||
@@ -391,8 +392,8 @@ class AccountSettings extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final detail = acct.email.trim().isNotEmpty
-        ? 'Duplicate of ${acct.email.trim()}'
-        : 'Unfinished sign-in • ${acct.id}';
+        ? context.tr('Duplicate of {0}', [acct.email.trim()])
+        : context.tr('Unfinished sign-in • {0}', [acct.id]);
     return SettingsTile(
       child: Row(
         children: [
@@ -411,7 +412,7 @@ class AccountSettings extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  acct.displayTitle,
+                  acct.displayTitleFor(context.uiLanguage),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -430,13 +431,13 @@ class AccountSettings extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: 'Remove profile',
+            tooltip: context.tr('Remove profile'),
             visualDensity: VisualDensity.compact,
             onPressed: () => showDestructiveActionDialog(
               context: context,
-              title: 'Remove profile?',
-              target: '${acct.displayTitle} ($detail)',
-              actionLabel: 'Remove',
+              title: context.tr('Remove profile?'),
+              target: '${acct.displayTitleFor(context.uiLanguage)} ($detail)',
+              actionLabel: context.tr('Remove'),
               onConfirm: () async {
                 if (!context.mounted ||
                     ctrl.activeAccount.id == acct.id ||

@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -67,10 +68,10 @@ class _ConversationSettingsState extends State<ConversationSettings> {
     return pageShell(
       context,
       page: SettingsPageId.conversations,
-      title: 'Conversations',
-      subtitle: 'Settings for conversations outside of projects.',
+      title: context.tr('Conversations'),
+      subtitle: context.tr('Settings for conversations outside of projects.'),
       children: [
-        const SettingsHeading('Customizations'),
+        SettingsHeading(context.tr('Customizations')),
         ExpressiveCard(
           color: Colors.transparent,
           corner: 10,
@@ -79,8 +80,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'The breakdown below shows token usage from customizations like rules, skills, and MCP. '
-                'If a budget is exceeded, large rules are demoted to path pointers and large customizations are excluded automatically.',
+                context.tr('The breakdown below shows token usage from customizations like rules, skills, and MCP. If a budget is exceeded, large rules are demoted to path pointers and large customizations are excluded automatically.'),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
                       height: 1.45,
@@ -89,7 +89,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
               const SizedBox(height: 16),
               _budgetBarRow(
                 context,
-                label: 'Rules',
+                label: context.tr('Rules'),
                 tokens: rulesTokens,
                 budget: rulesBudget,
                 segments: [(rulesTokens, rulesColor)],
@@ -98,7 +98,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
               const SizedBox(height: 14),
               _budgetBarRow(
                 context,
-                label: 'Other Customizations',
+                label: context.tr('Other Customizations'),
                 tokens: otherTokens,
                 budget: otherBudget,
                 segments: [
@@ -113,7 +113,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                 context,
                 keyId: 'rules',
                 color: rulesColor,
-                label: 'Rules',
+                label: context.tr('Rules'),
                 tokens: rulesTokens,
                 budget: rulesBudget,
                 children: rulesChildren,
@@ -123,7 +123,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                 context,
                 keyId: 'skills',
                 color: skillsColor,
-                label: 'Skills',
+                label: context.tr('Skills'),
                 tokens: skillsTokens,
                 budget: otherBudget,
                 children: skillsChildren,
@@ -133,7 +133,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                 context,
                 keyId: 'mcp',
                 color: mcpColor,
-                label: 'Mcp Tools',
+                label: context.tr('Mcp Tools'),
                 tokens: mcpTokens,
                 budget: otherBudget,
                 children: mcpChildren,
@@ -142,7 +142,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
           ),
         ),
         if (skills.isNotEmpty) ...[
-          SettingsHeading('Skills (${skills.length})'),
+          SettingsHeading(context.tr('Skills ({0})', [skills.length])),
           SettingsGroup(
             children: [
               for (final s in skills)
@@ -151,7 +151,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
           ),
         ],
         if (rules.isNotEmpty) ...[
-          SettingsHeading('Rules (${rules.length})'),
+          SettingsHeading(context.tr('Rules ({0})', [rules.length])),
           SettingsGroup(
             children: [
               for (final r in rules)
@@ -160,7 +160,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
           ),
         ],
         if (workflows.isNotEmpty) ...[
-          SettingsHeading('Workflows (${workflows.length})'),
+          SettingsHeading(context.tr('Workflows ({0})', [workflows.length])),
           SettingsGroup(
             children: [
               for (final w in workflows)
@@ -195,7 +195,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
           action: Text(
-            '$prefix${formatCommaInt(tokens)} / ${formatCommaInt(budget)} tokens (${rawPct.toStringAsFixed(1)}%)',
+            context.tr('{0}{1} / {2} tokens ({3}%)', [prefix, formatCommaInt(tokens), formatCommaInt(budget), rawPct.toStringAsFixed(1)]),
             textAlign: TextAlign.right,
             style: Theme.of(context).textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,
@@ -251,7 +251,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '$label  (${formatCommaInt(tokens)} tokens) $pct%',
+                context.tr('{0}  ({1} tokens) {2}%', [label, formatCommaInt(tokens), pct]),
                 style: Theme.of(context).textTheme.labelLarge?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontFeatures: const [FontFeature.tabularFigures()],
@@ -272,8 +272,8 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   child: Text(
                     expanded
-                        ? 'Hide breakdown'
-                        : 'Show $count ${count == 1 ? 'breakdown' : 'breakdowns'}',
+                        ? context.tr('Hide breakdown')
+                        : context.tr(count == 1 ? 'Show {0} breakdown' : 'Show {0} breakdowns', [count]),
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           color: scheme.primary,
                           fontWeight: FontWeight.w500,
@@ -311,7 +311,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          '${formatCommaInt(item.numTokens)} tokens',
+                          context.tr('{0} tokens', [formatCommaInt(item.numTokens)]),
                           style: Theme.of(context).textTheme.labelMedium?.copyWith(
                                 color: scheme.onSurfaceVariant,
                                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -389,13 +389,13 @@ class _ConversationSettingsState extends State<ConversationSettings> {
           ),
           if (item.path.isNotEmpty)
             IconButton(
-              tooltip: 'Copy file path',
+              tooltip: context.tr('Copy file path'),
               visualDensity: VisualDensity.compact,
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: item.path));
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Path copied'),
+                  SnackBar(
+                    content: Text(context.tr('Path copied')),
                     duration: Duration(seconds: 1),
                   ),
                 );

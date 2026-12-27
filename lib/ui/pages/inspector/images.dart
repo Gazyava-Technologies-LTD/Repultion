@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart' show MatrixUtils, RenderAbstractViewport
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../widgets/editor_tools.dart';
@@ -211,7 +212,7 @@ class _ReviewImageCardState extends State<ReviewImageCard> {
     displayDir: widget.displayDir,
     afterBytes: _bytes,
     beforeUnavailable: true,
-    afterLabel: 'On disk',
+    afterLabel: context.tr('On disk'),
     onOpenFile: widget.onOpenFile,
     onCollapse: widget.onCollapse,
   );

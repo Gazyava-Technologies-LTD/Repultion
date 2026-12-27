@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include "win32_window.h"
 
@@ -65,6 +66,8 @@ class FlutterWindow : public Win32Window {
 
   NOTIFYICONDATAW tray_icon_{};
   bool tray_icon_added_ = false;
+  std::wstring tray_open_label_ = L"Open Repultion";
+  std::wstring tray_quit_label_ = L"Quit Repultion";
   bool force_quit_ = false;
   bool quit_requested_ = false;
   bool in_tray_ = false;

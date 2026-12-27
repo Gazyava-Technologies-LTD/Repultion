@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:clock/clock.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -47,7 +48,7 @@ class OverviewCardHeader extends StatelessWidget {
         children: [
           Expanded(
             child: Text(
-              'Overview',
+              context.tr('Overview'),
               style: textTheme.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
                 fontWeight: FontWeight.w500,
@@ -55,7 +56,7 @@ class OverviewCardHeader extends StatelessWidget {
             ),
           ),
           PopupMenuButton<String>(
-            tooltip: 'Customize Sections',
+            tooltip: context.tr('Customize Sections'),
             padding: EdgeInsets.zero,
             iconSize: 16,
             constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -75,7 +76,7 @@ class OverviewCardHeader extends StatelessWidget {
                 CheckedPopupMenuItem<String>(
                   value: sec.id,
                   checked: !hiddenSections.contains(sec.id),
-                  child: Text(sec.label),
+                  child: Text(context.tr(sec.label)),
                 ),
             ],
           ),
@@ -360,7 +361,7 @@ class InspectorOverviewTab extends StatelessWidget {
           final isActiveGoal = !hasLaterUser && ctrl.activeIsRunning;
           goals.add((
             stepIndex: s.index,
-            title: body.isNotEmpty ? body : 'Goal',
+            title: body.isNotEmpty ? body : context.tr('Goal'),
             active: isActiveGoal,
           ));
         }
@@ -491,7 +492,7 @@ class InspectorOverviewTab extends StatelessWidget {
     return [
       _collapsibleSectionHeader(
         context,
-        title: 'Pull Requests',
+        title: context.tr('Pull Requests'),
         count: prs.length,
         expanded: state.pullRequestsExpanded,
         onTap: () => state.updatePanel(
@@ -587,7 +588,7 @@ class InspectorOverviewTab extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    'Context Window',
+                    context.tr('Context Window'),
                     style: textTheme.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
@@ -613,9 +614,11 @@ class InspectorOverviewTab extends StatelessWidget {
             ),
             const SizedBox(height: 5),
             Text(
-              '${formatTokenCount(ctx.estimatedTokensUsed)} / '
-              '${formatTokenCount(ctx.maxContextTokens)} '
-              '(${formatTokenCount(ctx.remainingTokens)} left)',
+              context.tr('{0} / {1} ({2} left)', [
+                formatTokenCount(ctx.estimatedTokensUsed),
+                formatTokenCount(ctx.maxContextTokens),
+                formatTokenCount(ctx.remainingTokens),
+              ]),
               style: textTheme.labelSmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -644,7 +647,7 @@ class InspectorOverviewTab extends StatelessWidget {
                   const SizedBox(width: 5),
                   Expanded(
                     child: Text(
-                      'Worked time',
+                      context.tr('Worked time'),
                       style: textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                         fontWeight: FontWeight.w500,
@@ -682,7 +685,7 @@ class InspectorOverviewTab extends StatelessWidget {
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    'Tokens',
+                    context.tr('Tokens'),
                     style: textTheme.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w500,
@@ -722,7 +725,7 @@ class InspectorOverviewTab extends StatelessWidget {
         _navRow(
           context,
           icon: Icons.difference_outlined,
-          label: 'Review',
+          label: context.tr('Review'),
           inlineDetail: (totalAdded > 0 || totalRemoved > 0 || totalsPartial)
               ? InspectorDiffTotals(
                   added: totalAdded,
@@ -740,7 +743,7 @@ class InspectorOverviewTab extends StatelessWidget {
         _navRow(
           context,
           icon: Icons.description_outlined,
-          label: 'Files',
+          label: context.tr('Files'),
           onTap: () => state.onTabChanged(InspectorTab.files),
         ),
         ListenableBuilder(
@@ -748,7 +751,7 @@ class InspectorOverviewTab extends StatelessWidget {
           builder: (context, _) => _navRow(
             context,
             icon: Icons.terminal_rounded,
-            label: 'Terminal',
+            label: context.tr('Terminal'),
             trailing: ctrl.terminals.isNotEmpty
                 ? _countPill(context, ctrl.terminals.length)
                 : null,
@@ -759,7 +762,7 @@ class InspectorOverviewTab extends StatelessWidget {
           _navRow(
             context,
             icon: Icons.extension_outlined,
-            label: 'Plugins',
+            label: context.tr('Plugins'),
             trailing: Icon(
               Icons.chevron_right_rounded,
               size: 16,
@@ -780,7 +783,7 @@ class InspectorOverviewTab extends StatelessWidget {
     return [
       _collapsibleSectionHeader(
         context,
-        title: 'Subagents',
+        title: context.tr('Subagents'),
         count: subagents.length,
         expanded: state.subagentsExpanded,
         onTap: () => state.updatePanel(
@@ -861,7 +864,7 @@ class InspectorOverviewTab extends StatelessWidget {
       children: [
         _collapsibleSectionHeader(
           context,
-          title: 'Side Questions',
+          title: context.tr('Side Questions'),
           count: sideQuestions.length,
           expanded: state.sideQuestionsExpanded && sideQuestions.isNotEmpty,
           showChevron: sideQuestions.isNotEmpty,
@@ -872,7 +875,7 @@ class InspectorOverviewTab extends StatelessWidget {
                         !state.sideQuestionsExpanded,
                   ),
           trailing: IconButton(
-            tooltip: 'New side question (/btw)',
+            tooltip: context.tr('New side question (/btw)'),
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints.tightFor(width: 26, height: 26),
@@ -937,7 +940,7 @@ class InspectorOverviewTab extends StatelessWidget {
                                 ),
                                 const SizedBox(width: 4),
                                 Tooltip(
-                                  message: 'Insert to main conversation',
+                                  message: context.tr('Insert to main conversation'),
                                   child: InkWell(
                                     borderRadius: BorderRadius.circular(6),
                                     onTap: () {
@@ -947,9 +950,9 @@ class InspectorOverviewTab extends StatelessWidget {
                                       if (context.mounted) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
-                                          const SnackBar(
+                                          SnackBar(
                                             content: Text(
-                                              'Inserted into main conversation',
+                                              context.tr('Inserted into main conversation'),
                                             ),
                                             duration: Duration(seconds: 2),
                                           ),
@@ -987,8 +990,8 @@ class InspectorOverviewTab extends StatelessWidget {
                               ),
                               child: Text(
                                 state.sideQuestionsShowAll
-                                    ? 'Show less'
-                                    : 'See all',
+                                    ? context.tr('Show less')
+                                    : context.tr('See all'),
                                 style: textTheme.labelSmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
@@ -1040,7 +1043,7 @@ class InspectorOverviewTab extends StatelessWidget {
     return [
       _collapsibleSectionHeader(
         context,
-        title: 'Background Tasks',
+        title: context.tr('Background Tasks'),
         count: bgTasks.length,
         expanded: state.bgTasksExpanded,
         onTap: () => state.updatePanel(
@@ -1057,7 +1060,7 @@ class InspectorOverviewTab extends StatelessWidget {
                   ? Padding(
                       padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                       child: Text(
-                        'No background tasks recorded yet.',
+                        context.tr('No background tasks recorded yet.'),
                         style: textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -1095,7 +1098,7 @@ class InspectorOverviewTab extends StatelessWidget {
                                       TextButton(
                                         onPressed: () =>
                                             Navigator.of(dCtx).pop(),
-                                        child: const Text('Close'),
+                                        child: Text(dCtx.tr('Close')),
                                       ),
                                     ],
                                   ),
@@ -1160,8 +1163,8 @@ class InspectorOverviewTab extends StatelessWidget {
                                   ),
                                   child: Text(
                                     state.bgTasksShowAll
-                                        ? 'Show less'
-                                        : 'See all',
+                                        ? context.tr('Show less')
+                                        : context.tr('See all'),
                                     style: textTheme.labelSmall?.copyWith(
                                       color: scheme.onSurfaceVariant,
                                     ),
@@ -1185,7 +1188,7 @@ class InspectorOverviewTab extends StatelessWidget {
     return [
       _collapsibleSectionHeader(
         context,
-        title: 'Goals',
+        title: context.tr('Goals'),
         count: goals.length,
         expanded: state.goalsExpanded,
         onTap: () =>
@@ -1201,7 +1204,7 @@ class InspectorOverviewTab extends StatelessWidget {
                   ? Padding(
                       padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                       child: Text(
-                        'Start a goal with /goal to track it here.',
+                        context.tr('Start a goal with /goal to track it here.'),
                         style: textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -1267,7 +1270,7 @@ class InspectorOverviewTab extends StatelessWidget {
     return [
       _collapsibleSectionHeader(
         context,
-        title: 'Artifacts',
+        title: context.tr('Artifacts'),
         count: artifacts.length,
         expanded: state.artifactsExpanded,
         onTap: () => state.updatePanel(
@@ -1330,7 +1333,7 @@ class InspectorOverviewTab extends StatelessWidget {
                               vertical: 4,
                             ),
                             child: Text(
-                              state.artifactsShowAll ? 'Show less' : 'See all',
+                              state.artifactsShowAll ? context.tr('Show less') : context.tr('See all'),
                               style: textTheme.labelSmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),

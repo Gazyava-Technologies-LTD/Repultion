@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -28,7 +29,7 @@ Widget buildPluginsList(
               Icons.hourglass_top_rounded,
               size: 24,
               color: scheme.primary,
-              semanticLabel: 'Loading plugins',
+              semanticLabel: context.tr('Loading plugins'),
             )
           : const CircularProgressIndicator(),
     );
@@ -41,7 +42,7 @@ Widget buildPluginsList(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              'No plugins installed.',
+              context.tr('No plugins installed.'),
               style: textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -50,7 +51,7 @@ Widget buildPluginsList(
             FilledButton.tonalIcon(
               onPressed: browseMarketplace,
               icon: const Icon(Icons.storefront_outlined, size: 16),
-              label: const Text('Browse Marketplace'),
+              label: Text(context.tr('Browse Marketplace')),
             ),
           ],
         ),
@@ -83,7 +84,7 @@ Widget buildPluginsList(
               color: scheme.primary,
               icon: Icons.system_update_alt_rounded,
               text:
-                  '${ctrl.pluginUpdates.length} plugin update${ctrl.pluginUpdates.length == 1 ? '' : 's'} available',
+                  context.tr(ctrl.pluginUpdates.length == 1 ? '{0} plugin update available' : '{0} plugin updates available', [ctrl.pluginUpdates.length]),
               action: Wrap(
                 spacing: 6,
                 children: [
@@ -94,7 +95,7 @@ Widget buildPluginsList(
                             ctrl.updateAllPlugins(serverRunning: isRunning),
                           ),
                     child: Text(
-                      ctrl.isUpdatingAllPlugins ? 'Updating…' : 'Update All',
+                      ctrl.isUpdatingAllPlugins ? context.tr('Updating…') : context.tr('Update All'),
                     ),
                   ),
                   TextButton(
@@ -103,7 +104,7 @@ Widget buildPluginsList(
                         ctrl.pluginUpdates.map((u) => u.pluginId).toList(),
                       ),
                     ),
-                    child: const Text('Dismiss'),
+                    child: Text(context.tr('Dismiss')),
                   ),
                 ],
               ),
@@ -112,7 +113,7 @@ Widget buildPluginsList(
           ],
           AgySearchField(
             controller: search,
-            hintText: 'Search installed plugins…',
+            hintText: context.tr('Search installed plugins…'),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -120,10 +121,10 @@ Widget buildPluginsList(
             runSpacing: 6,
             children: [
               for (final (key, label) in [
-                ('all', 'All'),
-                ('enabled', 'Enabled'),
-                ('disabled', 'Disabled'),
-                ('builtin', 'Built-in'),
+                ('all', context.tr('All')),
+                ('enabled', context.tr('Enabled')),
+                ('disabled', context.tr('Disabled')),
+                ('builtin', context.tr('Built-in')),
               ])
                 ChoiceChip(
                   label: Text(label),
@@ -133,8 +134,8 @@ Widget buildPluginsList(
             ],
           ),
           const SizedBox(height: 6),
-          const ExtensionsSectionHeader(
-            'Installed Plugins',
+          ExtensionsSectionHeader(
+            context.tr('Installed Plugins'),
             icon: Icons.extension_rounded,
           ),
           if (filtered.isEmpty)
@@ -143,7 +144,7 @@ Widget buildPluginsList(
               color: scheme.surfaceContainerLow,
               padding: const EdgeInsets.all(14),
               child: Text(
-                'No plugins match the current filter.',
+                context.tr('No plugins match the current filter.'),
                 style: textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -165,14 +166,14 @@ Widget buildPluginsList(
                         ? null
                         : (v) => unawaited(ctrl.togglePluginEnabled(pl, v)),
                     switchTooltip: !isRunning
-                        ? 'Connect to language_server'
+                        ? context.tr('Connect to language_server')
                         : (pl.forceDisabled
                               ? (pl.disabledReason.isNotEmpty
                                     ? pl.disabledReason
-                                    : 'Disabled by policy')
+                                    : context.tr('Disabled by policy'))
                               : (pl.enabled
-                                    ? 'Disable plugin'
-                                    : 'Enable plugin')),
+                                    ? context.tr('Disable plugin')
+                                    : context.tr('Enable plugin'))),
                   ),
               ],
             ),
@@ -240,21 +241,21 @@ class _InstalledPluginTile extends StatelessWidget {
                         ),
                       if (plugin.isBuiltin)
                         SmallChip(
-                          'Built-in',
+                          context.tr('Built-in'),
                           scheme.secondaryContainer,
                           scheme.onSecondaryContainer,
                         ),
                       if (plugin.needsAuth)
                         SmallChip(
-                          'Sign in',
+                          context.tr('Sign in'),
                           scheme.errorContainer,
                           scheme.onErrorContainer,
                         ),
                       if (update != null)
                         SmallChip(
                           update!.latestVersion.isNotEmpty
-                              ? 'Update v${update!.latestVersion}'
-                              : 'Update',
+                              ? context.tr('Update v{0}', [update!.latestVersion])
+                              : context.tr('Update'),
                           scheme.primaryContainer,
                           scheme.onPrimaryContainer,
                         ),

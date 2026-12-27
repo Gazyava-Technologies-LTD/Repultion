@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../../core/models.dart';
 
 /// Minimal Antigravity arch emblem painted smoothly for the empty chat hero.
@@ -115,7 +116,7 @@ class ConversationHeading extends StatelessWidget {
               context,
               label: projectName,
               tooltip: onTapProject != null
-                  ? 'New conversation in $projectName'
+                  ? context.tr('New conversation in {0}', [projectName])
                   : projectName,
               style: textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
@@ -141,7 +142,7 @@ class ConversationHeading extends StatelessWidget {
               context,
               label: active.title,
               tooltip: onTapTitle != null
-                  ? '${active.title} — click to rename'
+                  ? context.tr('{0} — click to rename', [active.title])
                   : active.title,
               style: textTheme.bodyMedium?.copyWith(
                 fontWeight: FontWeight.w600,
@@ -204,7 +205,7 @@ class ConversationHeading extends StatelessWidget {
         if (active?.isCloud == true) ...[
           const SizedBox(width: 6),
           Tooltip(
-            message: 'Cloud conversation',
+            message: context.tr('Cloud conversation'),
             child: Icon(
               Icons.cloud_outlined,
               size: 15,
@@ -224,9 +225,7 @@ class ConversationHeading extends StatelessWidget {
           const SizedBox(width: 6),
           Tooltip(
             message:
-                'Context window: ${formatTokenCount(contextUsage.estimatedTokensUsed)} used / '
-                '${formatTokenCount(contextUsage.maxContextTokens)} max '
-                '(${formatTokenCount(contextUsage.remainingTokens)} left)',
+                context.tr('Context window: {0} used / {1} max ({2} left)', [formatTokenCount(contextUsage.estimatedTokensUsed), formatTokenCount(contextUsage.maxContextTokens), formatTokenCount(contextUsage.remainingTokens)]),
             child: Material(
               color: scheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(999),
@@ -249,10 +248,7 @@ class ConversationHeading extends StatelessWidget {
                     if (showFullContext) ...[
                       const SizedBox(width: 6),
                       Text(
-                        '${(contextUsage.fraction * 100).round()}% · '
-                        '${formatTokenCount(contextUsage.estimatedTokensUsed)} / '
-                        '${formatTokenCount(contextUsage.maxContextTokens)} · '
-                        '${formatTokenCount(contextUsage.remainingTokens)} left',
+                        context.tr('{0}% · {1} / {2} · {3} left', [(contextUsage.fraction * 100).round(), formatTokenCount(contextUsage.estimatedTokensUsed), formatTokenCount(contextUsage.maxContextTokens), formatTokenCount(contextUsage.remainingTokens)]),
                         style: textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                           fontFeatures: const [FontFeature.tabularFigures()],

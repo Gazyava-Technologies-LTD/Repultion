@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -84,7 +85,7 @@ class InspectorGitTab extends StatelessWidget {
               MenuItemButton(
                 leadingIcon: const Icon(Icons.add_rounded, size: 16),
                 onPressed: () => state.showCreateBranchDialog(context, scope),
-                child: const Text('New branch…'),
+                child: Text(context.tr('New branch…')),
               ),
               if (state.gitBranches.isNotEmpty) const Divider(height: 1),
               for (final branch in state.gitBranches)
@@ -98,7 +99,7 @@ class InspectorGitTab extends StatelessWidget {
                   onPressed: () => state.runGitAction(
                     context,
                     scope,
-                    'Checkout ${branch.name}',
+                    context.tr('Checkout {0}', [branch.name]),
                     (_) => ctrl.gitCheckoutBranch(branch.name),
                   ),
                   child: Text(
@@ -112,7 +113,7 @@ class InspectorGitTab extends StatelessWidget {
               maximumSize: WidgetStatePropertyAll(Size(280, double.infinity)),
             ),
             builder: (context, menu, child) => Tooltip(
-              message: 'Switch or manage branches',
+              message: context.tr('Switch or manage branches'),
               child: InkWell(
                 onTap: vcs.currentRef.isEmpty || state.gitBusy
                     ? null
@@ -129,7 +130,7 @@ class InspectorGitTab extends StatelessWidget {
                     child: Text(
                       vcs.currentRef.isNotEmpty
                           ? vcs.currentRef
-                          : 'No Git repo detected',
+                          : context.tr('No Git repo detected'),
                       maxLines: vcs.currentRef.isEmpty ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleSmall
@@ -151,7 +152,7 @@ class InspectorGitTab extends StatelessWidget {
         ),
         if (vcs.currentRef.isNotEmpty)
           Tooltip(
-            message: '${vcs.commitsAhead} ahead, ${vcs.commitsBehind} behind',
+            message: context.tr('{0} ahead, {1} behind', [vcs.commitsAhead, vcs.commitsBehind]),
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: scheme.surfaceContainer,
@@ -204,15 +205,15 @@ class InspectorGitTab extends StatelessWidget {
         spacing: 6,
         runSpacing: 6,
         children: [
-          action(Icons.sync_rounded, 'Fetch', ctrl.gitFetch),
-          action(Icons.download_rounded, 'Pull', ctrl.gitPull),
-          action(Icons.upload_rounded, 'Push', ctrl.gitPush),
-          action(Icons.inventory_2_outlined, 'Stash', ctrl.gitStashPush),
+          action(Icons.sync_rounded, context.tr('Fetch'), ctrl.gitFetch),
+          action(Icons.download_rounded, context.tr('Pull'), ctrl.gitPull),
+          action(Icons.upload_rounded, context.tr('Push'), ctrl.gitPush),
+          action(Icons.inventory_2_outlined, context.tr('Stash'), ctrl.gitStashPush),
           action(
             Icons.unarchive_outlined,
-            'Pop',
+            context.tr('Pop'),
             ctrl.gitStashPop,
-            resultLabel: 'Stash pop',
+            resultLabel: context.tr('Stash pop'),
           ),
         ],
       ),
@@ -228,7 +229,7 @@ class InspectorGitTab extends StatelessWidget {
         maxLines: 2,
         textAlignVertical: TextAlignVertical.center,
         style: Theme.of(context).textTheme.bodySmall,
-        decoration: agyFieldDecoration(context, hintText: 'Commit message…'),
+        decoration: agyFieldDecoration(context, hintText: context.tr('Commit message…')),
       ),
       const SizedBox(height: 6),
       Row(
@@ -240,13 +241,13 @@ class InspectorGitTab extends StatelessWidget {
                 onPressed: canSubmit && value.text.trim().isNotEmpty
                     ? () => _commit(context, scope)
                     : null,
-                child: const Text('Commit'),
+                child: Text(context.tr('Commit')),
               ),
             ),
           ),
           const SizedBox(width: 8),
           IconButton(
-            tooltip: 'Generate commit message',
+            tooltip: context.tr('Generate commit message'),
             onPressed: canSubmit ? () => _generateCommitMessage(scope) : null,
             icon: const Icon(Icons.auto_awesome_rounded, size: 18),
           ),
@@ -262,7 +263,7 @@ class InspectorGitTab extends StatelessWidget {
     await state.withGitAction(scope, (isCurrent) async {
       final error = await runGitActionForFeedback(
         ctrl,
-        'Commit',
+        context.tr('Commit'),
         () => ctrl.gitCommit(message),
       );
       if (!isCurrent()) return;
@@ -306,7 +307,7 @@ class InspectorGitTab extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  'Diff: ${state.gitInlineDiffPath}',
+                  context.tr('Diff: {0}', [state.gitInlineDiffPath]),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall
@@ -314,7 +315,7 @@ class InspectorGitTab extends StatelessWidget {
                 ),
               ),
               IconButton(
-                tooltip: 'Close inline diff',
+                tooltip: context.tr('Close inline diff'),
                 iconSize: 16,
                 onPressed: () => state.updatePanel(state.invalidateGitInlineDiff),
                 icon: const Icon(Icons.close_rounded),
@@ -328,7 +329,7 @@ class InspectorGitTab extends StatelessWidget {
                   child: Padding(
                     padding: const EdgeInsets.all(12),
                     child: Text(
-                      state.gitInlineDiffMessage!,
+                      context.tr(state.gitInlineDiffMessage!),
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
@@ -354,7 +355,7 @@ class InspectorGitTab extends StatelessWidget {
     return [
       if (vcs.stagedChanges.isNotEmpty) ..._stagedFiles(context, vcs, scope),
       if (vcs.workingChanges.isNotEmpty) ...[
-        ExpressiveSectionHeader('Changes (${vcs.workingChanges.length})'),
+        ExpressiveSectionHeader(context.tr('Changes ({0})', [vcs.workingChanges.length])),
         _gitRows(context, [
           for (final change in vcs.workingChanges)
             _gitRow(
@@ -364,7 +365,7 @@ class InspectorGitTab extends StatelessWidget {
                   Expanded(child: _changePath(context, change.path)),
                   IconButton(
                     iconSize: 15,
-                    tooltip: 'Discard changes',
+                    tooltip: context.tr('Discard changes'),
                     onPressed: state.gitBusy
                         ? null
                         : () => _discardFile(context, vcs, change, scope),
@@ -375,7 +376,7 @@ class InspectorGitTab extends StatelessWidget {
                   ),
                   IconButton(
                     iconSize: 16,
-                    tooltip: 'Stage',
+                    tooltip: context.tr('Stage'),
                     onPressed: state.gitBusy || !ctrl.serverStatus.isRunning
                         ? null
                         : () => _changeStaging(
@@ -405,18 +406,18 @@ class InspectorGitTab extends StatelessWidget {
     await state.runGitAction(
       context,
       scope,
-      'Discard ${p.basename(change.path)}',
+      context.tr('Discard {0}', [p.basename(change.path)]),
       (isCurrent) {
         bool isCurrentContext() => context.mounted && isCurrent();
 
         Future<bool> confirm({required bool delete}) async {
           if (!isCurrentContext()) return false;
           final title = delete
-              ? 'Delete untracked file?'
-              : 'Discard changes in ${p.basename(change.path)}?';
+              ? context.tr('Delete untracked file?')
+              : context.tr('Discard changes in {0}?', [p.basename(change.path)]);
           final message = delete
-              ? 'Git cannot restore ${change.path}.'
-              : 'This cannot be undone.';
+              ? context.tr('Git cannot restore {0}.', [change.path])
+              : context.tr('This cannot be undone.');
           final confirmed = await showManagedDialog<bool>(
             context: context,
             builder: (dialog) => AlertDialog(
@@ -425,11 +426,11 @@ class InspectorGitTab extends StatelessWidget {
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(dialog, false),
-                  child: const Text('Cancel'),
+                  child: Text(dialog.tr('Cancel')),
                 ),
                 FilledButton(
                   onPressed: () => Navigator.pop(dialog, true),
-                  child: Text(delete ? 'Delete' : 'Discard'),
+                  child: Text(delete ? dialog.tr('Delete') : dialog.tr('Discard')),
                 ),
               ],
             ),
@@ -455,7 +456,7 @@ class InspectorGitTab extends StatelessWidget {
     VcsState vcs,
     GitScope scope,
   ) => [
-    ExpressiveSectionHeader('Staged (${vcs.stagedChanges.length})'),
+    ExpressiveSectionHeader(context.tr('Staged ({0})', [vcs.stagedChanges.length])),
     _gitRows(context, [
       for (final change in vcs.stagedChanges)
         _gitRow(
@@ -465,7 +466,7 @@ class InspectorGitTab extends StatelessWidget {
               Expanded(child: _changePath(context, change.path)),
               IconButton(
                 iconSize: 16,
-                tooltip: 'Unstage',
+                tooltip: context.tr('Unstage'),
                 onPressed: state.gitBusy || !ctrl.serverStatus.isRunning
                     ? null
                     : () => _changeStaging(
@@ -495,7 +496,7 @@ class InspectorGitTab extends StatelessWidget {
       state.updatePanel(state.invalidateGitInlineDiff);
       final error = await runGitActionForFeedback(
         ctrl,
-        stage ? 'Stage' : 'Unstage',
+        stage ? context.tr('Stage') : context.tr('Unstage'),
         () => stage
             ? ctrl.gitStage(change.path, snapshot: vcs)
             : ctrl.gitUnstage(change.path, snapshot: vcs),
@@ -576,7 +577,7 @@ class InspectorGitTab extends StatelessWidget {
     final scheme = theme.colorScheme;
     final textTheme = theme.textTheme;
     return [
-      ExpressiveSectionHeader('Recent Commits (${state.gitCommits.length})'),
+      ExpressiveSectionHeader(context.tr('Recent Commits ({0})', [state.gitCommits.length])),
       _gitRows(context, [
         for (final cm in state.gitCommits)
           _gitRow(
@@ -640,7 +641,7 @@ class InspectorGitTab extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               ExpressiveSectionHeader(
-                'Worktrees (${state.worktrees.length})',
+                context.tr('Worktrees ({0})', [state.worktrees.length]),
                 trailing: TextButton.icon(
                   onPressed: state.gitBusy
                       ? null
@@ -655,7 +656,7 @@ class InspectorGitTab extends StatelessWidget {
                           }
                         },
                   icon: const Icon(Icons.add_rounded, size: 15),
-                  label: const Text('New'),
+                  label: Text(context.tr('New')),
                 ),
               ),
               if (state.worktrees.isNotEmpty)

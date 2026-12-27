@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -75,7 +76,7 @@ class InspectorTerminalTab extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.all(16),
                         child: Text(
-                          'Tap New to open an interactive ANSI PTY terminal',
+                          context.tr('Tap New to open an interactive ANSI PTY terminal'),
                           textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: scheme.onSurfaceVariant),
@@ -146,7 +147,7 @@ class InspectorTerminalTab extends StatelessWidget {
         FilledButton.tonalIcon(
           onPressed: ctrl.serverStatus.isRunning ? ctrl.createTerminal : null,
           icon: const Icon(Icons.add_rounded, size: 16),
-          label: const Text('New'),
+          label: Text(context.tr('New')),
           style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
         ),
         const SizedBox(width: 8),
@@ -193,8 +194,8 @@ class InspectorTerminalTab extends StatelessWidget {
         if (terms.length >= 2)
           IconButton(
             tooltip: state.splitTerminalMode
-                ? 'Single terminal'
-                : 'Split terminals',
+                ? context.tr('Single terminal')
+                : context.tr('Split terminals'),
             visualDensity: VisualDensity.compact,
             onPressed: () => state.updatePanel(() {
               state.terminalViewRevision++;
@@ -211,7 +212,7 @@ class InspectorTerminalTab extends StatelessWidget {
           ),
         if (active != null)
           IconButton(
-            tooltip: 'Send Ctrl+C',
+            tooltip: context.tr('Send Ctrl+C'),
             visualDensity: VisualDensity.compact,
             onPressed: canSend(active.terminalId)
                 ? () => send(active.terminalId, '\x03')
@@ -297,15 +298,15 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
                   fontFamily: kCodeFontFamily,
                   fontSize: widget.controller.settings.codeFontSize - 0.5,
                 ),
-                decoration: const InputDecoration(
-                  hintText: 'Run command or click terminal above for direct TTY…',
+                decoration: InputDecoration(
+                  hintText: context.tr('Run command or click terminal above for direct TTY…'),
                   border: InputBorder.none,
                   isDense: true,
                 ),
               ),
             ),
             IconButton(
-              tooltip: 'Run command',
+              tooltip: context.tr('Run command'),
               visualDensity: VisualDensity.compact,
               onPressed: enabled ? _send : null,
               icon: const Icon(Icons.arrow_upward_rounded, size: 18),

@@ -4,6 +4,8 @@
 
 # Repultion
 
+**English** · [Русский](README.ru.md) · [Latviešu](README.lv.md)
+
 **A desktop client for Antigravity on Windows and Linux.**
 
 Chat with your agent, review changes and run tests in one window. Use Repultion Cluster to split a task across multiple accounts.
@@ -14,7 +16,7 @@ Chat with your agent, review changes and run tests in one window. Use Repultion 
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](lib/ui/design/design.dart)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
-[Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [Nix](#nix-and-nixos) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
+[Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [Gentoo](#gentoo) · [Nix](#nix-and-nixos) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
 <img src="docs/images/review-dark.png" width="100%" alt="Repultion in dark mode showing the Atlas search conversation beside the proposed fix and regression test in Review">
 
@@ -43,6 +45,10 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repult
     - **System CLI fallbacks (not bundled in `flake.nix`):** `pw-record` (`pipewire-bin`), `parec` / `pactl` (`pulseaudio-utils`), and `arecord` (`alsa-utils`).
 
 Each release includes `SHA256SUMS`. Check the downloaded file with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
+
+### Gentoo
+
+Install `dev-util/repultion-bin` from the [Portage overlay](tool/gentoo/README.md). The guide covers both the local checkout and syncing the ZIP published with new releases.
 
 ### Nix and NixOS
 
@@ -130,6 +136,8 @@ The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` in `rust/targ
 </details>
 
 ## First session
+
+Choose **Settings → General → Display language → Latviešu** to use Latvian. English is the default. This setting is independent of the speech recognition language.
 
 1. Open **Settings → Application → Language Server**. If the server is running, skip to step 3.
 2. Select **Start** if the server is already configured. Otherwise, choose a server first, then select **Start**.
@@ -228,7 +236,7 @@ The connection to the server is local. Signing in and using hosted models still 
 
 ## Development
 
-The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`) and their SHA-256 checksums. The current release series starts at `v0.3`. Subsequent tags increment the latest published `v0.3.x` tag by one. Do not rerun older workflow runs on `main`: reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.3.x` tag already covers the commit.
+The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives (`Repultion-windows-x64.zip` and `Repultion-linux-x64.tar.gz`), the Inno Setup installer (`Repultion-windows-x64-setup.exe`), the Gentoo overlay (`repultion-gentoo.zip`) and their SHA-256 checksums. The current release series starts at `v0.3`. Subsequent tags increment the latest published `v0.3.x` tag by one. Do not rerun older workflow runs on `main`: reruns leave published releases intact, and older runs skip publication if `main` has moved forward or a newer `v0.3.x` tag already covers the commit.
 
 After a change to `pubspec.lock`, regenerate the Nix dependency snapshot with [yq v4](https://github.com/mikefarah/yq):
 
@@ -247,13 +255,11 @@ flutter test --no-pub
 
 ## Documentation
 
-The following guides are in Russian.
-
 | Guide | Contents |
 | --- | --- |
-| [Development](docs/DEVELOPMENT.md) | Desktop toolchains, builds and debugging |
-| [Architecture](docs/ARCHITECTURE.md) | FFI, server lifecycle, streams and account profiles |
-| [Contributing](CONTRIBUTING.md) | Project conventions and the pull request checklist |
+| [Development](docs/DEVELOPMENT.en.md) | Desktop toolchains, builds and debugging |
+| [Architecture](docs/ARCHITECTURE.en.md) | FFI, server lifecycle, streams and account profiles |
+| [Contributing](CONTRIBUTING.en.md) | Project conventions and the pull request checklist |
 
 <div align="center">
 <sub>Repultion is licensed under <a href="LICENSE">GPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>

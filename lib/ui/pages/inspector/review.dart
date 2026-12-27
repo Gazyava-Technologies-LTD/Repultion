@@ -1,5 +1,6 @@
 import 'package:flutter/rendering.dart' show RenderSliverToBoxAdapter;
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -94,7 +95,7 @@ class InspectorReviewTab extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Text(
-            'No file diffs in the active conversation yet.',
+            context.tr('No file diffs in the active conversation yet.'),
             textAlign: TextAlign.center,
             style: textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
@@ -177,11 +178,11 @@ class InspectorReviewTab extends StatelessWidget {
           state.diffs.wasRequested(d.uri) &&
           !state.diffs.isPending(d.uri);
       final message = oversized
-          ? 'Diff exceeds the Review size limit. Showing file excerpts.'
+          ? context.tr('Diff exceeds the Review size limit. Showing file excerpts.')
           : failed
-          ? 'Could not compute diff for ${d.displayName}.'
+          ? context.tr('Could not compute diff for {0}.', [d.displayName])
           : evicted
-          ? 'Collapse and expand this file to reload its diff.'
+          ? context.tr('Collapse and expand this file to reload its diff.')
           : null;
       return ReviewDiffFile(
         uri: d.uri,
@@ -197,8 +198,8 @@ class InspectorReviewTab extends StatelessWidget {
                   : [
                       DiffRow(kind: DiffRowKind.context, text: message),
                       if (oversized) ...[
-                        _diffExcerpt('Before', d.originalContent),
-                        _diffExcerpt('After', d.modifiedContent),
+                        _diffExcerpt(context.tr('Before'), d.originalContent),
+                        _diffExcerpt(context.tr('After'), d.modifiedContent),
                       ],
                     ],
               addedCount: 0,
@@ -236,7 +237,7 @@ class InspectorReviewTab extends StatelessWidget {
               selectedTurn?.label ??
                   (state.diffs.selectedTurnStepIndex == null
                       ? null
-                      : 'Turn unavailable'),
+                      : context.tr('Turn unavailable')),
               allDiffs.length,
               reviewTotalAdded,
               reviewTotalRemoved,
@@ -249,7 +250,7 @@ class InspectorReviewTab extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
                 child: Text(
-                  'Turn selection filters only the file list; diffs remain cumulative.',
+                  context.tr('Turn selection filters only the file list; diffs remain cumulative.'),
                   style: textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -259,7 +260,7 @@ class InspectorReviewTab extends StatelessWidget {
               Expanded(
                 child: Center(
                   child: Text(
-                    'No file diffs match the selected turn.',
+                    context.tr('No file diffs match the selected turn.'),
                     textAlign: TextAlign.center,
                     style: textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
@@ -347,8 +348,8 @@ class InspectorReviewTab extends StatelessWidget {
               if (diffs.isNotEmpty)
                 IconButton(
                   tooltip: state.expandAllDiffHunks
-                      ? 'Collapse unchanged lines'
-                      : 'Expand all lines',
+                      ? context.tr('Collapse unchanged lines')
+                      : context.tr('Expand all lines'),
                   iconSize: 16,
                   onPressed: () => state.updatePanel(
                     () =>
@@ -366,8 +367,8 @@ class InspectorReviewTab extends StatelessWidget {
               if (diffs.isNotEmpty)
                 IconButton(
                   tooltip: allCollapsed
-                      ? 'Expand all files'
-                      : 'Collapse all files',
+                      ? context.tr('Expand all files')
+                      : context.tr('Collapse all files'),
                   iconSize: 16,
                   onPressed: () => state.updatePanel(() {
                     if (allCollapsed) {
@@ -386,8 +387,8 @@ class InspectorReviewTab extends StatelessWidget {
               if (canShowSidebar && diffs.isNotEmpty)
                 IconButton(
                   tooltip: state.showReviewSidebar
-                      ? 'Hide Agent Edits sidebar'
-                      : 'Show Agent Edits sidebar',
+                      ? context.tr('Hide Agent Edits sidebar')
+                      : context.tr('Show Agent Edits sidebar'),
                   iconSize: 16,
                   onPressed: () => state.updatePanel(
                     () => state.showReviewSidebar = !state.showReviewSidebar,
@@ -422,7 +423,7 @@ class InspectorReviewTab extends StatelessWidget {
         borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
         clipBehavior: Clip.antiAlias,
         child: PopupMenuButton<int>(
-          tooltip: 'Filter changes by turn',
+          tooltip: context.tr('Filter changes by turn'),
           padding: EdgeInsets.zero,
           position: PopupMenuPosition.under,
           onSelected: (val) => state.updatePanel(
@@ -433,14 +434,14 @@ class InspectorReviewTab extends StatelessWidget {
           itemBuilder: (_) => [
             PopupMenuItem<int>(
               value: allAgentEdits,
-              child: Text('Agent edits ($fileCount)'),
+              child: Text(context.tr('Agent edits ({0})', [fileCount])),
             ),
             if (turns.isNotEmpty)
               PopupMenuItem<int>(
                 enabled: false,
                 height: 28,
                 child: Text(
-                  'Turn filters only the file list',
+                  context.tr('Turn filters only the file list'),
                   style: textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -464,7 +465,7 @@ class InspectorReviewTab extends StatelessWidget {
               children: [
                 Flexible(
                   child: Text(
-                    turnLabel ?? 'Agent edits ($fileCount)',
+                    turnLabel ?? context.tr('Agent edits ({0})', [fileCount]),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.labelMedium?.copyWith(
@@ -511,7 +512,7 @@ class InspectorReviewTab extends StatelessWidget {
                   child: Align(
                     widthFactor: 1,
                     child: Text(
-                      'Commit',
+                      context.tr('Commit'),
                       style: textTheme.labelMedium?.copyWith(
                         color: scheme.onPrimary,
                         fontWeight: FontWeight.w600,
@@ -529,7 +530,7 @@ class InspectorReviewTab extends StatelessWidget {
               color: scheme.onPrimary.withValues(alpha: 0.25),
             ),
             PopupMenuButton<String>(
-              tooltip: 'Commit & Git options',
+              tooltip: context.tr('Commit & Git options'),
               padding: EdgeInsets.zero,
               position: PopupMenuPosition.under,
               onSelected: (action) {
@@ -541,10 +542,10 @@ class InspectorReviewTab extends StatelessWidget {
                   ctrl.refreshActiveDiffs();
                 }
               },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'commit', child: Text('Commit changes…')),
-                PopupMenuItem(value: 'git', child: Text('Open Git panel')),
-                PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
+              itemBuilder: (_) => [
+                PopupMenuItem(value: 'commit', child: Text(context.tr('Commit changes…'))),
+                PopupMenuItem(value: 'git', child: Text(context.tr('Open Git panel'))),
+                PopupMenuItem(value: 'refresh', child: Text(context.tr('Refresh diffs'))),
               ],
               child: SizedBox(
                 width: 32,
@@ -597,18 +598,18 @@ class InspectorReviewTab extends StatelessWidget {
           final confirmed = await showManagedDialog<bool>(
             context: context,
             builder: (dCtx) => AlertDialog(
-              title: Text('Revert ${target.displayName}?'),
-              content: const Text(
-                'This restores the file on disk to its state before the agent edited it.',
+              title: Text(dCtx.tr('Revert {0}?', [target.displayName])),
+              content: Text(
+                dCtx.tr('This restores the file on disk to its state before the agent edited it.'),
               ),
               actions: [
                 TextButton(
                   onPressed: () => popRouteOnce(dCtx, false),
-                  child: const Text('Cancel'),
+                  child: Text(dCtx.tr('Cancel')),
                 ),
                 FilledButton(
                   onPressed: () => popRouteOnce(dCtx, true),
-                  child: const Text('Revert'),
+                  child: Text(dCtx.tr('Revert')),
                 ),
               ],
             ),
@@ -620,8 +621,8 @@ class InspectorReviewTab extends StatelessWidget {
                 SnackBar(
                   content: Text(
                     ok
-                        ? 'Reverted ${target.displayName}'
-                        : ctrl.lastError ?? 'Revert failed',
+                        ? context.tr('Reverted {0}', [target.displayName])
+                        : ctrl.lastError ?? context.tr('Revert failed'),
                   ),
                   duration: const Duration(seconds: 2),
                 ),
@@ -649,7 +650,7 @@ class InspectorReviewTab extends StatelessWidget {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Hunk ${hunkIdx + 1} is out of date in ${target.displayName}',
+                    context.tr('Hunk {0} is out of date in {1}', [hunkIdx + 1, target.displayName]),
                   ),
                   duration: const Duration(seconds: 2),
                 ),
@@ -663,20 +664,20 @@ class InspectorReviewTab extends StatelessWidget {
             confirmed = await showManagedDialog<bool>(
               context: context,
               builder: (dCtx) => AlertDialog(
-                title: Text('Revert hunk ${hunkIdx + 1} in ${target.displayName}?'),
+                title: Text(dCtx.tr('Revert hunk {0} in {1}?', [hunkIdx + 1, target.displayName])),
                 content: Text(
                   patched == null
-                      ? 'This deletes the newly created file from disk.'
-                      : 'This restores hunk ${hunkIdx + 1} on disk to its state before the agent edited it.',
+                      ? dCtx.tr('This deletes the newly created file from disk.')
+                      : dCtx.tr('This restores hunk {0} on disk to its state before the agent edited it.', [hunkIdx + 1]),
                 ),
                 actions: [
                   TextButton(
                     onPressed: () => popRouteOnce(dCtx, false),
-                    child: const Text('Cancel'),
+                    child: Text(dCtx.tr('Cancel')),
                   ),
                   FilledButton(
                     onPressed: () => popRouteOnce(dCtx, true),
-                    child: const Text('Revert'),
+                    child: Text(dCtx.tr('Revert')),
                   ),
                 ],
               ),
@@ -705,8 +706,8 @@ class InspectorReviewTab extends StatelessWidget {
               SnackBar(
                 content: Text(
                   ok
-                      ? 'Reverted hunk ${hunkIdx + 1} in ${target.displayName}'
-                      : ctrl.lastError ?? 'Revert failed',
+                      ? context.tr('Reverted hunk {0} in {1}', [hunkIdx + 1, target.displayName])
+                      : ctrl.lastError ?? context.tr('Revert failed'),
                 ),
                 duration: const Duration(seconds: 2),
               ),
@@ -721,8 +722,8 @@ class InspectorReviewTab extends StatelessWidget {
           Clipboard.setData(ClipboardData(text: fsPath));
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Path copied to clipboard'),
+              SnackBar(
+                content: Text(context.tr('Path copied to clipboard')),
                 duration: Duration(seconds: 2),
               ),
             );
@@ -761,11 +762,11 @@ class InspectorReviewTab extends StatelessWidget {
     required bool isOriginalLine,
   }) {
     final location = isOriginalLine
-        ? '$fsPath (original line $lineNo)'
+        ? context.tr('{0} (original line {1})', [fsPath, lineNo])
         : '$fsPath#L$lineNo';
     final fileName = p.basename(fsPath);
     final displayLocation = isOriginalLine
-        ? '$fileName (original line $lineNo)'
+        ? context.tr('{0} (original line {1})', [fileName, lineNo])
         : '$fileName:$lineNo';
     final added = ctrl.appendToChatDraft(
       '@$location $comment',
@@ -774,7 +775,7 @@ class InspectorReviewTab extends StatelessWidget {
     if (added && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Added review comment on $displayLocation to chat draft'),
+          content: Text(context.tr('Added review comment on {0} to chat draft', [displayLocation])),
           duration: const Duration(seconds: 2),
         ),
       );
@@ -797,7 +798,7 @@ class InspectorReviewTab extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
             child: Text(
-              'Agent Edits',
+              context.tr('Agent Edits'),
               style: textTheme.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
                 fontWeight: FontWeight.w600,

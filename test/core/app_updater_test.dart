@@ -324,6 +324,19 @@ void main() {
         'Repultion-linux-x64.tar.gz',
       );
 
+      const overlay = AppUpdateAsset(
+        name: 'repultion-gentoo.zip',
+        downloadUrl: 'https://example.com/repultion-gentoo.zip',
+        size: 400,
+      );
+      for (final kind in [
+        AppInstallKind.windowsPortable,
+        AppInstallKind.windowsInstaller,
+      ]) {
+        expect(selectReleaseAsset([overlay], kind), isNull);
+        expect(selectReleaseAsset([overlay, assets[1]], kind), assets[1]);
+      }
+
       // Fallback from installer to zip when release has no setup.exe.
       final zipOnly = [assets[1]];
       expect(

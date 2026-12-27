@@ -12,9 +12,10 @@ const _fileName = 'desktop_layout_preview.dart';
 const _fileUri = '$_workspaceUri/lib/$_fileName';
 
 class LayoutSweepController extends HermeticTestController {
-  LayoutSweepController()
+  LayoutSweepController({this.uiLanguage = 'en'})
     : super(backend: FakeNativeBackend(nativeLoaded: false));
 
+  final String uiLanguage;
   bool _conversationOpen = false;
 
   void showConversation() {
@@ -27,7 +28,7 @@ class LayoutSweepController extends HermeticTestController {
 
   @override
   ClientSettings get settings =>
-      const ClientSettings(activeWorkspaceUri: _workspaceUri);
+      ClientSettings(activeWorkspaceUri: _workspaceUri, uiLanguage: uiLanguage);
 
   @override
   List<ProjectItem> get projects => const [

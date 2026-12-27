@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -192,7 +193,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        state.isBusy ? 'Updating Repultion' : 'Update available',
+                        state.isBusy ? context.tr('Updating Repultion') : context.tr('Update available'),
                         style: textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
@@ -229,8 +230,8 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                                 (result.installKind ==
                                         AppInstallKind.linuxReadOnly &&
                                     result.isNixInstall)
-                            ? result.installKindLabel
-                            : 'Manual download',
+                            ? context.tr(result.installKindLabel)
+                            : context.tr('Manual download'),
                       ),
                       if (result.formattedSize.isNotEmpty)
                         _MetaBadge(
@@ -270,7 +271,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Installed from the Nix store. Upgrade with:',
+                                context.tr('Installed from the Nix store. Upgrade with:'),
                                 style: textTheme.bodySmall?.copyWith(
                                   color: scheme.onSecondaryContainer,
                                 ),
@@ -293,7 +294,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 ],
                 const SizedBox(height: ExpressiveSpacing.medium),
                 Text(
-                  'Release notes',
+                  context.tr('Release notes'),
                   style: textTheme.labelLarge?.copyWith(
                     fontWeight: FontWeight.w600,
                     color: scheme.onSurface,
@@ -314,7 +315,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     child: cleanedNotes.isNotEmpty
                         ? AgyMarkdownView(data: cleanedNotes)
                         : Text(
-                            'No release notes were published for this version.',
+                            context.tr('No release notes were published for this version.'),
                             style: textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
@@ -368,7 +369,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         if (context.mounted) popRouteOnce(context);
                       },
                 child: Text(
-                  'Skip this version',
+                  context.tr('Skip this version'),
                   style: TextStyle(color: scheme.onSurfaceVariant),
                 ),
               ),
@@ -379,7 +380,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         widget.updater.dismissBanner();
                         popRouteOnce(context);
                       },
-                child: const Text('Later'),
+                child: Text(context.tr('Later')),
               ),
               _buildPrimaryAction(context, state, openInBrowser),
             ],
@@ -403,7 +404,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           foregroundColor: scheme.onSecondaryContainer,
           shape: ExpressiveShape.border(ExpressiveShape.medium),
         ),
-        child: const _StableActionLabel(active: 'Cancel', other: 'Update'),
+        child: _StableActionLabel(active: context.tr('Cancel'), other: context.tr('Update')),
       );
     }
 
@@ -413,7 +414,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
         style: FilledButton.styleFrom(
           shape: ExpressiveShape.border(ExpressiveShape.medium),
         ),
-        child: Text(state.isVerifying ? 'Verifying…' : 'Installing…'),
+        child: Text(state.isVerifying ? context.tr('Verifying…') : context.tr('Installing…')),
       );
     }
 
@@ -424,13 +425,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           shape: ExpressiveShape.border(ExpressiveShape.medium),
         ),
         icon: const Icon(Icons.open_in_new_rounded, size: 16),
-        label: const Text('Open release page'),
+        label: Text(context.tr('Open release page')),
       );
     }
 
     final actionLabel = state.phase == AppUpdatePhase.error
-        ? 'Retry'
-        : 'Update';
+        ? context.tr('Retry')
+        : context.tr('Update');
     return FilledButton(
       onPressed: state.hasUpdate
           ? () => unawaited(_onPrimaryPressed(state))
@@ -438,7 +439,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       style: FilledButton.styleFrom(
         shape: ExpressiveShape.border(ExpressiveShape.medium),
       ),
-      child: _StableActionLabel(active: actionLabel, other: 'Cancel'),
+      child: _StableActionLabel(active: actionLabel, other: context.tr('Cancel')),
     );
   }
 }
@@ -498,7 +499,7 @@ class _ProgressBlock extends StatelessWidget {
       AppUpdatePhase.downloading when state.receivedBytes > 0 =>
         formatByteSize(state.receivedBytes),
       AppUpdatePhase.verifying => 'SHA-256',
-      AppUpdatePhase.applying => 'Restarting',
+      AppUpdatePhase.applying => context.tr('Restarting'),
       _ => '',
     };
 
@@ -519,8 +520,8 @@ class _ProgressBlock extends StatelessWidget {
             Expanded(
               child: Text(
                 state.stageMessage.isNotEmpty
-                    ? state.stageMessage
-                    : 'Working…',
+                    ? context.tr(state.stageMessage)
+                    : context.tr('Working…'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.bodySmall?.copyWith(

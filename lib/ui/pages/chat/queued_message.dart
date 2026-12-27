@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,14 +18,14 @@ Widget buildQueuedMessage(
       ? scheme.onSurfaceVariant
       : scheme.onErrorContainer;
   final status = error != null
-      ? 'Send failed'
+      ? context.tr('Send failed')
       : message.sending
-      ? 'Sending…'
-      : 'Queued';
+      ? context.tr('Sending…')
+      : context.tr('Queued');
   final label = [
     if (message.text.isNotEmpty) message.text,
     if (message.attachments.isNotEmpty)
-      '${message.attachments.length} attachment(s)',
+      context.tr('{0} attachment(s)', [message.attachments.length]),
   ].join(' · ');
   return Padding(
     key: ObjectKey(message),
@@ -83,7 +84,7 @@ Widget buildQueuedMessage(
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           color: detailColor,
-                          tooltip: 'Retry sending',
+                          tooltip: context.tr('Retry sending'),
                           icon: const Icon(Icons.refresh_rounded, size: 16),
                           onPressed: () => ctrl.retryQueuedMessage(message),
                         ),
@@ -91,7 +92,7 @@ Widget buildQueuedMessage(
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           color: detailColor,
-                          tooltip: 'Edit queued message',
+                          tooltip: context.tr('Edit queued message'),
                           icon: const Icon(Icons.edit_outlined, size: 16),
                           onPressed: () =>
                               editQueuedMessageDialog(context, ctrl, message),
@@ -99,7 +100,7 @@ Widget buildQueuedMessage(
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           color: detailColor,
-                          tooltip: 'Cancel queued message',
+                          tooltip: context.tr('Cancel queued message'),
                           icon: const Icon(Icons.close_rounded, size: 16),
                           onPressed: () => ctrl.dismissQueuedMessage(message),
                         ),

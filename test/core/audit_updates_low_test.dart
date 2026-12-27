@@ -418,6 +418,7 @@ exit 1
         final dist = Directory(p.join(repo.path, 'dist'))..createSync();
         for (final asset in [
           'Repultion-linux-x64.tar.gz',
+          'repultion-gentoo.zip',
           'Repultion-windows-x64.zip',
           'Repultion-windows-x64-setup.exe',
         ]) {
@@ -470,6 +471,11 @@ exit 1
         releaseTag: 'v0.2.10',
       );
       expect(okRes.gh, contains('release create v0.2.10'));
+      expect(okRes.gh, contains('repultion-gentoo.zip'));
+      expect(
+        File(p.join(repo1, 'dist', 'SHA256SUMS')).readAsStringSync(),
+        contains('  repultion-gentoo.zip'),
+      );
 
       // 2. Latest tag v0.2.10 already points to main HEAD, stale tag v0.2.9 must skip.
       await Process.run('git', ['tag', 'v0.2.10', c2],

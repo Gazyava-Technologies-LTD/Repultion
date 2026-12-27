@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -89,10 +90,10 @@ class _RelativeAgeLabelState extends State<_RelativeAgeLabel> {
   String _format() {
     final now = (debugRelativeAgeNow ?? DateTime.now)().toUtc();
     final diff = now.difference(widget.timestamp.toUtc());
-    if (diff.isNegative || diff.inMinutes < 1) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
+    if (diff.isNegative || diff.inMinutes < 1) return context.tr('just now');
+    if (diff.inMinutes < 60) return context.tr('{0}m ago', [diff.inMinutes]);
+    if (diff.inHours < 24) return context.tr('{0}h ago', [diff.inHours]);
+    return context.tr('{0}d ago', [diff.inDays]);
   }
 
   @override
@@ -247,15 +248,15 @@ class _ChatStepCardState extends State<ChatStepCard> {
       if (start != null) {
         final elapsedMs = DateTime.now().difference(start).inMilliseconds;
         final secs = elapsedMs < 500 ? 1 : (elapsedMs + 500) ~/ 1000;
-        return 'Thinking for ${formatThoughtDuration(Duration(seconds: secs))}…';
+        return context.tr('Thinking for {0}…', [formatThoughtDuration(Duration(seconds: secs))]);
       }
-      return 'Thinking…';
+      return context.tr('Thinking…');
     }
     final dur = step.effectiveThinkingDuration ?? _localCapturedDuration;
     if (dur != null) {
-      return 'Thought for ${formatThoughtDuration(dur)}';
+      return context.tr('Thought for {0}', [formatThoughtDuration(dur)]);
     }
-    return 'Thought process';
+    return context.tr('Thought process');
   }
 
   Future<void> _copyText(String text) async {
@@ -371,7 +372,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           items.insert(
                             0,
                             ContextMenuButtonItem(
-                              label: 'Add to Chat',
+                              label: context.tr('Add to Chat'),
                               onPressed: () {
                                 ContextMenuController.removeAny();
                                 widget.onAddToChat!(quote);
@@ -435,7 +436,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                         icon: _copied
                             ? Icons.check_rounded
                             : Icons.copy_rounded,
-                        tooltip: 'Copy message',
+                        tooltip: context.tr('Copy message'),
                         onTap: () => _copyText(displayText),
                       ),
                       if (widget.onEditMessage != null) ...[
@@ -443,7 +444,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                         _miniAction(
                           context,
                           icon: Icons.edit_outlined,
-                          tooltip: 'Edit & resend message',
+                          tooltip: context.tr('Edit & resend message'),
                           onTap: widget.onEditMessage!,
                         ),
                       ],
@@ -452,7 +453,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                         _miniAction(
                           context,
                           icon: Icons.history_rounded,
-                          tooltip: 'Revert to here',
+                          tooltip: context.tr('Revert to here'),
                           onTap: widget.onRevertHere!,
                         ),
                       ],
@@ -731,7 +732,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               _miniAction(
                 context,
                 icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
-                tooltip: 'Copy response',
+                tooltip: context.tr('Copy response'),
                 onTap: () => _copyText(step.text),
               ),
               if (widget.onInsertToMain != null)
@@ -747,7 +748,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   icon: feedback == true
                       ? Icons.thumb_up_rounded
                       : Icons.thumb_up_outlined,
-                  tooltip: 'Good response',
+                  tooltip: context.tr('Good response'),
                   active: feedback == true,
                   onTap: () => submitFeedback(true),
                 ),
@@ -756,7 +757,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   icon: feedback == false
                       ? Icons.thumb_down_rounded
                       : Icons.thumb_down_outlined,
-                  tooltip: 'Bad response',
+                  tooltip: context.tr('Bad response'),
                   active: feedback == false,
                   onTap: () => submitFeedback(false),
                 ),
@@ -765,7 +766,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 _miniAction(
                   context,
                   icon: Icons.history_rounded,
-                  tooltip: 'Revert to this step',
+                  tooltip: context.tr('Revert to this step'),
                   onTap: widget.onRevertHere!,
                 ),
             ],
@@ -889,7 +890,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Close',
+                          tooltip: dialogCtx.tr('Close'),
                           visualDensity: VisualDensity.compact,
                           onPressed: () => Navigator.of(dialogCtx).pop(),
                           icon: const Icon(Icons.close_rounded, size: 18),
@@ -980,11 +981,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
     }
     if (img == null) return const SizedBox.shrink();
     return Tooltip(
-      message: '${att.name} (click to preview)',
+      message: context.tr('{0} (click to preview)', [att.name]),
       child: ClipRRect(
         borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
         child: ChatImagePreview(
-          label: 'Preview ${att.name}',
+          label: context.tr('Preview {0}', [att.name]),
           onTap: () => _openImageLightbox(context, att, bytes),
           image: img,
         ),
@@ -1068,11 +1069,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }
 
   String _checklistStatusLabel(String status) => switch (status) {
-    'done' => 'Done',
-    'in_progress' => 'In progress',
-    'failed' => 'Failed',
-    'skipped' => 'Skipped',
-    _ => 'Pending',
+    'done' => context.tr('Done'),
+    'in_progress' => context.tr('In progress'),
+    'failed' => context.tr('Failed'),
+    'skipped' => context.tr('Skipped'),
+    _ => context.tr('Pending'),
   };
 
   Widget _checklistStatusIcon(String status, ColorScheme scheme) {
@@ -1222,7 +1223,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               ? TextButton(
                   onPressed: () =>
                       setState(() => _detailsExpanded = !_detailsExpanded),
-                  child: Text(_detailsExpanded ? 'Hide details' : 'Details'),
+                  child: Text(_detailsExpanded ? context.tr('Hide details') : context.tr('Details')),
                 )
               : null,
         ),
@@ -1486,7 +1487,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           if (hasOutput) ...[
             if (hasCwd || hasCommand) ...[
               const SizedBox(height: 8),
-              Text('Output', style: labelStyle),
+              Text(context.tr('Output'), style: labelStyle),
               const SizedBox(height: 4),
             ],
             VirtualizedStepCodeBox(
@@ -1513,7 +1514,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           ),
           if (hasOutput) ...[
             const SizedBox(height: 8),
-            Text('Output', style: labelStyle),
+            Text(context.tr('Output'), style: labelStyle),
             const SizedBox(height: 4),
             VirtualizedStepCodeBox(
               text: step.codeOrOutput,
@@ -1555,7 +1556,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 alignment: Alignment.centerLeft,
                 child: TextButton(
                   onPressed: () => setState(() => _showFullMcpArgs = true),
-                  child: const Text('Show all'),
+                  child: Text(context.tr('Show all')),
                 ),
               ),
             ),
@@ -1588,7 +1589,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'Question requires response',
+                context.tr('Question requires response'),
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
                   color: scheme.onSurfaceVariant,
                   fontWeight: FontWeight.w600,
@@ -1604,8 +1605,8 @@ class _ChatStepCardState extends State<ChatStepCard> {
     if (!canBinaryApproveInteraction(step)) {
       final rawKey = step.requestedInteraction?.keys.firstOrNull;
       final label = rawKey != null && rawKey.isNotEmpty
-          ? 'Unsupported interaction request ($rawKey)'
-          : 'Unsupported interaction request';
+          ? context.tr('Unsupported interaction request ({0})', [rawKey])
+          : context.tr('Unsupported interaction request');
       return Padding(
         padding: const EdgeInsets.only(top: 10),
         child: Row(
@@ -1631,10 +1632,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
     final locked = widget.interactionBusy || widget.interactionAnswered;
     final statusLabel = widget.interactionBusy
-        ? 'Sending response…'
+        ? context.tr('Sending response…')
         : widget.interactionAnswered
-        ? 'Response sent…'
-        : 'Action requires approval';
+        ? context.tr('Response sent…')
+        : context.tr('Action requires approval');
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: OverflowBar(
@@ -1672,11 +1673,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
             children: [
               TextButton(
                 onPressed: locked ? null : widget.onRejectInteraction,
-                child: const Text('Deny'),
+                child: Text(context.tr('Deny')),
               ),
               FilledButton(
                 onPressed: locked ? null : widget.onApproveInteraction,
-                child: const Text('Allow'),
+                child: Text(context.tr('Allow')),
               ),
             ],
           ),
@@ -1992,9 +1993,9 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
     final locked = widget.busy || widget.answered;
     final canSubmit = !locked && _hasAnyAnswer;
     final statusLabel = widget.busy
-        ? 'Sending response…'
+        ? context.tr('Sending response…')
         : widget.answered
-        ? 'Response sent…'
+        ? context.tr('Response sent…')
         : null;
     return ExpressiveCard(
       color: scheme.surfaceContainer,
@@ -2005,7 +2006,7 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
         children: [
           if (qs.isEmpty)
             Text(
-              'Waiting for question details…',
+              context.tr('Waiting for question details…'),
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -2134,8 +2135,8 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                     if (canSubmit) _submit();
                   },
                   style: textTheme.bodySmall,
-                  decoration: const InputDecoration(
-                    hintText: 'Other (optional)…',
+                  decoration: InputDecoration(
+                    hintText: context.tr('Other (optional)…'),
                     isDense: true,
                     contentPadding: EdgeInsets.symmetric(
                       horizontal: 12,
@@ -2184,12 +2185,12 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                 children: [
                   TextButton(
                     onPressed: locked ? null : () => _submit(cancelled: true),
-                    child: const Text('Skip'),
+                    child: Text(context.tr('Skip')),
                   ),
                   if (qs.isNotEmpty)
                     FilledButton(
                       onPressed: canSubmit ? () => _submit() : null,
-                      child: const Text('Submit'),
+                      child: Text(context.tr('Submit')),
                     ),
                 ],
               ),
@@ -2218,7 +2219,7 @@ class ChatRunningIndicator extends StatelessWidget {
     size: size,
     strokeWidth: strokeWidth,
     color: color,
-    semanticsLabel: 'In progress',
+    semanticsLabel: context.tr('In progress'),
   );
 }
 
@@ -2342,7 +2343,13 @@ class _ToolPillHeader extends StatelessWidget {
                   maxWidth: labelWidth * (step.subtitle.isEmpty ? 0.60 : 0.38),
                 ),
                 child: Text(
-                  step.title,
+                  switch (step.title) {
+                    'Run Command' || 'Read File' || 'Write File' ||
+                    'Create File' || 'List Directory' || 'MCP Tool' ||
+                    'Created' || 'Edited' || 'Deleted' || 'Artifact' ||
+                    'Steps' || 'Focus' => context.tr(step.title),
+                    _ => step.title,
+                  },
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelLarge
@@ -2420,7 +2427,7 @@ class _ToolPillHeader extends StatelessWidget {
                       borderRadius: BorderRadius.circular(5),
                     ),
                     child: Text(
-                      'exit ${step.exitCode}',
+                      context.tr('exit {0}', [step.exitCode]),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(

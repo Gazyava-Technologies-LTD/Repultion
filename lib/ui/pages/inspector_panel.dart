@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart'
     show RenderBox, RenderObject, RenderSliverToBoxAdapter, RenderViewport;
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -377,7 +378,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   @override
   Future<void> pickFolder() async {
     final uri = await FilePicker.pickDirectory(
-      dialogTitle: 'Select workspace folder',
+      dialogTitle: context.tr('Select workspace folder'),
     );
     if (uri != null) {
       await widget.controller.openWorkspace(uri.toString());
@@ -417,31 +418,31 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
               const SizedBox(width: 8),
               Text(
                 !entry.isDirectory
-                    ? 'Open'
+                    ? context.tr('Open')
                     : expanded
-                    ? 'Collapse folder'
-                    : 'Expand folder',
+                    ? context.tr('Collapse folder')
+                    : context.tr('Expand folder'),
               ),
             ],
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'copy_path',
           child: Row(
             children: [
               Icon(Icons.copy_rounded, size: 15),
               SizedBox(width: 8),
-              Text('Copy Path'),
+              Text(context.tr('Copy Path')),
             ],
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'reveal',
           child: Row(
             children: [
               Icon(Icons.open_in_new_rounded, size: 15),
               SizedBox(width: 8),
-              Text('Reveal in Explorer'),
+              Text(context.tr('Reveal in Explorer')),
             ],
           ),
         ),
@@ -454,8 +455,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       await Clipboard.setData(ClipboardData(text: fsPath));
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Path copied to clipboard'),
+          SnackBar(
+            content: Text(context.tr('Path copied to clipboard')),
             duration: Duration(seconds: 2),
           ),
         );
@@ -660,8 +661,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           child: Row(
             spacing: 4,
             children: [
-              subPill(0, Icons.memory_rounded, 'Account Cluster'),
-              subPill(1, Icons.hub_outlined, 'Swarm Board'),
+              subPill(0, Icons.memory_rounded, context.tr('Account Cluster')),
+              subPill(1, Icons.hub_outlined, context.tr('Swarm Board')),
             ],
           ),
         ),
@@ -677,13 +678,13 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   Widget _buildHeader(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final (tabIcon, tabLabel) = switch (widget.activeTab) {
-      InspectorTab.overview => (Icons.dashboard_outlined, 'Overview'),
-      InspectorTab.swarm => (Icons.hub_outlined, 'Cluster & Swarm'),
-      InspectorTab.files => (Icons.folder_outlined, 'Files'),
-      InspectorTab.diffs => (Icons.difference_outlined, 'Review'),
+      InspectorTab.overview => (Icons.dashboard_outlined, context.tr('Overview')),
+      InspectorTab.swarm => (Icons.hub_outlined, context.tr('Cluster & Swarm')),
+      InspectorTab.files => (Icons.folder_outlined, context.tr('Files')),
+      InspectorTab.diffs => (Icons.difference_outlined, context.tr('Review')),
       InspectorTab.git => (Icons.commit_rounded, 'Git'),
-      InspectorTab.terminal => (Icons.terminal_rounded, 'Terminal'),
-      InspectorTab.sidecars => (Icons.devices_other_rounded, 'Sidecars'),
+      InspectorTab.terminal => (Icons.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.sidecars => (Icons.devices_other_rounded, context.tr('Sidecars')),
     };
 
     final isFileOrReview =
@@ -709,9 +710,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                             filePath: ctrl.openedFileUri,
                             label: ctrl.openedFileUri != null
                                 ? p.basename(fileUriToPath(ctrl.openedFileUri!))
-                                : 'Files',
+                                : context.tr('Files'),
                             selected: widget.activeTab == InspectorTab.files,
-                            tooltip: ctrl.openedFileUri == null ? null : 'Ctrl+Shift+Tab moves focus out of the editor',
+                            tooltip: ctrl.openedFileUri == null ? null : context.tr('Ctrl+Shift+Tab moves focus out of the editor'),
                             onTap: () =>
                                 widget.onTabChanged(InspectorTab.files),
                           ),
@@ -721,7 +722,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                         child: _headerTabPill(
                           context,
                           icon: Icons.difference_outlined,
-                          label: 'Review',
+                          label: context.tr('Review'),
                           selected: widget.activeTab == InspectorTab.diffs,
                           onTap: () {
                             ctrl.refreshActiveDiffs();
@@ -750,8 +751,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           if (widget.onToggleExpandWidth != null)
             IconButton(
               tooltip: widget.isExpandedWidth
-                  ? 'Restore panel width'
-                  : 'Expand panel',
+                  ? context.tr('Restore panel width')
+                  : context.tr('Expand panel'),
               visualDensity: VisualDensity.compact,
               onPressed: widget.onToggleExpandWidth,
               icon: Icon(
@@ -763,7 +764,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
               ),
             ),
           IconButton(
-            tooltip: 'Close panel',
+            tooltip: context.tr('Close panel'),
             visualDensity: VisualDensity.compact,
             onPressed: _closeInspector,
             icon: Icon(
@@ -928,21 +929,21 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       final res = await showManagedDialog<String>(
         context: context,
         builder: (dCtx) => AlertDialog(
-          title: Text(definitionsOnly ? 'Go to Definition' : 'Find References'),
+          title: Text(definitionsOnly ? dCtx.tr('Go to Definition') : dCtx.tr('Find References')),
           content: TextField(
             controller: symCtrl,
             autofocus: true,
             onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
-            decoration: agyFieldDecoration(dCtx, hintText: 'Symbol name…'),
+            decoration: agyFieldDecoration(dCtx, hintText: dCtx.tr('Symbol name…')),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dCtx).pop(),
-              child: const Text('Cancel'),
+              child: Text(dCtx.tr('Cancel')),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dCtx).pop(symCtrl.text.trim()),
-              child: const Text('Search'),
+              child: Text(dCtx.tr('Search')),
             ),
           ],
         ),
@@ -1089,7 +1090,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final keepEdits = await showManagedDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('File changed on disk'),
+        title: Text(context.tr('File changed on disk')),
         content: SizedBox(
           width: 540,
           height: 330,
@@ -1098,12 +1099,12 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
             children: [
               Text(
                 binary
-                    ? 'The disk version is binary. Your edits are still open.'
+                    ? context.tr('The disk version is binary. Your edits are still open.')
                     : decoded.readOnlyEncoding
-                    ? 'The disk version is not UTF-8. Your edits are still open.'
+                    ? context.tr('The disk version is not UTF-8. Your edits are still open.')
                     : disk == null
-                    ? 'The file was removed. Your edits are still open.'
-                    : 'Removed lines are from disk. Added lines are from your editor.',
+                    ? context.tr('The file was removed. Your edits are still open.')
+                    : context.tr('Removed lines are from disk. Added lines are from your editor.'),
               ),
               const SizedBox(height: 8),
               if (!binary)
@@ -1112,8 +1113,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     future: diff,
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
-                        return const Center(
-                          child: Text('Could not compute diff.'),
+                        return Center(
+                          child: Text(context.tr('Could not compute diff.')),
                         );
                       }
                       final computed = snapshot.data;
@@ -1136,17 +1137,17 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(context.tr('Cancel')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Use disk version'),
+            child: Text(context.tr('Use disk version')),
           ),
           FilledButton(
             onPressed: binary || decoded.readOnlyEncoding
                 ? null
                 : () => Navigator.pop(context, true),
-            child: const Text('Allow replacing disk version'),
+            child: Text(context.tr('Allow replacing disk version')),
           ),
         ],
       ),
@@ -1179,7 +1180,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         .where((path) => path.isNotEmpty)
         .toList();
     if (workspacePath.isEmpty || results.isEmpty) {
-      return const Center(child: Text('No matching files'));
+      return Center(child: Text(context.tr('No matching files')));
     }
     return ListView.builder(
       padding: const EdgeInsets.all(6),
@@ -1272,7 +1273,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         curStepIdx = s.index;
         final raw = s.displayUserText.replaceAll(RegExp(r'\s+'), ' ').trim();
         curLabel = raw.isEmpty
-            ? 'Turn ${turns.length + 1}'
+            ? context.tr('Turn {0}', [turns.length + 1])
             : (raw.length > 52 ? '${raw.substring(0, 52)}…' : raw);
         curFiles = {};
       } else if (curStepIdx != null &&

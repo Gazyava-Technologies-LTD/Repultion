@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -338,8 +339,8 @@ class InspectorFilesTab extends StatelessWidget {
             controller: state.searchCtrl,
             focusNode: state.searchFocusNode,
             hintText: state.workspaceGrepMode
-                ? 'Grep text across workspace…'
-                : 'Search files…',
+                ? context.tr('Grep text across workspace…')
+                : context.tr('Search files…'),
             icon: state.workspaceGrepMode
                 ? Icons.manage_search_rounded
                 : Icons.search_rounded,
@@ -349,8 +350,8 @@ class InspectorFilesTab extends StatelessWidget {
         ),
         IconButton(
           tooltip: state.workspaceGrepMode
-              ? 'Full-text grep mode (click for filename search)'
-              : 'Filename search (click for full-text grep)',
+              ? context.tr('Full-text grep mode (click for filename search)')
+              : context.tr('Filename search (click for full-text grep)'),
           isSelected: state.workspaceGrepMode,
           onPressed: () => state.updatePanel(() {
             state.workspaceGrepMode = !state.workspaceGrepMode;
@@ -450,10 +451,10 @@ class InspectorFilesTab extends StatelessWidget {
         const SizedBox(width: 4),
         Expanded(
           child: Tooltip(
-            message: tree == null ? 'Workspace' : rootPath,
+            message: tree == null ? context.tr('Workspace') : rootPath,
             excludeFromSemantics: true,
             child: Text(
-              name.isEmpty ? 'Workspace' : name,
+              name.isEmpty ? context.tr('Workspace') : name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelMedium?.copyWith(
@@ -465,13 +466,13 @@ class InspectorFilesTab extends StatelessWidget {
         ),
         if (ctrl.canNavigateFileBack || ctrl.canNavigateFileForward) ...[
           IconButton(
-            tooltip: 'Previous file',
+            tooltip: context.tr('Previous file'),
             iconSize: 16,
             onPressed: ctrl.canNavigateFileBack ? ctrl.navigateFileBack : null,
             icon: const Icon(Icons.arrow_back_rounded),
           ),
           IconButton(
-            tooltip: 'Next file',
+            tooltip: context.tr('Next file'),
             iconSize: 16,
             onPressed: ctrl.canNavigateFileForward
                 ? ctrl.navigateFileForward
@@ -480,7 +481,7 @@ class InspectorFilesTab extends StatelessWidget {
           ),
         ],
         IconButton(
-          tooltip: 'Refresh workspace files',
+          tooltip: context.tr('Refresh workspace files'),
           iconSize: 16,
           onPressed:
               tree != null && ctrl.serverStatus.isRunning && !tree.refreshing
@@ -489,7 +490,7 @@ class InspectorFilesTab extends StatelessWidget {
           icon: const Icon(Icons.refresh_rounded),
         ),
         IconButton(
-          tooltip: 'Open folder',
+          tooltip: context.tr('Open folder'),
           iconSize: 16,
           onPressed: state.pickFolder,
           icon: const Icon(Icons.folder_open_outlined),
@@ -509,11 +510,11 @@ class InspectorFilesTab extends StatelessWidget {
               searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
           ? state.buildFilenameSearchResults(ctrl, searchWorkspaceUri)
           : tree == null
-          ? const Center(
+          ? Center(
               child: Padding(
                 padding: EdgeInsets.all(12),
                 child: Text(
-                  'Open a folder to browse files',
+                  context.tr('Open a folder to browse files'),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -585,15 +586,15 @@ class InspectorFilesTab extends StatelessWidget {
     if (tree.hasFailed(directory)) {
       return TextButton(
         onPressed: () => tree.load(ctrl, directory),
-        child: const Text('Could not load folder · Retry'),
+        child: Text(context.tr('Could not load folder · Retry')),
       );
     }
     return Text(
       tree.isLoading(directory)
-          ? 'Loading…'
+          ? context.tr('Loading…')
           : !ctrl.serverStatus.isRunning
-          ? 'Start language server to browse files'
-          : 'No files in this folder',
+          ? context.tr('Start language server to browse files')
+          : context.tr('No files in this folder'),
       style: theme.textTheme.bodySmall?.copyWith(
         color: theme.colorScheme.onSurfaceVariant,
       ),
@@ -697,15 +698,15 @@ class InspectorFilesTab extends StatelessWidget {
           if (state.openFileTabs.length > 1) _fileTabs(context),
           _editorToolbar(context),
           if (ctrl.openedFileReadOnlyEncoding)
-            const Padding(
+            Padding(
               padding: EdgeInsets.all(8),
-              child: Text('Not UTF-8, editing disabled'),
+              child: Text(context.tr('Not UTF-8, editing disabled')),
             ),
           if (ctrl.openedFileConflict != null)
             TextButton.icon(
               onPressed: () => state.compareFileConflict(ctrl),
               icon: const Icon(Icons.warning_amber_rounded, size: 16),
-              label: const Text('File changed on disk · Compare'),
+              label: Text(context.tr('File changed on disk · Compare')),
             ),
           if (state.fileFindOpen) _findBar(context),
           Expanded(
@@ -739,16 +740,16 @@ class InspectorFilesTab extends StatelessWidget {
     final confirmed = await showManagedDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: Text('Discard editor changes in $fileName?'),
-        content: const Text('Your unsaved edits will be lost.'),
+        title: Text(dialog.tr('Discard editor changes in {0}?', [fileName])),
+        content: Text(dialog.tr('Your unsaved edits will be lost.')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog, false),
-            child: const Text('Cancel'),
+            child: Text(dialog.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('Discard'),
+            child: Text(dialog.tr('Discard')),
           ),
         ],
       ),
@@ -848,7 +849,7 @@ class InspectorFilesTab extends StatelessWidget {
                             ),
                           ),
                           IconButton(
-                            tooltip: 'Close $fileName',
+                            tooltip: context.tr('Close {0}', [fileName]),
                             visualDensity: VisualDensity.compact,
                             constraints: const BoxConstraints.tightFor(
                               width: 30,
@@ -892,7 +893,7 @@ class InspectorFilesTab extends StatelessWidget {
             children: [
               Expanded(child: fileName),
               IconButton(
-                tooltip: 'Revert file',
+                tooltip: context.tr('Revert file'),
                 constraints: const BoxConstraints.tightFor(
                   width: 34,
                   height: 30,
@@ -967,9 +968,9 @@ class InspectorFilesTab extends StatelessWidget {
             child: Text(
               state.previewMode
                   ? (ctrl.openedFileKind == FilePreviewKind.notebook
-                        ? 'Raw JSON'
-                        : 'Raw')
-                  : 'Preview',
+                        ? context.tr('Raw JSON')
+                        : context.tr('Raw'))
+                  : context.tr('Preview'),
             ),
           ),
         ] else if (ctrl.openedFileKind == FilePreviewKind.text &&
@@ -983,11 +984,11 @@ class InspectorFilesTab extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
-            child: Text(state.editMode ? 'View' : 'Edit'),
+            child: Text(state.editMode ? context.tr('View') : context.tr('Edit')),
           ),
         ],
         Tooltip(
-          message: 'Quote selection or file in chat',
+          message: context.tr('Quote selection or file in chat'),
           child: IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
@@ -1015,7 +1016,7 @@ class InspectorFilesTab extends StatelessWidget {
           ),
         ),
         Tooltip(
-          message: 'Find & Replace in file',
+          message: context.tr('Find & Replace in file'),
           child: IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
@@ -1033,7 +1034,7 @@ class InspectorFilesTab extends StatelessWidget {
           ),
         ),
         Tooltip(
-          message: 'Go to Definition',
+          message: context.tr('Go to Definition'),
           child: IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
@@ -1044,8 +1045,8 @@ class InspectorFilesTab extends StatelessWidget {
         ),
         Tooltip(
           message: state.splitFileUri == null
-              ? 'Pin file in split view'
-              : 'Close split file view',
+              ? context.tr('Pin file in split view')
+              : context.tr('Close split file view'),
           child: IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
@@ -1073,7 +1074,7 @@ class InspectorFilesTab extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 10),
             ),
-            child: const Text('Save'),
+            child: Text(context.tr('Save')),
           ),
       ],
     );
@@ -1100,15 +1101,15 @@ class InspectorFilesTab extends StatelessWidget {
                     state.editorCtrl.searchQuery = v;
                     state.updatePanel(() {});
                   },
-                  decoration: const InputDecoration(
-                    hintText: 'Find in file…',
+                  decoration: InputDecoration(
+                    hintText: context.tr('Find in file…'),
                     isDense: true,
                     border: InputBorder.none,
                   ),
                 ),
               ),
               IconButton(
-                tooltip: 'Match case',
+                tooltip: context.tr('Match case'),
                 isSelected: caseSensitive,
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints.tightFor(
@@ -1131,7 +1132,7 @@ class InspectorFilesTab extends StatelessWidget {
                 ),
               ),
               IconButton(
-                tooltip: 'Match whole word',
+                tooltip: context.tr('Match whole word'),
                 isSelected: wholeWord,
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints.tightFor(
@@ -1157,13 +1158,13 @@ class InspectorFilesTab extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Text(
-                    '${searchPattern.allMatches(_editing ? state.editorCtrl.text : ctrl.openedFileContent).length} hits',
+                    context.tr('{0} hits', [searchPattern.allMatches(_editing ? state.editorCtrl.text : ctrl.openedFileContent).length]),
                     style: Theme.of(context).textTheme.labelSmall
                         ?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
               IconButton(
-                tooltip: 'Close find and replace',
+                tooltip: context.tr('Close find and replace'),
                 visualDensity: VisualDensity.compact,
                 iconSize: 16,
                 onPressed: () {
@@ -1188,8 +1189,8 @@ class InspectorFilesTab extends StatelessWidget {
           child: TextField(
             controller: state.replaceCtrl,
             style: Theme.of(context).textTheme.bodySmall,
-            decoration: const InputDecoration(
-              hintText: 'Replace with…',
+            decoration: InputDecoration(
+              hintText: context.tr('Replace with…'),
               isDense: true,
               border: InputBorder.none,
             ),
@@ -1208,14 +1209,14 @@ class InspectorFilesTab extends StatelessWidget {
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
-                child: const Text('Replace'),
+                child: Text(context.tr('Replace')),
               ),
               TextButton(
                 onPressed: () => state.replaceInFile(all: true),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
-                child: const Text('All'),
+                child: Text(context.tr('All')),
               ),
             ],
           ),
@@ -1275,7 +1276,7 @@ class InspectorFilesTab extends StatelessWidget {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text(
-                          'Added comment on line $lineNo to chat draft',
+                          context.tr('Added comment on line {0} to chat draft', [lineNo]),
                         ),
                         duration: const Duration(seconds: 2),
                       ),

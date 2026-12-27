@@ -1,3 +1,4 @@
+import '../../l10n/messages.dart';
 import 'parsing.dart';
 
 class QuotaBucketInfo {
@@ -23,18 +24,20 @@ class QuotaBucketInfo {
         _ => displayName.isNotEmpty ? displayName : window,
       };
 
-  String get resetRelativeLabel {
+  String get resetRelativeLabel => resetLabel('en');
+
+  String resetLabel(String language) {
     final rt = resetTime;
     if (rt == null) return '';
     final diff = rt.toUtc().difference(DateTime.now().toUtc());
-    if (diff.isNegative) return 'Resets soon';
+    if (diff.isNegative) return translate(language, 'Resets soon');
     final days = diff.inDays;
     final hours = diff.inHours % 24;
     final mins = diff.inMinutes % 60;
-    if (days > 0) return 'Resets in ${days}d ${hours}h';
-    if (hours > 0) return 'Resets in ${hours}h ${mins}m';
-    if (mins == 0) return 'Resets in <1m';
-    return 'Resets in ${mins}m';
+    if (days > 0) return translate(language, 'Resets in {0}d {1}h', [days, hours]);
+    if (hours > 0) return translate(language, 'Resets in {0}h {1}m', [hours, mins]);
+    if (mins == 0) return translate(language, 'Resets in <1m');
+    return translate(language, 'Resets in {0}m', [mins]);
   }
 
   Map<String, dynamic> toJson() => {

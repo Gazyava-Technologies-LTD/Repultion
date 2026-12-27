@@ -38,6 +38,8 @@ pub struct ClientSettings {
     pub language_server_path: Option<String>,
     #[serde(default)]
     pub managed_backends_dir: Option<String>,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
     #[serde(default = "default_seed_color")]
@@ -138,6 +140,10 @@ fn default_planner_mode() -> String {
     "planning".to_string()
 }
 
+fn default_ui_language() -> String {
+    "en".to_string()
+}
+
 fn default_theme_mode() -> String {
     "system".to_string()
 }
@@ -187,6 +193,7 @@ impl Default for ClientSettings {
         Self {
             language_server_path: None,
             managed_backends_dir: None,
+            ui_language: default_ui_language(),
             theme_mode: default_theme_mode(),
             seed_color_argb: default_seed_color(),
             use_dynamic_color: true,
@@ -1400,6 +1407,7 @@ mod tests {
     fn round_trips_client_settings() {
         let dir = tempfile::tempdir().unwrap();
         let s = ClientSettings {
+            ui_language: "lv".to_string(),
             theme_mode: "dark".to_string(),
             seed_color_argb: 0xFF6750A4,
             recent_workspaces: vec!["file:///d:/code".to_string()],
@@ -1407,6 +1415,8 @@ mod tests {
         };
         save_settings(Some(dir.path()), &ClientSettings::default(), &s).unwrap();
         let loaded = load_settings(Some(dir.path())).unwrap();
+        assert_eq!(loaded.ui_language, "lv");
+        assert_eq!(settings_as_document(&loaded).unwrap()["uiLanguage"], "lv");
         assert_eq!(loaded.theme_mode, "dark");
         assert_eq!(loaded.seed_color_argb, 0xFF6750A4);
         assert_eq!(loaded.recent_workspaces, vec!["file:///d:/code"]);
@@ -1420,6 +1430,7 @@ mod tests {
         fs::write(&path, r#"{"themeMode":"dark"}"#).unwrap();
 
         let before = load_settings(settings_dir).unwrap();
+        assert_eq!(before.ui_language, "en");
         assert!(!before.load_remote_images);
         assert!(!ClientSettings::default().load_remote_images);
 

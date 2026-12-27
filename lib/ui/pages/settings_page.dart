@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -142,7 +143,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     top: 8,
                     end: 8,
                     child: IconButton(
-                      tooltip: 'Close settings (Esc)',
+                      tooltip: context.tr('Close settings (Esc)'),
                       onPressed: widget.onBackToChat,
                       icon: const Icon(Icons.close_rounded, size: 22),
                     ),
@@ -234,9 +235,9 @@ class _SettingsPageState extends State<SettingsPage> {
 
     final confirmed = await showDestructiveActionDialog(
       context: context,
-      title: 'Delete project?',
+      title: context.tr('Delete project?'),
       target: project.name,
-      actionLabel: 'Delete',
+      actionLabel: context.tr('Delete'),
       onConfirm: () async {
         if (!isCurrentProject() ||
             !ctrl.visibleProjects.any((p) => p.id == project.id)) {
@@ -263,8 +264,8 @@ class _SettingsPageState extends State<SettingsPage> {
         context,
         page: SettingsPageId.project,
         projectId: projectId,
-        title: 'Project',
-        subtitle: 'Select a project from the left menu.',
+        title: context.tr('Project'),
+        subtitle: context.tr('Select a project from the left menu.'),
         children: const [],
       );
     }
@@ -277,16 +278,16 @@ class _SettingsPageState extends State<SettingsPage> {
       page: SettingsPageId.project,
       projectId: projectId,
       title: proj.name,
-      subtitle: fsPath.isNotEmpty ? fsPath : 'Project configuration',
+      subtitle: fsPath.isNotEmpty ? fsPath : context.tr('Project configuration'),
       children: [
         SettingsGroup(
           children: [
             settingTile(
               context,
-              title: 'Conversations',
+              title: context.tr('Conversations'),
               subtitle: proj.conversationIds.length == 1
-                  ? '1 conversation in this project'
-                  : '${proj.conversationIds.length} conversations in this project',
+                  ? context.tr('1 conversation in this project')
+                  : context.tr('{0} conversations in this project', [proj.conversationIds.length]),
               action: FilledButton.tonal(
                 onPressed: () {
                   final current = project();
@@ -294,7 +295,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ctrl.startNewConversationInProject(current);
                   widget.onBackToChat();
                 },
-                child: const Text('New Conversation'),
+                child: Text(context.tr('New Conversation')),
               ),
             ),
             if (fsPath.isNotEmpty)
@@ -304,7 +305,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   children: [
                     const Icon(Icons.folder_open_rounded, size: 18),
                     const SizedBox(width: 12),
-                    Expanded(child: Text(openFolderLabel())),
+                    Expanded(child: Text(context.tr(openFolderLabel()))),
                     Icon(
                       Icons.open_in_new_rounded,
                       size: 16,
@@ -320,7 +321,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   Icon(Icons.delete_outline_rounded, size: 18, color: scheme.error),
                   const SizedBox(width: 12),
                   Text(
-                    'Delete Project',
+                    context.tr('Delete Project'),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: scheme.error,
                           fontWeight: FontWeight.w600,

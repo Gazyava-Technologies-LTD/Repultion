@@ -434,7 +434,7 @@ AppUpdateAsset? selectReleaseAsset(
         (n) => n.endsWith('.zip') && n.contains('windows') && n.contains('x64'),
       ) ??
       firstMatch((n) => n.endsWith('.zip') && n.contains('windows')) ??
-      firstMatch((n) => n.endsWith('.zip'));
+      firstMatch((n) => n.endsWith('.zip') && n != 'repultion-gentoo.zip');
 
   AppUpdateAsset? matchLinuxTarball() =>
       firstMatch(

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../../core/agy_controller.dart';
 import '../inspector_panel.dart';
 
@@ -50,7 +51,7 @@ class _ConversationActionsMenuState extends State<ConversationActionsMenu> {
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<Object>(
-      tooltip: 'Conversation actions',
+      tooltip: context.tr('Conversation actions'),
       icon: const Icon(Icons.more_horiz_rounded, size: 16),
       popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
@@ -78,20 +79,20 @@ class _ConversationActionsMenuState extends State<ConversationActionsMenu> {
             ),
         if (widget.hasConversation) ...[
           if (widget.showTools) const PopupMenuDivider(),
-          const PopupMenuItem(
+          PopupMenuItem(
             height: 34,
             value: 'fork',
-            child: Text('Fork conversation'),
+            child: Text(context.tr('Fork conversation')),
           ),
-          const PopupMenuItem(
+          PopupMenuItem(
             height: 34,
             value: 'export',
-            child: Text('Copy as Markdown'),
+            child: Text(context.tr('Copy as Markdown')),
           ),
-          const PopupMenuItem(
+          PopupMenuItem(
             height: 34,
             value: 'delete',
-            child: Text('Delete conversation'),
+            child: Text(context.tr('Delete conversation')),
           ),
         ],
       ],

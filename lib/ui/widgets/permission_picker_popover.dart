@@ -1,3 +1,4 @@
+import '../../l10n/strings.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'popover_motion.dart';
@@ -219,7 +220,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                               children: [
                                 Flexible(
                                   child: Text(
-                                    'From settings',
+                                    context.tr('From settings'),
                                     style: Theme.of(context)
                                         .textTheme
                                         .labelSmall
@@ -262,19 +263,19 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
   }
 
   _PresetMeta _metaFor(String preset) => switch (preset) {
-    kPresetRequestReview => const _PresetMeta(
-      label: 'Request Review',
-      description: 'Run commands in sandbox; ask before sensitive operations.',
+    kPresetRequestReview => _PresetMeta(
+      label: context.tr('Request Review'),
+      description: context.tr('Run commands in sandbox; ask before sensitive operations.'),
       icon: Icons.lock_outline_rounded,
     ),
-    kPresetTurbo => const _PresetMeta(
+    kPresetTurbo => _PresetMeta(
       label: 'Turbo',
-      description: 'Run all commands without restrictions.',
+      description: context.tr('Run all commands without restrictions.'),
       icon: Icons.gpp_maybe_outlined,
     ),
-    _ => const _PresetMeta(
-      label: 'Auto',
-      description: 'Automatically decide if commands run.',
+    _ => _PresetMeta(
+      label: context.tr('Auto'),
+      description: context.tr('Automatically decide if commands run.'),
       icon: Icons.shield_outlined,
     ),
   };

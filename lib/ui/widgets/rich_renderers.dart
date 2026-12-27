@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart'
     show GestureBinding, PointerScrollEvent;
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -720,7 +721,7 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
             child: Row(
               children: [
                 Text(
-                  'Math',
+                  context.tr('Math'),
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -732,7 +733,7 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     child: Text(
-                      _showSource ? 'Rendered' : 'LaTeX',
+                      _showSource ? context.tr('Rendered') : 'LaTeX',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                             color: scheme.primary,
                           ),
@@ -741,7 +742,7 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
                 ),
                 const SizedBox(width: 4),
                 IconButton(
-                  tooltip: _copied ? 'Copied' : 'Copy LaTeX',
+                  tooltip: _copied ? context.tr('Copied') : context.tr('Copy LaTeX'),
                   onPressed: _copySource,
                   iconSize: 13,
                   constraints: const BoxConstraints(),

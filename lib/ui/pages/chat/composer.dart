@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'voice_controls.dart';
@@ -456,12 +457,12 @@ class ComposerSendButton extends StatelessWidget {
         (generating || queuedCount > 0 || blockedByFailedMessage);
     final blockedQueue = !sendImmediately && blockedByFailedMessage;
     final tooltipMessage = generating && sendImmediately
-        ? 'Send immediately ($shortcut)'
+        ? context.tr('Send immediately ({0})', [shortcut])
         : blockedQueue
-        ? 'Queue message — blocked by failed message ($shortcut)'
+        ? context.tr('Queue message — blocked by failed message ({0})', [shortcut])
         : willQueue
-        ? 'Queue message ($shortcut)'
-        : 'Send ($shortcut)';
+        ? context.tr('Queue message ({0})', [shortcut])
+        : context.tr('Send ({0})', [shortcut]);
     final buttonKey = willQueue || generating
         ? const ValueKey('btn_queue')
         : const ValueKey('btn_send');
@@ -477,7 +478,7 @@ class ComposerSendButton extends StatelessWidget {
     if (generating && !hasContent) {
       child = Tooltip(
         key: const ValueKey('btn_stop'),
-        message: 'Stop generation',
+        message: context.tr('Stop generation'),
         child: FilledButton(
           onPressed: onCancel,
           style: FilledButton.styleFrom(
@@ -501,10 +502,10 @@ class ComposerSendButton extends StatelessWidget {
       child = Tooltip(
         key: const ValueKey('btn_voice_mode'),
         message: voiceModeActive
-            ? 'Stop Voice mode'
+            ? context.tr('Stop Voice mode')
             : voiceModeEnabled
-            ? 'Start Voice mode'
-            : 'Start server to use Voice mode',
+            ? context.tr('Start Voice mode')
+            : context.tr('Start server to use Voice mode'),
         child: FilledButton(
           onPressed: (voiceModeActive || voiceModeEnabled)
               ? onToggleVoiceMode
@@ -592,7 +593,7 @@ class ComposerInput extends StatelessWidget {
       enabled: enabled,
       style: style,
       decoration: InputDecoration(
-        hintText: 'Ask anything, @ to mention, / for actions',
+        hintText: context.tr('Ask anything, @ to mention, / for actions'),
         hintStyle: style?.copyWith(color: scheme.onSurfaceVariant),
         hintMaxLines: 2,
         filled: false,

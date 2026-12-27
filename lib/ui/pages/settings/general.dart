@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,14 +27,27 @@ class GeneralSettings extends StatelessWidget {
     return pageShell(
       context,
       page: SettingsPageId.general,
-      title: 'General',
-      subtitle: 'Configure agent execution, queued message delivery, and permissions.',
+      title: context.tr('General'),
+      subtitle: context.tr('Configure agent execution, queued message delivery, and permissions.'),
       children: [
+        settingTile(
+          context,
+          title: context.tr('Display language'),
+          subtitle: context.tr('Choose the language of the Repultion interface.'),
+          action: choiceGroup(
+            context,
+            options: const [('en', 'English'), ('lv', 'Latviešu')],
+            selected: ctrl.settings.uiLanguage,
+            onSelected: (value) => ctrl.updateClientSettings(
+              ctrl.settings.copyWith(uiLanguage: value),
+            ),
+          ),
+        ),
         ..._buildInterfaceLayout(context),
-        const SettingsHeading(
-          'Permissions',
+        SettingsHeading(
+          context.tr('Permissions'),
           subtitle:
-              'Synced with language_server and ~/.gemini/config/config.json.',
+              context.tr('Synced with language_server and ~/.gemini/config/config.json.'),
         ),
         SettingsGroup(
           children: [
@@ -41,13 +55,13 @@ class GeneralSettings extends StatelessWidget {
             ..._buildCommandPermissions(context),
           ],
         ),
-        const SettingsHeading('Privacy'),
+        SettingsHeading(context.tr('Privacy')),
         SettingsGroup(
           children: [
             switchTile(
               context,
-              title: 'Automatically load remote Markdown images',
-              subtitle: 'Image hosts can see your IP address when images load.',
+              title: context.tr('Automatically load remote Markdown images'),
+              subtitle: context.tr('Image hosts can see your IP address when images load.'),
               value: ctrl.settings.loadRemoteImages,
               onChanged: (value) => ctrl.updateClientSettings(
                 ctrl.settings.copyWith(loadRemoteImages: value),
@@ -64,15 +78,15 @@ class GeneralSettings extends StatelessWidget {
   List<Widget> _buildInterfaceLayout(BuildContext context) {
     final settings = ctrl.settings;
     return [
-      const SettingsHeading('Interface Layout'),
+      SettingsHeading(context.tr('Interface Layout')),
       LayoutBuilder(
         builder: (context, constraints) {
           final cards = [
             _layoutOptionCard(
               context,
               icon: Icons.work_outline_rounded,
-              title: 'Knowledge Work',
-              description: 'Simplified interface for research, writing, and everyday tasks.',
+              title: context.tr('Knowledge Work'),
+              description: context.tr('Simplified interface for research, writing, and everyday tasks.'),
               selected: settings.interfaceLayout == 'knowledge',
               onTap: () => ctrl.updateClientSettings(
                 settings.copyWith(interfaceLayout: 'knowledge'),
@@ -81,8 +95,8 @@ class GeneralSettings extends StatelessWidget {
             _layoutOptionCard(
               context,
               icon: Icons.construction_outlined,
-              title: 'Software Engineering',
-              description: 'Full interface for coding, developer tools, and managing agents.',
+              title: context.tr('Software Engineering'),
+              description: context.tr('Full interface for coding, developer tools, and managing agents.'),
               selected: settings.interfaceLayout != 'knowledge',
               onTap: () => ctrl.updateClientSettings(
                 settings.copyWith(interfaceLayout: 'engineering'),
@@ -114,8 +128,8 @@ class GeneralSettings extends StatelessWidget {
     return [
       settingTile(
         context,
-        title: 'This computer',
-        subtitle: 'Controls the actions the agent can take.',
+        title: context.tr('This computer'),
+        subtitle: context.tr('Controls the actions the agent can take.'),
         action: _permissionDropdown(
           context,
           value: ctrl.globalPermissionPreset,
@@ -125,8 +139,8 @@ class GeneralSettings extends StatelessWidget {
       ),
       switchTile(
         context,
-        title: 'Terminal sandbox',
-        subtitle: 'Isolate shell commands executed by the agent (config.json).',
+        title: context.tr('Terminal sandbox'),
+        subtitle: context.tr('Isolate shell commands executed by the agent (config.json).'),
         value: gus.enableTerminalSandbox,
         onChanged: (v) => ctrl.updateGeminiUserSettings(
           gus.copyWith(enableTerminalSandbox: v),
@@ -134,15 +148,15 @@ class GeneralSettings extends StatelessWidget {
       ),
       settingTile(
         context,
-        title: 'Non-workspace file access',
+        title: context.tr('Non-workspace file access'),
         subtitle:
-            'Policy for reading/writing files outside the active project.',
+            context.tr('Policy for reading/writing files outside the active project.'),
         action: choiceGroup(
           context,
-          options: const [
-            ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
-            ('AGENT_SETTING_POLICY_ASK', 'Ask'),
-            ('AGENT_SETTING_POLICY_DENY', 'Deny'),
+          options: [
+            ('AGENT_SETTING_POLICY_ALLOW', context.tr('Allow')),
+            ('AGENT_SETTING_POLICY_ASK', context.tr('Ask')),
+            ('AGENT_SETTING_POLICY_DENY', context.tr('Deny')),
           ],
           selected: gus.nonWorkspaceFileAccessPolicy,
           onSelected: (v) => ctrl.updateGeminiUserSettings(
@@ -152,15 +166,15 @@ class GeneralSettings extends StatelessWidget {
       ),
       settingTile(
         context,
-        title: 'Internet access policy',
+        title: context.tr('Internet access policy'),
         subtitle:
-            'Controls whether the agent can make outbound network requests.',
+            context.tr('Controls whether the agent can make outbound network requests.'),
         action: choiceGroup(
           context,
-          options: const [
-            ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
-            ('AGENT_SETTING_POLICY_ASK', 'Ask'),
-            ('AGENT_SETTING_POLICY_DENY', 'Deny'),
+          options: [
+            ('AGENT_SETTING_POLICY_ALLOW', context.tr('Allow')),
+            ('AGENT_SETTING_POLICY_ASK', context.tr('Ask')),
+            ('AGENT_SETTING_POLICY_DENY', context.tr('Deny')),
           ],
           selected: gus.internetAccessPolicy,
           onSelected: (v) => ctrl.updateGeminiUserSettings(
@@ -176,36 +190,36 @@ class GeneralSettings extends StatelessWidget {
     return [
       _buildCommandListTile(
         context,
-        title: 'Command allowlist',
-        subtitle: 'Commands always permitted without confirmation.',
+        title: context.tr('Command allowlist'),
+        subtitle: context.tr('Commands always permitted without confirmation.'),
         items: gus.commandAllowlist,
         readItems: () => ctrl.geminiUserSettings.commandAllowlist,
-        hintText: 'e.g. git status, cargo test',
+        hintText: context.tr('e.g. git status, cargo test'),
         onChanged: (next) => ctrl.updateGeminiUserSettings(
           ctrl.geminiUserSettings.copyWith(commandAllowlist: next),
         ),
       ),
       _buildCommandListTile(
         context,
-        title: 'Command denylist',
-        subtitle: 'Commands always blocked from execution.',
+        title: context.tr('Command denylist'),
+        subtitle: context.tr('Commands always blocked from execution.'),
         items: gus.commandDenylist,
         readItems: () => ctrl.geminiUserSettings.commandDenylist,
-        hintText: 'e.g. rm -rf, format',
+        hintText: context.tr('e.g. rm -rf, format'),
         onChanged: (next) => ctrl.updateGeminiUserSettings(
           ctrl.geminiUserSettings.copyWith(commandDenylist: next),
         ),
       ),
       settingTile(
         context,
-        title: 'Command auto-execution',
-        subtitle: 'How aggressively the agent runs terminal commands.',
+        title: context.tr('Command auto-execution'),
+        subtitle: context.tr('How aggressively the agent runs terminal commands.'),
         action: choiceGroup(
           context,
-          options: const [
-            ('CASCADE_COMMANDS_AUTO_EXECUTION_OFF', 'Off'),
-            ('CASCADE_COMMANDS_AUTO_EXECUTION_AUTO', 'Auto'),
-            ('CASCADE_COMMANDS_AUTO_EXECUTION_EAGER', 'Eager'),
+          options: [
+            ('CASCADE_COMMANDS_AUTO_EXECUTION_OFF', context.tr('Off')),
+            ('CASCADE_COMMANDS_AUTO_EXECUTION_AUTO', context.tr('Auto')),
+            ('CASCADE_COMMANDS_AUTO_EXECUTION_EAGER', context.tr('Eager')),
           ],
           selected: gus.autoExecutionPolicy,
           onSelected: (v) => ctrl.updateGeminiUserSettings(
@@ -219,18 +233,18 @@ class GeneralSettings extends StatelessWidget {
   List<Widget> _buildInputBox(BuildContext context) {
     final settings = ctrl.settings;
     return [
-      const SettingsHeading('Input Box'),
+      SettingsHeading(context.tr('Input Box')),
       SettingsGroup(
         children: [
           settingTile(
             context,
-            title: 'Queued messages',
-            subtitle: 'Configure when follow-up messages are delivered to the running agent.',
+            title: context.tr('Queued messages'),
+            subtitle: context.tr('Configure when follow-up messages are delivered to the running agent.'),
             action: choiceGroup(
               context,
-              options: const [
-                ('queue', 'Queue'),
-                ('immediate', 'Send Immediately'),
+              options: [
+                ('queue', context.tr('Queue')),
+                ('immediate', context.tr('Send Immediately')),
               ],
               selected: settings.queuedMessageDelivery,
               onSelected: (v) => ctrl.updateClientSettings(
@@ -240,8 +254,8 @@ class GeneralSettings extends StatelessWidget {
           ),
           settingTile(
             context,
-            title: 'Send message',
-            subtitle: 'Choose which key sends a message in the chat composer.',
+            title: context.tr('Send message'),
+            subtitle: context.tr('Choose which key sends a message in the chat composer.'),
             action: choiceGroup(
               context,
               options: const [('enter', 'Enter'), ('ctrl_enter', 'Ctrl+Enter')],
@@ -345,9 +359,9 @@ class GeneralSettings extends StatelessWidget {
   }) {
     final scheme = Theme.of(context).colorScheme;
     String labelFor(String preset) => switch (preset) {
-      kPresetRequestReview => 'Request Review',
+      kPresetRequestReview => context.tr('Request Review'),
       kPresetTurbo => 'Turbo',
-      _ => 'Auto',
+      _ => context.tr('Auto'),
     };
     final foreground = enabled
         ? scheme.onSurface
@@ -363,12 +377,12 @@ class GeneralSettings extends StatelessWidget {
         enabled: enabled,
         initialValue: value,
         onSelected: onChanged,
-        itemBuilder: (_) => const [
+        itemBuilder: (_) => [
           PopupMenuItem(
             value: kPresetRequestReview,
-            child: Text('Request Review'),
+            child: Text(context.tr('Request Review')),
           ),
-          PopupMenuItem(value: kPresetAuto, child: Text('Auto')),
+          PopupMenuItem(value: kPresetAuto, child: Text(context.tr('Auto'))),
           PopupMenuItem(value: kPresetTurbo, child: Text('Turbo')),
         ],
         child: Container(
@@ -416,7 +430,7 @@ class GeneralSettings extends StatelessWidget {
         added = await showManagedDialog<String>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: Text('Add to $title'),
+            title: Text(ctx.tr('Add to {0}', [title])),
             content: TextField(
               controller: textCtrl,
               autofocus: true,
@@ -426,11 +440,11 @@ class GeneralSettings extends StatelessWidget {
             actions: [
               TextButton(
                 onPressed: () => popRouteOnce(ctx),
-                child: const Text('Cancel'),
+                child: Text(ctx.tr('Cancel')),
               ),
               FilledButton(
                 onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
-                child: const Text('Add'),
+                child: Text(ctx.tr('Add')),
               ),
             ],
           ),
@@ -456,7 +470,7 @@ class GeneralSettings extends StatelessWidget {
             action: TextButton.icon(
               onPressed: promptAdd,
               icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('Add'),
+              label: Text(context.tr('Add')),
             ),
           ),
           if (items.isNotEmpty) ...[
@@ -501,6 +515,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
   static const _languages = <(String, String)>[
     ('auto', 'Auto'),
     ('ru', 'Russian'),
+    ('lv', 'Latvian'),
     ('en', 'English'),
     ('uk', 'Ukrainian'),
     ('de', 'German'),
@@ -546,10 +561,11 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SettingsHeading(
-              'Voice Input',
-              subtitle:
-                  'Live speech dictation and two-way Voice mode streamed through Antigravity language_server.',
+            SettingsHeading(
+              context.tr('Voice Input'),
+              subtitle: context.tr(
+                'Live speech dictation and two-way Voice mode streamed through Antigravity language_server.',
+              ),
             ),
             SettingsGroup(
               children: [
@@ -592,7 +608,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             ),
           ),
           IconButton(
-            tooltip: 'Dismiss error',
+            tooltip: context.tr('Dismiss error'),
             visualDensity: VisualDensity.compact,
             onPressed: ctrl.dismissVoiceError,
             icon: Icon(
@@ -620,15 +636,15 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     final currentId = settings.voiceInputDevice ?? '';
     final selectedDevice = devices.where((d) => d.id == currentId).firstOrNull;
     final label = currentId.isEmpty
-        ? 'System default'
+        ? context.tr('System default')
         : (selectedDevice?.name.isNotEmpty == true
               ? selectedDevice!.name
               : currentId);
 
     return settingTile(
       context,
-      title: 'Microphone',
-      subtitle: 'Input device used when recording voice messages.',
+      title: context.tr('Microphone'),
+      subtitle: context.tr('Input device used when recording voice messages.'),
       action: Wrap(
         spacing: 4,
         runSpacing: 4,
@@ -644,9 +660,9 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                   : ctrl.settings.copyWith(voiceInputDevice: v),
             ),
             items: [
-              const PopupMenuItem<String>(
+              PopupMenuItem<String>(
                 value: '',
-                child: Text('System default'),
+                child: Text(context.tr('System default')),
               ),
               if (currentId.isNotEmpty && selectedDevice == null)
                 PopupMenuItem<String>(value: currentId, child: Text(currentId)),
@@ -658,7 +674,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             ],
           ),
           IconButton(
-            tooltip: 'Refresh microphones',
+            tooltip: context.tr('Refresh microphones'),
             visualDensity: VisualDensity.compact,
             onPressed: () => unawaited(ctrl.refreshVoiceStatus()),
             icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -677,13 +693,13 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     final label =
         _languages
             .where((entry) => entry.$1 == current)
-            .map((entry) => entry.$2)
+            .map((entry) => context.tr(entry.$2))
             .firstOrNull ??
         current;
     return settingTile(
       context,
-      title: 'Language',
-      subtitle: 'Language hint passed to speech recognition.',
+      title: context.tr('Language'),
+      subtitle: context.tr('Language hint passed to speech recognition.'),
       action: _buildMenuButton<String>(
         context,
         label: label,
@@ -693,7 +709,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         ),
         items: [
           for (final entry in _languages)
-            PopupMenuItem<String>(value: entry.$1, child: Text(entry.$2)),
+            PopupMenuItem<String>(value: entry.$1, child: Text(context.tr(entry.$2))),
         ],
       ),
     );
@@ -713,8 +729,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         current;
     return settingTile(
       context,
-      title: 'Voice mode voice',
-      subtitle: 'Assistant voice used in two-way Voice mode sessions.',
+      title: context.tr('Voice mode voice'),
+      subtitle: context.tr('Assistant voice used in two-way Voice mode sessions.'),
       action: _buildMenuButton<String>(
         context,
         label: label,
@@ -742,8 +758,8 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
         : '${speed.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')}x';
     return settingTile(
       context,
-      title: 'Voice mode speed',
-      subtitle: 'Speech playback speed during Voice mode responses.',
+      title: context.tr('Voice mode speed'),
+      subtitle: context.tr('Speech playback speed during Voice mode responses.'),
       action: _buildMenuButton<double>(
         context,
         label: formatSpeed(current),

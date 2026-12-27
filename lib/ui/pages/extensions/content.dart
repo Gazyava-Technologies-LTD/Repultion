@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -202,7 +203,7 @@ Widget buildMcpServersSection(
                       ),
                       Text(
                         live != null
-                            ? '${live.tools.length} tools · ${live.statusLabel}'
+                            ? context.tr('{0} tools · {1}', [live.tools.length, live.statusLabel])
                             : (srv.serverUrl.isNotEmpty
                                   ? srv.serverUrl
                                   : srv.command),
@@ -223,12 +224,12 @@ Widget buildMcpServersSection(
                                   ctrl.isMcpServerSigningIn(live.name)
                               ? null
                               : () => unawaited(ctrl.startMcpOAuthSignIn(live)),
-                          child: const Text('Sign in'),
+                          child: Text(context.tr('Sign in')),
                         ),
                       IconButton(
                         tooltip: serverName.isNotEmpty
-                            ? 'Restart $serverName'
-                            : 'Restart MCP server',
+                            ? context.tr('Restart {0}', [serverName])
+                            : context.tr('Restart MCP server'),
                         onPressed:
                             !ctrl.serverStatus.isRunning ||
                                 serverName.isEmpty ||
@@ -242,10 +243,10 @@ Widget buildMcpServersSection(
                       if (live != null)
                         Tooltip(
                           message:
-                              'Managed by this plugin. Use the plugin switch above to enable or disable.',
+                              context.tr('Managed by this plugin. Use the plugin switch above to enable or disable.'),
                           child: Semantics(
                             label:
-                                '${live.disabled ? 'Disabled' : 'Enabled'}. Managed by this plugin.',
+                                context.tr('{0}. Managed by this plugin.', [live.disabled ? context.tr('Disabled') : context.tr('Enabled')]),
                             child: Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
@@ -258,7 +259,7 @@ Widget buildMcpServersSection(
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                live.disabled ? 'Disabled' : 'Enabled',
+                                live.disabled ? context.tr('Disabled') : context.tr('Enabled'),
                                 style: textTheme.labelSmall?.copyWith(
                                   color: live.disabled
                                       ? scheme.onSurfaceVariant
@@ -343,7 +344,7 @@ Widget buildHooksSection(
           onTap: plugin.hooksJson.isNotEmpty ? toggle : null,
           child: Row(
             children: [
-              const Expanded(child: Text('hooks.json configured')),
+              Expanded(child: Text(context.tr('hooks.json configured'))),
               if (plugin.hooksJson.isNotEmpty)
                 Icon(
                   expanded
@@ -446,14 +447,14 @@ Widget buildThemesSection(
                 OutlinedButton.icon(
                   onPressed: () => unawaited(ctrl.setActivePluginTheme(null)),
                   icon: const Icon(Icons.check_rounded, size: 15),
-                  label: const Text('Active · Reset'),
+                  label: Text(context.tr('Active · Reset')),
                 )
               else
                 FilledButton.tonal(
                   onPressed: plugin.enabled && !plugin.forceDisabled
                       ? () => unawaited(ctrl.setActivePluginTheme(t.id))
                       : null,
-                  child: const Text('Apply Theme'),
+                  child: Text(context.tr('Apply Theme')),
                 ),
             ],
           ),

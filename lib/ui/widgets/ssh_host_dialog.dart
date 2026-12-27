@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -83,7 +84,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
     if (normalizeSshMultiHop(trimmed) == null) {
       setState(() {
         _localError =
-            'Enter a valid SSH host (e.g. user@host, host:2222, or an alias from ~/.ssh/config).';
+            context.tr('Enter a valid SSH host (e.g. user@host, host:2222, or an alias from ~/.ssh/config).');
       });
       return;
     }
@@ -162,7 +163,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Connect to SSH Host',
+                        context.tr('Connect to SSH Host'),
                         style: textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                           color: scheme.onSurface,
@@ -170,13 +171,13 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                       ),
                     ),
                     IconButton(
-                      tooltip: 'Refresh hosts',
+                      tooltip: context.tr('Refresh hosts'),
                       visualDensity: VisualDensity.compact,
                       onPressed: connecting ? null : ctrl.refreshRemotes,
                       icon: const Icon(Icons.refresh_rounded, size: 18),
                     ),
                     IconButton(
-                      tooltip: 'Close',
+                      tooltip: context.tr('Close'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => Navigator.of(context).pop(),
                       icon: const Icon(Icons.close_rounded, size: 18),
@@ -185,7 +186,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Select a host from ~/.ssh/config or enter user@host[:port] to run conversations directly over SSH.',
+                  context.tr('Select a host from ~/.ssh/config or enter user@host[:port] to run conversations directly over SSH.'),
                   style: textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -206,7 +207,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                         onSubmitted: (v) => unawaited(_connectTarget(v)),
                         decoration: agyFieldDecoration(
                           context,
-                          hintText: 'user@host or ~/.ssh/config alias…',
+                          hintText: context.tr('user@host or ~/.ssh/config alias…'),
                         ).copyWith(
                           prefixIcon: const Icon(Icons.dns_outlined, size: 16),
                         ),
@@ -217,7 +218,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                       onPressed: connecting || _hostCtrl.text.trim().isEmpty
                           ? null
                           : () => unawaited(_connectTarget(_hostCtrl.text)),
-                      child: const Text('Connect'),
+                      child: Text(context.tr('Connect')),
                     ),
                   ],
                 ),
@@ -243,7 +244,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Connecting to ${sshHostLabelFromMultiHop(ctrl.connectingRemoteHop ?? '')}…',
+                                context.tr('Connecting to {0}…', [sshHostLabelFromMultiHop(ctrl.connectingRemoteHop ?? '')]),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: textTheme.bodySmall?.copyWith(
@@ -260,7 +261,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                                   horizontal: 8,
                                 ),
                               ),
-                              child: const Text('Cancel'),
+                              child: Text(context.tr('Cancel')),
                             ),
                           ],
                         ),
@@ -286,8 +287,8 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                                   decoration: agyFieldDecoration(
                                     context,
                                     hintText: prompt.isSecret
-                                        ? 'Enter password or passphrase…'
-                                        : 'Enter response (e.g. yes)…',
+                                        ? context.tr('Enter password or passphrase…')
+                                        : context.tr('Enter response (e.g. yes)…'),
                                   ),
                                 ),
                               ),
@@ -296,7 +297,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                                 onPressed: _submittingPrompt
                                     ? null
                                     : () => unawaited(_submitPrompt()),
-                                child: const Text('Submit'),
+                                child: Text(context.tr('Submit')),
                               ),
                             ],
                           ),
@@ -327,7 +328,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                 if (connected.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Text(
-                    'Connected',
+                    context.tr('Connected'),
                     style: textTheme.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
@@ -354,7 +355,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                 ],
                 const SizedBox(height: 14),
                 Text(
-                  'SSH Config & Saved Hosts',
+                  context.tr('SSH Config & Saved Hosts'),
                   style: textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,
@@ -377,8 +378,8 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Text(
                       query.isEmpty
-                          ? 'No hosts found in ~/.ssh/config. Type user@host above to connect.'
-                          : 'No matching hosts.',
+                          ? context.tr('No hosts found in ~/.ssh/config. Type user@host above to connect.')
+                          : context.tr('No matching hosts.'),
                       style: textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -431,7 +432,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                               }
                             },
                       icon: const Icon(Icons.desktop_windows_outlined, size: 16),
-                      label: const Text('Switch to This Computer'),
+                      label: Text(context.tr('Switch to This Computer')),
                     ),
                   ),
                 ],
@@ -534,7 +535,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                   ),
                 if (onDisconnect != null)
                   IconButton(
-                    tooltip: 'Disconnect SSH host',
+                    tooltip: context.tr('Disconnect SSH host'),
                     visualDensity: VisualDensity.compact,
                     onPressed: disabled ? null : onDisconnect,
                     icon: Icon(

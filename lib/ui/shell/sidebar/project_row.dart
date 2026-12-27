@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -62,7 +63,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
       context: context,
       position: position,
       items: [
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'new',
           child: Row(
             children: [
@@ -70,7 +71,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
               SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'New Conversation in Project',
+                  context.tr('New Conversation in Project'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -79,7 +80,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
           ),
         ),
         if (target.onOpenFiles != null)
-          const PopupMenuItem(
+          PopupMenuItem(
             value: 'files',
             child: Row(
               children: [
@@ -87,7 +88,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                 SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    'Open in Files',
+                    context.tr('Open in Files'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -104,7 +105,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    openFolderLabel(),
+                    context.tr(openFolderLabel()),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -112,7 +113,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
               ],
             ),
           ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'refresh',
           child: Row(
             children: [
@@ -120,7 +121,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
               SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Refresh',
+                  context.tr('Refresh'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -222,7 +223,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                   if (showActions) ...[
                     Builder(
                       builder: (btnCtx) => Tooltip(
-                        message: 'Project actions',
+                        message: context.tr('Project actions'),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(6),
                           onTap: () {
@@ -248,7 +249,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                     ),
                     const SizedBox(width: 2),
                     Tooltip(
-                      message: 'New Conversation in Project',
+                      message: context.tr('New Conversation in Project'),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: widget.onNewConversation,

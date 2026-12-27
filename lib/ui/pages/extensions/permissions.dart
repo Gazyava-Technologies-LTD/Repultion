@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -22,14 +23,14 @@ Future<void> _confirmRevokeGrant(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
-        title: const Text('Revoke permission?'),
+        title: Text(ctx.tr('Revoke permission?')),
         content: Text(
-          'Revoke "$label"${grant.resourceName.isNotEmpty ? ' for ${grant.resourceName}' : ''}?',
+          ctx.tr('Revoke "{0}"{1}?', [label, grant.resourceName.isNotEmpty ? ctx.tr(' for {0}', [grant.resourceName]) : '']),
         ),
         actions: [
           TextButton(
             onPressed: submitted ? null : () => popRouteOnce(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(ctx.tr('Cancel')),
           ),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -42,7 +43,7 @@ Future<void> _confirmRevokeGrant(
                     setState(() => submitted = true);
                     popRouteOnce(ctx, true);
                   },
-            child: const Text('Revoke'),
+            child: Text(ctx.tr('Revoke')),
           ),
         ],
       ),
@@ -103,7 +104,7 @@ Widget buildPermissionsSection(
                         ),
                       ),
                       BadgeChip(
-                        grant.shortScope,
+                        context.tr(grant.shortScope),
                         background: scheme.surfaceContainerHigh,
                         foreground: scheme.onSurfaceVariant,
                       ),
@@ -126,7 +127,7 @@ Widget buildPermissionsSection(
                     : () => unawaited(
                         _confirmRevokeGrant(context, ctrl, grant),
                       ),
-                child: Text('Revoke', style: TextStyle(color: scheme.error)),
+                child: Text(context.tr('Revoke'), style: TextStyle(color: scheme.error)),
               ),
             ],
           ),

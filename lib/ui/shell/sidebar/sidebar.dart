@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -40,7 +41,7 @@ class AppSidebar extends StatelessWidget {
               navRow(
                 context,
                 icon: Icons.add_rounded,
-                label: 'New Conversation',
+                label: context.tr('New Conversation'),
                 primary: true,
                 selected:
                     shell.section == ShellSection.chat &&
@@ -55,7 +56,7 @@ class AppSidebar extends StatelessWidget {
               navRow(
                 context,
                 icon: Icons.schedule_rounded,
-                label: 'Automations',
+                label: context.tr('Automations'),
                 selected:
                     shell.section == ShellSection.tools &&
                     shell.extensionsTab == 3,
@@ -68,7 +69,7 @@ class AppSidebar extends StatelessWidget {
               navRow(
                 context,
                 icon: Icons.extension_outlined,
-                label: 'Plugins',
+                label: context.tr('Plugins'),
                 selected:
                     shell.section == ShellSection.tools &&
                     shell.extensionsTab != 3,
@@ -90,7 +91,7 @@ class AppSidebar extends StatelessWidget {
           navRow(
             context,
             icon: Icons.settings_outlined,
-            label: 'Settings',
+            label: context.tr('Settings'),
             selected: shell.settingsOpen,
             onTap: shell.openSettings,
           ),
@@ -140,7 +141,7 @@ class SidebarToolbar extends StatelessWidget {
           child: Row(
             children: [
               IconButton(
-                tooltip: 'Collapse sidebar (Ctrl+B)',
+                tooltip: context.tr('Collapse sidebar (Ctrl+B)'),
                 visualDensity: VisualDensity.compact,
                 onPressed: shell.toggleSidebar,
                 icon: Icon(
@@ -151,7 +152,7 @@ class SidebarToolbar extends StatelessWidget {
               ),
               const Spacer(),
               IconButton(
-                tooltip: 'New Window (Ctrl+Shift+N)',
+                tooltip: context.tr('New Window (Ctrl+Shift+N)'),
                 visualDensity: VisualDensity.compact,
                 onPressed: () => ctrl.openNewWindow(
                   workspaceUri: ctrl.settings.activeWorkspaceUri,
@@ -164,7 +165,7 @@ class SidebarToolbar extends StatelessWidget {
               ),
               if (ctrl.serverStatus.isRunning)
                 IconButton(
-                  tooltip: 'Refresh',
+                  tooltip: context.tr('Refresh'),
                   visualDensity: VisualDensity.compact,
                   onPressed: ctrl.refreshConversations,
                   icon: Icon(
@@ -177,7 +178,7 @@ class SidebarToolbar extends StatelessWidget {
                 popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
                     ? AnimationStyle.noAnimation
                     : null,
-                tooltip: 'Filter conversations',
+                tooltip: context.tr('Filter conversations'),
                 icon: Icon(
                   Icons.filter_list_rounded,
                   size: ExpressiveIconSize.small,
@@ -191,24 +192,24 @@ class SidebarToolbar extends StatelessWidget {
                   CheckedPopupMenuItem(
                     value: 'all',
                     checked: shell.sidebarFilter == 'all',
-                    child: const Text('All conversations'),
+                    child: Text(context.tr('All conversations')),
                   ),
                   CheckedPopupMenuItem(
                     value: 'pinned',
                     checked: shell.sidebarFilter == 'pinned',
-                    child: const Text('Pinned only'),
+                    child: Text(context.tr('Pinned only')),
                   ),
                   CheckedPopupMenuItem(
                     value: 'active',
                     checked: shell.sidebarFilter == 'active',
-                    child: const Text('Active / Waiting'),
+                    child: Text(context.tr('Active / Waiting')),
                   ),
                 ],
               ),
               IconButton(
                 tooltip: shell.searchOpen
-                    ? 'Close search'
-                    : 'Search conversations',
+                    ? context.tr('Close search')
+                    : context.tr('Search conversations'),
                 visualDensity: VisualDensity.compact,
                 onPressed: shell.toggleSidebarSearch,
                 icon: Icon(
@@ -236,7 +237,7 @@ class SidebarToolbar extends StatelessWidget {
                   child: AgySearchField(
                     controller: shell.searchCtrl,
                     focusNode: shell.sidebarSearchFocus,
-                    hintText: 'Search conversations…',
+                    hintText: context.tr('Search conversations…'),
                     onChanged: (v) => shell.updateShell(
                       () => shell.searchQuery = v.trim(),
                     ),

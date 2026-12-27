@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -160,7 +161,7 @@ class SwarmSnapshot {
             .toList();
         threads.add(SwarmThreadInfo(
           id: item['id']?.toString() ?? '',
-          title: item['title']?.toString() ?? 'Thread',
+          title: item['title']?.toString() ?? '',
           goal: item['goal']?.toString() ?? '',
           tasks: tTasks,
         ));
@@ -657,7 +658,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
               ),
               const SizedBox(height: 12),
               Text(
-                'No active swarm in this conversation',
+                context.tr('No active swarm in this conversation'),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w600,
@@ -665,7 +666,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Use /swarm in chat to coordinate multiple worker agents on a shared message board.',
+                context.tr('Use /swarm in chat to coordinate multiple worker agents on a shared message board.'),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
@@ -675,7 +676,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
               FilledButton.tonalIcon(
                 onPressed: _loadSwarmData,
                 icon: const Icon(Icons.refresh_rounded, size: 16),
-                label: const Text('Refresh'),
+                label: Text(context.tr('Refresh')),
               ),
             ],
           ),
@@ -696,7 +697,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 child: Text(
                   snap.title.isNotEmpty
                       ? snap.title
-                      : (snap.goalTitle.isNotEmpty ? snap.goalTitle : 'Swarm'),
+                      : (snap.goalTitle.isNotEmpty ? snap.goalTitle : context.tr('Swarm')),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -705,7 +706,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 ),
               ),
               IconButton(
-                tooltip: 'Refresh swarm state',
+                tooltip: context.tr('Refresh swarm state'),
                 onPressed: _loadSwarmData,
                 icon: const Icon(Icons.refresh_rounded, size: 16),
               ),
@@ -718,15 +719,15 @@ class _SwarmPanelState extends State<SwarmPanel> {
             spacing: 4,
             runSpacing: 4,
             children: [
-              _pillTab(context, 0, 'Overview'),
+              _pillTab(context, 0, context.tr('Overview')),
               _pillTab(
                 context,
                 1,
                 snap.messagesTruncated
-                    ? 'Board (${snap.messages.length}+)'
-                    : 'Board (${snap.messages.length})',
+                    ? context.tr('Board ({0}+)', [snap.messages.length])
+                    : context.tr('Board ({0})', [snap.messages.length]),
               ),
-              _pillTab(context, 2, 'Timeline (${snap.screenshots.length})'),
+              _pillTab(context, 2, context.tr('Timeline ({0})', [snap.screenshots.length])),
             ],
           ),
         ),
@@ -832,7 +833,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           ),
         if (snap.workers.isNotEmpty) ...[
           Text(
-            'WORKERS (${snap.workers.length})',
+            context.tr('WORKERS ({0})', [snap.workers.length]),
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                   letterSpacing: 0.7,
@@ -857,7 +858,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
         ],
         if (snap.threads.isNotEmpty) ...[
           Text(
-            'THREADS (${snap.threads.length})',
+            context.tr('THREADS ({0})', [snap.threads.length]),
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                   letterSpacing: 0.7,
@@ -877,7 +878,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    t.title,
+                    t.title.isEmpty ? context.tr('Thread') : t.title,
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
@@ -945,7 +946,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
             child: Align(
               alignment: AlignmentDirectional.centerStart,
               child: Text(
-                'Showing latest ${snap.messages.length} messages',
+                context.tr('Showing latest {0} messages', [snap.messages.length]),
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -959,7 +960,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
               children: [
                 Expanded(
                   child: Text(
-                    'Filtered by @$_filterWorker',
+                    context.tr('Filtered by @{0}', [_filterWorker]),
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                       color: scheme.primary,
                     ),
@@ -967,7 +968,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 ),
                 TextButton(
                   onPressed: () => setState(() => _filterWorker = ''),
-                  child: const Text('Clear'),
+                  child: Text(context.tr('Clear')),
                 ),
               ],
             ),
@@ -976,7 +977,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           child: filtered.isEmpty
               ? Center(
                   child: Text(
-                    'No board messages yet.',
+                    context.tr('No board messages yet.'),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -1045,7 +1046,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
     if (snap.screenshots.isEmpty) {
       return Center(
         child: Text(
-          'No flagged screenshots in board messages.',
+          context.tr('No flagged screenshots in board messages.'),
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: scheme.onSurfaceVariant),
         ),
@@ -1060,7 +1061,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
         Widget unavailable(BuildContext context) => Padding(
           padding: const EdgeInsets.all(8),
           child: Text(
-            'Unable to load image: ${s.path}',
+            context.tr('Unable to load image: {0}', [s.path]),
             style: Theme.of(context).textTheme.labelSmall
                 ?.copyWith(color: scheme.error),
           ),
@@ -1135,7 +1136,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
               Semantics(
                 container: true,
                 button: true,
-                label: 'Open screenshot: ${s.caption}',
+                label: context.tr('Open screenshot: {0}', [s.caption]),
                 onTap: () => unawaited(openScreenshot()),
                 excludeSemantics: true,
                 child: Material(

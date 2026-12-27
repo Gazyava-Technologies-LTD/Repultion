@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Repultion
+Comment=Desktop client for Antigravity
+Comment[lv]=Antigravity darbvirsmas klients
+Comment[ru]=Настольный клиент Antigravity
+Exec=repultion
+Icon=dev.gitveu.repultion
+Terminal=false
+Categories=Development;IDE;

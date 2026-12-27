@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -74,8 +75,8 @@ Widget buildMcpVariablesSection(
                               if (v.secret)
                                 IconButton(
                                   tooltip: revealed
-                                      ? 'Hide secret'
-                                      : 'Show secret',
+                                      ? context.tr('Hide secret')
+                                      : context.tr('Show secret'),
                                   onPressed: controlsDisabled
                                       ? null
                                       : () => update(() {
@@ -116,7 +117,7 @@ Widget buildMcpVariablesSection(
                       ? null
                       : () => saveVariables(plugin, srv),
                   icon: const Icon(Icons.save_rounded, size: 15),
-                  label: const Text('Save & Restart MCP'),
+                  label: Text(context.tr('Save & Restart MCP')),
                 ),
               ),
             ],

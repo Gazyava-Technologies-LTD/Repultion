@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/strings.dart';
 import '../../core/models/terminal_output.dart';
 import '../theme.dart' show kCodeFontFamily;
 
@@ -390,7 +391,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                     : tail;
                 if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
                   return Text(
-                    'Type directly. Ctrl+Shift+Tab moves focus out.',
+                    context.tr('Type directly. Ctrl+Shift+Tab moves focus out.'),
                     style: hintStyle,
                   );
                 }
@@ -448,7 +449,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      'TTY ACTIVE · Ctrl+Shift+Tab to leave',
+                      context.tr('TTY ACTIVE · Ctrl+Shift+Tab to leave'),
                       style: TextStyle(
                         fontFamily: kCodeFontFamily,
                         fontSize: 9.5,

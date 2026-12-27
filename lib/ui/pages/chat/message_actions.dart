@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/chat/interaction_decision.dart';
 import '../../../core/models.dart';
@@ -28,7 +29,7 @@ Future<void> editPastUserMessage(
       final scheme = Theme.of(dCtx).colorScheme;
       final textTheme = Theme.of(dCtx).textTheme;
       return AlertDialog(
-        title: const Text('Edit & Resend Message'),
+        title: Text(dCtx.tr('Edit & Resend Message')),
         content: SizedBox(
           width: 460,
           child: Column(
@@ -36,7 +37,7 @@ Future<void> editPastUserMessage(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Resending replaces this message and removes all later turns in the conversation.',
+                dCtx.tr('Resending replaces this message and removes all later turns in the conversation.'),
                 style: textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -50,7 +51,7 @@ Future<void> editPastUserMessage(
                 maxLines: 8,
                 decoration: agyFieldDecoration(
                   dCtx,
-                  hintText: 'Edit your message…',
+                  hintText: dCtx.tr('Edit your message…'),
                 ),
               ),
             ],
@@ -59,11 +60,11 @@ Future<void> editPastUserMessage(
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(dCtx),
-            child: const Text('Cancel'),
+            child: Text(dCtx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(dCtx, text.trim()),
-            child: const Text('Resend'),
+            child: Text(dCtx.tr('Resend')),
           ),
         ],
       );
@@ -105,7 +106,7 @@ Future<void> editQueuedMessageDialog(
           ? AnimationStyle.noAnimation
           : null,
       builder: (dCtx) => AlertDialog(
-        title: const Text('Edit Queued Message'),
+        title: Text(dCtx.tr('Edit Queued Message')),
         content: SizedBox(
           width: 420,
           child: TextFormField(
@@ -116,18 +117,18 @@ Future<void> editQueuedMessageDialog(
             maxLines: 6,
             decoration: agyFieldDecoration(
               dCtx,
-              hintText: 'Edit queued message…',
+              hintText: dCtx.tr('Edit queued message…'),
             ),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(dCtx),
-            child: const Text('Cancel'),
+            child: Text(dCtx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(dCtx, text.trim()),
-            child: const Text('Save'),
+            child: Text(dCtx.tr('Save')),
           ),
         ],
       ),
@@ -150,22 +151,22 @@ Future<void> confirmRevert(
         ? AnimationStyle.noAnimation
         : null,
     builder: (ctx) => AlertDialog(
-      title: const Text('Revert conversation?'),
-      content: const Text(
-        'This reverts the conversation back to this message and also reverts file changes made after this step. Choose "Conversation only" to keep file changes.',
+      title: Text(ctx.tr('Revert conversation?')),
+      content: Text(
+        ctx.tr('This reverts the conversation back to this message and also reverts file changes made after this step. Choose "Conversation only" to keep file changes.'),
       ),
       actions: [
         TextButton(
           onPressed: () => popRouteOnce(ctx),
-          child: const Text('Cancel'),
+          child: Text(ctx.tr('Cancel')),
         ),
         TextButton(
           onPressed: () => popRouteOnce(ctx, _RevertChoice.conversationOnly),
-          child: const Text('Conversation only'),
+          child: Text(ctx.tr('Conversation only')),
         ),
         FilledButton(
           onPressed: () => popRouteOnce(ctx, _RevertChoice.conversationAndFiles),
-          child: const Text('Revert'),
+          child: Text(ctx.tr('Revert')),
         ),
       ],
     ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -155,9 +156,9 @@ void _insertSideQuestionToMain(
   final inserted = ctrl.appendToChatDraft('@[$title](conversation://$cid) ');
   if (inserted && context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Inserted into main conversation'),
-        duration: Duration(seconds: 2),
+      SnackBar(
+        content: Text(context.tr('Inserted into main conversation')),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -182,8 +183,8 @@ class _SplitHeader extends StatelessWidget {
         .where((c) => c.cascadeId == cid)
         .firstOrNull;
     final title = ctrl.splitIsSideQuestion
-        ? _resolveSideQuestionTitle(ctrl, cid)
-        : (conv?.title ?? 'Split View');
+        ? context.tr(_resolveSideQuestionTitle(ctrl, cid))
+        : (conv?.title ?? context.tr('Split View'));
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
@@ -213,13 +214,13 @@ class _SplitHeader extends StatelessWidget {
           ),
           if (cid != null && cid.isNotEmpty)
             IconButton(
-              tooltip: 'Insert to main conversation',
+              tooltip: context.tr('Insert to main conversation'),
               visualDensity: VisualDensity.compact,
               onPressed: () => _insertSideQuestionToMain(context, ctrl, cid),
               icon: const Icon(Icons.reply_rounded, size: 16),
             ),
           IconButton(
-            tooltip: 'Close Split View',
+            tooltip: context.tr('Close Split View'),
             visualDensity: VisualDensity.compact,
             onPressed: ctrl.closeSplitConversation,
             icon: const Icon(Icons.close_rounded, size: 16),
@@ -364,8 +365,8 @@ class _SplitHistoryState extends State<_SplitHistory> {
             constraints: const BoxConstraints(maxWidth: 260),
             child: Text(
               ctrl.splitIsSideQuestion
-                  ? 'Ask a side question without interrupting the main chat.'
-                  : 'Waiting for response…',
+                  ? context.tr('Ask a side question without interrupting the main chat.')
+                  : context.tr('Waiting for response…'),
               textAlign: TextAlign.center,
               style: textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
@@ -451,9 +452,9 @@ class _SplitHistoryState extends State<_SplitHistory> {
               final inserted = ctrl.appendToChatDraft('$quoted\n\n');
               if (inserted && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Inserted into main conversation'),
-                    duration: Duration(seconds: 2),
+                  SnackBar(
+                    content: Text(context.tr('Inserted into main conversation')),
+                    duration: const Duration(seconds: 2),
                   ),
                 );
               }
@@ -509,8 +510,11 @@ class _SplitHistoryState extends State<_SplitHistory> {
                 Expanded(
                   child: Text(
                     startedFromSnippet.isNotEmpty
-                        ? 'Started from "$startedFromSnippet"'
-                        : 'Started from parent conversation (${inheritedVisible.length} steps)',
+                        ? context.tr('Started from "{0}"', [startedFromSnippet])
+                        : context.tr(
+                            'Started from parent conversation ({0} steps)',
+                            [inheritedVisible.length],
+                          ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.labelSmall?.copyWith(
@@ -530,7 +534,9 @@ class _SplitHistoryState extends State<_SplitHistory> {
                       vertical: 2,
                     ),
                     child: Text(
-                      _showInheritedContext ? 'Hide' : 'Show',
+                      _showInheritedContext
+                          ? context.tr('Hide')
+                          : context.tr('Show'),
                       style: textTheme.labelSmall?.copyWith(
                         color: scheme.primary,
                         fontWeight: FontWeight.w600,
@@ -582,7 +588,7 @@ class _SplitInsertBanner extends StatelessWidget {
             ),
             icon: Icon(Icons.reply_rounded, size: 14, color: scheme.primary),
             label: Text(
-              'Insert to main conversation',
+              context.tr('Insert to main conversation'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: textTheme.labelSmall?.copyWith(
@@ -636,8 +642,8 @@ class _SplitQueue extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final status = error == null
-        ? (message.sending ? 'Sending…' : 'Queued')
-        : 'Send failed';
+        ? (message.sending ? context.tr('Sending…') : context.tr('Queued'))
+        : context.tr('Send failed');
     final titleColor = error == null
         ? scheme.onSurface
         : scheme.onErrorContainer;
@@ -673,7 +679,7 @@ class _SplitQueue extends StatelessWidget {
         children: [
           if (error != null && !message.sending && !message.editing)
             IconButton(
-              tooltip: 'Retry sending',
+              tooltip: context.tr('Retry sending'),
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => ctrl.retryQueuedMessage(message),
@@ -681,7 +687,7 @@ class _SplitQueue extends StatelessWidget {
             ),
           if (!message.sending && !message.editing)
             IconButton(
-              tooltip: 'Dismiss message',
+              tooltip: context.tr('Dismiss message'),
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => ctrl.dismissQueuedMessage(message),
@@ -902,8 +908,8 @@ class _SplitComposerState extends State<_SplitComposer> {
                 style: style,
                 decoration: InputDecoration(
                   hintText: ctrl.splitIsSideQuestion
-                      ? 'Ask a side question…'
-                      : 'Reply in split view…',
+                      ? context.tr('Ask a side question…')
+                      : context.tr('Reply in split view…'),
                   hintStyle: style?.copyWith(color: scheme.onSurfaceVariant),
                   hintMaxLines: 2,
                   filled: false,
@@ -968,10 +974,10 @@ class _SplitComposerState extends State<_SplitComposer> {
                     child: Tooltip(
                       key: ValueKey(stop),
                       message: stop
-                          ? 'Stop generation'
+                          ? context.tr('Stop generation')
                           : ctrl.settings.sendKeyMode == 'ctrl_enter'
-                          ? 'Send (Ctrl+Enter)'
-                          : 'Send (Enter)',
+                          ? context.tr('Send (Ctrl+Enter)')
+                          : context.tr('Send (Enter)'),
                       child: FilledButton(
                         onPressed: stop
                             ? ctrl.cancelSplitRun

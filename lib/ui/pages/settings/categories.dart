@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -12,27 +13,27 @@ Widget buildShortcutsPage(BuildContext context, AgyController ctrl) {
   final scheme = Theme.of(context).colorScheme;
   final ctrlEnter = ctrl.settings.sendKeyMode == 'ctrl_enter';
   final rows = [
-    ('Command palette', 'Ctrl + K'),
-    ('New conversation', 'Ctrl + N'),
-    ('New window', 'Ctrl + Shift + N'),
-    ('Settings', 'Ctrl + ,'),
-    ('Toggle sidebar', 'Ctrl + B'),
-    ('Toggle inspector', r'Ctrl + \'),
-    ('Terminal', 'Ctrl + J'),
-    ('Overview', 'Ctrl + Shift + O'),
-    ('Find in chat or editor', 'Ctrl + F'),
-    ('Save in editor', 'Ctrl + S'),
-    ('Send message', ctrlEnter ? 'Ctrl + Enter' : 'Enter'),
-    ('Insert new line', ctrlEnter ? 'Enter' : 'Shift + Enter'),
-    ('Close settings / return to chat', 'Esc'),
-    ('Slash commands', '/'),
-    ('Mention file or folder', '@'),
+    (context.tr('Command palette'), 'Ctrl + K'),
+    (context.tr('New conversation'), 'Ctrl + N'),
+    (context.tr('New window'), 'Ctrl + Shift + N'),
+    (context.tr('Settings'), 'Ctrl + ,'),
+    (context.tr('Toggle sidebar'), 'Ctrl + B'),
+    (context.tr('Toggle inspector'), r'Ctrl + \'),
+    (context.tr('Terminal'), 'Ctrl + J'),
+    (context.tr('Overview'), 'Ctrl + Shift + O'),
+    (context.tr('Find in chat or editor'), 'Ctrl + F'),
+    (context.tr('Save in editor'), 'Ctrl + S'),
+    (context.tr('Send message'), ctrlEnter ? 'Ctrl + Enter' : 'Enter'),
+    (context.tr('Insert new line'), ctrlEnter ? 'Enter' : 'Shift + Enter'),
+    (context.tr('Close settings / return to chat'), 'Esc'),
+    (context.tr('Slash commands'), '/'),
+    (context.tr('Mention file or folder'), '@'),
   ];
   return pageShell(
     context,
     page: SettingsPageId.shortcuts,
-    title: 'Shortcuts',
-    subtitle: 'Keyboard shortcuts across Repultion.',
+    title: context.tr('Shortcuts'),
+    subtitle: context.tr('Keyboard shortcuts across Repultion.'),
     children: [
       SettingsGroup(
         children: [
@@ -71,15 +72,15 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
   return pageShell(
     context,
     page: SettingsPageId.notifications,
-    title: 'Notifications',
-    subtitle: 'Choose when Repultion alerts you.',
+    title: context.tr('Notifications'),
+    subtitle: context.tr('Choose when Repultion alerts you.'),
     children: [
       SettingsGroup(
         children: [
           switchTile(
             context,
-            title: 'Agent completed task',
-            subtitle: 'Alert when an active agent run finishes responding.',
+            title: context.tr('Agent completed task'),
+            subtitle: context.tr('Alert when an active agent run finishes responding.'),
             value: settings.notifyTaskComplete,
             onChanged: (v) => ctrl.updateClientSettings(
               settings.copyWith(notifyTaskComplete: v),
@@ -87,8 +88,8 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
           ),
           switchTile(
             context,
-            title: 'Permission & question prompts',
-            subtitle: 'Alert when the agent is waiting for your confirmation.',
+            title: context.tr('Permission & question prompts'),
+            subtitle: context.tr('Alert when the agent is waiting for your confirmation.'),
             value: settings.notifyPermissionPrompt,
             onChanged: (v) => ctrl.updateClientSettings(
               settings.copyWith(notifyPermissionPrompt: v),
@@ -96,8 +97,8 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
           ),
           switchTile(
             context,
-            title: 'Notification sounds',
-            subtitle: 'Play a system chime for alerts (synced with config.json).',
+            title: context.tr('Notification sounds'),
+            subtitle: context.tr('Play a system chime for alerts (synced with config.json).'),
             value: settings.notifySound,
             onChanged: (v) {
               ctrl.updateClientSettings(settings.copyWith(notifySound: v));
@@ -109,14 +110,14 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
           SettingsTile(
             child: settingsActionRow(
               label: Text(
-                'Test alerts & sound',
+                context.tr('Test alerts & sound'),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
               ),
               action: FilledButton.tonal(
                 onPressed: ctrl.triggerTestNotification,
-                child: const Text('Test'),
+                child: Text(context.tr('Test')),
               ),
             ),
           ),
@@ -134,11 +135,11 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
   return pageShell(
     context,
     page: SettingsPageId.models,
-    title: 'Models',
-    subtitle: 'Inspect live quota usage and choose your default model.',
+    title: context.tr('Models'),
+    subtitle: context.tr('Inspect live quota usage and choose your default model.'),
     children: [
       if (ctrl.quotaGroups.isNotEmpty) ...[
-        const SettingsHeading('Usage & Quotas'),
+        SettingsHeading(context.tr('Usage & Quotas')),
         SettingsGroup(
           children: [
             for (final qg in ctrl.quotaGroups)
@@ -158,12 +159,12 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
                         children: [
                           Expanded(
                             child: Text(
-                              b.shortWindowLabel,
+                              context.tr(b.shortWindowLabel),
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
                           Text(
-                            '${(b.remainingFraction * 100).round()}% left',
+                            context.tr('{0}% left', [(b.remainingFraction * 100).round()]),
                             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                   fontFeatures: const [FontFeature.tabularFigures()],
@@ -188,14 +189,14 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
           ],
         ),
       ],
-      SettingsHeading('Available Models (${ctrl.models.length})'),
+      SettingsHeading(context.tr('Available Models ({0})', [ctrl.models.length])),
       if (groups.isEmpty)
         ExpressiveCard(
           color: Colors.transparent,
           corner: 10,
           padding: const EdgeInsets.all(12),
           child: Text(
-            'No models loaded from language_server yet.',
+            context.tr('No models loaded from language_server yet.'),
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -252,35 +253,43 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
       unavailableReason != null && unavailableReason.isNotEmpty;
   final capsuleCount = ctrl.cloudEnvironments.where((e) => e.isCapsule).length;
   final backendSubtitle = !ctrl.serverStatus.isRunning
-      ? 'Start language_server to check Cloud availability.'
+      ? context.tr('Start language_server to check Cloud availability.')
       : (hasUnavailable
             ? unavailableReason
             : (ctrl.cloudEnvironments.isNotEmpty
-                  ? 'Ready: ${ctrl.cloudEnvironments.map((e) => e.displayLabel).join(', ')}'
-                  : 'Ready: Antigravity Cloud (ACE on-demand)'));
+                  ? context.tr('Ready: {0}', [
+                      ctrl.cloudEnvironments
+                          .map((e) => e.displayLabel)
+                          .join(', '),
+                    ])
+                  : context.tr('Ready: Antigravity Cloud (ACE on-demand)')));
   final targetSubtitle = hasUnavailable
       ? unavailableReason
       : (capsuleCount > 0
-            ? '$capsuleCount Capsule environment(s) + ACE Cloud ready.'
-            : 'Local machine or Antigravity Cloud sandbox (ACE on-demand).');
+            ? context.tr('{0} Capsule environment(s) + ACE Cloud ready.', [
+                capsuleCount,
+              ])
+            : context.tr(
+                'Local machine or Antigravity Cloud sandbox (ACE on-demand).',
+              ));
   return pageShell(
     context,
     page: SettingsPageId.environment,
-    title: 'Environment',
-    subtitle: 'Execution targets, Cloud availability, and language_server diagnostics.',
+    title: context.tr('Environment'),
+    subtitle: context.tr('Execution targets, Cloud availability, and language_server diagnostics.'),
     children: [
-      const SettingsHeading('Default Execution Target'),
+      SettingsHeading(context.tr('Default Execution Target')),
       SettingsGroup(
         children: [
           settingTile(
             context,
-            title: 'New conversations run on',
+            title: context.tr('New conversations run on'),
             subtitle: targetSubtitle,
             action: choiceGroup(
               context,
-              options: const [
-                ('local', 'This Computer'),
-                ('cloud', 'Cloud'),
+              options: [
+                ('local', context.tr('This Computer')),
+                ('cloud', context.tr('Cloud')),
               ],
               selected: ctrl.executionMode,
               onSelected: ctrl.setExecutionMode,
@@ -288,23 +297,23 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
           ),
           settingTile(
             context,
-            title: 'Cloud sandbox backend',
+            title: context.tr('Cloud sandbox backend'),
             subtitle: backendSubtitle,
             action: TextButton(
               onPressed: ctrl.serverStatus.isRunning
                   ? ctrl.refreshCloudEnvironments
                   : null,
-              child: const Text('Re-check'),
+              child: Text(context.tr('Re-check')),
             ),
           ),
         ],
       ),
       SettingsHeading(
-        'Language Server Logs (${ctrl.logs.length})',
+        context.tr('Language Server Logs ({0})', [ctrl.logs.length]),
         action: FilledButton.tonalIcon(
           onPressed: () => exportSupportLogs(context, ctrl),
           icon: const Icon(Icons.download_rounded, size: 16),
-          label: const Text('Download Logs for Support', textAlign: TextAlign.center),
+          label: Text(context.tr('Download Logs for Support'), textAlign: TextAlign.center),
         ),
       ),
       logsCard(context, ctrl, SettingsPageId.environment),
@@ -317,16 +326,16 @@ Widget buildBrowserPage(BuildContext context, AgyController ctrl) {
   return pageShell(
     context,
     page: SettingsPageId.browser,
-    title: 'Browser & Billing',
-    subtitle: 'Real standalone backend flags stored in ~/.gemini/config/config.json.',
+    title: context.tr('Browser & Billing'),
+    subtitle: context.tr('Real standalone backend flags stored in ~/.gemini/config/config.json.'),
     children: [
       SettingsGroup(
         children: [
           switchTile(
             context,
-            title: 'Use AI Credits',
+            title: context.tr('Use AI Credits'),
             subtitle:
-                'Allow overage usage with Google AI Credits when plan quota is exhausted.',
+                context.tr('Allow overage usage with Google AI Credits when plan quota is exhausted.'),
             value: gus.useAiCredits,
             onChanged: (v) => ctrl.updateGeminiUserSettings(
               gus.copyWith(useAiCredits: v),
@@ -335,8 +344,8 @@ Widget buildBrowserPage(BuildContext context, AgyController ctrl) {
           SettingsTile(
             child: settingLabel(
               context,
-              'Browser subagent',
-              'Managed directly by language_server. Use /browser in chat or install the Chrome DevTools plugin under Plugins.',
+              context.tr('Browser subagent'),
+              context.tr('Managed directly by language_server. Use /browser in chat or install the Chrome DevTools plugin under Plugins.'),
             ),
           ),
         ],

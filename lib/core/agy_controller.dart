@@ -331,6 +331,8 @@ class AgyController extends ControllerNotifications
   }
   Future<void> hideToTray() => _tray.hideToTray();
   Future<void> quitApp() => _tray.quitApp();
+  Future<void> setTrayMenuLanguage(String language) =>
+      _tray.setMenuLanguage(language);
   Future<void> setTrayThemeMode(String mode) => _tray.setThemeMode(mode);
 
   void setInTray(bool inTray) {

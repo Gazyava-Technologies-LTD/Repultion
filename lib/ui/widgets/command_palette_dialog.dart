@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -323,44 +324,44 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
 
     final commands = <_PaletteAction>[
       _PaletteAction(
-        category: 'Command',
-        title: 'New Conversation',
-        subtitle: 'Start a fresh chat',
+        category: context.tr('Command'),
+        title: context.tr('New Conversation'),
+        subtitle: context.tr('Start a fresh chat'),
         icon: Icons.add_rounded,
         onSelect: widget.onNewConversation,
       ),
       _PaletteAction(
-        category: 'Command',
-        title: 'Open Overview',
-        subtitle: 'Files changed, artifacts, tools & context summary',
+        category: context.tr('Command'),
+        title: context.tr('Open Overview'),
+        subtitle: context.tr('Files changed, artifacts, tools & context summary'),
         icon: Icons.dashboard_outlined,
         onSelect: widget.onOpenOverview,
       ),
       _PaletteAction(
-        category: 'Command',
-        title: 'Toggle Sidebar',
+        category: context.tr('Command'),
+        title: context.tr('Toggle Sidebar'),
         subtitle: 'Ctrl+B',
         icon: Icons.view_sidebar_outlined,
         onSelect: widget.onToggleSidebar,
       ),
       _PaletteAction(
-        category: 'Command',
-        title: 'Plugins & Tools',
-        subtitle: 'Manage MCP servers, skills, rules & automations',
+        category: context.tr('Command'),
+        title: context.tr('Plugins & Tools'),
+        subtitle: context.tr('Manage MCP servers, skills, rules & automations'),
         icon: Icons.extension_outlined,
         onSelect: widget.onOpenPlugins,
       ),
       _PaletteAction(
-        category: 'Command',
-        title: 'Settings',
-        subtitle: 'Models, updates, appearance & accounts',
+        category: context.tr('Command'),
+        title: context.tr('Settings'),
+        subtitle: context.tr('Models, updates, appearance & accounts'),
         icon: Icons.settings_outlined,
         onSelect: widget.onOpenSettings,
       ),
       _PaletteAction(
-        category: 'Command',
-        title: 'Check Backend Updates',
-        subtitle: 'Check antigravity.google releases & changelog',
+        category: context.tr('Command'),
+        title: context.tr('Check Backend Updates'),
+        subtitle: context.tr('Check antigravity.google releases & changelog'),
         icon: Icons.system_update_alt_rounded,
         onSelect: () => ctrl.checkBackendUpdates(),
       ),
@@ -383,7 +384,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         continue;
       }
       final action = _PaletteAction(
-        category: conv.isCloud ? 'Cloud' : 'Chat',
+        category: conv.isCloud ? context.tr('Cloud') : context.tr('Chat'),
         title: conv.title,
         subtitle: [
           if (conv.workspaceName.isNotEmpty) conv.workspaceName,
@@ -410,11 +411,11 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
             !internalProjectConvIds.contains(id);
       }).length;
       final action = _PaletteAction(
-        category: 'Project',
+        category: context.tr('Project'),
         title: proj.name,
         subtitle: visibleCount == 1
-            ? '1 conversation'
-            : '$visibleCount conversations',
+            ? context.tr('1 conversation')
+            : context.tr('{0} conversations', [visibleCount]),
         icon: proj.isCloud
             ? Icons.cloud_queue_rounded
             : Icons.folder_outlined,
@@ -430,7 +431,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       final path = fileUriToPath(entry.uri);
       seenFileKeys.add(path.toLowerCase());
       final action = _PaletteAction(
-        category: 'File',
+        category: context.tr('File'),
         title: entry.name,
         subtitle: path,
         icon: Icons.description_outlined,
@@ -451,7 +452,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         final name = resolved.name;
         if (!seenFileKeys.add(path.toLowerCase())) continue;
         final action = _PaletteAction(
-          category: 'File',
+          category: context.tr('File'),
           title: name.isNotEmpty ? name : path,
           subtitle: path,
           icon: Icons.description_outlined,
@@ -562,7 +563,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                     child: AgySearchField(
                       controller: _queryCtrl,
                       focusNode: _focusNode,
-                      hintText: 'Search chats, projects, files, or commands…',
+                      hintText: context.tr('Search chats, projects, files, or commands…'),
                       onChanged: (value) {
                         _scheduleWorkspaceFileSearch(value);
                         _select(0, forward: false);
@@ -603,7 +604,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                 padding: EdgeInsets.all(items.isEmpty ? 16 : 6),
                 child: items.isEmpty
                     ? Text(
-                        'No matching items.',
+                        context.tr('No matching items.'),
                         style: textTheme.bodyMedium?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),

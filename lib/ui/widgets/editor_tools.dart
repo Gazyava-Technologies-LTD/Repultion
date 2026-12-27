@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -1233,7 +1234,7 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
               children: [
                 if (widget.onCollapse != null)
                   IconButton(
-                    tooltip: 'Collapse image diff',
+                    tooltip: context.tr('Collapse image diff'),
                     visualDensity: VisualDensity.compact,
                     iconSize: 16,
                     onPressed: widget.onCollapse,
@@ -1251,9 +1252,9 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                 ),
                 if (hasBoth) ...[
                   SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(value: false, label: Text('Side-by-Side')),
-                      ButtonSegment(value: true, label: Text('Slider')),
+                    segments: [
+                      ButtonSegment(value: false, label: Text(context.tr('Side-by-Side'))),
+                      ButtonSegment(value: true, label: Text(context.tr('Slider'))),
                     ],
                     selected: {_sliderMode},
                     showSelectedIcon: false,
@@ -1267,7 +1268,7 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                 ],
                 if (widget.onRevertFile != null)
                   IconButton(
-                    tooltip: 'Revert image',
+                    tooltip: context.tr('Revert image'),
                     visualDensity: VisualDensity.compact,
                     iconSize: 15,
                     onPressed: widget.onRevertFile,
@@ -1275,7 +1276,7 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                   ),
                 if (widget.onOpenFile != null)
                   IconButton(
-                    tooltip: 'Open image',
+                    tooltip: context.tr('Open image'),
                     visualDensity: VisualDensity.compact,
                     iconSize: 15,
                     onPressed: widget.onOpenFile,
@@ -1346,17 +1347,17 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
     return Row(
       children: [
         pane(
-          'Before',
+          context.tr('Before'),
           widget.beforeBytes,
           scheme.error,
-          widget.beforeUnavailable ? 'Snapshot unavailable' : 'Not present',
+          widget.beforeUnavailable ? context.tr('Snapshot unavailable') : context.tr('Not present'),
         ),
         const SizedBox(width: 10),
         pane(
-          widget.afterLabel,
+          context.tr(widget.afterLabel),
           widget.afterBytes,
           scheme.onSurface,
-          'Not present',
+          context.tr('Not present'),
         ),
       ],
     );

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -401,7 +402,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         ? const <ChatTimelineEntry>[]
         : _timeline.entries(steps, ctrl.activeSteps, _chatSearchQuery);
     final matchCountLabel = entries.isEmpty
-        ? '0 matches'
+        ? context.tr('0 matches')
         : '${entries.length} ${entries.length == 1 ? 'match' : 'matches'}';
     return Column(
       children: [
@@ -427,7 +428,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                             child: AgySearchField(
                               controller: _chatSearchCtrl,
                               focusNode: _chatSearchFocusNode,
-                              hintText: 'Search in conversation…',
+                              hintText: context.tr('Search in conversation…'),
                               onChanged: (value) => setState(() {
                                 _chatSearchQuery = value.trim().toLowerCase();
                               }),
@@ -454,7 +455,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           ],
                           const SizedBox(width: 4),
                           IconButton(
-                            tooltip: 'Close search (Esc)',
+                            tooltip: context.tr('Close search (Esc)'),
                             onPressed: _closeChatSearch,
                             icon: const Icon(Icons.close_rounded, size: 16),
                           ),
@@ -498,7 +499,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         child: Row(
           children: [
             IconButton(
-              tooltip: 'Expand sidebar (Ctrl+B)',
+              tooltip: context.tr('Expand sidebar (Ctrl+B)'),
               onPressed: () => _page.onToggleSidebar(),
               icon: const Icon(Icons.view_sidebar_outlined, size: 19),
             ),
@@ -524,15 +525,21 @@ class _ChatPageState extends State<_ChatPageContent> {
       fallbackCreatedAt: active?.createdTime,
       fallbackLastModifiedAt: active?.lastModifiedTime,
     );
-    const tools = {
-      InspectorTab.overview: (Icons.dashboard_outlined, 'Overview'),
-      InspectorTab.swarm: (Icons.hub_outlined, 'Swarm'),
-      InspectorTab.files: (Icons.folder_copy_outlined, 'Files & Editor'),
-      InspectorTab.diffs: (Icons.difference_outlined, 'Changes & Diffs'),
-      InspectorTab.terminal: (Icons.terminal_rounded, 'Terminal'),
+    final tools = {
+      InspectorTab.overview: (Icons.dashboard_outlined, context.tr('Overview')),
+      InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
+      InspectorTab.files: (
+        Icons.folder_copy_outlined,
+        context.tr('Files & Editor'),
+      ),
+      InspectorTab.diffs: (
+        Icons.difference_outlined,
+        context.tr('Changes & Diffs'),
+      ),
+      InspectorTab.terminal: (Icons.terminal_rounded, context.tr('Terminal')),
       InspectorTab.sidecars: (
         Icons.devices_other_rounded,
-        'Device Hub & Compose Preview',
+        context.tr('Device Hub & Compose Preview'),
       ),
     };
 
@@ -549,7 +556,7 @@ class _ChatPageState extends State<_ChatPageContent> {
             children: [
               if (_page.sidebarCollapsed)
                 IconButton(
-                  tooltip: 'Expand sidebar (Ctrl+B)',
+                  tooltip: context.tr('Expand sidebar (Ctrl+B)'),
                   onPressed: () => _page.onToggleSidebar(),
                   icon: const Icon(Icons.view_sidebar_outlined, size: 19),
                 ),
@@ -631,9 +638,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                           await Clipboard.setData(ClipboardData(text: md));
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
+                              SnackBar(
                                 content: Text(
-                                  'Conversation copied as Markdown',
+                                  context.tr('Conversation copied as Markdown'),
                                 ),
                                 duration: Duration(seconds: 2),
                               ),
@@ -646,7 +653,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           ctrl,
                           cascadeId,
                           active?.title ??
-                              'This conversation will be permanently deleted.',
+                              context.tr('This conversation will be permanently deleted.'),
                           isSourceCurrent: isCurrentController,
                         );
                       }
@@ -693,8 +700,8 @@ class _ChatPageState extends State<_ChatPageContent> {
         ? ''
         : userName.split(RegExp(r'\s+')).first;
     final greeting = firstName.isNotEmpty
-        ? 'Good to see you, $firstName. What\'s next?'
-        : 'Good to see you. What\'s next?';
+        ? context.tr('Good to see you, {0}. What\'s next?', [firstName])
+        : context.tr('Good to see you. What\'s next?');
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -758,8 +765,8 @@ class _ChatPageState extends State<_ChatPageContent> {
                     running
                         ? greeting
                         : (starting
-                              ? 'Connecting to Antigravity…'
-                              : 'Antigravity server is offline'),
+                              ? context.tr('Connecting to Antigravity…')
+                              : context.tr('Antigravity server is offline')),
                     textAlign: TextAlign.center,
                     style:
                         (compact
@@ -775,8 +782,8 @@ class _ChatPageState extends State<_ChatPageContent> {
                     FilledButton.tonalIcon(
                       onPressed: ctrl.startServer,
                       icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text(
-                        'Start language_server',
+                      label: Text(
+                        context.tr('Start language_server'),
                         textAlign: TextAlign.center,
                       ),
                     ),
@@ -803,7 +810,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     }
 
     if (_chatSearchQuery.isNotEmpty && entries.isEmpty) {
-      return const TimelineEmptyState(loading: false, message: 'No matches');
+      return TimelineEmptyState(loading: false, message: context.tr('No matches'));
     }
 
     void openFile(String uri) {
@@ -1130,21 +1137,21 @@ class _ChatPageState extends State<_ChatPageContent> {
     final next = await showManagedDialog<String>(
       context: context,
       builder: (dCtx) => AlertDialog(
-        title: const Text('Rename Conversation'),
+        title: Text(dCtx.tr('Rename Conversation')),
         content: TextField(
           controller: editCtrl,
           autofocus: true,
           onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
-          decoration: agyFieldDecoration(dCtx, hintText: 'Conversation title…'),
+          decoration: agyFieldDecoration(dCtx, hintText: dCtx.tr('Conversation title…')),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dCtx).pop(),
-            child: const Text('Cancel'),
+            child: Text(dCtx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dCtx).pop(editCtrl.text.trim()),
-            child: const Text('Save'),
+            child: Text(dCtx.tr('Save')),
           ),
         ],
       ),

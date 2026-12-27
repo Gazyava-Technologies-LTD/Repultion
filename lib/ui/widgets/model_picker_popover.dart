@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -139,7 +140,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final sel = widget.selected;
-    final family = sel?.familyName ?? widget.emptyLabel;
+    final family = sel?.familyName ?? context.tr(widget.emptyLabel);
     final variant = sel?.variantLabel ?? '';
 
     return OverlayPortal.overlayChildLayoutBuilder(
@@ -426,7 +427,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Model',
+                      context.tr('Model'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.titleSmall?.copyWith(
@@ -436,7 +437,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   ),
                   if (widget.onRefreshQuota != null)
                     IconButton(
-                      tooltip: 'Refresh models & quota',
+                      tooltip: context.tr('Refresh models & quota'),
                       onPressed: widget.onRefreshQuota,
                       iconSize: 16,
                       icon: const Icon(Icons.refresh_rounded),
@@ -716,11 +717,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                     IconButton(
                       onPressed: onBack,
                       icon: const Icon(Icons.arrow_back_rounded),
-                      tooltip: 'Back to models',
+                      tooltip: context.tr('Back to models'),
                     ),
                   Expanded(
                     child: Text(
-                      'Usage',
+                      context.tr('Usage'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.titleSmall?.copyWith(
@@ -769,14 +770,14 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget _quotaBucketRow(BuildContext context, QuotaBucketInfo bucket) {
     final textTheme = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final resetLabel = bucket.resetRelativeLabel;
+    final resetLabel = bucket.resetLabel(context.uiLanguage);
     return _quotaRow(
       context,
       fraction: bucket.remainingFraction,
       label: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(bucket.shortWindowLabel, style: textTheme.bodySmall),
+          Text(context.tr(bucket.shortWindowLabel), style: textTheme.bodySmall),
           if (resetLabel.isNotEmpty)
             Text(
               resetLabel,
@@ -817,7 +818,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
       children: [
         Flexible(
           child: Text(
-            hasFraction ? '$pct% left' : '—',
+            hasFraction ? context.tr('{0}% left', [pct]) : '—',
             style: theme.textTheme.labelSmall?.copyWith(
               color: hasFraction && fraction < 0.12
                   ? scheme.error
@@ -909,7 +910,7 @@ class _ModelUsageTrigger extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'View Usage',
+                      context.tr('View Usage'),
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                         color: open

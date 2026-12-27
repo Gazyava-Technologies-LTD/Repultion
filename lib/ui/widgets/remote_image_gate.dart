@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/strings.dart';
 import '../../core/agy_controller.dart' show AgyController;
 import '../../core/diag_reporter.dart';
 
@@ -64,9 +65,9 @@ class _RemoteImageGateState extends State<RemoteImageGate> {
   Widget build(BuildContext context) {
     final host = widget.uri.host;
     if (!isFetchableRemoteImageHost(widget.uri)) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.all(14),
-        child: Text('Remote image address blocked'),
+        child: Text(context.tr('Remote image address blocked')),
       );
     }
     final autoLoad =
@@ -81,7 +82,7 @@ class _RemoteImageGateState extends State<RemoteImageGate> {
       child: Center(
         child: OutlinedButton(
           onPressed: () => setState(() => _allowed = true),
-          child: Text('Load image from $host'),
+          child: Text(context.tr('Load image from {0}', [host])),
         ),
       ),
     );

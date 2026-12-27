@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,7 +31,7 @@ class SidebarConversations extends StatelessWidget {
         // Collapsible Conversations header with `+` (New Conversation without project)
         sectionHeaderRow(
           context,
-          title: 'Conversations',
+          title: context.tr('Conversations'),
           expanded: shell.conversationsSectionExpanded || query.isNotEmpty,
           onToggle: () => shell.updateShell(
             () => shell.conversationsSectionExpanded =
@@ -38,7 +39,7 @@ class SidebarConversations extends StatelessWidget {
           ),
           actions: [
             IconButton(
-              tooltip: 'New Conversation',
+              tooltip: context.tr('New Conversation'),
               visualDensity: VisualDensity.compact,
               iconSize: ExpressiveIconSize.small,
               onPressed: () {
