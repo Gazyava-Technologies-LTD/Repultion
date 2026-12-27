@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -52,7 +53,7 @@ class McpSignInPrompts extends StatelessWidget {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '${srv.name} requires sign-in to connect.',
+                              context.tr('{0} requires sign-in to connect.', [srv.name]),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall
@@ -73,7 +74,7 @@ class McpSignInPrompts extends StatelessWidget {
                                 vertical: 4,
                               ),
                             ),
-                            child: const Text('Sign in'),
+                            child: Text(context.tr('Sign in')),
                           ),
                         ],
                       ),

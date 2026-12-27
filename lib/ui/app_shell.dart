@@ -5,6 +5,7 @@ import 'design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../l10n/strings.dart';
 import '../core/agy_controller.dart';
 import '../core/diag_reporter.dart';
 import '../core/models.dart';
@@ -778,10 +779,10 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
 
     return Semantics(
       slider: true,
-      label: 'Inspector panel width',
-      value: '${effectiveW.round()} pixels',
-      increasedValue: '${(effectiveW + step).clamp(minW, maxW).round()} pixels',
-      decreasedValue: '${(effectiveW - step).clamp(minW, maxW).round()} pixels',
+      label: context.tr('Inspector panel width'),
+      value: context.tr('{0} pixels', [effectiveW.round()]),
+      increasedValue: context.tr('{0} pixels', [(effectiveW + step).clamp(minW, maxW).round()]),
+      decreasedValue: context.tr('{0} pixels', [(effectiveW - step).clamp(minW, maxW).round()]),
       onIncrease: () => adjustWidth(step),
       onDecrease: () => adjustWidth(-step),
       child: FocusableActionDetector(
@@ -965,7 +966,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
                         ),
                         const SizedBox(width: ExpressiveSpacing.medium),
                         Tooltip(
-                          message: 'Search (Ctrl+K)',
+                          message: context.tr('Search (Ctrl+K)'),
                           child: Material(
                             color: scheme.surfaceContainer,
                             borderRadius: shape,
@@ -990,7 +991,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
                                         width: ExpressiveSpacing.extraSmall,
                                       ),
                                       Text(
-                                        'Search  Ctrl+K',
+                                        context.tr('Search  Ctrl+K'),
                                         style: textTheme.labelSmall?.copyWith(
                                           color: scheme.onSurfaceVariant,
                                         ),
@@ -1012,19 +1013,19 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           _windowCaptionBtn(
             context,
             icon: Icons.minimize_rounded,
-            tooltip: 'Minimize',
+            tooltip: context.tr('Minimize'),
             onTap: minimize,
           ),
           _windowCaptionBtn(
             context,
             icon: Icons.crop_square_rounded,
-            tooltip: 'Maximize / Restore',
+            tooltip: context.tr('Maximize / Restore'),
             onTap: toggleMaximize,
           ),
           _windowCaptionBtn(
             context,
             icon: Icons.close_rounded,
-            tooltip: 'Close',
+            tooltip: context.tr('Close'),
             isClose: true,
             onTap: closeWindow,
           ),
@@ -1071,21 +1072,21 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     final result = await showManagedDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Rename conversation'),
+        title: Text(ctx.tr('Rename conversation')),
         content: TextField(
           controller: textCtrl,
           autofocus: true,
-          decoration: agyFieldDecoration(ctx, hintText: 'Title'),
+          decoration: agyFieldDecoration(ctx, hintText: ctx.tr('Title')),
           onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
         ),
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(ctx),
-            child: const Text('Cancel'),
+            child: Text(ctx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
-            child: const Text('Save'),
+            child: Text(ctx.tr('Save')),
           ),
         ],
       ),
@@ -1112,8 +1113,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       await Clipboard.setData(ClipboardData(text: md));
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Conversation copied as Markdown'),
+          SnackBar(
+            content: Text(context.tr('Conversation copied as Markdown')),
             duration: Duration(seconds: 2),
           ),
         );

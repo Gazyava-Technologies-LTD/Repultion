@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -32,7 +33,7 @@ Future<void> _createAutomationDialog(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
-        title: const Text('New Scheduled Automation'),
+        title: Text(ctx.tr('New Scheduled Automation')),
         content: SizedBox(
           width: 420,
           child: Column(
@@ -43,7 +44,7 @@ Future<void> _createAutomationDialog(
                 controller: cronCtrl,
                 decoration: agyFieldDecoration(
                   ctx,
-                  labelText: 'Cron schedule (5-field)',
+                  labelText: ctx.tr('Cron schedule (5-field)'),
                   hintText: '0 9 * * 1-5',
                 ),
               ),
@@ -53,8 +54,8 @@ Future<void> _createAutomationDialog(
                 maxLines: 3,
                 decoration: agyFieldDecoration(
                   ctx,
-                  labelText: 'Prompt / instruction',
-                  hintText: 'Summarize open PRs and send a brief report.',
+                  labelText: ctx.tr('Prompt / instruction'),
+                  hintText: ctx.tr('Summarize open PRs and send a brief report.'),
                 ),
               ),
               if (validationError != null) ...[
@@ -72,7 +73,7 @@ Future<void> _createAutomationDialog(
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(ctx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () {
@@ -81,17 +82,17 @@ Future<void> _createAutomationDialog(
               if (!_isValidFiveFieldCron(cron)) {
                 setState(
                   () => validationError =
-                      'Enter a valid 5-field cron expression (e.g. 0 9 * * 1-5).',
+                      ctx.tr('Enter a valid 5-field cron expression (e.g. 0 9 * * 1-5).'),
                 );
                 return;
               }
               if (prompt.isEmpty) {
-                setState(() => validationError = 'Enter a prompt.');
+                setState(() => validationError = ctx.tr('Enter a prompt.'));
                 return;
               }
               popRouteOnce(ctx, true);
             },
-            child: const Text('Create via /schedule'),
+            child: Text(ctx.tr('Create via /schedule')),
           ),
         ],
       ),
@@ -121,7 +122,7 @@ Future<void> _showSidecarLogs(
   await showManagedDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: Text('${sidecar.effectiveDisplayName} logs'),
+      title: Text(ctx.tr('{0} logs', [sidecar.effectiveDisplayName])),
       content: SizedBox(
         width: 600,
         height: 360,
@@ -134,7 +135,7 @@ Future<void> _showSidecarLogs(
                 ),
               )
             : logs.trim().isEmpty
-            ? const Center(child: Text('No logs recorded yet.'))
+            ? Center(child: Text(ctx.tr('No logs recorded yet.')))
             : SingleChildScrollView(
                 child: SelectableText(
                   logs,
@@ -149,7 +150,7 @@ Future<void> _showSidecarLogs(
       actions: [
         FilledButton(
           onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('Close'),
+          child: Text(ctx.tr('Close')),
         ),
       ],
     ),
@@ -170,14 +171,14 @@ Widget buildAutomationList(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
     children: [
       ExtensionsSectionHeader(
-        'Scheduled Triggers (${ctrl.triggers.length})',
+        context.tr('Scheduled Triggers ({0})', [ctrl.triggers.length]),
         icon: Icons.schedule_rounded,
         trailing: FilledButton.tonalIcon(
           onPressed: ctrl.serverStatus.isRunning
               ? () => _createAutomationDialog(onBackToChat, context, ctrl)
               : null,
           icon: const Icon(Icons.add_rounded, size: 16),
-          label: const Text('New'),
+          label: Text(context.tr('New')),
         ),
       ),
       if (ctrl.triggers.isEmpty)
@@ -186,7 +187,7 @@ Widget buildAutomationList(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           color: scheme.surfaceContainerLow,
           child: Text(
-            'No scheduled triggers configured. Click "New" to create one via /schedule.',
+            context.tr('No scheduled triggers configured. Click "New" to create one via /schedule.'),
             style: textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
@@ -212,7 +213,7 @@ Widget buildAutomationList(
                           Text(
                             t['name']?.toString() ??
                                 t['id']?.toString() ??
-                                'Trigger',
+                                context.tr('Trigger'),
                             style: textTheme.titleSmall,
                           ),
                           if ((t['schedule']?.toString() ?? '').isNotEmpty)
@@ -231,7 +232,7 @@ Widget buildAutomationList(
           ],
         ),
       ExtensionsSectionHeader(
-        'Sidecars (${ctrl.sidecars.length})',
+        context.tr('Sidecars ({0})', [ctrl.sidecars.length]),
         icon: Icons.memory_rounded,
       ),
       if (sidecarItems.isEmpty && ctrl.sidecars.isEmpty)
@@ -240,7 +241,7 @@ Widget buildAutomationList(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           color: scheme.surfaceContainerLow,
           child: Text(
-            'No active sidecars.',
+            context.tr('No active sidecars.'),
             style: textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
@@ -294,7 +295,7 @@ Widget buildAutomationList(
                                 borderRadius: BorderRadius.circular(5),
                               ),
                               child: Text(
-                                s.shortStatus,
+                                context.tr(s.shortStatus),
                                 style: textTheme.labelSmall?.copyWith(
                                   color: s.isRunning
                                       ? scheme.onPrimaryContainer
@@ -331,14 +332,14 @@ Widget buildAutomationList(
                                   '/';
                               onOpenSidecar(s.sidecarId, view);
                             },
-                            child: const Text('Open Panel'),
+                            child: Text(context.tr('Open Panel')),
                           ),
                         if (s.resolvedViewUrl() != null)
                           TextButton(
                             onPressed: () => unawaited(
                               ctrl.openExternalPluginUrl(s.resolvedViewUrl()!),
                             ),
-                            child: const Text('Web UI'),
+                            child: Text(context.tr('Web UI')),
                           ),
                         TextButton(
                           onPressed:
@@ -351,11 +352,11 @@ Widget buildAutomationList(
                                     'SIDECAR_ACTION_RESTART',
                                   ),
                                 ),
-                          child: const Text('Restart'),
+                          child: Text(context.tr('Restart')),
                         ),
                         TextButton(
                           onPressed: () => _showSidecarLogs(context, ctrl, s),
-                          child: const Text('Logs'),
+                          child: Text(context.tr('Logs')),
                         ),
                       ],
                     ),
@@ -376,7 +377,7 @@ Widget buildAutomationList(
                   vertical: 6,
                 ),
                 child: Text(
-                  '${s['name'] ?? s['id'] ?? 'Sidecar'} — ${s['status'] ?? ''}',
+                  '${s['name'] ?? s['id'] ?? context.tr('Sidecar')} — ${s['status'] ?? ''}',
                   style: textTheme.bodyMedium,
                 ),
               ),

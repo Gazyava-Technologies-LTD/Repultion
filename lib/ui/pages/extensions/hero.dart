@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -20,8 +21,8 @@ Widget buildHeroCard(
   final scheme = Theme.of(context).colorScheme;
   final textTheme = Theme.of(context).textTheme;
   final scopeLabel = plugin.isBuiltin
-      ? 'Built-in'
-      : (plugin.isGlobal ? 'Global' : 'Workspace');
+      ? context.tr('Built-in')
+      : (plugin.isGlobal ? context.tr('Global') : context.tr('Workspace'));
   final updateCatalogId = () {
     if (update == null) return '';
     final customId = update.customization?.id.trim() ?? '';
@@ -92,7 +93,7 @@ Widget buildHeroCard(
                               ctrl.openExternalPluginUrl(plugin.author.url),
                             ),
                             child: Text(
-                              'by ${plugin.author.name}',
+                              context.tr('by {0}', [plugin.author.name]),
                               style: textTheme.labelMedium?.copyWith(
                                 color: scheme.primary,
                                 decoration: TextDecoration.underline,
@@ -100,7 +101,7 @@ Widget buildHeroCard(
                             ),
                           )
                         : Text(
-                            'by ${plugin.author.name}',
+                            context.tr('by {0}', [plugin.author.name]),
                             style: textTheme.labelMedium?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
@@ -122,12 +123,12 @@ Widget buildHeroCard(
             const SizedBox(width: 12),
             Tooltip(
               message: !ctrl.serverStatus.isRunning
-                  ? 'Connect to language_server'
+                  ? context.tr('Connect to language_server')
                   : (plugin.forceDisabled
                         ? (plugin.disabledReason.isNotEmpty
                               ? plugin.disabledReason
-                              : 'Disabled by policy')
-                        : (plugin.enabled ? 'Disable plugin' : 'Enable plugin')),
+                              : context.tr('Disabled by policy'))
+                        : (plugin.enabled ? context.tr('Disable plugin') : context.tr('Enable plugin'))),
               child: Switch(
                 value: plugin.enabled && !plugin.forceDisabled,
                 onChanged:
@@ -156,7 +157,7 @@ Widget buildHeroCard(
           Text(
             update!.customization!.disabledReason.isNotEmpty
                 ? update.customization!.disabledReason
-                : 'Update disabled by policy',
+                : context.tr('Update disabled by policy'),
             style: textTheme.bodySmall?.copyWith(color: scheme.error),
           ),
         ],
@@ -175,7 +176,7 @@ Widget buildHeroCard(
                       updateBlocked &&
                           update.customization!.disabledReason.isNotEmpty
                       ? update.customization!.disabledReason
-                      : 'Update disabled by policy';
+                      : context.tr('Update disabled by policy');
                   return Tooltip(
                     message: updateBlocked ? updateReason : '',
                     child: FilledButton.tonalIcon(
@@ -199,10 +200,10 @@ Widget buildHeroCard(
                       ),
                       label: Text(
                         isUpdating
-                            ? 'Updating…'
+                            ? context.tr('Updating…')
                             : (update.latestVersion.isNotEmpty
-                                  ? 'Update to v${update.latestVersion}'
-                                  : 'Update'),
+                                  ? context.tr('Update to v{0}', [update.latestVersion])
+                                  : context.tr('Update')),
                       ),
                     ),
                   );
@@ -213,22 +214,22 @@ Widget buildHeroCard(
                 onPressed: () =>
                     unawaited(ctrl.openExternalPluginUrl(plugin.homepage)),
                 icon: const Icon(Icons.language_rounded, size: 16),
-                label: const Text('Homepage'),
+                label: Text(context.tr('Homepage')),
               ),
             if (plugin.repository.isNotEmpty)
               OutlinedButton.icon(
                 onPressed: () =>
                     unawaited(ctrl.openExternalPluginUrl(plugin.repository)),
                 icon: const Icon(Icons.code_rounded, size: 16),
-                label: const Text('Repository'),
+                label: Text(context.tr('Repository')),
               ),
             if (plugin.isBuiltin)
               Tooltip(
-                message: 'Built-in plugins cannot be uninstalled; disable them instead.',
+                message: context.tr('Built-in plugins cannot be uninstalled; disable them instead.'),
                 child: OutlinedButton.icon(
                   onPressed: null,
                   icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                  label: const Text('Built-in'),
+                  label: Text(context.tr('Built-in')),
                 ),
               )
             else
@@ -236,14 +237,14 @@ Widget buildHeroCard(
                 style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
                 onPressed: busyAction ? null : () => confirmUninstall(plugin),
                 icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                label: const Text('Uninstall'),
+                label: Text(context.tr('Uninstall')),
               ),
           ],
         ),
         if (plugin.isBuiltin) ...[
           const SizedBox(height: 6),
           Text(
-            'Built-in plugins ship with Antigravity and cannot be uninstalled. Toggle the switch to disable.',
+            context.tr('Built-in plugins ship with Antigravity and cannot be uninstalled. Toggle the switch to disable.'),
             style: textTheme.labelSmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -173,13 +174,13 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
         picked = await widget.pickFolder!();
       } else {
         final dir = await FilePicker.pickDirectory(
-          dialogTitle: 'Select Project Folder',
+          dialogTitle: context.tr('Select Project Folder'),
         );
         picked = dir?.toString();
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _error = 'Failed to open folder picker: $e');
+        setState(() => _error = context.tr('Failed to open folder picker: {0}', [e]));
       }
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -223,23 +224,23 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     final trimmedName = _nameCtrl.text.trim();
     final trimmedSshPath = _sshPathCtrl.text.trim();
     if (_isRemote && trimmedName.isEmpty) {
-      setState(() => _error = 'Enter a project name for the remote project.');
+      setState(() => _error = context.tr('Enter a project name for the remote project.'));
       return;
     }
     if (_isSsh) {
       if (!widget.controller.isSshRemoteActive) {
-        setState(() => _error = 'Connect to an SSH host first.');
+        setState(() => _error = context.tr('Connect to an SSH host first.'));
         return;
       }
       if (trimmedSshPath.isEmpty) {
-        setState(() => _error = 'Enter a remote folder path on the SSH host.');
+        setState(() => _error = context.tr('Enter a remote folder path on the SSH host.'));
         return;
       }
       if (!_isValidAbsolutePosixPath(trimmedSshPath)) {
         setState(
           () => _error = trimmedSshPath.startsWith('//')
-              ? 'Enter a single-slash absolute POSIX path (starting with /).'
-              : 'Enter an absolute POSIX path (starting with /).',
+              ? context.tr('Enter a single-slash absolute POSIX path (starting with /).')
+              : context.tr('Enter an absolute POSIX path (starting with /).'),
         );
         return;
       }
@@ -276,7 +277,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     }
     setState(() {
       _submitting = false;
-      _error = result.error ?? 'Failed to create project.';
+      _error = result.error ?? context.tr('Failed to create project.');
     });
   }
 
@@ -331,7 +332,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
               children: [
                 Expanded(
                   child: Text(
-                    'Create Project',
+                    context.tr('Create Project'),
                     style: textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w600,
                       color: scheme.onSurface,
@@ -342,7 +343,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                   onPressed: _submitting
                       ? null
                       : () => Navigator.of(context).pop(),
-                  tooltip: 'Close',
+                  tooltip: context.tr('Close'),
                   visualDensity: VisualDensity.compact,
                   iconSize: 18,
                   icon: Icon(
@@ -412,7 +413,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                       ? null
                       : () => Navigator.of(context)
                             .pop(const CreateProjectDialogOutcome.skipped()),
-                  child: const Text('Skip'),
+                  child: Text(context.tr('Skip')),
                 ),
                 if (canCreate || _isRemote || _isSsh)
                   FilledButton(
@@ -426,7 +427,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                               color: scheme.onPrimary,
                             ),
                           )
-                        : const Text('Create Project'),
+                        : Text(context.tr('Create Project')),
                   ),
               ],
             ),
@@ -519,7 +520,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             segment(
               selected: _target == _CreateProjectTarget.local,
               icon: Icons.desktop_windows_outlined,
-              label: 'This Computer',
+              label: context.tr('This Computer'),
               onTap: () => setState(() {
                 _target = _CreateProjectTarget.local;
                 _error = null;
@@ -537,7 +538,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             segment(
               selected: _target == _CreateProjectTarget.remote,
               icon: Icons.cloud_outlined,
-              label: 'Remote',
+              label: context.tr('Remote'),
               onTap: () => setState(() {
                 _target = _CreateProjectTarget.remote;
                 _error = null;
@@ -559,7 +560,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Select Folder(s)',
+          context.tr('Select Folder(s)'),
           style: textTheme.bodyMedium?.copyWith(
             color: scheme.onSurface,
             fontWeight: FontWeight.w500,
@@ -619,7 +620,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                       IconButton(
                         onPressed:
                             _submitting ? null : () => _removeFolder(index),
-                        tooltip: 'Remove folder',
+                        tooltip: context.tr('Remove folder'),
                         visualDensity: VisualDensity.compact,
                         iconSize: 16,
                         icon: Icon(
@@ -666,7 +667,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        'Add Folder',
+                        context.tr('Add Folder'),
                         style: textTheme.labelLarge?.copyWith(
                           color: scheme.onSurface,
                           fontWeight: FontWeight.w500,
@@ -682,7 +683,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
         if (_folders.isNotEmpty) ...[
           const SizedBox(height: 14),
           Text(
-            'Project Name',
+            context.tr('Project Name'),
             style: textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
@@ -735,7 +736,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                     Text(
                       activeRemote != null
                           ? activeRemote.displayName
-                          : 'No SSH host connected',
+                          : context.tr('No SSH host connected'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(
@@ -746,7 +747,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                     Text(
                       activeRemote != null
                           ? activeRemote.hostTarget
-                          : 'Connect to an SSH host to open a remote folder.',
+                          : context.tr('Connect to an SSH host to open a remote folder.'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.labelSmall?.copyWith(
@@ -767,14 +768,14 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                         );
                         if (mounted) setState(() => _error = null);
                       },
-                child: Text(activeRemote != null ? 'Switch' : 'Connect…'),
+                child: Text(activeRemote != null ? context.tr('Switch') : context.tr('Connect…')),
               ),
             ],
           ),
         ),
         const SizedBox(height: 12),
         Text(
-          'Remote Folder Path',
+          context.tr('Remote Folder Path'),
           style: textTheme.bodyMedium?.copyWith(
             color: scheme.onSurface,
             fontWeight: FontWeight.w500,
@@ -801,7 +802,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
         ),
         const SizedBox(height: 12),
         Text(
-          'Project Name',
+          context.tr('Project Name'),
           style: textTheme.bodyMedium?.copyWith(
             color: scheme.onSurface,
             fontWeight: FontWeight.w500,
@@ -818,7 +819,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           onSubmitted: (_) => _submit(),
           decoration: agyFieldDecoration(
             context,
-            hintText: 'Project name (optional)…',
+            hintText: context.tr('Project name (optional)…'),
           ),
         ),
       ],
@@ -840,7 +841,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Project Name',
+          context.tr('Project Name'),
           style: textTheme.bodyMedium?.copyWith(
             color: scheme.onSurface,
             fontWeight: FontWeight.w500,
@@ -859,7 +860,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           onSubmitted: (_) => _submit(),
           decoration: agyFieldDecoration(
             context,
-            hintText: 'Enter remote project name…',
+            hintText: context.tr('Enter remote project name…'),
           ),
         ),
         const SizedBox(height: 10),
@@ -874,8 +875,8 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             Expanded(
               child: Text(
                 defaultEnv != null && defaultEnv.capsuleId.isNotEmpty
-                    ? 'Environment: ${defaultEnv.capsuleId}'
-                    : 'Creates a remote project in your Antigravity cloud workspace.',
+                    ? context.tr('Environment: {0}', [defaultEnv.capsuleId])
+                    : context.tr('Creates a remote project in your Antigravity cloud workspace.'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.labelSmall?.copyWith(

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/strings.dart';
 import '../theme.dart';
 
 /// The field grows with the system font size. The icons do not change its height.
@@ -53,7 +54,7 @@ class AgySearchField extends StatelessWidget {
             suffixIcon: value.text.isEmpty
                 ? null
                 : IconButton(
-                    tooltip: 'Clear search',
+                    tooltip: context.tr('Clear search'),
                     icon: const Icon(Icons.close_rounded, size: 16),
                     padding: EdgeInsets.zero,
                     onPressed: () {

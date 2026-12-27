@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../l10n/messages.dart';
 import '../agy_ffi.dart';
 import '../controllers/settings.dart';
 import '../session.dart';
@@ -318,10 +319,14 @@ class DesktopService {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
     if (!_session.disposed && _readInTray?.call() == true) {
+      final language = _session.settings.uiLanguage;
       final title = isPermission
-          ? 'Repultion — Confirmation needed'
+          ? translate(language, 'Repultion — Confirmation needed')
           : 'Repultion';
-      unawaited(_sendSystemNotification(title: title, body: message));
+      unawaited(_sendSystemNotification(
+        title: title,
+        body: translate(language, message),
+      ));
     }
     _inAppNotice = message;
     _noticeTimer?.cancel();

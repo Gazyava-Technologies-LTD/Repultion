@@ -1,3 +1,4 @@
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -30,13 +31,13 @@ Future<void> confirmConversationDeletion(
       titlePadding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
       contentPadding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
       actionsPadding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      title: const Text('Delete conversation?'),
+      title: Text(context.tr('Delete conversation?')),
       content: Text(title),
       actions: [
         TextButton(
           autofocus: true,
           onPressed: () => popRouteOnce(context, false),
-          child: const Text('Cancel'),
+          child: Text(context.tr('Cancel')),
         ),
         FilledButton(
           style: FilledButton.styleFrom(
@@ -44,7 +45,7 @@ Future<void> confirmConversationDeletion(
             foregroundColor: scheme.onError,
           ),
           onPressed: () => popRouteOnce(context, true),
-          child: const Text('Delete'),
+          child: Text(context.tr('Delete')),
         ),
       ],
     ),

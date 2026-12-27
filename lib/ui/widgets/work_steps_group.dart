@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -162,24 +163,24 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       if (focus.isNotEmpty) return '$focus$elapsedSuffix';
       final running = steps.lastWhere((s) => s.isRunning, orElse: () => steps.last);
       final base = switch (running.kind) {
-        ChatStepKind.plannerResponse => 'Thinking…',
+        ChatStepKind.plannerResponse => context.tr('Thinking…'),
         ChatStepKind.runCommand when running.title != 'Run Command' =>
-          'Running ${running.title.toLowerCase()}…',
+          context.tr('Running {0}…', [running.title.toLowerCase()]),
         ChatStepKind.codeAction when running.text.isNotEmpty =>
-          'Editing ${running.text}…',
+          context.tr('Editing {0}…', [running.text]),
         ChatStepKind.viewFile when running.text.isNotEmpty =>
-          'Reading ${running.text}…',
-        _ => 'Working…',
+          context.tr('Reading {0}…', [running.text]),
+        _ => context.tr('Working…'),
       };
       return '$base$elapsedSuffix';
     }
 
     // Match Antigravity 2.0 completed work phase line: `Worked for 3m`
     if (totalDur != null && totalDur.inMilliseconds >= 500) {
-      return 'Worked for ${formatThoughtDuration(totalDur)}';
+      return context.tr('Worked for {0}', [formatThoughtDuration(totalDur)]);
     }
     final summary = _compactActionSummary(steps);
-    return summary.isNotEmpty ? summary : 'Worked';
+    return summary.isNotEmpty ? summary : context.tr('Worked');
   }
 
   String _compactActionSummary(List<ChatStep> steps) {
@@ -205,9 +206,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       }
     }
     final parts = <String>[
-      if (reads > 0) 'read $reads ${reads == 1 ? 'file' : 'files'}',
-      if (edits > 0) 'edited $edits ${edits == 1 ? 'file' : 'files'}',
-      if (cmds > 0) 'ran $cmds ${cmds == 1 ? 'command' : 'commands'}',
+      if (reads > 0) context.tr(reads == 1 ? 'read {0} file' : 'read {0} files', [reads]),
+      if (edits > 0) context.tr(edits == 1 ? 'edited {0} file' : 'edited {0} files', [edits]),
+      if (cmds > 0) context.tr(cmds == 1 ? 'ran {0} command' : 'ran {0} commands', [cmds]),
       if (searches > 0) '$searches ${searches == 1 ? 'search' : 'searches'}',
       if (mcp > 0) '$mcp MCP ${mcp == 1 ? 'call' : 'calls'}',
     ];
@@ -554,7 +555,7 @@ class _CopyCommandIconButtonState extends State<_CopyCommandIconButton> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return IconButton(
-      tooltip: _copied ? 'Copied' : 'Copy command',
+      tooltip: _copied ? context.tr('Copied') : context.tr('Copy command'),
       onPressed: _copy,
       iconSize: 13,
       constraints: const BoxConstraints(),
@@ -933,7 +934,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              child: const Text('Show full'),
+              child: Text(context.tr('Show full')),
             ),
           TextButton(
             onPressed: _copyAll,
@@ -943,7 +944,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            child: Text(_copied ? 'Copied' : 'Copy all'),
+            child: Text(_copied ? context.tr('Copied') : context.tr('Copy all')),
           ),
         ],
       ),
@@ -1007,7 +1008,7 @@ class _CompactStepHeader extends StatelessWidget {
         step.title.isNotEmpty &&
         step.title != 'Run Command';
 
-    final (primaryLabel, secondaryLabel) = _labels(hasCommandSummary);
+    final (primaryLabel, secondaryLabel) = _labels(context, hasCommandSummary);
 
     final isFileStep =
         step.kind == ChatStepKind.viewFile ||
@@ -1087,7 +1088,7 @@ class _CompactStepHeader extends StatelessWidget {
           Flexible(
             flex: 2,
             child: Text(
-              '· Exited with code ${step.exitCode}',
+              context.tr('· Exited with code {0}', [step.exitCode]),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: textTheme.bodySmall?.copyWith(
@@ -1100,7 +1101,7 @@ class _CompactStepHeader extends StatelessWidget {
         if (hasExpandableBody && isFileStep && onOpenFile != null) ...[
           const SizedBox(width: 4),
           Tooltip(
-            message: 'Open file',
+            message: context.tr('Open file'),
             child: InkWell(
               borderRadius: BorderRadius.circular(6),
               onTap: onOpenFile,
@@ -1134,7 +1135,7 @@ class _CompactStepHeader extends StatelessWidget {
     );
   }
 
-  (String, String) _labels(bool hasCommandSummary) {
+  (String, String) _labels(BuildContext context, bool hasCommandSummary) {
     String primaryLabel;
     String secondaryLabel = '';
     if (step.kind == ChatStepKind.plannerResponse) {
@@ -1144,19 +1145,19 @@ class _CompactStepHeader extends StatelessWidget {
       } else {
         final dur = step.effectiveThinkingDuration;
         primaryLabel = dur != null
-            ? 'Thought for ${formatThoughtDuration(dur)}'
-            : 'Thought process';
+            ? context.tr('Thought for {0}', [formatThoughtDuration(dur)])
+            : context.tr('Thought process');
       }
     } else if (step.kind == ChatStepKind.viewFile) {
-      primaryLabel = 'Analyzed';
+      primaryLabel = context.tr('Analyzed');
       secondaryLabel = step.subtitle.isNotEmpty
           ? '${step.text} #${step.subtitle}'
           : step.text;
     } else if (step.kind == ChatStepKind.codeAction) {
-      primaryLabel = step.title.isNotEmpty ? step.title : 'Edited';
+      primaryLabel = step.title.isNotEmpty ? context.tr(step.title) : context.tr('Edited');
       secondaryLabel = step.text;
     } else if (step.kind == ChatStepKind.runCommand) {
-      primaryLabel = 'Ran';
+      primaryLabel = context.tr('Ran');
       secondaryLabel = hasCommandSummary
           ? '${step.title[0].toLowerCase()}${step.title.substring(1)}'
           : step.text;

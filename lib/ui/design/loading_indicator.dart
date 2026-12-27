@@ -1,3 +1,4 @@
+import '../../l10n/strings.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -90,7 +91,7 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator>
     final color = widget.color ?? Theme.of(context).colorScheme.primary;
     final strokeWidth = widget.strokeWidth ?? (widget.size * 0.1).clamp(2.0, 3.2);
     return Semantics(
-      label: widget.semanticsLabel ?? 'Loading',
+      label: widget.semanticsLabel ?? context.tr('Loading'),
       child: SizedBox.square(
         dimension: widget.size,
         child: RepaintBoundary(

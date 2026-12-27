@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -94,13 +95,13 @@ class ComposerVoiceButton extends StatelessWidget {
 
         if (isRecordingHere) {
           onPressed = () => controller.stopVoiceRecording();
-          tooltip = 'Stop recording and transcribe (Esc to cancel)';
+          tooltip = context.tr('Stop recording and transcribe (Esc to cancel)');
           backgroundColor = scheme.errorContainer;
           foregroundColor = scheme.onErrorContainer;
           icon = const Icon(Icons.stop_rounded, size: 18);
         } else if (isTranscribingHere) {
           onPressed = () => controller.cancelVoiceInput();
-          tooltip = 'Transcribing… (click or Esc to cancel)';
+          tooltip = context.tr('Transcribing… (click or Esc to cancel)');
           backgroundColor = scheme.secondaryContainer;
           foregroundColor = scheme.onSecondaryContainer;
           icon = SizedBox(
@@ -119,7 +120,7 @@ class ComposerVoiceButton extends StatelessWidget {
           );
         } else if (isInstalling) {
           onPressed = null;
-          tooltip = 'Downloading local voice model…';
+          tooltip = context.tr('Downloading local voice model…');
           backgroundColor = scheme.surfaceContainerHigh;
           foregroundColor = scheme.onSurfaceVariant;
           icon = SizedBox(
@@ -138,7 +139,7 @@ class ComposerVoiceButton extends StatelessWidget {
           );
         } else if (isCancelling) {
           onPressed = null;
-          tooltip = 'Cancelling…';
+          tooltip = context.tr('Cancelling…');
           backgroundColor = scheme.surfaceContainerHigh;
           foregroundColor = scheme.onSurfaceVariant;
           icon = SizedBox(
@@ -157,7 +158,7 @@ class ComposerVoiceButton extends StatelessWidget {
           );
         } else if (activeElsewhere) {
           onPressed = null;
-          tooltip = 'Voice input is active in another pane';
+          tooltip = context.tr('Voice input is active in another pane');
           backgroundColor = Colors.transparent;
           foregroundColor = scheme.onSurface.withValues(alpha: 0.38);
           icon = const Icon(Icons.mic_off_outlined, size: 18);
@@ -168,7 +169,7 @@ class ComposerVoiceButton extends StatelessWidget {
                   isSplit: isSplit,
                 )
               : null;
-          tooltip = enabled ? 'Voice input' : 'Start server to use voice input';
+          tooltip = enabled ? context.tr('Voice input') : context.tr('Start server to use voice input');
           backgroundColor = Colors.transparent;
           foregroundColor = enabled
               ? scheme.onSurfaceVariant
@@ -356,7 +357,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                     vertical: 4,
                   ),
                 ),
-                child: const Text('Cancel'),
+                child: Text(context.tr('Cancel')),
               ),
               FilledButton.tonal(
                 onPressed: () => controller.stopVoiceRecording(),
@@ -369,7 +370,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                   backgroundColor: scheme.errorContainer,
                   foregroundColor: scheme.onErrorContainer,
                 ),
-                child: const Text('Done'),
+                child: Text(context.tr('Done')),
               ),
             ],
           ),
@@ -412,7 +413,7 @@ class ComposerVoiceStrip extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  state.statusMessage ?? 'Transcribing audio…',
+                  context.tr(state.statusMessage ?? 'Transcribing audio…'),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
@@ -426,7 +427,7 @@ class ComposerVoiceStrip extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             ),
-            child: const Text('Cancel'),
+            child: Text(context.tr('Cancel')),
           ),
         ],
       ),
@@ -467,7 +468,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      '${state.statusMessage ?? 'Downloading local voice engine…'}$pct',
+                      '${context.tr(state.statusMessage ?? 'Downloading local voice engine…')}$pct',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(
@@ -486,7 +487,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                     vertical: 4,
                   ),
                 ),
-                child: const Text('Cancel'),
+                child: Text(context.tr('Cancel')),
               ),
             ],
           ),
@@ -530,7 +531,7 @@ class ComposerVoiceStrip extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              state.statusMessage ?? 'Cancelling…',
+              context.tr(state.statusMessage ?? 'Cancelling…'),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
@@ -579,7 +580,7 @@ class ComposerVoiceStrip extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Install the local speech engine to dictate offline.',
+                  context.tr('Install the local speech engine to dictate offline.'),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
@@ -601,7 +602,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                     vertical: 4,
                   ),
                 ),
-                child: const Text('Install'),
+                child: Text(context.tr('Install')),
               ),
               if (openSettings != null)
                 TextButton(
@@ -616,10 +617,10 @@ class ComposerVoiceStrip extends StatelessWidget {
                       vertical: 4,
                     ),
                   ),
-                  child: const Text('Settings'),
+                  child: Text(context.tr('Settings')),
                 ),
               IconButton(
-                tooltip: 'Dismiss',
+                tooltip: context.tr('Dismiss'),
                 visualDensity: VisualDensity.compact,
                 padding: const EdgeInsets.all(4),
                 constraints: const BoxConstraints(),
@@ -662,7 +663,7 @@ class ComposerVoiceStrip extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           IconButton(
-            tooltip: 'Dismiss error',
+            tooltip: context.tr('Dismiss error'),
             visualDensity: VisualDensity.compact,
             padding: const EdgeInsets.all(4),
             constraints: const BoxConstraints(),

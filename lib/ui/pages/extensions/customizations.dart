@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -13,7 +14,7 @@ import '../../../core/models.dart';
 import 'controls.dart';
 
 Future<({List<CustomizationItem> hooks, List<CustomizationItem> subagents})>
-loadLocalCustomizations() async {
+loadLocalCustomizations([String language = 'en']) async {
   final home =
       Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
   if (home.isEmpty) {
@@ -22,12 +23,12 @@ loadLocalCustomizations() async {
       subagents: const <CustomizationItem>[],
     );
   }
-  final hooks = _loadLocalHooks(home);
+  final hooks = _loadLocalHooks(home, language);
   final subagents = _loadLocalCustomSubagents(home);
   return (hooks: await hooks, subagents: await subagents);
 }
 
-Future<List<CustomizationItem>> _loadLocalHooks(String home) async {
+Future<List<CustomizationItem>> _loadLocalHooks(String home, String language) async {
   final hooksFile = File(p.join(home, '.gemini', 'hooks.json'));
   try {
     if (!await hooksFile.exists()) return const [];
@@ -40,7 +41,7 @@ Future<List<CustomizationItem>> _loadLocalHooks(String home) async {
           CustomizationItem(
             kind: 'hook',
             name: eventName,
-            description: '$count handler${count == 1 ? '' : 's'} in hooks.json',
+            description: translate(language, count == 1 ? '{0} handler in hooks.json' : '{0} handlers in hooks.json', [count]),
             path: hooksFile.path,
             scope: 'global',
           ),
@@ -91,27 +92,27 @@ Widget buildCustomizationsList(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
     children: [
       _CustomizationExpressiveSection(
-        title: 'Skills',
+        title: context.tr('Skills'),
         icon: Icons.auto_fix_high_rounded,
         items: ctrl.skills,
       ),
       _CustomizationExpressiveSection(
-        title: 'Rules',
+        title: context.tr('Rules'),
         icon: Icons.rule_rounded,
         items: ctrl.rules,
       ),
       _CustomizationExpressiveSection(
-        title: 'Hooks (hooks.json)',
+        title: context.tr('Hooks (hooks.json)'),
         icon: Icons.webhook_rounded,
         items: snapshot.data?.hooks ?? const [],
       ),
       _CustomizationExpressiveSection(
-        title: 'Custom Subagents',
+        title: context.tr('Custom Subagents'),
         icon: Icons.groups_outlined,
         items: snapshot.data?.subagents ?? const [],
       ),
       _CustomizationExpressiveSection(
-        title: 'Workflows',
+        title: context.tr('Workflows'),
         icon: Icons.account_tree_outlined,
         items: ctrl.workflows,
       ),
@@ -143,7 +144,7 @@ class _CustomizationExpressiveSection extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             color: scheme.surfaceContainerLow,
             child: Text(
-              'None discovered.',
+              context.tr('None discovered.'),
               style: Theme.of(context).textTheme.bodySmall
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),
@@ -183,7 +184,7 @@ class _CustomizationExpressiveSection extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                'Built-in',
+                                context.tr('Built-in'),
                                 style: Theme.of(context).textTheme.labelSmall,
                               ),
                             ),

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/strings.dart';
 import '../../core/agy_controller.dart';
 import '../design/design.dart';
 import '../widgets/agy_animated_size.dart';
@@ -57,8 +58,8 @@ class ShellBanner extends StatelessWidget {
               ? _ShellMessageBanner(
                   color: scheme.primary,
                   icon: Icons.downloading_rounded,
-                  message: ctrl.backendInstallStage,
-                  title: 'Backend update',
+                  message: context.tr(ctrl.backendInstallStage),
+                  title: context.tr('Backend update'),
                   progress: SizedBox(
                     width: 120,
                     child: LinearProgressIndicator(
@@ -71,8 +72,8 @@ class ShellBanner extends StatelessWidget {
               ? _ShellMessageBanner(
                   color: scheme.error,
                   icon: Icons.error_outline_rounded,
-                  message: error,
-                  title: 'Error details',
+                  message: context.tr(error),
+                  title: context.tr('Error details'),
                   onDismiss: ctrl.clearError,
                 )
               : appUpdateState.showErrorBanner
@@ -80,15 +81,15 @@ class ShellBanner extends StatelessWidget {
                   key: const ValueKey('shell_app_update_error_banner'),
                   color: scheme.error,
                   icon: Icons.error_outline_rounded,
-                  message: appUpdateState.errorMessage!,
-                  title: 'App update error',
+                  message: context.tr(appUpdateState.errorMessage!),
+                  title: context.tr('App update error'),
                   extraAction: openSettings != null
                       ? TextButton(
                           key: const ValueKey(
                             'shell_app_update_error_settings_button',
                           ),
                           onPressed: openSettings,
-                          child: const Text('Settings'),
+                          child: Text(context.tr('Settings')),
                         )
                       : null,
                   onDismiss: ctrl.appUpdater.dismissBanner,
@@ -97,8 +98,8 @@ class ShellBanner extends StatelessWidget {
               ? _ShellMessageBanner(
                   color: scheme.primary,
                   icon: Icons.notifications_active_outlined,
-                  message: ctrl.inAppNotice!,
-                  title: 'Notice details',
+                  message: context.tr(ctrl.inAppNotice!),
+                  title: context.tr('Notice details'),
                   onDismiss: ctrl.clearInAppNotice,
                 )
               : ctrl.appUpdater.shouldShowBanner && appUpdateLatest.isNotEmpty
@@ -108,7 +109,7 @@ class ShellBanner extends StatelessWidget {
                   child: ExpressiveNotice(
                     color: scheme.primary,
                     icon: Icons.system_update_rounded,
-                    text: 'Repultion v$appUpdateLatest is available',
+                    text: context.tr('Repultion v{0} is available', [appUpdateLatest]),
                     action: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -116,14 +117,14 @@ class ShellBanner extends StatelessWidget {
                           key: const ValueKey('shell_app_update_button'),
                           onPressed: () =>
                               showAppUpdateDialog(context, ctrl.appUpdater),
-                          child: const Text('Update'),
+                          child: Text(context.tr('Update')),
                         ),
                         const SizedBox(width: ExpressiveSpacing.extraSmall),
                         IconButton(
                           key: const ValueKey(
                             'shell_app_update_dismiss_button',
                           ),
-                          tooltip: 'Dismiss',
+                          tooltip: context.tr('Dismiss'),
                           onPressed: ctrl.appUpdater.dismissBanner,
                           icon: const Icon(Icons.close_rounded, size: 18),
                         ),
@@ -139,9 +140,9 @@ class ShellBanner extends StatelessWidget {
                     icon: Icons.system_update_alt_rounded,
                     text: ctrl.backendUpdateStatus.latestVersion.isNotEmpty
                         ? (ctrl.backendUpdateStatus.currentVersion.isNotEmpty
-                              ? 'Backend update available: ${ctrl.backendUpdateStatus.currentVersion} → ${ctrl.backendUpdateStatus.latestVersion}'
-                              : 'Backend update available: ${ctrl.backendUpdateStatus.latestVersion}')
-                        : 'A new Antigravity update is available.',
+                              ? context.tr('Backend update available: {0} → {1}', [ctrl.backendUpdateStatus.currentVersion, ctrl.backendUpdateStatus.latestVersion])
+                              : context.tr('Backend update available: {0}', [ctrl.backendUpdateStatus.latestVersion]))
+                        : context.tr('A new Antigravity update is available.'),
                     action: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 216),
                       child: Wrap(
@@ -156,13 +157,13 @@ class ShellBanner extends StatelessWidget {
                               ctrl.applyingBackendUpdate
                                   ? (ctrl.backendInstallProgress != null
                                         ? '${(ctrl.backendInstallProgress! * 100).round()}%'
-                                        : 'Updating…')
-                                  : 'Update LS',
+                                        : context.tr('Updating…'))
+                                  : context.tr('Update LS'),
                             ),
                           ),
                           TextButton(
                             onPressed: ctrl.dismissBackendUpdateBanner,
-                            child: const Text('Later'),
+                            child: Text(context.tr('Later')),
                           ),
                         ],
                       ),
@@ -213,7 +214,7 @@ class _ShellMessageBanner extends StatelessWidget {
           ?extraAction,
           TextButton(
             onPressed: () => Clipboard.setData(ClipboardData(text: message)),
-            child: const Text('Copy'),
+            child: Text(context.tr('Copy')),
           ),
           TextButton(
             onPressed: () => showManagedDialog<void>(
@@ -225,15 +226,15 @@ class _ShellMessageBanner extends StatelessWidget {
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Close'),
+                    child: Text(context.tr('Close')),
                   ),
                 ],
               ),
             ),
-            child: const Text('Details'),
+            child: Text(context.tr('Details')),
           ),
           if (onDismiss != null)
-            TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+            TextButton(onPressed: onDismiss, child: Text(context.tr('Dismiss'))),
         ],
       ),
     ),

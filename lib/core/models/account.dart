@@ -1,3 +1,5 @@
+import '../../l10n/messages.dart';
+
 class AccountProfile {
   const AccountProfile({
     required this.id,
@@ -19,11 +21,13 @@ class AccountProfile {
   final String label;
   final bool isolated;
 
-  String get displayTitle {
+  String get displayTitle => displayTitleFor('en');
+
+  String displayTitleFor(String language) {
     if (email.isNotEmpty) return email;
     if (userName.isNotEmpty) return userName;
     if (label.isNotEmpty) return label;
-    return id == 'default' ? 'Default account' : id;
+    return id == 'default' ? translate(language, 'Default account') : id;
   }
 
   String get planBadge {

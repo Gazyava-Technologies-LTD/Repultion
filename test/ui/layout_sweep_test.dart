@@ -1,3 +1,4 @@
+import 'package:agy_client/l10n/strings.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
@@ -55,10 +56,15 @@ Future<void> _hotkey(WidgetTester tester, LogicalKeyboardKey key) async {
 Finder _field(String hint) => find.widgetWithText(TextField, hint);
 
 void main() {
-  group('Layout sweep', _registerSweep);
+  for (final locale in supportedUiLocales) {
+    group('Layout sweep ${locale.languageCode}', () => _registerSweep(locale));
+  }
 }
 
-void _registerSweep() {
+void _registerSweep(Locale locale) {
+  final language = locale.languageCode;
+  String tr(String message) => translate(language, message);
+
   const sizes = [
     Size(920, 620),
     Size(1340, 860),
@@ -120,7 +126,7 @@ void _registerSweep() {
           addTearDown(tester.view.resetPhysicalSize);
           addTearDown(tester.view.resetDevicePixelRatio);
 
-          final controller = LayoutSweepController();
+          final controller = LayoutSweepController(uiLanguage: language);
           final previousHandler = FlutterError.onError;
           var screen = 'Start chat';
 
@@ -183,7 +189,7 @@ void _registerSweep() {
             final chat = find.byType(ChatPage);
             final inspector = find.byType(InspectorPanel);
             final composer = _field(
-              'Ask anything, @ to mention, / for actions',
+              tr('Ask anything, @ to mention, / for actions'),
             );
             final settings = find.byType(SettingsPage);
             final lists = find.descendant(
@@ -196,6 +202,9 @@ void _registerSweep() {
               controller.startServer();
               await tester.pumpWidget(
                 MaterialApp(
+                  locale: locale,
+                  supportedLocales: supportedUiLocales,
+                  localizationsDelegates: GlobalMaterialLocalizations.delegates,
                   theme: buildAgyTheme(
                     brightness: theme,
                     seedColor: const Color(kAgyDefaultSeedArgb),
@@ -213,13 +222,18 @@ void _registerSweep() {
               expect(MediaQuery.sizeOf(context), size);
               expect(MediaQuery.textScalerOf(context).scale(10), 10 * scale);
               expect(Theme.of(context).brightness, theme);
-              expect(find.textContaining('Good to see you'), findsOneWidget);
+              expect(
+                find.textContaining(
+                  language == 'lv' ? 'Prieks jūs redzēt' : 'Good to see you',
+                ),
+                findsOneWidget,
+              );
             });
 
             await visit('Conversation with steps', () async {
               controller.showConversation();
               await _pump(tester);
-              final approval = find.text('Action requires approval');
+              final approval = find.text(tr('Action requires approval'));
               expect(approval, findsOneWidget);
 
               final timeline = find
@@ -233,7 +247,9 @@ void _registerSweep() {
                     matching: find.byType(Scrollable),
                   )
                   .first;
-              final work = find.textContaining('Worked for');
+              final work = find.textContaining(
+                tr('Worked for {0}').split('{0}').first.trim(),
+              );
               await tester.scrollUntilVisible(work, 200, scrollable: timeline);
               await Scrollable.ensureVisible(
                 tester.element(work),
@@ -242,7 +258,9 @@ void _registerSweep() {
               await _pump(tester);
               await tester.tap(work);
               await _pump(tester);
-              final thought = find.text('Thought for 4s');
+              final thought = find.text(
+                translate(language, 'Thought for {0}', ['4s']),
+              );
               await tester.scrollUntilVisible(
                 thought,
                 160,
@@ -317,7 +335,7 @@ void _registerSweep() {
               await _hotkey(tester, LogicalKeyboardKey.keyK);
               await _pump(tester);
               expect(
-                _field('Search chats, projects, files, or commands…'),
+                _field(tr('Search chats, projects, files, or commands…')),
                 findsOneWidget,
               );
             });
@@ -355,11 +373,11 @@ void _registerSweep() {
             await visit('Settings / General', () async {
               await _hotkey(tester, LogicalKeyboardKey.comma);
               await _pump(tester);
-              await sweepSettingsContent('General');
+              await sweepSettingsContent(tr('General'));
             });
             for (final entry in settingsPages.entries) {
               await visit('Settings / ${entry.value}', () async {
-                final label = find.text(entry.key);
+                final label = find.text(tr(entry.key));
                 if (entry.key == sweepAccountEmail) {
                   await tester.tap(
                     find.descendant(of: settings, matching: label).first,
@@ -378,14 +396,14 @@ void _registerSweep() {
                   await tester.tap(item);
                 }
                 await _pump(tester);
-                await sweepSettingsContent(entry.value);
+                await sweepSettingsContent(tr(entry.value));
               });
             }
             await tester.sendKeyEvent(LogicalKeyboardKey.escape);
             await _pump(tester);
 
             await visit('Extensions', () async {
-              await tester.tap(find.text('Plugins'));
+              await tester.tap(find.text(tr('Plugins')));
               await _pump(tester);
               expect(find.byType(ExtensionsPage), findsOneWidget);
               expect(find.text(sweepPluginName), findsOneWidget);

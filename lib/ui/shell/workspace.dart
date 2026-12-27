@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -279,9 +280,9 @@ class WorkspacePanelSwitcher extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: ExpressiveSpacing.extraSmall),
       child: Row(
         children: [
-          tab('Split view', inspector: false),
+          tab(context.tr('Split view'), inspector: false),
           const SizedBox(width: ExpressiveSpacing.extraSmall),
-          tab('Inspector', inspector: true),
+          tab(context.tr('Inspector'), inspector: true),
         ],
       ),
     );

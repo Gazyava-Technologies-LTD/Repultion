@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../l10n/strings.dart';
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../widgets/file_icon.dart';
@@ -332,7 +333,7 @@ class ComposerAttachments extends StatelessWidget {
                         return Semantics(
                           button: true,
                           child: Tooltip(
-                            message: 'Preview ${att.name}',
+                            message: context.tr('Preview {0}', [att.name]),
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
@@ -402,7 +403,7 @@ class ComposerAttachments extends StatelessWidget {
             child: Semantics(
               button: true,
               child: Tooltip(
-                message: 'Remove ${att.name}',
+                message: context.tr('Remove {0}', [att.name]),
                 child: Material(
                   color: scheme.surfaceContainerHighest,
                   shape: const CircleBorder(),

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,14 +22,14 @@ Future<void> _confirmSignOutAccount(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
-        title: const Text('Sign out account?'),
+        title: Text(ctx.tr('Sign out account?')),
         content: Text(
-          'Sign out "${account.displayLabel}" from ${provider.provider}?',
+          ctx.tr('Sign out "{0}" from {1}?', [account.displayLabel, provider.provider]),
         ),
         actions: [
           TextButton(
             onPressed: submitted ? null : () => popRouteOnce(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(ctx.tr('Cancel')),
           ),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -41,7 +42,7 @@ Future<void> _confirmSignOutAccount(
                     setState(() => submitted = true);
                     popRouteOnce(ctx, true);
                   },
-            child: const Text('Sign out'),
+            child: Text(ctx.tr('Sign out')),
           ),
         ],
       ),
@@ -92,8 +93,8 @@ Widget buildAuthSection(
       padding: const EdgeInsets.all(12),
       child: Text(
         plugin.needsAuth
-            ? 'This plugin requires authentication.'
-            : 'No auth providers reported.',
+            ? context.tr('This plugin requires authentication.')
+            : context.tr('No auth providers reported.'),
         style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
       ),
     );
@@ -148,10 +149,10 @@ Widget buildAuthSection(
                           provider.accounts.firstOrNull
                     : null);
             final badgeLabel = isHealthy
-                ? 'Connected'
+                ? context.tr('Connected')
                 : (provider.signInPending
-                      ? 'Pending'
-                      : (needsReauth ? 'Needs re-auth' : 'Not connected'));
+                      ? context.tr('Pending')
+                      : (needsReauth ? context.tr('Needs re-auth') : context.tr('Not connected')));
             return ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
               padding: const EdgeInsets.all(12),
@@ -210,10 +211,10 @@ Widget buildAuthSection(
                             ),
                             label: Text(
                               isHealthy
-                                  ? 'Add account'
+                                  ? context.tr('Add account')
                                   : (needsReauth
-                                        ? 'Re-authenticate'
-                                        : 'Sign in'),
+                                        ? context.tr('Re-authenticate')
+                                        : context.tr('Sign in')),
                             ),
                           ),
                         ],
@@ -282,7 +283,7 @@ Widget buildAuthSection(
                                           ),
                                           if (acc.isDefault)
                                             BadgeChip(
-                                              'Default',
+                                              context.tr('Default'),
                                               background:
                                                   scheme.secondaryContainer,
                                               foreground:
@@ -290,7 +291,7 @@ Widget buildAuthSection(
                                             ),
                                           if (acc.needsAuth)
                                             BadgeChip(
-                                              'Needs re-auth',
+                                              context.tr('Needs re-auth'),
                                               background: scheme.errorContainer,
                                               foreground:
                                                   scheme.onErrorContainer,
@@ -328,7 +329,7 @@ Widget buildAuthSection(
                                                   accountId: acc.accountId,
                                                   addAccount: false,
                                                 ),
-                                          child: const Text('Re-authenticate'),
+                                          child: Text(context.tr('Re-authenticate')),
                                         ),
                                       TextButton(
                                         onPressed: !isRunning || accountBusy
@@ -338,7 +339,7 @@ Widget buildAuthSection(
                                                 provider,
                                                 acc,
                                               ),
-                                        child: const Text('Label'),
+                                        child: Text(context.tr('Label')),
                                       ),
                                       if (!acc.isDefault &&
                                           !acc.cannotBeDefault)
@@ -352,7 +353,7 @@ Widget buildAuthSection(
                                                     accountId: acc.accountId,
                                                   ),
                                                 ),
-                                          child: const Text('Set default'),
+                                          child: Text(context.tr('Set default')),
                                         ),
                                       TextButton(
                                         onPressed: !isRunning || accountBusy
@@ -367,7 +368,7 @@ Widget buildAuthSection(
                                                 ),
                                               ),
                                         child: Text(
-                                          'Sign out',
+                                          context.tr('Sign out'),
                                           style: TextStyle(color: scheme.error),
                                         ),
                                       ),

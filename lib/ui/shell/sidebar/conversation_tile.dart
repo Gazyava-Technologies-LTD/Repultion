@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -74,24 +75,24 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
       context: context,
       position: position,
       items: [
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'open',
           child: Row(
             children: [
               Icon(Icons.chat_bubble_outline_rounded, size: 15),
               SizedBox(width: 8),
-              Flexible(child: Text('Open')),
+              Flexible(child: Text(context.tr('Open'))),
             ],
           ),
         ),
         if (target.onOpenInSplit != null)
-          const PopupMenuItem(
+          PopupMenuItem(
             value: 'split',
             child: Row(
               children: [
                 Icon(Icons.vertical_split_rounded, size: 15),
                 SizedBox(width: 8),
-                Flexible(child: Text('Open in Split View')),
+                Flexible(child: Text(context.tr('Open in Split View'))),
               ],
             ),
           ),
@@ -106,47 +107,47 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                 size: 15,
               ),
               const SizedBox(width: 8),
-              Flexible(child: Text(target.item.pinned ? 'Unpin' : 'Pin')),
+              Flexible(child: Text(target.item.pinned ? context.tr('Unpin') : context.tr('Pin'))),
             ],
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'rename',
           child: Row(
             children: [
               Icon(Icons.edit_outlined, size: 15),
               SizedBox(width: 8),
-              Flexible(child: Text('Rename')),
+              Flexible(child: Text(context.tr('Rename'))),
             ],
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'fork',
           child: Row(
             children: [
               Icon(Icons.fork_right_rounded, size: 15),
               SizedBox(width: 8),
-              Flexible(child: Text('Fork')),
+              Flexible(child: Text(context.tr('Fork'))),
             ],
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'markdown',
           child: Row(
             children: [
               Icon(Icons.copy_rounded, size: 15),
               SizedBox(width: 8),
-              Flexible(child: Text('Copy as Markdown')),
+              Flexible(child: Text(context.tr('Copy as Markdown'))),
             ],
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'delete',
           child: Row(
             children: [
               Icon(Icons.delete_outline_rounded, size: 15),
               SizedBox(width: 8),
-              Flexible(child: Text('Delete')),
+              Flexible(child: Text(context.tr('Delete'))),
             ],
           ),
         ),
@@ -269,7 +270,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                     if (showActions)
                       Builder(
                         builder: (btnCtx) => Tooltip(
-                          message: 'Conversation actions',
+                          message: context.tr('Conversation actions'),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(6),
                             onTap: () {
@@ -298,8 +299,8 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                         widget.item.isWaitingForUser)
                       Tooltip(
                         message: widget.item.isRunning
-                            ? 'Running'
-                            : 'Waiting for input',
+                            ? context.tr('Running')
+                            : context.tr('Waiting for input'),
                         child: Container(
                           width: 8,
                           height: 8,

@@ -123,6 +123,22 @@ bool FlutterWindow::OnCreate() {
         } else if (call.method_name() == "showFromTray") {
           ShowFromTray();
           result->Success();
+        } else if (call.method_name() == "setMenuLabels") {
+          const auto* labels =
+              std::get_if<flutter::EncodableList>(call.arguments());
+          if (!labels || labels->size() != 2) {
+            result->Error("INVALID_ARGS", "Expected two menu labels");
+            return;
+          }
+          const auto* open = std::get_if<std::string>(&labels->at(0));
+          const auto* quit = std::get_if<std::string>(&labels->at(1));
+          if (!open || !quit) {
+            result->Error("INVALID_ARGS", "Expected string menu labels");
+            return;
+          }
+          tray_open_label_ = Utf8ToWide(*open);
+          tray_quit_label_ = Utf8ToWide(*quit);
+          result->Success();
         } else if (call.method_name() == "setThemeMode") {
           const auto* mode = std::get_if<std::string>(call.arguments());
           if (mode != nullptr) {
@@ -279,9 +295,9 @@ void FlutterWindow::ShowTrayContextMenu() {
   RefreshTheme();
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
-  AppendMenuW(menu, MF_STRING, kTrayMenuOpenId, L"Open Repultion");
+  AppendMenuW(menu, MF_STRING, kTrayMenuOpenId, tray_open_label_.c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kTrayMenuQuitId, L"Quit Repultion");
+  AppendMenuW(menu, MF_STRING, kTrayMenuQuitId, tray_quit_label_.c_str());
 
   POINT pt;
   GetCursorPos(&pt);

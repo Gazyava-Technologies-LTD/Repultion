@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -90,7 +91,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
         // Collapsible Projects header with Create New Project + filter buttons
         sectionHeaderRow(
           context,
-          title: 'Projects',
+          title: context.tr('Projects'),
           expanded: shell.projectsSectionExpanded || query.isNotEmpty,
           onToggle: () => shell.updateShell(
             () => shell.projectsSectionExpanded =
@@ -98,7 +99,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
           ),
           actions: [
             IconButton(
-              tooltip: 'Create New Project',
+              tooltip: context.tr('Create New Project'),
               visualDensity: VisualDensity.compact,
               iconSize: ExpressiveIconSize.small,
               onPressed: ctrl.serverStatus.isRunning
@@ -110,7 +111,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
               popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
                   ? AnimationStyle.noAnimation
                   : null,
-              tooltip: 'Project display options',
+              tooltip: context.tr('Project display options'),
               padding: EdgeInsets.zero,
               iconSize: 16,
               onSelected: (v) {
@@ -126,17 +127,17 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                 CheckedPopupMenuItem(
                   value: 'recent',
                   checked: !shell.sortProjectsAlpha,
-                  child: const Text('Sort by recent'),
+                  child: Text(context.tr('Sort by recent')),
                 ),
                 CheckedPopupMenuItem(
                   value: 'alpha',
                   checked: shell.sortProjectsAlpha,
-                  child: const Text('Sort A–Z'),
+                  child: Text(context.tr('Sort A–Z')),
                 ),
                 CheckedPopupMenuItem(
                   value: 'empty',
                   checked: shell.hideEmptyProjects,
-                  child: const Text('Hide empty projects'),
+                  child: Text(context.tr('Hide empty projects')),
                 ),
               ],
               child: SizedBox(
@@ -286,7 +287,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                         children: [
                           Expanded(
                             child: Text(
-                              'No conversations',
+                              context.tr('No conversations'),
                               style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(
                                     color: scheme.onSurfaceVariant.withValues(
@@ -309,7 +310,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                                 vertical: 2,
                               ),
                               child: Text(
-                                '+ New',
+                                context.tr('+ New'),
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(
                                       color: scheme.primary,
@@ -344,7 +345,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                                 vertical: 3,
                               ),
                               child: Text(
-                                'Show $remaining more',
+                                context.tr('Show {0} more', [remaining]),
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(
                                       color: scheme.primary,

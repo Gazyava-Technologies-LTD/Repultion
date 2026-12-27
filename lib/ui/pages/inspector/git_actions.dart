@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../l10n/strings.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
@@ -122,7 +123,7 @@ class InspectorGitActions {
         } catch (error) {
           reportCaughtError('GEN_COMMIT_MSG', error);
           if (isCurrent() && dialog.mounted) {
-            commitError = 'Could not generate commit message: $error';
+            commitError = context.tr('Could not generate commit message: {0}', [error]);
           }
         } finally {
           if (dialog.mounted) update(() => generating = false);
@@ -145,7 +146,7 @@ class InspectorGitActions {
         try {
           final error = await runGitActionForFeedback(
             ctrl,
-            'Commit',
+            context.tr('Commit'),
             () => ctrl.gitCommit(message),
           );
           if (!isCurrent() || !dialog.mounted) return;
@@ -175,7 +176,7 @@ class InspectorGitActions {
         builder: (dialogCtx, setDialogState) {
           final scheme = Theme.of(dialogCtx).colorScheme;
           return AlertDialog(
-            title: const Text('Commit Changes'),
+            title: Text(dialogCtx.tr('Commit Changes')),
             scrollable: true,
             content: SizedBox(
               width: 420,
@@ -190,7 +191,7 @@ class InspectorGitActions {
                     minLines: 2,
                     decoration: agyFieldDecoration(
                       dialogCtx,
-                      hintText: 'Enter commit message…',
+                      hintText: dialogCtx.tr('Enter commit message…'),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -206,7 +207,7 @@ class InspectorGitActions {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.auto_awesome_outlined, size: 16),
-                      label: const Text('Generate message'),
+                      label: Text(dialogCtx.tr('Generate message')),
                     ),
                   ),
                   if (commitError != null) ...[
@@ -229,7 +230,7 @@ class InspectorGitActions {
             actions: [
               TextButton(
                 onPressed: committing ? null : () => popRouteOnce(dialogCtx),
-                child: const Text('Cancel'),
+                child: Text(dialogCtx.tr('Cancel')),
               ),
               FilledButton(
                 onPressed: generating || committing
@@ -240,7 +241,7 @@ class InspectorGitActions {
                         dimension: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('Commit'),
+                    : Text(dialogCtx.tr('Commit')),
               ),
             ],
           );
@@ -320,13 +321,13 @@ class InspectorGitActions {
     final branch = await showManagedDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('New Git Worktree'),
+        title: Text(ctx.tr('New Git Worktree')),
         content: TextField(
           controller: branchCtrl,
           autofocus: true,
           decoration: agyFieldDecoration(
             ctx,
-            labelText: 'New branch name',
+            labelText: ctx.tr('New branch name'),
             hintText: 'feat/my-task',
           ),
           onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
@@ -334,11 +335,11 @@ class InspectorGitActions {
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(ctx),
-            child: const Text('Cancel'),
+            child: Text(ctx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(ctx, branchCtrl.text.trim()),
-            child: const Text('Create'),
+            child: Text(ctx.tr('Create')),
           ),
         ],
       ),
@@ -379,7 +380,7 @@ class InspectorGitActions {
       if (isCurrentRepo() && context.mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('git worktree failed: $error')));
+        ).showSnackBar(SnackBar(content: Text(context.tr('git worktree failed: {0}', [error]))));
       }
     });
   }
@@ -437,8 +438,8 @@ class InspectorGitActions {
         SnackBar(
           content: Text(
             result.ok
-                ? '$label succeeded$details'
-                : '$label failed: ${result.output}',
+                ? context.tr('{0} succeeded{1}', [label, details])
+                : context.tr('{0} failed: {1}', [label, result.output]),
           ),
           duration: const Duration(seconds: 3),
         ),
@@ -530,7 +531,7 @@ class InspectorGitActions {
     final name = await showManagedDialog<String>(
       context: context,
       builder: (dCtx) => AlertDialog(
-        title: const Text('Create Branch'),
+        title: Text('Create Branch'),
         content: TextField(
           controller: nameCtrl,
           autofocus: true,
@@ -540,11 +541,11 @@ class InspectorGitActions {
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(dCtx),
-            child: const Text('Cancel'),
+            child: Text('Cancel'),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(dCtx, nameCtrl.text.trim()),
-            child: const Text('Create'),
+            child: Text('Create'),
           ),
         ],
       ),
@@ -554,7 +555,7 @@ class InspectorGitActions {
       await runGitAction(
         context,
         scope,
-        'Create branch $name',
+        context.tr('Create branch {0}', [name]),
         (_) => scope.controller.gitCreateBranch(name),
       );
     }

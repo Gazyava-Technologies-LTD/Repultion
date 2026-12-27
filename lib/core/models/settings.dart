@@ -4,6 +4,7 @@ class ClientSettings {
   const ClientSettings({
     this.languageServerPath,
     this.managedBackendsDir,
+    this.uiLanguage = 'en',
     this.themeMode = 'system',
     this.seedColorArgb = 0xFF1A73E8,
     this.useDynamicColor = true,
@@ -43,6 +44,7 @@ class ClientSettings {
 
   final String? languageServerPath;
   final String? managedBackendsDir;
+  final String uiLanguage;
   final String themeMode; // system | light | dark
   final int seedColorArgb;
   final bool useDynamicColor;
@@ -91,6 +93,7 @@ class ClientSettings {
     bool clearLanguageServerPath = false,
     String? managedBackendsDir,
     bool clearManagedBackendsDir = false,
+    String? uiLanguage,
     String? themeMode,
     int? seedColorArgb,
     bool? useDynamicColor,
@@ -138,6 +141,7 @@ class ClientSettings {
       managedBackendsDir: clearManagedBackendsDir
           ? null
           : (managedBackendsDir ?? this.managedBackendsDir),
+      uiLanguage: uiLanguage ?? this.uiLanguage,
       themeMode: themeMode ?? this.themeMode,
       seedColorArgb: seedColorArgb ?? this.seedColorArgb,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
@@ -189,6 +193,7 @@ class ClientSettings {
   factory ClientSettings.fromJson(Map<String, dynamic> json) => ClientSettings(
         languageServerPath: json['languageServerPath'] as String?,
         managedBackendsDir: json['managedBackendsDir'] as String?,
+        uiLanguage: json['uiLanguage'] == 'lv' ? 'lv' : 'en',
         themeMode: json['themeMode'] as String? ?? 'system',
         seedColorArgb: (json['seedColorArgb'] as num?)?.toInt() ?? 0xFF1A73E8,
         useDynamicColor: json['useDynamicColor'] as bool? ?? true,
@@ -241,6 +246,7 @@ class ClientSettings {
   Map<String, dynamic> toJson() => {
         'languageServerPath': languageServerPath,
         'managedBackendsDir': managedBackendsDir,
+        'uiLanguage': uiLanguage,
         'themeMode': themeMode,
         'seedColorArgb': seedColorArgb,
         'useDynamicColor': useDynamicColor,

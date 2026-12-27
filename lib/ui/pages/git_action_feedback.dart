@@ -1,3 +1,4 @@
+import '../../l10n/strings.dart';
 import '../../core/agy_controller.dart';
 
 /// Returns null on success, otherwise a message for the current Git action.
@@ -17,10 +18,10 @@ Future<String?> runGitActionForFeedback(
     if (error != null &&
         error.trim().isNotEmpty &&
         (cleared || !identical(error, previous))) {
-      return '$label failed: $error';
+      return translate(controller.settings.uiLanguage, '{0} failed: {1}', [label, error]);
     }
-    return '$label failed';
+    return translate(controller.settings.uiLanguage, '{0} failed', [label]);
   } catch (error) {
-    return '$label failed: $error';
+    return translate(controller.settings.uiLanguage, '{0} failed: {1}', [label, error]);
   }
 }

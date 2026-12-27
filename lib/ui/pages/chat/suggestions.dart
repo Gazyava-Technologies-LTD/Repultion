@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -247,7 +248,7 @@ class MentionSuggestions extends StatelessWidget {
                 onHover: () => onHoverIndex(index),
                 title: item.label,
                 subtitle: item.subtitle,
-                category: item.category,
+                category: context.tr(item.category),
               );
             },
           ),
@@ -307,7 +308,9 @@ class SlashSuggestions extends StatelessWidget {
                 onTap: () => onSelected(cmd),
                 onHover: () => onHoverIndex(index),
                 title: cmd.displayName,
-                subtitle: cmd.description,
+                subtitle: cmd.category == 'builtin'
+                    ? context.tr(cmd.description)
+                    : cmd.description,
               );
             },
           ),

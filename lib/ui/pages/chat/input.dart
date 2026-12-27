@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -303,8 +304,8 @@ class ChatComposerState extends State<ChatComposer> {
         skippedUnreadable == 0) {
       ctrl.setInAppNotice(
         skippedTooLarge == 1
-            ? 'Attachment exceeds 15 MB limit'
-            : '$skippedTooLarge attachments exceed 15 MB limit',
+            ? context.tr('Attachment exceeds 15 MB limit')
+            : context.tr('{0} attachments exceed 15 MB limit', [skippedTooLarge]),
       );
       return;
     }
@@ -312,7 +313,7 @@ class ChatComposerState extends State<ChatComposer> {
         skippedTooLarge == 0 &&
         skippedDuplicate == 0 &&
         skippedUnreadable == 0) {
-      ctrl.setInAppNotice('Total attachments exceed 30 MB limit');
+      ctrl.setInAppNotice(context.tr('Total attachments exceed 30 MB limit'));
       return;
     }
     if (skippedDuplicate > 0 &&
@@ -321,8 +322,8 @@ class ChatComposerState extends State<ChatComposer> {
         skippedUnreadable == 0) {
       ctrl.setInAppNotice(
         skippedDuplicate == 1
-            ? 'Skipped duplicate attachment'
-            : 'Skipped $skippedDuplicate duplicate attachments',
+            ? context.tr('Skipped duplicate attachment')
+            : context.tr('Skipped {0} duplicate attachments', [skippedDuplicate]),
       );
       return;
     }
@@ -332,18 +333,18 @@ class ChatComposerState extends State<ChatComposer> {
         skippedDuplicate == 0) {
       ctrl.setInAppNotice(
         skippedUnreadable == 1
-            ? 'Could not read selected file'
-            : 'Could not read $skippedUnreadable selected files',
+            ? context.tr('Could not read selected file')
+            : context.tr('Could not read {0} selected files', [skippedUnreadable]),
       );
       return;
     }
     final reasons = <String>[
-      if (skippedTooLarge > 0) '$skippedTooLarge oversized',
-      if (skippedTotalLimit > 0) '$skippedTotalLimit over 30 MB total limit',
-      if (skippedDuplicate > 0) '$skippedDuplicate duplicate',
-      if (skippedUnreadable > 0) '$skippedUnreadable unreadable',
+      if (skippedTooLarge > 0) context.tr('{0} oversized', [skippedTooLarge]),
+      if (skippedTotalLimit > 0) context.tr('{0} over 30 MB total limit', [skippedTotalLimit]),
+      if (skippedDuplicate > 0) context.tr('{0} duplicate', [skippedDuplicate]),
+      if (skippedUnreadable > 0) context.tr('{0} unreadable', [skippedUnreadable]),
     ];
-    ctrl.setInAppNotice('Skipped ${reasons.join(', ')} attachments');
+    ctrl.setInAppNotice(context.tr('Skipped {0} attachments', [reasons.join(', ')]));
   }
 
   Future<void> _handlePasteShortcut() async {
@@ -377,7 +378,7 @@ class ChatComposerState extends State<ChatComposer> {
         reportCaughtError('CLIPBOARD_PASTE', e, st);
         return;
       }
-      if (!isSameContext()) return;
+      if (!mounted || !isSameContext()) return;
 
       final kind = clip['kind']?.toString() ?? 'none';
       if (kind == 'image') {
@@ -391,22 +392,22 @@ class ChatComposerState extends State<ChatComposer> {
           );
           if (byteLen > kMaxAttachmentBytes) {
             final sizeMb = (byteLen / (1024 * 1024)).toStringAsFixed(1);
-            ctrl.setInAppNotice('Attachment exceeds 15 MB limit');
+            ctrl.setInAppNotice(context.tr('Attachment exceeds 15 MB limit'));
             ctrl.setLastError(
-              'Pasted image is $sizeMb MB, which exceeds the 15 MB attachment limit.',
+              context.tr('Pasted image is {0} MB, which exceeds the 15 MB attachment limit.', [sizeMb]),
             );
             return;
           }
           if (_attachments.any((att) => att.base64Data == b64)) {
-            ctrl.setInAppNotice('Skipped duplicate attachment');
+            ctrl.setInAppNotice(context.tr('Skipped duplicate attachment'));
             return;
           }
           if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
             final totalMb = ((existingBytes + byteLen) / (1024 * 1024))
                 .toStringAsFixed(1);
-            ctrl.setInAppNotice('Total attachments exceed 30 MB limit');
+            ctrl.setInAppNotice(context.tr('Total attachments exceed 30 MB limit'));
             ctrl.setLastError(
-              'Total attachments ($totalMb MB) exceed the 30 MB limit.',
+              context.tr('Total attachments ({0} MB) exceed the 30 MB limit.', [totalMb]),
             );
             return;
           }
@@ -991,7 +992,7 @@ class ChatComposerState extends State<ChatComposer> {
     String? folderPath;
     try {
       final uri = await FilePicker.pickDirectory(
-        dialogTitle: 'Add folder to context',
+        dialogTitle: translate(ctrl.settings.uiLanguage, 'Add folder to context'),
       );
       if (uri != null) {
         folderPath = fileUriToPath(uri.toString());
@@ -1001,19 +1002,19 @@ class ChatComposerState extends State<ChatComposer> {
         try {
           folderPath = await _linuxFilePickerChannel.invokeMethod<String>(
             'pickDirectory',
-            {'title': 'Add folder to context'},
+            {'title': translate(ctrl.settings.uiLanguage, 'Add folder to context')},
           );
         } catch (fallbackError, fallbackSt) {
           reportCaughtError('PICK_FOLDER', fallbackError, fallbackSt);
           if (mounted && identical(widget.controller, ctrl)) {
-            ctrl.setInAppNotice('Could not open folder picker');
+            ctrl.setInAppNotice(context.tr('Could not open folder picker'));
           }
           return;
         }
       } else {
         reportCaughtError('PICK_FOLDER', e, st);
         if (mounted && identical(widget.controller, ctrl)) {
-          ctrl.setInAppNotice('Could not open folder picker');
+          ctrl.setInAppNotice(context.tr('Could not open folder picker'));
         }
         return;
       }
@@ -1062,7 +1063,7 @@ class ChatComposerState extends State<ChatComposer> {
     var skippedUnreadable = 0;
     try {
       final files = await FilePicker.pickFiles(
-        dialogTitle: 'Attach image or file',
+        dialogTitle: translate(ctrl.settings.uiLanguage, 'Attach image or file'),
       );
       for (final file in files) {
         final rawPath = file.path;
@@ -1118,7 +1119,7 @@ class ChatComposerState extends State<ChatComposer> {
           final fallbackPaths = await _linuxFilePickerChannel
               .invokeListMethod<String>(
                 'pickFiles',
-                {'title': 'Attach image or file', 'allowMultiple': true},
+                {'title': translate(ctrl.settings.uiLanguage, 'Attach image or file'), 'allowMultiple': true},
               );
           if (fallbackPaths != null) {
             paths.addAll(fallbackPaths.where((p) => p.isNotEmpty));
@@ -1126,14 +1127,14 @@ class ChatComposerState extends State<ChatComposer> {
         } catch (fallbackError, fallbackSt) {
           reportCaughtError('PICK_ATTACHMENT', fallbackError, fallbackSt);
           if (mounted && identical(widget.controller, ctrl)) {
-            ctrl.setInAppNotice('Could not open file picker');
+            ctrl.setInAppNotice(context.tr('Could not open file picker'));
           }
           return;
         }
       } else {
         reportCaughtError('PICK_ATTACHMENT', e, st);
         if (mounted && identical(widget.controller, ctrl)) {
-          ctrl.setInAppNotice('Could not open file picker');
+          ctrl.setInAppNotice(context.tr('Could not open file picker'));
         }
         return;
       }
@@ -1291,7 +1292,7 @@ class ChatComposerState extends State<ChatComposer> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'This conversation is open in another app. Sending messages here may cause conflicts.',
+                        context.tr('This conversation is open in another app. Sending messages here may cause conflicts.'),
                         style: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(color: scheme.onSurface),
                       ),
@@ -1306,7 +1307,7 @@ class ChatComposerState extends State<ChatComposer> {
                           vertical: 3,
                         ),
                         child: Text(
-                          'Reload',
+                          context.tr('Reload'),
                           style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(
                                 color: scheme.primary,
@@ -1362,11 +1363,11 @@ class ChatComposerState extends State<ChatComposer> {
                         ? ctrl.activeExecutionStatus
                         : (!ctrl.activeGenerating &&
                               ctrl.activeBackgroundTaskCount > 0)
-                        ? '${ctrl.activeBackgroundTaskCount} ${ctrl.activeBackgroundTaskCount == 1 ? 'task' : 'tasks'} running'
+                        ? context.tr(ctrl.activeBackgroundTaskCount == 1 ? '{0} task running' : '{0} tasks running', [ctrl.activeBackgroundTaskCount])
                         : (!ctrl.activeGenerating &&
                               ctrl.activeHasRunningSubagents)
-                        ? 'Subagent running…'
-                        : 'Working…',
+                        ? context.tr('Subagent running…')
+                        : context.tr('Working…'),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelMedium
@@ -1505,8 +1506,8 @@ class ChatComposerState extends State<ChatComposer> {
                                     ctrl.authChecked &&
                                     !ctrl.authStatus.hasValidAuth &&
                                     !ctrl.loginInProgress)
-                                ? 'Sign in to load models'
-                                : 'Loading models…',
+                                ? context.tr('Sign in to load models')
+                                : context.tr('Loading models…'),
                             onEmptyTap:
                                 (ctrl.serverStatus.isRunning &&
                                     ctrl.authChecked &&
@@ -1527,8 +1528,8 @@ class ChatComposerState extends State<ChatComposer> {
                           ),
                           Tooltip(
                             message: isFast
-                                ? 'Fast mode (click to switch to Planning)'
-                                : 'Planning mode (click to switch to Fast)',
+                                ? context.tr('Fast mode (click to switch to Planning)')
+                                : context.tr('Planning mode (click to switch to Fast)'),
                             child: InkWell(
                               borderRadius: ExpressiveShape.radius(
                                 ExpressiveShape.small,
@@ -1556,7 +1557,7 @@ class ChatComposerState extends State<ChatComposer> {
                                     if (!compact) ...[
                                       const SizedBox(width: 4),
                                       Text(
-                                        isFast ? 'Fast' : 'Planning',
+                                        isFast ? context.tr('Fast') : context.tr('Planning'),
                                         style: Theme.of(context)
                                             .textTheme
                                             .labelMedium
@@ -1742,7 +1743,7 @@ class ChatComposerState extends State<ChatComposer> {
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Close',
+                        tooltip: dialogCtx.tr('Close'),
                         visualDensity: VisualDensity.compact,
                         onPressed: () => Navigator.of(dialogCtx).pop(),
                         icon: const Icon(Icons.close_rounded, size: 18),
@@ -1776,7 +1777,7 @@ class ChatComposerState extends State<ChatComposer> {
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                'Could not decode image preview',
+                                dialogCtx.tr('Could not decode image preview'),
                                 style: Theme.of(dialogCtx).textTheme.bodySmall
                                     ?.copyWith(color: scheme.onSurfaceVariant),
                               ),

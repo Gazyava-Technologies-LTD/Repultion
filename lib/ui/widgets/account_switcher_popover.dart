@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -64,8 +65,8 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     };
 
     final displayName = auth.hasValidAuth
-        ? (auth.userEmail.isNotEmpty ? auth.userEmail : activeAcct.displayTitle)
-        : (activeAcct.email.isNotEmpty ? activeAcct.email : 'Not signed in');
+        ? (auth.userEmail.isNotEmpty ? auth.userEmail : activeAcct.displayTitleFor(context.uiLanguage))
+        : (activeAcct.email.isNotEmpty ? activeAcct.email : context.tr('Not signed in'));
     final needsSignIn = status.isRunning &&
         ctrl.authChecked &&
         !auth.hasValidAuth &&
@@ -154,14 +155,14 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                       ),
                       Text(
                         ctrl.loginInProgress
-                            ? 'Waiting for browser sign-in…'
+                            ? context.tr('Waiting for browser sign-in…')
                             : (status.isRunning
                                 ? (needsSignIn
-                                    ? 'Not signed in · LS :${status.port}'
+                                    ? context.tr('Not signed in · LS :{0}', [status.port])
                                     : 'LS :${status.port}')
                                 : (status.isStarting
-                                    ? 'Switching profile…'
-                                    : 'LS ${status.state}')),
+                                    ? context.tr('Switching profile…')
+                                    : 'LS ${context.tr(status.state)}')),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -249,7 +250,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
         spacing: 8,
         runSpacing: 4,
         children: [
-          Text('Accounts', style: textTheme.titleSmall),
+          Text(context.tr('Accounts'), style: textTheme.titleSmall),
           if (summary.isNotEmpty)
             Text(
               summary,
@@ -269,7 +270,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
           child: _actionRow(
             context,
             icon: Icons.login_rounded,
-            label: email.isNotEmpty ? 'Sign in ($email)' : 'Sign in with Google',
+            label: email.isNotEmpty ? context.tr('Sign in ({0})', [email]) : context.tr('Sign in with Google'),
             maxLines: email.isNotEmpty ? 2 : null,
             onTap: () {
               _close();
@@ -280,7 +281,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
       _actionRow(
         context,
         icon: Icons.person_add_outlined,
-        label: 'Add account (Pro / Google)',
+        label: context.tr('Add account (Pro / Google)'),
         onTap: () {
           _close();
           ctrl.addAccount();
@@ -290,7 +291,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
         _actionRow(
           context,
           icon: Icons.memory_rounded,
-          label: 'Account Cluster (${ctrl.accounts.length} nodes)',
+          label: context.tr('Account Cluster ({0} nodes)', [ctrl.accounts.length]),
           onTap: () {
             _close();
             widget.onOpenCluster!();
@@ -301,7 +302,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final settings = _actionRow(
       context,
       icon: Icons.manage_accounts_outlined,
-      label: 'Account settings',
+      label: context.tr('Account settings'),
       onTap: () {
         _close();
         widget.onOpenSettings();
@@ -355,8 +356,8 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final fg = refreshing ? scheme.primary : scheme.onSurfaceVariant;
     final tooltip = refreshing
-        ? 'Refreshing account limits…'
-        : 'Refresh account limits';
+        ? context.tr('Refreshing account limits…')
+        : context.tr('Refresh account limits');
     final onTap = refreshing
         ? null
         : () => unawaited(
@@ -423,7 +424,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                                 const SizedBox(width: 4),
                                 Flexible(
                                   child: Text(
-                                    refreshing ? 'Refreshing…' : 'Refresh',
+                                    refreshing ? context.tr('Refreshing…') : context.tr('Refresh'),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: textTheme.labelSmall?.copyWith(
@@ -533,12 +534,12 @@ class _AccountChoices extends StatelessWidget {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Finish sign-in in browser',
+                          context.tr('Finish sign-in in browser'),
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Cancel sign-in',
+                        tooltip: context.tr('Cancel sign-in'),
                         visualDensity: VisualDensity.compact,
                         iconSize: 18,
                         onPressed: ctrl.cancelLogin,
@@ -551,7 +552,7 @@ class _AccountChoices extends StatelessWidget {
                       alignment: AlignmentDirectional.centerEnd,
                       child: TextButton(
                         onPressed: ctrl.reopenLoginUrl,
-                        child: const Text('Open'),
+                        child: Text(context.tr('Open')),
                       ),
                     ),
                 ],
@@ -574,7 +575,7 @@ class _AccountChoices extends StatelessWidget {
               ),
               icon: const Icon(Icons.bolt_rounded, size: 16),
               label: Text(
-                'Switch to Pro (${otherPro.displayTitle})',
+                context.tr('Switch to Pro ({0})', [otherPro.displayTitleFor(context.uiLanguage)]),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -611,7 +612,7 @@ class _AccountChoices extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  account.displayTitle,
+                  account.displayTitleFor(context.uiLanguage),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -665,7 +666,7 @@ class _AccountChoices extends StatelessWidget {
                       ? scheme.primary
                       : scheme.surfaceContainerHighest,
                   child: Text(
-                    _initials(account.displayTitle),
+                    _initials(account.displayTitleFor(context.uiLanguage)),
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       fontWeight: FontWeight.w700,
                       color: selected

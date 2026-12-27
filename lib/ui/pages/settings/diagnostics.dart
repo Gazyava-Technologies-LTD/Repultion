@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -24,7 +25,7 @@ Future<void> exportSupportLogs(BuildContext context, AgyController ctrl) async {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Saved diagnostics to $savedTarget'),
+          content: Text(context.tr('Saved diagnostics to {0}', [savedTarget])),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -32,7 +33,7 @@ Future<void> exportSupportLogs(BuildContext context, AgyController ctrl) async {
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to save diagnostics: $e')),
+        SnackBar(content: Text(context.tr('Failed to save diagnostics: {0}', [e]))),
       );
     }
   }
@@ -48,7 +49,7 @@ Widget logsCard(BuildContext context, AgyController ctrl, SettingsPageId page) {
     padding: const EdgeInsets.all(12),
     child: lines.isEmpty
         ? Text(
-            'No logs yet.',
+            context.tr('No logs yet.'),
             style: theme.textTheme.bodyMedium?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
@@ -310,7 +311,7 @@ Future<String?> exportSupportDiagnostics(
             bytes: bytes,
           );
   final saveUri = await pickSaveUri(
-    dialogTitle: 'Save Redacted Support Diagnostics',
+    dialogTitle: translate(ctrl.settings.uiLanguage, 'Save Redacted Support Diagnostics'),
     fileName: 'agy_client_diagnostics.txt',
     bytes: bytes,
   );

@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -63,19 +64,19 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     return pageShell(
       context,
       page: SettingsPageId.application,
-      title: 'Application',
-      subtitle: 'Manage Antigravity app settings.',
+      title: context.tr('Application'),
+      subtitle: context.tr('Manage Antigravity app settings.'),
       children: [
         ..._buildGeneral(context),
         ..._buildRemoteControl(context),
         ..._buildNotifications(context),
         if (Platform.isWindows) ..._buildWsl(context),
-        const SettingsHeading(
-          'Connect over SSH',
-          subtitle: 'Hosts discovered in ~/.ssh/config or connect directly by user@host.',
+        SettingsHeading(
+          context.tr('Connect over SSH'),
+          subtitle: context.tr('Hosts discovered in ~/.ssh/config or connect directly by user@host.'),
         ),
         _buildSshHostsGroup(context, ctrl, scheme),
-        const SettingsHeading('Language Server'),
+        SettingsHeading(context.tr('Language Server')),
         SettingsGroup(
           children: [
             SettingsValueBuilder(
@@ -97,15 +98,15 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   List<Widget> _buildGeneral(BuildContext context) {
     final settings = ctrl.settings;
     return [
-      const SettingsHeading('General'),
+      SettingsHeading(context.tr('General')),
       SettingsGroup(
         children: [
           if (defaultTargetPlatform == TargetPlatform.windows)
             switchTile(
               context,
-              title: 'Prevent sleep',
+              title: context.tr('Prevent sleep'),
               subtitle:
-                  'Uses OS sleep lock (SetThreadExecutionState) while Repultion is running.',
+                  context.tr('Uses OS sleep lock (SetThreadExecutionState) while Repultion is running.'),
               value: settings.preventSleep,
               onChanged: (v) => ctrl.updateClientSettings(
                 settings.copyWith(preventSleep: v),
@@ -113,8 +114,8 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
             ),
           switchTile(
             context,
-            title: 'Auto-start language_server',
-            subtitle: 'Start the local Antigravity backend automatically on launch.',
+            title: context.tr('Auto-start language_server'),
+            subtitle: context.tr('Start the local Antigravity backend automatically on launch.'),
             value: settings.autoStartServer,
             onChanged: (v) => ctrl.updateClientSettings(
               settings.copyWith(autoStartServer: v),
@@ -145,14 +146,14 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     }
 
     return [
-      const SettingsHeading('Remote Control'),
+      SettingsHeading(context.tr('Remote Control')),
       SettingsGroup(
         children: [
           switchTile(
             context,
-            title: 'Enable Remote Control',
+            title: context.tr('Enable Remote Control'),
             subtitle:
-                'Work with local agents from another device (persisted in config.json).',
+                context.tr('Work with local agents from another device (persisted in config.json).'),
             value: gus.remoteControlEnabled,
             onChanged: (v) => ctrl.updateGeminiUserSettings(
               gus.copyWith(remoteControlEnabled: v),
@@ -163,7 +164,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Device name',
+                  context.tr('Device name'),
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -180,7 +181,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                   ),
                   action: FilledButton.tonal(
                     onPressed: saveDeviceName,
-                    child: const Text('Save'),
+                    child: Text(context.tr('Save')),
                   ),
                 ),
                 if (rcInfo.companionLink.isNotEmpty) ...[
@@ -201,13 +202,13 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                           ClipboardData(text: rcInfo.companionLink),
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Remote Control link copied'),
+                          SnackBar(
+                            content: Text(context.tr('Remote Control link copied')),
                             duration: Duration(seconds: 2),
                           ),
                         );
                       },
-                      child: const Text('Copy link'),
+                      child: Text(context.tr('Copy link')),
                     ),
                   ),
                 ],
@@ -222,21 +223,21 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   List<Widget> _buildNotifications(BuildContext context) {
     final isLinux = defaultTargetPlatform == TargetPlatform.linux;
     return [
-      const SettingsHeading('Notifications'),
+      SettingsHeading(context.tr('Notifications')),
       SettingsGroup(
         children: [
           settingTile(
             context,
-            title: 'Notification settings',
+            title: context.tr('Notification settings'),
             subtitle: isLinux
-                ? 'Manage notification preferences in your desktop environment settings.'
-                : 'Open your operating system\'s notification preferences.',
+                ? context.tr('Manage notification preferences in your desktop environment settings.')
+                : context.tr('Open your operating system\'s notification preferences.'),
             action: isLinux
                 ? const SizedBox.shrink()
                 : FilledButton.tonal(
                     onPressed: ctrl.openSystemNotificationSettings,
-                    child: const Text(
-                      'Open System Preferences',
+                    child: Text(
+                      context.tr('Open System Preferences'),
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -249,9 +250,9 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   List<Widget> _buildWsl(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return [
-      const SettingsHeading(
+      SettingsHeading(
         'Windows Subsystem for Linux',
-        subtitle: 'Detected local WSL distributions on this machine.',
+        subtitle: context.tr('Detected local WSL distributions on this machine.'),
       ),
       SettingsGroup(
         children: [
@@ -259,14 +260,14 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
             SettingsTile(
               child: settingsActionRow(
                 label: Text(
-                  'No WSL distributions detected.',
+                  context.tr('No WSL distributions detected.'),
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
                 ),
                 action: TextButton(
                   onPressed: ctrl.refreshWslDistros,
-                  child: const Text('Refresh'),
+                  child: Text(context.tr('Refresh')),
                 ),
               ),
             )
@@ -287,11 +288,11 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                     children: [
                       TextButton(
                         onPressed: () => ctrl.openWslFiles(distro),
-                        child: const Text('Files'),
+                        child: Text(context.tr('Files')),
                       ),
                       FilledButton.tonal(
                         onPressed: () => ctrl.openWslTerminal(distro),
-                        child: const Text('Open Terminal'),
+                        child: Text(context.tr('Open Terminal')),
                       ),
                     ],
                   ),
@@ -307,26 +308,26 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     return settingTile(
       context,
       title: status.isRunning
-          ? 'Running on 127.0.0.1:${status.port}'
-          : 'Status: ${status.state}',
+          ? context.tr('Running on 127.0.0.1:{0}', [status.port])
+          : context.tr('Status: {0}', [context.tr(status.state)]),
       subtitle: status.isRunning
-          ? 'PID ${status.pid ?? "-"} • ${ctrl.models.length} models • ${ctrl.conversations.length} chats'
-          : 'Official standalone Antigravity backend',
+          ? context.tr('PID {0} • {1} models • {2} chats', [status.pid ?? "-", ctrl.models.length, ctrl.conversations.length])
+          : context.tr('Official standalone Antigravity backend'),
       action: status.isRunning
           ? Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 4,
               children: [
-                TextButton(onPressed: ctrl.stopServer, child: const Text('Stop')),
+                TextButton(onPressed: ctrl.stopServer, child: Text(context.tr('Stop'))),
                 FilledButton.tonal(
                   onPressed: ctrl.startServer,
-                  child: const Text('Restart'),
+                  child: Text(context.tr('Restart')),
                 ),
               ],
             )
           : FilledButton(
               onPressed: status.isStarting ? null : ctrl.startServer,
-              child: Text(status.isStarting ? 'Starting…' : 'Start'),
+              child: Text(status.isStarting ? context.tr('Starting…') : context.tr('Start')),
             ),
     );
   }
@@ -342,7 +343,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Backends folder',
+                context.tr('Backends folder'),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
@@ -368,11 +369,11 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                   onPressed: () => ctrl.updateClientSettings(
                     settings.copyWith(clearManagedBackendsDir: true),
                   ),
-                  child: const Text('Reset'),
+                  child: Text(context.tr('Reset')),
                 ),
               ],
               IconButton(
-                tooltip: 'Select folder',
+                tooltip: context.tr('Select folder'),
                 onPressed: _pickBackendsDir,
                 icon: Icon(
                   Icons.folder_open_rounded,
@@ -391,7 +392,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Binary path',
+                context.tr('Binary path'),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
@@ -399,7 +400,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
               Text(
                 settings.languageServerPath ??
                     ctrl.discoveredBinaryPath ??
-                    'Not detected',
+                    context.tr('Not detected'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -419,11 +420,11 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                   onPressed: () => ctrl.updateClientSettings(
                     settings.copyWith(clearLanguageServerPath: true),
                   ),
-                  child: const Text('Reset'),
+                  child: Text(context.tr('Reset')),
                 ),
               ],
               IconButton(
-                tooltip: 'Select binary',
+                tooltip: context.tr('Select binary'),
                 onPressed: _pickLsBinary,
                 icon: Icon(
                   Icons.folder_open_rounded,
@@ -437,7 +438,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       ),
       switchTile(
         context,
-        title: 'Region fix (experimental)',
+        title: context.tr('Region fix (experimental)'),
         subtitle: _alphaGateSubtitle(ctrl, settings),
         value: ctrl.alphaGateState != 'read_only' && ctrl.effectiveAlphaOverride,
         onChanged: ctrl.alphaGateState == 'read_only' ? null : ctrl.setAlphaChannelOverride,
@@ -446,31 +447,31 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   }
 
   String _alphaGateSubtitle(AgyController ctrl, ClientSettings settings) {
-    final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
+    final actionVerb = ctrl.serverStatus.isRunning ? context.tr('restart') : context.tr('start');
     final binaryName = defaultTargetPlatform == TargetPlatform.windows
         ? 'language_server.exe'
         : 'language_server';
     return switch (ctrl.alphaGateState) {
       'read_only' =>
-        'Unavailable in this build. Repultion leaves the server executable unchanged.',
+        context.tr('Unavailable in this build. Repultion leaves the server executable unchanged.'),
       'patched' when !ctrl.alphaGateCanRestore =>
-        'Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.',
+        context.tr('Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.'),
       'patched' when settings.alphaChannelOverride =>
-        'Active on disk (1) — turn off and $actionVerb server to restore original (0).',
+        context.tr('Active on disk (1) — turn off and {0} server to restore original (0).', [actionVerb]),
       'patched' =>
-        'Patched on disk (1) — $actionVerb server to restore original (0).',
+        context.tr('Patched on disk (1) — {0} server to restore original (0).', [actionVerb]),
       'unpatched' when settings.alphaChannelOverride =>
-        'Inactive on disk (0) — $actionVerb server to apply region fix (1).',
+        context.tr('Inactive on disk (0) — {0} server to apply region fix (1).', [actionVerb]),
       'unpatched' =>
-        'Inactive on disk (0) — applies region fix (1) to $binaryName before launch.',
+        context.tr('Inactive on disk (0) — applies region fix (1) to {0} before launch.', [binaryName]),
       _ =>
-        'Region fix pattern not found on current $binaryName.',
+        context.tr('Region fix pattern not found on current {0}.', [binaryName]),
     };
   }
 
   List<Widget> _buildVersionAndLogs(BuildContext context) {
     return [
-      const SettingsHeading('Version & Updates'),
+      SettingsHeading(context.tr('Version & Updates')),
       _AppUpdateVersionGroup(ctrl),
       const SizedBox(height: 12),
       Align(
@@ -484,7 +485,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                 : Icons.chevron_right_rounded,
             size: 18,
           ),
-          label: Text('Advanced Settings (${ctrl.logs.length} logs)'),
+          label: Text(context.tr('Advanced Settings ({0} logs)', [ctrl.logs.length])),
         ),
       ),
       AgyAnimatedSize(
@@ -503,7 +504,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
 
   Future<void> _pickLsBinary() async {
     final files = await FilePicker.pickFiles(
-      dialogTitle: 'Select language_server binary',
+      dialogTitle: context.tr('Select language_server binary'),
     );
     final path = files.isNotEmpty ? files.first.path : null;
     if (path != null && path.isNotEmpty) {
@@ -516,7 +517,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   Future<void> _pickBackendsDir() async {
     // ignore: deprecated_member_use
     final dir = await FilePicker.getDirectoryPath(
-      dialogTitle: 'Select folder for downloaded language_server versions',
+      dialogTitle: context.tr('Select folder for downloaded language_server versions'),
     );
     if (dir != null && dir.trim().isNotEmpty) {
       ctrl.updateClientSettings(
@@ -556,7 +557,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     if (candidates.isEmpty) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Invalid SSH host or destination.')),
+          SnackBar(content: Text(context.tr('Invalid SSH host or destination.'))),
         );
       }
       return;
@@ -576,7 +577,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
       } catch (e) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('SSH launch failed: $e')),
+            SnackBar(content: Text(context.tr('SSH launch failed: {0}', [e]))),
           );
         }
         return;
@@ -584,10 +585,10 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     }
     if (context.mounted) {
       final message = lastNonEnoentError != null
-          ? 'SSH launch failed (${lastNonEnoentError.executable}): ${lastNonEnoentError.message}'
+          ? context.tr('SSH launch failed ({0}): {1}', [lastNonEnoentError.executable, lastNonEnoentError.message])
           : (defaultTargetPlatform == TargetPlatform.linux
-                ? kMissingLinuxTerminalMessage
-                : 'SSH launch failed: $lastProcessError');
+                ? context.tr(kMissingLinuxTerminalMessage)
+                : context.tr('SSH launch failed: {0}', [lastProcessError]));
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message)),
       );
@@ -601,12 +602,12 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   ) {
     final hosts = _sshHosts ?? const [];
     final hostsLabel = _sshHosts == null
-        ? 'Loading SSH hosts…'
+        ? context.tr('Loading SSH hosts…')
         : hosts.isEmpty
-        ? 'No hosts in ~/.ssh/config'
+        ? context.tr('No hosts in ~/.ssh/config')
         : hosts.length > 8
-        ? 'Showing 8 of ${hosts.length} SSH hosts configured'
-        : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured';
+        ? context.tr('Showing 8 of {0} SSH hosts configured', [hosts.length])
+        : context.tr(hosts.length == 1 ? '{0} SSH host configured' : '{0} SSH hosts configured', [hosts.length]);
     return SettingsGroup(
       children: [
         SettingsTile(
@@ -623,23 +624,23 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                 final target = await showManagedDialog<String>(
                   context: context,
                   builder: (ctx) => AlertDialog(
-                    title: const Text('Connect over SSH'),
+                    title: Text(ctx.tr('Connect over SSH')),
                     content: TextField(
                       controller: hostCtrl,
                       autofocus: true,
                       decoration: agyFieldDecoration(ctx, hintText: 'dev@192.168.1.10').copyWith(
-                        labelText: 'Host or user@hostname',
+                        labelText: ctx.tr('Host or user@hostname'),
                       ),
                       onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
                     ),
                     actions: [
                       TextButton(
                         onPressed: () => Navigator.of(ctx).pop(),
-                        child: const Text('Cancel'),
+                        child: Text(ctx.tr('Cancel')),
                       ),
                       FilledButton(
                         onPressed: () => Navigator.of(ctx).pop(hostCtrl.text.trim()),
-                        child: const Text('Connect'),
+                        child: Text(ctx.tr('Connect')),
                       ),
                     ],
                   ),
@@ -650,7 +651,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                 }
               },
               icon: const Icon(Icons.terminal_rounded, size: 15),
-              label: const Text('Connect host…'),
+              label: Text(context.tr('Connect host…')),
             ),
           ),
         ),
@@ -707,37 +708,37 @@ class _AppUpdateVersionGroup extends StatelessWidget {
         final Color? statusColor;
         switch (state.phase) {
           case AppUpdatePhase.checking:
-            statusText = 'Checking for updates…';
+            statusText = context.tr('Checking for updates…');
             statusColor = scheme.onSurfaceVariant;
           case AppUpdatePhase.upToDate:
-            statusText = 'Up to date';
+            statusText = context.tr('Up to date');
             statusColor = scheme.primary;
           case AppUpdatePhase.available:
             statusText = result != null && result.latestVersion.isNotEmpty
-                ? 'Update v${result.latestVersion} available'
-                : 'Update available';
+                ? context.tr('Update v{0} available', [result.latestVersion])
+                : context.tr('Update available');
             statusColor = scheme.primary;
           case AppUpdatePhase.downloading:
           case AppUpdatePhase.verifying:
           case AppUpdatePhase.applying:
             statusText = state.stageMessage.isNotEmpty
-                ? state.stageMessage
-                : 'Updating Repultion…';
+                ? context.tr(state.stageMessage)
+                : context.tr('Updating Repultion…');
             statusColor = scheme.primary;
           case AppUpdatePhase.error:
-            statusText = state.errorMessage ?? 'Update check failed';
+            statusText = state.errorMessage ?? context.tr('Update check failed');
             statusColor = scheme.error;
           case AppUpdatePhase.idle:
-            statusText = 'Automatic desktop updates from GitHub Releases.';
+            statusText = context.tr('Automatic desktop updates from GitHub Releases.');
             statusColor = null;
         }
 
         final metaParts = result == null
             ? const <String>[]
             : <String>[
-                result.installKindLabel,
+                context.tr(result.installKindLabel),
                 if (result.formattedSize.isNotEmpty) result.formattedSize,
-                if (state.isSkipped) 'Skipped',
+                if (state.isSkipped) context.tr('Skipped'),
               ];
 
         return SettingsGroup(
@@ -764,7 +765,7 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                               ))
                       : const Icon(Icons.refresh_rounded, size: 16),
                   label: Text(
-                    state.isChecking ? 'Checking…' : 'Check for updates',
+                    state.isChecking ? context.tr('Checking…') : context.tr('Check for updates'),
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -807,7 +808,7 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                       children: [
                         TextButton(
                           onPressed: () => showAppUpdateDialog(context, updater),
-                          child: const Text('View notes'),
+                          child: Text(context.tr('View notes')),
                         ),
                         FilledButton.icon(
                           key: const ValueKey('settings_open_app_update_button'),
@@ -819,7 +820,7 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                             size: 16,
                           ),
                           label: Text(
-                            result.openInBrowser ? 'Open release' : 'Update',
+                            result.openInBrowser ? context.tr('Open release') : context.tr('Update'),
                           ),
                         ),
                       ],
@@ -862,18 +863,18 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
     final String title;
     if (upd.updateAvailable) {
       title = upd.currentVersion.isNotEmpty
-          ? 'Backend update available: v${upd.currentVersion} → v${upd.latestVersion}'
-          : 'Backend update available: v${upd.latestVersion}';
+          ? context.tr('Backend update available: v{0} → v{1}', [upd.currentVersion, upd.latestVersion])
+          : context.tr('Backend update available: v{0}', [upd.latestVersion]);
     } else if (upd.hasError) {
-      title = 'Update check failed';
+      title = context.tr('Update check failed');
     } else if (upd.isUpToDate) {
-      title = 'Backend up to date (v${upd.currentVersion})';
+      title = context.tr('Backend up to date (v{0})', [upd.currentVersion]);
     } else if (upd.checked && upd.latestVersion.isNotEmpty) {
-      title = 'Latest Antigravity release: v${upd.latestVersion}';
+      title = context.tr('Latest Antigravity release: v{0}', [upd.latestVersion]);
     } else if (upd.currentVersion.isNotEmpty) {
       title = 'language_server v${upd.currentVersion}';
     } else {
-      title = 'Backend updates & versions';
+      title = context.tr('Backend updates & versions');
     }
 
     final String subtitle;
@@ -881,10 +882,10 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
       subtitle = upd.message;
     } else if (upd.updateAvailable) {
       subtitle = upd.releaseDate.isNotEmpty
-          ? 'Released ${upd.releaseDate}. Standalone language_server extraction (no Electron app).'
-          : 'Standalone language_server extraction (no Electron app).';
+          ? context.tr('Released {0}. Standalone language_server extraction (no Electron app).', [upd.releaseDate])
+          : context.tr('Standalone language_server extraction (no Electron app).');
     } else {
-      subtitle = 'Select any version to extract only language_server, or switch installed binaries.';
+      subtitle = context.tr('Select any version to extract only language_server, or switch installed binaries.');
     }
 
     // Build deduplicated selectable version list (installed + top 25 releases).
@@ -934,7 +935,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
                 ? null
                 : () => ctrl.checkBackendUpdates(),
             child: Text(
-              ctrl.checkingBackendUpdates ? 'Checking…' : 'Check updates',
+              ctrl.checkingBackendUpdates ? context.tr('Checking…') : context.tr('Check updates'),
               textAlign: TextAlign.center,
             ),
           ),
@@ -946,7 +947,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
               !(upd.releaseByVersion(selected)?.hasPackageSha256 ?? false)) ...[
             const SizedBox(height: 6),
             Text(
-              'Linux check: format check only (no package hash in feed).',
+              context.tr('Linux check: format check only (no package hash in feed).'),
               style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
           ],
@@ -1016,15 +1017,15 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
               final tags = <String>[];
               if (upd.currentVersion.isNotEmpty &&
                   compareSemver(ver, upd.currentVersion) == 0) {
-                tags.add('Active');
+                tags.add(context.tr('Active'));
               }
               if (upd.latestVersion.isNotEmpty &&
                   compareSemver(ver, upd.latestVersion) == 0) {
-                tags.add('Latest');
+                tags.add(context.tr('Latest'));
               }
               if (inst != null) {
                 tags.add(
-                  inst.source == 'managed' ? 'Standalone' : 'Installed',
+                  inst.source == 'managed' ? context.tr('Standalone') : context.tr('Installed'),
                 );
               }
               final dateSuffix = (rel != null && rel.date.isNotEmpty)
@@ -1061,16 +1062,16 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
               onPressed: ctrl.applyingBackendUpdate
                   ? null
                   : () => ctrl.reinstallBackendVersion(selected),
-              child: Text('Reinstall v$selected'),
+              child: Text(context.tr('Reinstall v{0}', [selected])),
             )
           else if (isSelectedActive)
-            FilledButton.tonal(onPressed: null, child: const Text('Active'))
+            FilledButton.tonal(onPressed: null, child: Text(context.tr('Active')))
           else if (selectedInstalled != null)
             FilledButton.tonal(
               onPressed: ctrl.applyingBackendUpdate
                   ? null
                   : () => ctrl.switchBackendBinary(selectedInstalled.binaryPath),
-              child: Text('Switch to v$selected'),
+              child: Text(context.tr('Switch to v{0}', [selected])),
             )
           else if (selectedRelease != null && selectedRelease.canDirectInstall)
             FilledButton(
@@ -1080,8 +1081,8 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
               child: Text(
                 ctrl.applyingBackendUpdate &&
                         ctrl.installingBackendVersion == selected
-                    ? 'Installing…'
-                    : 'Install v$selected',
+                    ? context.tr('Installing…')
+                    : context.tr('Install v{0}', [selected]),
               ),
             )
           else
@@ -1089,7 +1090,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
               onPressed: ctrl.checkingBackendUpdates
                   ? null
                   : () => ctrl.checkBackendUpdates(),
-              child: const Text('Load packages'),
+              child: Text(context.tr('Load packages')),
             ),
         ],
       ),
@@ -1134,9 +1135,9 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
                         upd.currentVersion.isNotEmpty &&
                                 compareSemver(upd.currentVersion, selected) != 0
                             ? (isDowngrade
-                                  ? 'Changes between v$selected and v${upd.currentVersion} (${changelogItems.length} ${changelogItems.length == 1 ? 'release' : 'releases'})'
-                                  : 'Changelog: v${upd.currentVersion} → v$selected (${changelogItems.length} ${changelogItems.length == 1 ? 'release' : 'releases'})')
-                            : 'Changelog: v$selected',
+                                  ? context.tr(changelogItems.length == 1 ? 'Changes between v{0} and v{1} ({2} release)' : 'Changes between v{0} and v{1} ({2} releases)', [selected, upd.currentVersion, changelogItems.length])
+                                  : context.tr(changelogItems.length == 1 ? 'Changelog: v{0} → v{1} ({2} release)' : 'Changelog: v{0} → v{1} ({2} releases)', [upd.currentVersion, selected, changelogItems.length]))
+                            : context.tr('Changelog: v{0}', [selected]),
                         style: textTheme.labelLarge?.copyWith(
                           color: scheme.primary,
                           fontWeight: FontWeight.w600,
@@ -1152,7 +1153,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
           if (upd.changelogUrl.isNotEmpty)
             TextButton(
               onPressed: ctrl.openBackendChangelog,
-              child: const Text('Open on web'),
+              child: Text(context.tr('Open on web')),
             ),
         ],
       ),
@@ -1286,11 +1287,11 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
           ),
         ],
         if (rel.improvements.isNotEmpty)
-          bulletGroup('Improvements', rel.improvements),
+          bulletGroup(context.tr('Improvements'), rel.improvements),
         if (rel.fixes.isNotEmpty)
-          bulletGroup('Fixes', rel.fixes),
+          bulletGroup(context.tr('Fixes'), rel.fixes),
         if (rel.patches.isNotEmpty)
-          bulletGroup('Patches', rel.patches),
+          bulletGroup(context.tr('Patches'), rel.patches),
       ],
     );
   }

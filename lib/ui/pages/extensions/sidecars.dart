@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -80,7 +81,7 @@ Widget buildSidecarsSection(
                         ),
                       ),
                       BadgeChip(
-                        sidecar.shortStatus,
+                        context.tr(sidecar.shortStatus),
                         background: sidecar.isRunning
                             ? scheme.primaryContainer
                             : (sidecar.isErrored
@@ -109,7 +110,7 @@ Widget buildSidecarsSection(
                                 '/';
                             onOpenSidecar(sidecar.sidecarId, view);
                           },
-                          child: const Text('Open Panel'),
+                          child: Text(context.tr('Open Panel')),
                         ),
                       if (sidecar.resolvedViewUrl() != null)
                         TextButton(
@@ -118,7 +119,7 @@ Widget buildSidecarsSection(
                               sidecar.resolvedViewUrl()!,
                             ),
                           ),
-                          child: const Text('Web UI'),
+                          child: Text(context.tr('Web UI')),
                         ),
                       TextButton(
                         onPressed:
@@ -131,11 +132,11 @@ Widget buildSidecarsSection(
                                   'SIDECAR_ACTION_RESTART',
                                 ),
                               ),
-                        child: const Text('Restart'),
+                        child: Text(context.tr('Restart')),
                       ),
                       TextButton(
                         onPressed: () => showLogs(sidecar),
-                        child: const Text('Logs'),
+                        child: Text(context.tr('Logs')),
                       ),
                     ],
                   ),

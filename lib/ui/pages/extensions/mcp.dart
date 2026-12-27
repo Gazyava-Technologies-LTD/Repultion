@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -24,7 +25,7 @@ Widget _buildMcpRow(
   final managedByPlugin = owner != null || srv.pluginName.isNotEmpty;
   final toggling = ctrl.isMcpServerToggling(srv.name);
   final expanded = expandedServers.contains(srv.name);
-  final badgeLabel = srv.disabled ? 'Disabled' : 'Enabled';
+  final badgeLabel = srv.disabled ? context.tr('Disabled') : context.tr('Enabled');
   final badgeBg = srv.disabled
       ? scheme.surfaceContainerHigh
       : scheme.secondaryContainer;
@@ -32,8 +33,8 @@ Widget _buildMcpRow(
       ? scheme.onSurfaceVariant
       : scheme.onSecondaryContainer;
   final tooltipMessage = owner != null
-      ? 'Managed by ${owner.effectiveDisplayName} plugin. Open the plugin to enable or disable it.'
-      : 'Managed by a plugin and cannot be toggled individually.';
+      ? context.tr('Managed by {0} plugin. Open the plugin to enable or disable it.', [owner.effectiveDisplayName])
+      : context.tr('Managed by a plugin and cannot be toggled individually.');
 
   return ExpressiveGroupTile(
     color: scheme.surfaceContainerLow,
@@ -86,7 +87,7 @@ Widget _buildMcpRow(
                       ],
                     ),
                     Text(
-                      '${srv.tools.length} tools · ${srv.status}',
+                      context.tr('{0} tools · {1}', [srv.tools.length, srv.status]),
                       style: textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -110,7 +111,7 @@ Widget _buildMcpRow(
                         ctrl.isMcpServerSigningIn(srv.name)
                     ? null
                     : () => unawaited(ctrl.startMcpOAuthSignIn(srv)),
-                child: const Text('Sign in'),
+                child: Text(context.tr('Sign in')),
               ),
               const SizedBox(width: 8),
             ],
@@ -141,7 +142,7 @@ Widget _buildMcpRow(
               if (owner != null) ...[
                 const SizedBox(width: 4),
                 IconButton(
-                  tooltip: 'Open ${owner.effectiveDisplayName}',
+                  tooltip: context.tr('Open {0}', [owner.effectiveDisplayName]),
                   onPressed: () => openPlugin(owner.pluginKey.encode()),
                   icon: const Icon(Icons.open_in_new_rounded, size: 16),
                 ),
@@ -150,9 +151,9 @@ Widget _buildMcpRow(
               Tooltip(
                 message: ctrl.serverStatus.isRunning
                     ? (srv.disabled
-                          ? 'Enable MCP server'
-                          : 'Disable MCP server')
-                    : 'Connect to language_server',
+                          ? context.tr('Enable MCP server')
+                          : context.tr('Disable MCP server'))
+                    : context.tr('Connect to language_server'),
                 child: Switch(
                   value: !srv.disabled,
                   onChanged: !ctrl.serverStatus.isRunning || toggling
@@ -209,7 +210,7 @@ Widget buildMcpList(
               Icons.hourglass_top_rounded,
               size: 24,
               color: scheme.primary,
-              semanticLabel: 'Loading MCP servers',
+              semanticLabel: context.tr('Loading MCP servers'),
             )
           : const CircularProgressIndicator(),
     );
@@ -219,7 +220,7 @@ Widget buildMcpList(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Text(
-          'No MCP servers reported by language_server.',
+          context.tr('No MCP servers reported by language_server.'),
           textAlign: TextAlign.center,
           style: textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
         ),
@@ -236,7 +237,7 @@ Widget buildMcpList(
         ? null
         : () => unawaited(ctrl.reloadMcpServers()),
     icon: const Icon(Icons.restart_alt_rounded, size: 16),
-    label: const Text('Restart all MCP'),
+    label: Text(context.tr('Restart all MCP')),
   );
 
   return ListView(
@@ -244,7 +245,7 @@ Widget buildMcpList(
     children: [
       if (showSplitSections) ...[
         ExtensionsSectionHeader(
-          'User MCP Servers',
+          context.tr('User MCP Servers'),
           icon: Icons.hub_outlined,
           trailing: restartAllButton,
         ),
@@ -262,8 +263,8 @@ Widget buildMcpList(
               ),
           ],
         ),
-        const ExtensionsSectionHeader(
-          'Plugin MCP Servers',
+        ExtensionsSectionHeader(
+          context.tr('Plugin MCP Servers'),
           icon: Icons.extension_outlined,
         ),
         ExpressiveGroup(
@@ -282,7 +283,7 @@ Widget buildMcpList(
         ),
       ] else ...[
         ExtensionsSectionHeader(
-          'MCP Servers',
+          context.tr('MCP Servers'),
           icon: Icons.hub_outlined,
           trailing: restartAllButton,
         ),

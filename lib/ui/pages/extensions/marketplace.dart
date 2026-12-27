@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -50,28 +51,28 @@ Widget buildMarketplaceTab(
                   ),
                   child: AgySearchField(
                     controller: search,
-                    hintText: 'Search Antigravity Marketplace plugins…',
+                    hintText: context.tr('Search Antigravity Marketplace plugins…'),
                   ),
                 ),
                 PopupMenuButton<String>(
                   initialValue: sortOrder,
-                  tooltip: 'Sort marketplace',
+                  tooltip: context.tr('Sort marketplace'),
                   onSelected: (sort) {
                     onSort(sort);
                     reload();
                   },
-                  itemBuilder: (_) => const [
+                  itemBuilder: (_) => [
                     PopupMenuItem(
                       value: 'MARKETPLACE_SORT_MOST_INSTALLED',
-                      child: Text('Most installed'),
+                      child: Text(context.tr('Most installed')),
                     ),
                     PopupMenuItem(
                       value: 'MARKETPLACE_SORT_NEWEST',
-                      child: Text('Newest'),
+                      child: Text(context.tr('Newest')),
                     ),
                     PopupMenuItem(
                       value: 'MARKETPLACE_SORT_NAME',
-                      child: Text('Name'),
+                      child: Text(context.tr('Name')),
                     ),
                   ],
                   child: Material(
@@ -90,9 +91,9 @@ Widget buildMarketplaceTab(
                             const Icon(Icons.sort_rounded, size: 16),
                             const SizedBox(width: 5),
                             Text(switch (sortOrder) {
-                              'MARKETPLACE_SORT_NEWEST' => 'Newest',
-                              'MARKETPLACE_SORT_NAME' => 'Name',
-                              _ => 'Most installed',
+                              'MARKETPLACE_SORT_NEWEST' => context.tr('Newest'),
+                              'MARKETPLACE_SORT_NAME' => context.tr('Name'),
+                              _ => context.tr('Most installed'),
                             }, style: textTheme.labelMedium),
                           ],
                         ),
@@ -103,7 +104,7 @@ Widget buildMarketplaceTab(
                 OutlinedButton.icon(
                   onPressed: loading ? null : () => reload(),
                   icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('Reload'),
+                  label: Text(context.tr('Reload')),
                 ),
               ],
             ),
@@ -115,7 +116,7 @@ Widget buildMarketplaceTab(
                   spacing: 6,
                   children: [
                     ChoiceChip(
-                      label: const Text('All'),
+                      label: Text(context.tr('All')),
                       selected: selectedShelfId.isEmpty,
                       onSelected: (_) {
                         onShelf('');
@@ -146,7 +147,7 @@ Widget buildMarketplaceTab(
                         Icons.hourglass_top_rounded,
                         size: 24,
                         color: scheme.primary,
-                        semanticLabel: 'Loading Marketplace',
+                        semanticLabel: context.tr('Loading Marketplace'),
                       )
                     : const CircularProgressIndicator(),
               )
@@ -155,7 +156,7 @@ Widget buildMarketplaceTab(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: Text(
-                          'Failed to load Marketplace: $error',
+                          context.tr('Failed to load Marketplace: {0}', [error]),
                           textAlign: TextAlign.center,
                           style: textTheme.bodySmall?.copyWith(
                             color: scheme.error,
@@ -172,10 +173,10 @@ Widget buildMarketplaceTab(
                             child: ExpressiveNotice(
                               color: scheme.error,
                               icon: Icons.error_outline_rounded,
-                              text: 'Failed to load Marketplace: $error',
+                              text: context.tr('Failed to load Marketplace: {0}', [error]),
                               action: TextButton(
                                 onPressed: () => reload(),
-                                child: const Text('Retry'),
+                                child: Text(context.tr('Retry')),
                               ),
                             ),
                           ),
@@ -183,8 +184,8 @@ Widget buildMarketplaceTab(
                         if (featured.isNotEmpty &&
                             search.text.trim().isEmpty &&
                             selectedShelfId.isEmpty) ...[
-                          const ExtensionsSectionHeader(
-                            'Featured',
+                          ExtensionsSectionHeader(
+                            context.tr('Featured'),
                             icon: Icons.star_outline_rounded,
                           ),
                           SingleChildScrollView(
@@ -381,7 +382,7 @@ Future<void> _showMarketplacePreview(
                 Text(
                   item.disabledReason.isNotEmpty
                       ? item.disabledReason
-                      : 'Disabled by policy',
+                      : ctx.tr('Disabled by policy'),
                   style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                     color: Theme.of(ctx).colorScheme.error,
                     fontWeight: FontWeight.w600,
@@ -391,7 +392,7 @@ Future<void> _showMarketplacePreview(
               if (hasHooks) ...[
                 const SizedBox(height: 10),
                 Text(
-                  'Warning: This plugin includes hooks that can run arbitrary commands.',
+                  ctx.tr('Warning: This plugin includes hooks that can run arbitrary commands.'),
                   style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                     color: Theme.of(ctx).colorScheme.error,
                     fontWeight: FontWeight.w600,
@@ -409,21 +410,21 @@ Future<void> _showMarketplacePreview(
               if (preview != null && preview.mcpServers.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
-                  'MCP servers: ${preview.mcpServers.map((s) => s.effectiveName).where((s) => s.isNotEmpty).join(', ')}',
+                  ctx.tr('MCP servers: {0}', [preview.mcpServers.map((s) => s.effectiveName).where((s) => s.isNotEmpty).join(', ')]),
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
               ],
               if (preview != null && preview.sidecars.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
-                  'Sidecars: ${preview.sidecars.map((s) => s.effectiveDisplayName).where((s) => s.isNotEmpty).join(', ')}',
+                  ctx.tr('Sidecars: {0}', [preview.sidecars.map((s) => s.effectiveDisplayName).where((s) => s.isNotEmpty).join(', ')]),
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
               ],
               if (preview != null && preview.suggestedPrompts.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 Text(
-                  'Suggested prompts',
+                  ctx.tr('Suggested prompts'),
                   style: Theme.of(ctx).textTheme.labelMedium
                       ?.copyWith(fontWeight: FontWeight.w700),
                 ),
@@ -446,11 +447,11 @@ Future<void> _showMarketplacePreview(
           TextButton(
             onPressed: () =>
                 unawaited(launchSafeMarketplaceDocsUrl(item.effectiveDocsUrl)),
-            child: const Text('Docs'),
+            child: Text(ctx.tr('Docs')),
           ),
         TextButton(
           onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('Close'),
+          child: Text(ctx.tr('Close')),
         ),
         if ((item.marketplace.isNotEmpty
                 ? ctrl.installedPluginForMarketplace(
@@ -477,7 +478,7 @@ Future<void> _showMarketplacePreview(
                       ),
                     );
                   },
-            child: const Text('Install'),
+            child: Text(ctx.tr('Install')),
           ),
       ],
     ),
@@ -547,9 +548,9 @@ class _MarketplaceItemCard extends StatelessWidget {
                     ),
                     SmallChip(
                       switch (item.kind) {
-                        'bundle' => 'Bundle',
-                        'skill' => 'Skill',
-                        _ => 'Plugin',
+                        'bundle' => context.tr('Bundle'),
+                        'skill' => context.tr('Skill'),
+                        _ => context.tr('Plugin'),
                       },
                       scheme.secondaryContainer,
                       scheme.onSecondaryContainer,
@@ -562,13 +563,13 @@ class _MarketplaceItemCard extends StatelessWidget {
                       ),
                     if (item.hasHooks)
                       SmallChip(
-                        'Hooks',
+                        context.tr('Hooks'),
                         scheme.errorContainer,
                         scheme.onErrorContainer,
                       ),
                     if (item.forceDisabled)
                       SmallChip(
-                        'Disabled by policy',
+                        context.tr('Disabled by policy'),
                         scheme.errorContainer,
                         scheme.onErrorContainer,
                       ),
@@ -585,7 +586,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                     children: [
                       if (item.author.name.isNotEmpty)
                         Text(
-                          'by ${item.author.name}',
+                          context.tr('by {0}', [item.author.name]),
                           style: textTheme.labelMedium?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
@@ -598,7 +599,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                         ),
                       if (installs.isNotEmpty)
                         Text(
-                          '$installs installs',
+                          context.tr('{0} installs', [installs]),
                           style: textTheme.labelSmall?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
@@ -628,7 +629,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                           item.disabledReason.isNotEmpty) {
                         return item.disabledReason;
                       }
-                      return 'Disabled by policy';
+                      return context.tr('Disabled by policy');
                     }(),
                     style: textTheme.bodySmall?.copyWith(color: scheme.error),
                   ),
@@ -643,7 +644,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                         message: item.forceDisabled
                             ? (item.disabledReason.isNotEmpty
                                   ? item.disabledReason
-                                  : 'Disabled by policy')
+                                  : context.tr('Disabled by policy'))
                             : '',
                         child: FilledButton.icon(
                           onPressed: installing || item.forceDisabled
@@ -667,7 +668,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                                           Icons.hourglass_top_rounded,
                                           size: 14,
                                           color: scheme.onPrimary,
-                                          semanticLabel: 'Adding plugin',
+                                          semanticLabel: context.tr('Adding plugin'),
                                         )
                                       : CircularProgressIndicator(
                                           strokeWidth: 2,
@@ -675,7 +676,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                                         ),
                                 )
                               : const Icon(Icons.add_rounded, size: 15),
-                          label: Text(installing ? 'Adding…' : 'Add'),
+                          label: Text(installing ? context.tr('Adding…') : context.tr('Add')),
                         ),
                       )
                     else ...[
@@ -683,7 +684,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                         onPressed: () =>
                             onManagePlugin(installed.pluginKey.encode()),
                         icon: const Icon(Icons.tune_rounded, size: 15),
-                        label: const Text('Installed · Manage'),
+                        label: Text(context.tr('Installed · Manage')),
                       ),
                       if (update != null)
                         Builder(
@@ -702,7 +703,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                                 ? custom.disabledReason
                                 : (item.disabledReason.isNotEmpty
                                       ? item.disabledReason
-                                      : 'Disabled by policy');
+                                      : context.tr('Disabled by policy'));
                             final updateBundleId =
                                 custom?.bundleId.trim().isNotEmpty == true
                                 ? custom!.bundleId.trim()
@@ -727,7 +728,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                                           isUpgrade: true,
                                         ),
                                       ),
-                                child: const Text('Update'),
+                                child: Text(context.tr('Update')),
                               ),
                             );
                           },
@@ -735,14 +736,14 @@ class _MarketplaceItemCard extends StatelessWidget {
                     ],
                     TextButton(
                       onPressed: onPreview,
-                      child: const Text('Preview'),
+                      child: Text(context.tr('Preview')),
                     ),
                     if (item.effectiveDocsUrl.isNotEmpty)
                       TextButton(
                         onPressed: () => unawaited(
                           launchSafeMarketplaceDocsUrl(item.effectiveDocsUrl),
                         ),
-                        child: const Text('Docs'),
+                        child: Text(context.tr('Docs')),
                       ),
                   ],
                 ),

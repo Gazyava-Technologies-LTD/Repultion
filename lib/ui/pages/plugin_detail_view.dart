@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -461,14 +462,14 @@ class _PluginDetailViewState extends State<PluginDetailView> {
       confirmed = await showManagedDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('Uninstall ${plugin.effectiveDisplayName}?'),
+          title: Text(ctx.tr('Uninstall {0}?', [plugin.effectiveDisplayName])),
           content: Text(
-            'This removes "${plugin.effectiveDirName}" and disconnects its bundled skills, MCP servers, rules, and hooks.',
+            ctx.tr('This removes "{0}" and disconnects its bundled skills, MCP servers, rules, and hooks.', [plugin.effectiveDirName]),
           ),
           actions: [
             TextButton(
               onPressed: () => popRouteOnce(ctx, false),
-              child: const Text('Cancel'),
+              child: Text(ctx.tr('Cancel')),
             ),
             FilledButton(
               style: FilledButton.styleFrom(
@@ -476,7 +477,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 foregroundColor: Theme.of(ctx).colorScheme.onError,
               ),
               onPressed: () => popRouteOnce(ctx, true),
-              child: const Text('Uninstall'),
+              child: Text(ctx.tr('Uninstall')),
             ),
           ],
         ),
@@ -506,7 +507,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final submitted = await showManagedDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Connect ${provider.provider}'),
+        title: Text(ctx.tr('Connect {0}', [provider.provider])),
         content: SizedBox(
           width: 400,
           child: Column(
@@ -535,8 +536,8 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 autofocus: true,
                 decoration: agyFieldDecoration(
                   ctx,
-                  labelText: 'API key / token',
-                  hintText: 'Paste credential',
+                  labelText: ctx.tr('API key / token'),
+                  hintText: ctx.tr('Paste credential'),
                 ),
               ),
             ],
@@ -548,15 +549,15 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               onPressed: () => unawaited(
                 widget.controller.openExternalPluginUrl(provider.setupUrl),
               ),
-              child: const Text('Setup guide'),
+              child: Text(ctx.tr('Setup guide')),
             ),
           TextButton(
             onPressed: () => popRouteOnce(ctx),
-            child: const Text('Cancel'),
+            child: Text(ctx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(ctx, secretCtrl.text.trim()),
-            child: const Text('Connect'),
+            child: Text(ctx.tr('Connect')),
           ),
         ],
       ),
@@ -581,24 +582,24 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     final nextLabel = await showManagedDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Edit account label'),
+        title: Text(ctx.tr('Edit account label')),
         content: TextField(
           controller: labelCtrl,
           autofocus: true,
           decoration: agyFieldDecoration(
             ctx,
-            labelText: 'Label',
-            hintText: 'e.g. work, personal',
+            labelText: ctx.tr('Label'),
+            hintText: ctx.tr('e.g. work, personal'),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(ctx),
-            child: const Text('Cancel'),
+            child: Text(ctx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(ctx, labelCtrl.text.trim()),
-            child: const Text('Save'),
+            child: Text(ctx.tr('Save')),
           ),
         ],
       ),
@@ -620,7 +621,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
     await showManagedDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('${sidecar.effectiveDisplayName} logs'),
+        title: Text(ctx.tr('{0} logs', [sidecar.effectiveDisplayName])),
         content: SizedBox(
           width: 620,
           height: 380,
@@ -633,7 +634,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                   ),
                 )
               : logs.trim().isEmpty
-              ? const Center(child: Text('No logs recorded yet.'))
+              ? Center(child: Text(ctx.tr('No logs recorded yet.')))
               : SingleChildScrollView(
                   child: SelectableText(
                     logs,
@@ -648,7 +649,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         actions: [
           FilledButton(
             onPressed: () => popRouteOnce(ctx),
-            child: const Text('Close'),
+            child: Text(ctx.tr('Close')),
           ),
         ],
       ),
@@ -745,13 +746,13 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'No plugin found for "${widget.pluginKey}".',
+                      context.tr('No plugin found for "{0}".', [widget.pluginKey]),
                       textAlign: TextAlign.center,
                       style: textTheme.titleSmall,
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'If you just installed or created this plugin, refresh to reload discovery.',
+                      context.tr('If you just installed or created this plugin, refresh to reload discovery.'),
                       textAlign: TextAlign.center,
                       style: textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
@@ -767,11 +768,11 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                             _loadExtras(force: true);
                           },
                           icon: const Icon(Icons.refresh_rounded, size: 16),
-                          label: const Text('Refresh'),
+                          label: Text(context.tr('Refresh')),
                         ),
                         OutlinedButton(
                           onPressed: widget.onBack,
-                          child: const Text('Back to Plugins'),
+                          child: Text(context.tr('Back to Plugins')),
                         ),
                       ],
                     ),
@@ -793,7 +794,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
           TextButton.icon(
             onPressed: widget.onBack,
             icon: const Icon(Icons.arrow_back_rounded, size: 17),
-            label: const Text('Plugins'),
+            label: Text(context.tr('Plugins')),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -806,7 +807,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
             ),
           ),
           IconButton(
-            tooltip: 'Refresh plugin details',
+            tooltip: context.tr('Refresh plugin details'),
             onPressed: () {
               widget.controller.refreshPlugins();
               _loadExtras(force: true);
@@ -851,7 +852,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (plugin.suggestedPrompts.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'Suggested Prompts',
+                  context.tr('Suggested Prompts'),
                   icon: Icons.auto_awesome_outlined,
                 ),
                 const SizedBox(height: 6),
@@ -866,7 +867,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                   plugin.authRequired) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'Connected Accounts',
+                  context.tr('Connected Accounts'),
                   icon: Icons.account_circle_outlined,
                 ),
                 const SizedBox(height: 6),
@@ -883,7 +884,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (mcpWithVars.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'MCP Configuration',
+                  context.tr('MCP Configuration'),
                   icon: Icons.settings_input_component_outlined,
                 ),
                 const SizedBox(height: 6),
@@ -903,7 +904,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (plugin.skills.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'Skills (${plugin.skills.length})',
+                  context.tr('Skills ({0})', [plugin.skills.length]),
                   icon: Icons.auto_fix_high_rounded,
                 ),
                 const SizedBox(height: 6),
@@ -916,7 +917,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (plugin.mcpServers.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'MCP Servers (${plugin.mcpServers.length})',
+                  context.tr('MCP Servers ({0})', [plugin.mcpServers.length]),
                   icon: Icons.hub_outlined,
                 ),
                 const SizedBox(height: 6),
@@ -925,7 +926,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (plugin.agents.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'Agents (${plugin.agents.length})',
+                  context.tr('Agents ({0})', [plugin.agents.length]),
                   icon: Icons.groups_outlined,
                 ),
                 const SizedBox(height: 6),
@@ -934,7 +935,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (plugin.rules.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'Rules (${plugin.rules.length})',
+                  context.tr('Rules ({0})', [plugin.rules.length]),
                   icon: Icons.rule_rounded,
                 ),
                 const SizedBox(height: 6),
@@ -946,7 +947,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               ],
               if (plugin.hasHooks) ...[
                 const SizedBox(height: 16),
-                SectionTitle('Hooks', icon: Icons.webhook_rounded),
+                SectionTitle(context.tr('Hooks'), icon: Icons.webhook_rounded),
                 const SizedBox(height: 6),
                 buildHooksSection(
                   context,
@@ -959,7 +960,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (matchedSidecars.isNotEmpty || plugin.sidecars.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'UI Panels & Sidecars',
+                  context.tr('UI Panels & Sidecars'),
                   icon: Icons.space_dashboard_outlined,
                 ),
                 const SizedBox(height: 6),
@@ -975,7 +976,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (plugin.themes.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'Themes (${plugin.themes.length})',
+                  context.tr('Themes ({0})', [plugin.themes.length]),
                   icon: Icons.palette_outlined,
                 ),
                 const SizedBox(height: 6),
@@ -984,7 +985,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               if (_loadingGrants || permissionGrants.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 SectionTitle(
-                  'Permissions (${permissionGrants.length})',
+                  context.tr('Permissions ({0})', [permissionGrants.length]),
                   icon: Icons.shield_outlined,
                 ),
                 const SizedBox(height: 6),

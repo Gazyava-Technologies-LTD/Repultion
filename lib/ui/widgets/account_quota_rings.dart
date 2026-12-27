@@ -1,3 +1,4 @@
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -50,7 +51,7 @@ class AccountQuotaRings extends StatelessWidget {
   }) {
     final window = weekly ? 'weekly' : '5h';
     final label = weekly ? '7d' : '5h';
-    final title = weekly ? 'Weekly limit' : '5-hour limit';
+    final title = weekly ? context.tr('Weekly limit') : context.tr('5-hour limit');
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final snapshot = this.snapshot;
@@ -99,20 +100,20 @@ class AccountQuotaRings extends StatelessWidget {
     final updated = snapshot?.fetchedAt.toLocal();
     final tooltip = [
       if (fraction == null)
-        '$title · No data'
+        context.tr('{0} · No data', [title])
       else
-        '$title · $value left${limits.length > 1 ? ' (lowest)' : ''}',
+        context.tr('{0} · {1} left{2}', [title, value, limits.length > 1 ? context.tr(' (lowest)') : '']),
       for (final limit in limits)
         [
           if (limit.group.trim().isNotEmpty) limit.group.trim(),
           if (limits.length > 1)
-            '${_percent(limit.bucket.remainingFraction)} left',
-          if (limit.bucket.resetTime != null) limit.bucket.resetRelativeLabel,
+            context.tr('{0} left', [_percent(limit.bucket.remainingFraction)]),
+          if (limit.bucket.resetTime != null) limit.bucket.resetLabel(context.uiLanguage),
         ].join(' · '),
       if (snapshot == null && !selected)
-        'Click Refresh or switch to this account to check its limits.',
+        context.tr('Click Refresh or switch to this account to check its limits.'),
       if (updated != null)
-        'Last checked ${localizations.formatShortDate(updated)} · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(updated))}',
+        context.tr('Last checked {0} · {1}', [localizations.formatShortDate(updated), localizations.formatTimeOfDay(TimeOfDay.fromDateTime(updated))]),
     ].where((line) => line.isNotEmpty).join('\n');
 
     return Tooltip(

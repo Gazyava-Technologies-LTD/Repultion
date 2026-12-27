@@ -1,3 +1,4 @@
+import '../../l10n/strings.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -95,7 +96,7 @@ Future<bool> showDestructiveActionDialog({
                 TextButton(
                   autofocus: true,
                   onPressed: busy ? null : cancel,
-                  child: const Text('Cancel'),
+                  child: Text(context.tr('Cancel')),
                 ),
                 FilledButton(
                   style: FilledButton.styleFrom(
@@ -103,7 +104,7 @@ Future<bool> showDestructiveActionDialog({
                     foregroundColor: scheme.onError,
                   ),
                   onPressed: busy ? null : confirm,
-                  child: Text(busy ? 'Working…' : actionLabel),
+                  child: Text(busy ? context.tr('Working…') : actionLabel),
                 ),
               ],
             ),

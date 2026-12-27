@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,8 +27,8 @@ class TimelineEmptyState extends StatelessWidget {
             Text(
               message ??
                   (loading
-                      ? 'Loading conversation…'
-                      : 'Send a message to start this conversation.'),
+                      ? context.tr('Loading conversation…')
+                      : context.tr('Send a message to start this conversation.')),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
@@ -51,7 +52,7 @@ class ScrollToLatestButton extends StatelessWidget {
       right: 28,
       bottom: 14,
       child: Tooltip(
-        message: 'Scroll to latest message',
+        message: context.tr('Scroll to latest message'),
         child: FilledButton.tonal(
           onPressed: onPressed,
           style: FilledButton.styleFrom(
@@ -152,8 +153,8 @@ class _ConversationTurnNavigatorState extends State<ConversationTurnNavigator> {
     final turn = widget.turns[index];
     final active = _hoveredIndex == index || _focusedIndex == index;
     final tooltip = turn.preview.isNotEmpty
-        ? 'Turn ${turn.turnNumber} of $total: ${turn.preview}'
-        : 'Turn ${turn.turnNumber} of $total';
+        ? context.tr('Turn {0} of {1}: {2}', [turn.turnNumber, total, turn.preview])
+        : context.tr('Turn {0} of {1}', [turn.turnNumber, total]);
     return Semantics(
       button: true,
       child: Tooltip(

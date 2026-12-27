@@ -10,6 +10,7 @@ import 'core/agy_controller.dart';
 import 'core/agy_ffi.dart';
 import 'core/diag_reporter.dart';
 import 'core/models.dart' show PluginThemeInfo;
+import 'l10n/strings.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/code_syntax.dart';
@@ -100,6 +101,7 @@ class AgyClientApp extends StatefulWidget {
 class _AgyClientAppState extends State<AgyClientApp>
     with WidgetsBindingObserver {
   late final AppLifecycleListener _lifecycleListener;
+  late String _uiLanguage;
   late String _themeMode;
   late int _seedColorArgb;
   late bool _useDynamicColor;
@@ -145,6 +147,8 @@ class _AgyClientAppState extends State<AgyClientApp>
       onExitRequested: _onExitRequested,
     );
     final s = widget.controller.settings;
+    _uiLanguage = s.uiLanguage;
+    unawaited(widget.controller.setTrayMenuLanguage(_uiLanguage));
     _themeMode = s.themeMode;
     _seedColorArgb = s.seedColorArgb;
     _useDynamicColor = s.useDynamicColor;
@@ -181,6 +185,10 @@ class _AgyClientAppState extends State<AgyClientApp>
     final s = widget.controller.settings;
     final pt = widget.controller.activePluginTheme;
     final nextSig = _themeSignature(pt);
+    if (s.uiLanguage != _uiLanguage) {
+      setState(() => _uiLanguage = s.uiLanguage);
+      unawaited(widget.controller.setTrayMenuLanguage(_uiLanguage));
+    }
     if (s.themeMode != _themeMode ||
         s.seedColorArgb != _seedColorArgb ||
         s.useDynamicColor != _useDynamicColor ||
@@ -254,6 +262,9 @@ class _AgyClientAppState extends State<AgyClientApp>
       builder: (lightDynamic, darkDynamic) {
         return MaterialApp(
           title: 'Repultion',
+          locale: Locale(_uiLanguage),
+          supportedLocales: supportedUiLocales,
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
           debugShowCheckedModeBanner: false,
           themeMode: mode,
           theme: _getCachedTheme(Brightness.light, lightDynamic),

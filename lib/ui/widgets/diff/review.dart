@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../file_icon.dart';
 
@@ -544,7 +545,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                       const SizedBox(width: 5),
                       Flexible(
                         child: Text(
-                          '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                          context.tr(row.collapsedCount == 1 ? '+{0} more line' : '+{0} more lines', [row.collapsedCount]),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: textTheme.labelSmall?.copyWith(
@@ -565,7 +566,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                 _stepPill(
                   context,
                   label: '+10',
-                  tooltip: 'Show 10 lines down',
+                  tooltip: context.tr('Show 10 lines down'),
                   onTap: () => expandPartial(uri, row.hunkId, fromTop: true),
                 ),
               if (row.hasUpperContext && row.hasLowerContext)
@@ -574,7 +575,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                 _stepPill(
                   context,
                   label: '↑10',
-                  tooltip: 'Show 10 lines up',
+                  tooltip: context.tr('Show 10 lines up'),
                   onTap: () => expandPartial(uri, row.hunkId, fromTop: false),
                 ),
             ],
@@ -686,7 +687,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   ),
                   const SizedBox(width: 10),
                   Text(
-                    'Computing diff…',
+                    context.tr('Computing diff…'),
                     style: Theme.of(context).textTheme.labelSmall
                         ?.copyWith(color: scheme.onSurfaceVariant),
                   ),
@@ -1018,7 +1019,7 @@ class _ReviewFileActions extends StatelessWidget {
         if (onAcceptFile != null) ...[
           const SizedBox(width: 6),
           Tooltip(
-            message: f.accepted ? 'Accepted (click to unmark)' : 'Accept file',
+            message: f.accepted ? context.tr('Accepted (click to unmark)') : context.tr('Accept file'),
             child: InkWell(
               borderRadius: BorderRadius.circular(6),
               onTap: () => onAcceptFile!(),
@@ -1038,7 +1039,7 @@ class _ReviewFileActions extends StatelessWidget {
         if (onRevertFile != null) ...[
           const SizedBox(width: 2),
           Tooltip(
-            message: 'Revert file changes',
+            message: context.tr('Revert file changes'),
             child: InkWell(
               borderRadius: BorderRadius.circular(6),
               onTap: () => onRevertFile!(),
@@ -1055,7 +1056,7 @@ class _ReviewFileActions extends StatelessWidget {
         ],
         const SizedBox(width: 4),
         Tooltip(
-          message: 'Copy path',
+          message: context.tr('Copy path'),
           child: InkWell(
             borderRadius: BorderRadius.circular(6),
             onTap: onCopyPath,
@@ -1071,7 +1072,7 @@ class _ReviewFileActions extends StatelessWidget {
         ),
         const SizedBox(width: 2),
         Tooltip(
-          message: 'Open file',
+          message: context.tr('Open file'),
           child: InkWell(
             borderRadius: BorderRadius.circular(6),
             onTap: onOpenFile,
@@ -1126,7 +1127,7 @@ class _ReviewHunkActions extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Hunk ${index + 1}',
+                    context.tr('Hunk {0}', [index + 1]),
                     maxLines: 1,
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       fontSize: 10.5,
@@ -1157,7 +1158,7 @@ class _ReviewHunkActions extends StatelessWidget {
                               ),
                               const SizedBox(width: 3),
                               Text(
-                                hunkAccepted ? 'Accepted' : 'Accept',
+                                hunkAccepted ? context.tr('Accepted') : context.tr('Accept'),
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(fontSize: 10.5, color: added),
                               ),
@@ -1180,7 +1181,7 @@ class _ReviewHunkActions extends StatelessWidget {
                               Icon(Icons.undo_rounded, size: 12, color: removed),
                               const SizedBox(width: 3),
                               Text(
-                                'Revert',
+                                context.tr('Revert'),
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(fontSize: 10.5, color: removed),
                               ),

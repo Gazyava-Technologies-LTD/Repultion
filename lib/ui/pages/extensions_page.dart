@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -133,7 +134,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     super.initState();
     _tab = widget.initialTab;
     _selectedPluginId = widget.initialPluginId;
-    if (_tab == 2) _localCustomizations = loadLocalCustomizations();
+    if (_tab == 2) _localCustomizations = loadLocalCustomizations(widget.controller.settings.uiLanguage);
     _lastMarketSearchQuery = _marketSearchCtrl.text.trim();
     _marketSearchCtrl.addListener(_onMarketplaceSearchChanged);
     _revealTab();
@@ -146,7 +147,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     if (oldWidget.initialTab != widget.initialTab &&
         _tab != widget.initialTab) {
       _tab = widget.initialTab;
-      if (_tab == 2) _localCustomizations = loadLocalCustomizations();
+      if (_tab == 2) _localCustomizations = loadLocalCustomizations(widget.controller.settings.uiLanguage);
       _revealTab();
       _scheduleMarketplaceLoadIfNeeded();
     }
@@ -242,7 +243,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
           children: [
             if (widget.sidebarCollapsed) ...[
               IconButton(
-                tooltip: 'Expand sidebar (Ctrl+B)',
+                tooltip: context.tr('Expand sidebar (Ctrl+B)'),
                 onPressed: widget.onToggleSidebar,
                 icon: const Icon(Icons.view_sidebar_outlined, size: 19),
               ),
@@ -250,7 +251,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
             ],
             if (compact)
               IconButton(
-                tooltip: 'Chat',
+                tooltip: context.tr('Chat'),
                 onPressed: widget.onBackToChat,
                 icon: const Icon(Icons.arrow_back_rounded),
               )
@@ -258,12 +259,12 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               TextButton.icon(
                 onPressed: widget.onBackToChat,
                 icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                label: const Text('Chat'),
+                label: Text(context.tr('Chat')),
               ),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                _tab == 3 ? 'Automations' : 'Plugins & Tools',
+                _tab == 3 ? context.tr('Automations') : context.tr('Plugins & Tools'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleMedium
@@ -279,7 +280,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                     ? () {
                         if (_tab == 2) {
                           setState(() {
-                            _localCustomizations = loadLocalCustomizations();
+                            _localCustomizations = loadLocalCustomizations(widget.controller.settings.uiLanguage);
                           });
                         }
                         if (_tab == 4) {
@@ -296,7 +297,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                     : null;
                 if (compact) {
                   return IconButton(
-                    tooltip: 'Refresh',
+                    tooltip: context.tr('Refresh'),
                     onPressed: refresh,
                     icon: const Icon(Icons.refresh_rounded),
                   );
@@ -304,7 +305,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 return TextButton.icon(
                   onPressed: refresh,
                   icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('Refresh'),
+                  label: Text(context.tr('Refresh')),
                 );
               },
             ),
@@ -333,25 +334,25 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                   _pillTab(
                     context,
                     0,
-                    'MCP Servers (${ctrl.mcpServers.length})',
+                    context.tr('MCP Servers ({0})', [ctrl.mcpServers.length]),
                   ),
-                  _pillTab(context, 1, 'Plugins (${ctrl.plugins.length})'),
+                  _pillTab(context, 1, context.tr('Plugins ({0})', [ctrl.plugins.length])),
                   _pillTab(
                     context,
                     2,
-                    'Customizations (${ctrl.skills.length + ctrl.rules.length + ctrl.workflows.length})',
+                    context.tr('Customizations ({0})', [ctrl.skills.length + ctrl.rules.length + ctrl.workflows.length]),
                   ),
                   _pillTab(
                     context,
                     3,
-                    'Automation (${ctrl.triggers.length + ctrl.sidecars.length})',
+                    context.tr('Automation ({0})', [ctrl.triggers.length + ctrl.sidecars.length]),
                   ),
                   _pillTab(
                     context,
                     4,
                     marketCount == 0
-                        ? 'Marketplace'
-                        : 'Marketplace ($marketCount)',
+                        ? context.tr('Marketplace')
+                        : context.tr('Marketplace ({0})', [marketCount]),
                   ),
                 ],
               ),
@@ -441,7 +442,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               setState(() {
                 _tab = idx;
                 if (idx != 1) _selectedPluginId = null;
-                if (idx == 2) _localCustomizations = loadLocalCustomizations();
+                if (idx == 2) _localCustomizations = loadLocalCustomizations(widget.controller.settings.uiLanguage);
               });
               widget.onTabChanged?.call(idx);
               if (idx != 1) widget.onPluginSelected?.call(null);

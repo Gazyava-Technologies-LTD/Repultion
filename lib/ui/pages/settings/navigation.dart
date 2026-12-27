@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show listEquals;
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,7 +31,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
     (
       SettingsPageId.general, Icons.tune_rounded,
       'General',
-      'permissions interface layout knowledge work software engineering input box voice '
+      'language valoda saskarne atļaujas izkārtojums balss mikrofons ievade ziņojumi permissions interface layout knowledge work software engineering input box voice '
           'microphone speech whisper stt dictation audio '
           'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
           'non-workspace file access queue queued messages send message ctrl+enter',
@@ -38,13 +39,13 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
     (
       SettingsPageId.application, Icons.apps_rounded,
       'Application',
-      'prevent sleep auto-start language_server remote control version server logs updates '
+      'serveris versija atjauninājumi attālā vadība prevent sleep auto-start language_server remote control version server logs updates '
           'check for updates app update ota region fix wsl ssh connect host backends folder binary path',
     ),
     (
       SettingsPageId.appearance, Icons.palette_outlined,
       'Appearance',
-      'theme mode dark light use system dynamic color code font size chat display '
+      'motīvs krāsa fonts sarunas theme mode dark light use system dynamic color code font size chat display '
           'thinking blocks tool execution steps context window indicator conversation width',
     ),
     (
@@ -55,18 +56,18 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
     (
       SettingsPageId.notifications, Icons.notifications_none_rounded,
       'Notifications',
-      'alerts sound agent completed task permission question prompts',
+      'skaņas alerts sound agent completed task permission question prompts',
     ),
-    (SettingsPageId.models, Icons.auto_awesome_outlined, 'Models', 'quota usage gemini claude default'),
+    (SettingsPageId.models, Icons.auto_awesome_outlined, 'Models', 'kvotas patēriņš quota usage gemini claude default'),
     (
       SettingsPageId.environment, Icons.computer_rounded,
       'Environment',
-      'local cloud workspace cli default execution target language server logs diagnostics',
+      'mākonis darbvieta žurnāli local cloud workspace cli default execution target language server logs diagnostics',
     ),
     (
       SettingsPageId.browser, Icons.language_rounded,
       'Browser',
-      'web subagent headless use ai credits billing',
+      'kredīti norēķini web subagent headless use ai credits billing',
     ),
   ];
 
@@ -105,24 +106,24 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
         .toList();
     bool matches(String label) => terms.every(label.toLowerCase().contains);
     final filteredNav = _navEntries
-        .where((e) => matches('${e.$3} ${e.$4}'))
+        .where((e) => matches('${e.$3} ${context.tr(e.$3)} ${e.$4}'))
         .toList();
     final filteredProjects = shownProjects
         .where((proj) => matches(proj.name))
         .toList();
     final showNotInProject = matches(
-      'conversations customizations skills rules workflows',
+      'sarunas pielāgojumi prasmes kārtulas conversations customizations skills rules workflows',
     );
     final showAccountInSearch =
         q.isNotEmpty &&
-        matches('account accounts authentication google pro sign in sign out');
+        matches('konts konti pierakstīties izrakstīties account accounts authentication google pro sign in sign out');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AgySearchField(
           controller: _searchCtrl,
-          hintText: 'Search settings',
+          hintText: context.tr('Search settings'),
           onChanged: (v) => setState(() => _searchQuery = v.trim()),
         ),
         const SizedBox(height: 8),
@@ -136,18 +137,18 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Text(
-                    'No settings found',
+                    context.tr('No settings found'),
                     style: Theme.of(context).textTheme.bodyMedium
                         ?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
               if (filteredNav.isNotEmpty || showAccountInSearch) ...[
-                _navSectionTitle(context, 'Settings'),
+                _navSectionTitle(context, context.tr('Settings')),
                 for (final entry in filteredNav)
                   _leftNavItem(
                     context,
                     icon: entry.$2,
-                    label: entry.$3,
+                    label: context.tr(entry.$3),
                     selected: widget.activePage == entry.$1,
                     onTap: () => widget.onSelect(entry.$1),
                   ),
@@ -155,7 +156,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                   _leftNavItem(
                     context,
                     icon: Icons.person_outline_rounded,
-                    label: 'Account',
+                    label: context.tr('Account'),
                     selected: widget.activePage == SettingsPageId.account,
                     onTap: () => widget.onSelect(SettingsPageId.account),
                   ),
@@ -163,7 +164,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
               if (filteredProjects.isNotEmpty) ...[
                 if (filteredNav.isNotEmpty || showAccountInSearch)
                   const SizedBox(height: 12),
-                _navSectionTitle(context, 'Projects'),
+                _navSectionTitle(context, context.tr('Projects')),
                 for (final proj in filteredProjects)
                   _leftNavItem(
                     context,
@@ -181,7 +182,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                     icon: _showAllProjects
                         ? Icons.expand_less_rounded
                         : Icons.expand_more_rounded,
-                    label: _showAllProjects ? 'Show Less' : 'Show All',
+                    label: _showAllProjects ? context.tr('Show Less') : context.tr('Show All'),
                     muted: true,
                     selected: false,
                     onTap: () =>
@@ -193,11 +194,11 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                     showAccountInSearch ||
                     filteredProjects.isNotEmpty)
                   const SizedBox(height: 12),
-                _navSectionTitle(context, 'Not in Project'),
+                _navSectionTitle(context, context.tr('Not in Project')),
                 _leftNavItem(
                   context,
                   icon: Icons.forum_outlined,
-                  label: 'Conversations',
+                  label: context.tr('Conversations'),
                   selected: widget.activePage == SettingsPageId.conversations,
                   onTap: () => widget.onSelect(SettingsPageId.conversations),
                 ),
@@ -227,7 +228,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
         ? auth.userName
         : (auth.userEmail.isNotEmpty
               ? auth.userEmail
-              : activeAcct.displayTitle);
+              : activeAcct.displayTitleFor(context.uiLanguage));
     final displayEmail = auth.userEmail.isNotEmpty
         ? auth.userEmail
         : activeAcct.email;

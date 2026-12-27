@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -44,28 +45,28 @@ class FilePreviews {
           final scheme = Theme.of(dialogContext).colorScheme;
           return AlertDialog(
             scrollable: true,
-            title: const Text('Open executable file?'),
+            title: Text(dialogContext.tr('Open executable file?')),
             content: Text(
-              '"$fileName" is an executable file or script. Opening it externally may run arbitrary code on your computer.\n\n$fsPath',
+              dialogContext.tr('"{0}" is an executable file or script. Opening it externally may run arbitrary code on your computer.\n\n{1}', [fileName, fsPath]),
             ),
             actions: [
               TextButton(
                 onPressed: () =>
                     Navigator.of(dialogContext).pop(_ExternalOpenAction.cancel),
-                child: const Text('Cancel'),
+                child: Text(dialogContext.tr('Cancel')),
               ),
               FilledButton.tonal(
                 autofocus: true,
                 onPressed: () =>
                     Navigator.of(dialogContext).pop(_ExternalOpenAction.reveal),
-                child: const Text('Reveal in folder'),
+                child: Text(dialogContext.tr('Reveal in folder')),
               ),
               TextButton(
                 autofocus: false,
                 style: TextButton.styleFrom(foregroundColor: scheme.error),
                 onPressed: () =>
                     Navigator.of(dialogContext).pop(_ExternalOpenAction.run),
-                child: const Text('Run anyway'),
+                child: Text(dialogContext.tr('Run anyway')),
               ),
             ],
           );
@@ -123,7 +124,7 @@ class FilePreviews {
                     maxPx: 2560,
                   ),
                   errorBuilder: (_, _, _) => Text(
-                    'Unable to load image.',
+                    context.tr('Unable to load image.'),
                     style: textTheme.bodySmall?.copyWith(color: scheme.error),
                   ),
                 ),
@@ -147,7 +148,7 @@ class FilePreviews {
               TextButton.icon(
                 onPressed: () => _revealInFileManager(fsPath),
                 icon: const Icon(Icons.folder_open_outlined, size: 15),
-                label: const Text('Reveal'),
+                label: Text(context.tr('Reveal')),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
@@ -156,7 +157,7 @@ class FilePreviews {
               FilledButton.tonalIcon(
                 onPressed: () => _openExternally(context, fsPath),
                 icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                label: const Text('Open'),
+                label: Text(context.tr('Open')),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
@@ -210,15 +211,14 @@ class FilePreviews {
               ),
               const SizedBox(height: 4),
               Text(
-                '${ext.isNotEmpty ? ext.substring(1).toUpperCase() : 'Binary'} file'
-                '${sizeLabel.isNotEmpty ? ' · $sizeLabel' : ''}',
+                context.tr('{0} file{1}', [ext.isNotEmpty ? ext.substring(1).toUpperCase() : context.tr('Binary'), sizeLabel.isNotEmpty ? ' · $sizeLabel' : '']),
                 style: textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
               ),
               const SizedBox(height: 6),
               Text(
-                'This file cannot be displayed in the text editor.',
+                context.tr('This file cannot be displayed in the text editor.'),
                 textAlign: TextAlign.center,
                 style: textTheme.labelSmall?.copyWith(
                   color: scheme.onSurfaceVariant,
@@ -233,12 +233,12 @@ class FilePreviews {
                   OutlinedButton.icon(
                     onPressed: () => _revealInFileManager(fsPath),
                     icon: const Icon(Icons.folder_open_outlined, size: 16),
-                    label: const Text('Reveal in File Manager'),
+                    label: Text(context.tr('Reveal in File Manager')),
                   ),
                   FilledButton.tonalIcon(
                     onPressed: () => _openExternally(context, fsPath),
                     icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                    label: const Text('Open Externally'),
+                    label: Text(context.tr('Open Externally')),
                   ),
                 ],
               ),
@@ -292,8 +292,8 @@ class FilePreviews {
           final added = readController().appendToChatDraft(note);
           if (added && context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Added selection comment to chat draft'),
+              SnackBar(
+                content: Text(context.tr('Added selection comment to chat draft')),
                 duration: Duration(seconds: 2),
               ),
             );
@@ -326,7 +326,7 @@ class FilePreviews {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Select any text to add review feedback, or proceed.',
+                  context.tr('Select any text to add review feedback, or proceed.'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall
@@ -335,7 +335,7 @@ class FilePreviews {
               ),
               const SizedBox(width: 8),
               FilledButton(
-                onPressed: () => readController().sendMessage('Proceed'),
+                onPressed: () => readController().sendMessage(context.tr('Proceed')),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(
@@ -343,7 +343,7 @@ class FilePreviews {
                     vertical: 6,
                   ),
                 ),
-                child: const Text('Proceed'),
+                child: Text(context.tr('Proceed')),
               ),
             ],
           ),
@@ -620,7 +620,7 @@ class _NotebookPreviewBodyState extends State<_NotebookPreviewBody> {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Text(
-            'Could not parse notebook JSON: $error',
+            context.tr('Could not parse notebook JSON: {0}', [error]),
             style: textTheme.bodySmall?.copyWith(color: scheme.error),
           ),
         ),
@@ -630,7 +630,7 @@ class _NotebookPreviewBodyState extends State<_NotebookPreviewBody> {
     if (cells.isEmpty) {
       return Center(
         child: Text(
-          'Empty notebook.',
+          context.tr('Empty notebook.'),
           style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
         ),
       );
@@ -761,7 +761,7 @@ class _NotebookCellState extends State<_NotebookCell> {
                 visualDensity: VisualDensity.compact,
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               ),
-              child: Text(expanded ? 'Show less' : 'Show more'),
+              child: Text(expanded ? context.tr('Show less') : context.tr('Show more')),
             ),
           ),
       ],
@@ -875,7 +875,7 @@ class _NotebookCellState extends State<_NotebookCell> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Unable to decode notebook image.',
+                              context.tr('Unable to decode notebook image.'),
                               style: textTheme.labelSmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),

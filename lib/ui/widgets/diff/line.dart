@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../code/metrics.dart';
 import '../code/highlighting.dart';
 import 'computation.dart';
@@ -291,8 +292,8 @@ class _DiffLineRowState extends State<DiffLineRow> {
                             }
                             return Tooltip(
                               message: widget.row.kind == DiffRowKind.removed
-                                  ? 'Comment on original line ${widget.lineNo}'
-                                  : 'Comment on line ${widget.lineNo}',
+                                  ? context.tr('Comment on original line {0}', [widget.lineNo])
+                                  : context.tr('Comment on line {0}', [widget.lineNo]),
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(4),
                                 onTap: widget.onToggleComment,
@@ -392,8 +393,8 @@ class DiffLineComment extends StatelessWidget {
               style: Theme.of(context).textTheme.bodySmall,
               decoration: InputDecoration(
                 hintText: isOriginalLine
-                    ? 'Comment on original line $lineNo for agent…'
-                    : 'Comment on line $lineNo for agent…',
+                    ? context.tr('Comment on original line {0} for agent…', [lineNo])
+                    : context.tr('Comment on line {0} for agent…', [lineNo]),
                 border: InputBorder.none,
                 isDense: true,
               ),
@@ -406,7 +407,7 @@ class DiffLineComment extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             ),
-            child: const Text('Add'),
+            child: Text(context.tr('Add')),
           ),
           const SizedBox(width: 2),
           IconButton(

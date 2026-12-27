@@ -1,3 +1,4 @@
+import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -83,7 +84,7 @@ class SidebarLists extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
           child: Text(
-            'Pinned',
+            context.tr('Pinned'),
             style: Theme.of(context).textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,
               fontWeight: FontWeight.w600,
@@ -104,8 +105,8 @@ class SidebarLists extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(12, 24, 12, 12),
           child: Text(
             ctrl.serverStatus.isRunning
-                ? 'No conversations yet'
-                : 'Waiting for language_server…',
+                ? context.tr('No conversations yet')
+                : context.tr('Waiting for language_server…'),
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: scheme.onSurfaceVariant),

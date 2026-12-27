@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -290,7 +291,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
     ctrl.setInAppNotice(
       item!.disabledReason.isNotEmpty
           ? item.disabledReason
-          : 'This plugin is disabled by policy.',
+          : context.tr('This plugin is disabled by policy.'),
     );
     return false;
   }
@@ -313,7 +314,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
       ctrl.setInAppNotice(
         resolvedItem!.disabledReason.isNotEmpty
             ? resolvedItem.disabledReason
-            : 'This plugin is disabled by policy.',
+            : context.tr('This plugin is disabled by policy.'),
       );
       return false;
     }
@@ -342,7 +343,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
           return AlertDialog(
             scrollable: true,
             title: Text(
-              isUpgrade ? 'Update $displayName?' : 'Install $displayName?',
+              isUpgrade ? ctx.tr('Update {0}?', [displayName]) : ctx.tr('Install {0}?', [displayName]),
             ),
             content: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 460),
@@ -380,7 +381,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Warning: This plugin includes hooks that can run arbitrary commands.',
+                              ctx.tr('Warning: This plugin includes hooks that can run arbitrary commands.'),
                               style: textTheme.bodySmall?.copyWith(
                                 color: scheme.onErrorContainer,
                                 fontWeight: FontWeight.w600,
@@ -393,7 +394,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
                   ],
                   const SizedBox(height: 12),
                   Text(
-                    'Components',
+                    ctx.tr('Components'),
                     style: textTheme.labelMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -413,7 +414,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
                     )
                   else
                     Text(
-                      'Component details unavailable from preview.',
+                      ctx.tr('Component details unavailable from preview.'),
                       style: textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -421,14 +422,14 @@ Future<bool> confirmAndInstallMarketplaceItem(
                   if (mcpServers.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
-                      'MCP servers: ${mcpServers.map((s) => s.effectiveName).where((s) => s.isNotEmpty).join(', ')}',
+                      ctx.tr('MCP servers: {0}', [mcpServers.map((s) => s.effectiveName).where((s) => s.isNotEmpty).join(', ')]),
                       style: textTheme.bodySmall,
                     ),
                   ],
                   if (sidecars.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(
-                      'Sidecars: ${sidecars.map((s) => s.effectiveDisplayName).where((s) => s.isNotEmpty).join(', ')}',
+                      ctx.tr('Sidecars: {0}', [sidecars.map((s) => s.effectiveDisplayName).where((s) => s.isNotEmpty).join(', ')]),
                       style: textTheme.bodySmall,
                     ),
                   ],
@@ -440,7 +441,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
                 onPressed: submitted
                     ? null
                     : () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancel'),
+                child: Text(ctx.tr('Cancel')),
               ),
               FilledButton(
                 style: hasHooks
@@ -455,7 +456,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
                         setState(() => submitted = true);
                         Navigator.of(ctx).pop(true);
                       },
-                child: Text(isUpgrade ? 'Update' : 'Install'),
+                child: Text(isUpgrade ? ctx.tr('Update') : ctx.tr('Install')),
               ),
             ],
           );
@@ -602,9 +603,9 @@ class _InlinePluginMarketplaceCardState
         ? installed!.effectiveVersion
         : (item?.version ?? _preview?.effectiveVersion ?? '');
     final kindLabel = switch (item?.kind) {
-      'bundle' => 'Bundle',
-      'skill' => 'Skill',
-      _ => installed?.isBundle == true ? 'Bundle' : 'Plugin',
+      'bundle' => context.tr('Bundle'),
+      'skill' => context.tr('Skill'),
+      _ => installed?.isBundle == true ? context.tr('Bundle') : context.tr('Plugin'),
     };
     final installsLabel = item != null ? formatInstallCount(item.installCount) : '';
     final componentSummary = preview?.componentSummary ?? '';
@@ -674,7 +675,7 @@ class _InlinePluginMarketplaceCardState
                                   (preview?.hasHooks ?? false) ||
                                   (update?.customization?.hasHooks ?? false))
                                 _MetaPill(
-                                  label: 'Hooks',
+                                  label: context.tr('Hooks'),
                                   background: scheme.errorContainer,
                                   foreground: scheme.onErrorContainer,
                                 ),
@@ -697,7 +698,7 @@ class _InlinePluginMarketplaceCardState
                               children: [
                                 if (authorName.isNotEmpty)
                                   Text(
-                                    'by $authorName',
+                                    context.tr('by {0}', [authorName]),
                                     style: textTheme.labelSmall?.copyWith(
                                       color: scheme.onSurfaceVariant,
                                     ),
@@ -742,7 +743,7 @@ class _InlinePluginMarketplaceCardState
                 ] else if (_loading) ...[
                   const SizedBox(height: 10),
                   Text(
-                    'Loading plugin details…',
+                    context.tr('Loading plugin details…'),
                     style: textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -781,7 +782,7 @@ class _InlinePluginMarketplaceCardState
                           item!.disabledReason.isNotEmpty) {
                         return item.disabledReason;
                       }
-                      return 'Disabled by policy';
+                      return context.tr('Disabled by policy');
                     }(),
                     style: textTheme.bodySmall?.copyWith(color: scheme.error),
                   ),
@@ -822,7 +823,7 @@ class _InlinePluginMarketplaceCardState
     if (installed == null) {
       final disabledReason = _item?.disabledReason.isNotEmpty == true
           ? _item!.disabledReason
-          : 'Disabled by policy';
+          : context.tr('Disabled by policy');
       return [
         Tooltip(
           message: _item?.forceDisabled == true ? disabledReason : '',
@@ -843,10 +844,10 @@ class _InlinePluginMarketplaceCardState
                 ? _ReducedMotionSpinner(
                     size: 14,
                     color: scheme.onPrimary,
-                    semanticLabel: 'Adding plugin',
+                    semanticLabel: context.tr('Adding plugin'),
                   )
                 : const Icon(Icons.add_rounded, size: 16),
-            label: Text(isInstalling ? 'Adding…' : 'Add'),
+            label: Text(isInstalling ? context.tr('Adding…') : context.tr('Add')),
           ),
         ),
         if (itemHasDocs)
@@ -857,7 +858,7 @@ class _InlinePluginMarketplaceCardState
                       ctrl.openExternalPluginUrl(_item!.effectiveDocsUrl),
                     ),
             icon: const Icon(Icons.open_in_new_rounded, size: 15),
-            label: const Text('Docs'),
+            label: Text(context.tr('Docs')),
           ),
       ];
     }
@@ -873,7 +874,7 @@ class _InlinePluginMarketplaceCardState
               ? null
               : () => unawaited(ctrl.togglePluginEnabled(installed, true)),
           icon: const Icon(Icons.power_settings_new_rounded, size: 16),
-          label: const Text('Enable'),
+          label: Text(context.tr('Enable')),
         ),
       );
     } else {
@@ -894,7 +895,7 @@ class _InlinePluginMarketplaceCardState
               ),
               const SizedBox(width: 5),
               Text(
-                'Installed',
+                context.tr('Installed'),
                 style: textTheme.labelMedium?.copyWith(
                   color: scheme.onPrimaryContainer,
                   fontWeight: FontWeight.w600,
@@ -913,7 +914,7 @@ class _InlinePluginMarketplaceCardState
               ? null
               : () => widget.onOpenPlugin!(installed.pluginKey.encode()),
           icon: const Icon(Icons.login_rounded, size: 16),
-          label: const Text('Sign in'),
+          label: Text(context.tr('Sign in')),
         ),
       );
     }
@@ -926,7 +927,7 @@ class _InlinePluginMarketplaceCardState
           ? update.customization!.disabledReason
           : (_item?.forceDisabled == true && _item!.disabledReason.isNotEmpty
                 ? _item!.disabledReason
-                : 'Disabled by policy');
+                : context.tr('Disabled by policy'));
       actions.add(
         Tooltip(
           message: policyBlocked ? updateReason : '',
@@ -946,8 +947,8 @@ class _InlinePluginMarketplaceCardState
             icon: const Icon(Icons.system_update_alt_rounded, size: 16),
             label: Text(
               update.latestVersion.isNotEmpty
-                  ? 'Update to v${update.latestVersion}'
-                  : 'Update',
+                  ? context.tr('Update to v{0}', [update.latestVersion])
+                  : context.tr('Update'),
             ),
           ),
         ),
@@ -959,7 +960,7 @@ class _InlinePluginMarketplaceCardState
         OutlinedButton.icon(
           onPressed: () => widget.onOpenPlugin!(installed.pluginKey.encode()),
           icon: const Icon(Icons.tune_rounded, size: 15),
-          label: const Text('Manage'),
+          label: Text(context.tr('Manage')),
         ),
       );
     }
@@ -1029,11 +1030,11 @@ class InlineCustomizationPill extends StatelessWidget {
         : scheme.onSecondaryContainer;
 
     return Tooltip(
-      message: 'Open $label in Plugins Manager',
+      message: context.tr('Open {0} in Plugins Manager', [label]),
       waitDuration: const Duration(milliseconds: 400),
       child: Semantics(
         button: true,
-        label: 'Open plugin $label',
+        label: context.tr('Open plugin {0}', [label]),
         child: Material(
           color: bg,
           borderRadius: BorderRadius.circular(7),
@@ -1100,11 +1101,11 @@ class InlineSidecarPill extends StatelessWidget {
     final fg = scheme.onTertiaryContainer;
 
     return Tooltip(
-      message: running ? 'Open live panel: $label' : 'Open panel: $label',
+      message: running ? context.tr('Open live panel: {0}', [label]) : context.tr('Open panel: {0}', [label]),
       waitDuration: const Duration(milliseconds: 400),
       child: Semantics(
         button: true,
-        label: 'Open sidecar panel $label',
+        label: context.tr('Open sidecar panel {0}', [label]),
         child: Material(
           color: bg,
           borderRadius: BorderRadius.circular(7),
@@ -1172,11 +1173,11 @@ class InlineConversationPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
-      message: 'Open conversation',
+      message: context.tr('Open conversation'),
       waitDuration: const Duration(milliseconds: 400),
       child: Semantics(
         button: true,
-        label: 'Open conversation $label',
+        label: context.tr('Open conversation {0}', [label]),
         child: Material(
           color: scheme.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(7),
@@ -1238,7 +1239,7 @@ class _ReducedMotionSpinner extends StatelessWidget {
               Icons.hourglass_top_rounded,
               size: size,
               color: effectiveColor,
-              semanticLabel: semanticLabel,
+              semanticLabel: context.tr(semanticLabel),
             )
           : CircularProgressIndicator(strokeWidth: 1.8, color: effectiveColor),
     );
@@ -1331,7 +1332,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
             width: 640,
             height: 420,
             child: html.isEmpty
-                ? const Center(child: Text('No HTML returned for this MCP App resource.'))
+                ? Center(child: Text(ctx.tr('No HTML returned for this MCP App resource.')))
                 : SingleChildScrollView(
                     child: SelectableText(
                       html,
@@ -1350,11 +1351,11 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                   Clipboard.setData(ClipboardData(text: html));
                 },
                 icon: const Icon(Icons.copy_rounded, size: 15),
-                label: const Text('Copy'),
+                label: Text(ctx.tr('Copy')),
               ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Close'),
+              child: Text(ctx.tr('Close')),
             ),
           ],
         ),
@@ -1386,14 +1387,14 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
       if (!isCurrent()) return;
       if (resp == null) {
         setState(() {
-          _rerunError = 'Re-run returned no response.';
+          _rerunError = context.tr('Re-run returned no response.');
         });
         return;
       }
       final rawJson = resp['callToolResultJson']?.toString() ?? '';
       if (rawJson.trim().isEmpty) {
         setState(() {
-          _rerunError = 'Re-run returned an empty MCP result.';
+          _rerunError = context.tr('Re-run returned an empty MCP result.');
         });
         return;
       }
@@ -1402,13 +1403,13 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
         decoded = jsonDecode(rawJson);
       } on FormatException {
         setState(() {
-          _rerunError = 'Re-run returned invalid JSON.';
+          _rerunError = context.tr('Re-run returned invalid JSON.');
         });
         return;
       }
       if (decoded is! Map<String, dynamic>) {
         setState(() {
-          _rerunError = 'Re-run returned an unexpected MCP result format.';
+          _rerunError = context.tr('Re-run returned an unexpected MCP result format.');
         });
         return;
       }
@@ -1433,7 +1434,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
       reportCaughtError('MCP_APP_RERUN', e, st, 'DEBUG');
       if (isCurrent()) {
         setState(() {
-          _rerunError = 'Re-run failed: $e';
+          _rerunError = context.tr('Re-run failed: {0}', [e]);
         });
       }
     } finally {
@@ -1454,7 +1455,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
         : appView.textContent;
     final title = appView.auxPaneTitle.isNotEmpty
         ? appView.auxPaneTitle
-        : (widget.toolName.isNotEmpty ? widget.toolName : 'MCP App');
+        : (widget.toolName.isNotEmpty ? widget.toolName : context.tr('MCP App'));
 
     return Padding(
       padding: const EdgeInsets.only(top: 8),
@@ -1509,13 +1510,13 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                       TextButton.icon(
                         onPressed: widget.onOpenInSidePane,
                         icon: const Icon(Icons.view_sidebar_outlined, size: 14),
-                        label: const Text('Open in Side Pane'),
+                        label: Text(context.tr('Open in Side Pane')),
                       ),
                     if (widget.controller != null)
                       TextButton.icon(
                         onPressed: _loadingHtml ? null : _inspectHtml,
                         icon: const Icon(Icons.code_rounded, size: 14),
-                        label: const Text('Inspect HTML'),
+                        label: Text(context.tr('Inspect HTML')),
                       ),
                     if (widget.controller != null && widget.toolName.isNotEmpty)
                       TextButton.icon(
@@ -1523,11 +1524,11 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                         icon: _rerunning
                             ? const _ReducedMotionSpinner(size: 12)
                             : const Icon(Icons.refresh_rounded, size: 14),
-                        label: const Text('Re-run'),
+                        label: Text(context.tr('Re-run')),
                       ),
                     if (structured != null)
                       IconButton(
-                        tooltip: _showRawJson ? 'Structured view' : 'Raw JSON',
+                        tooltip: _showRawJson ? context.tr('Structured view') : context.tr('Raw JSON'),
                         onPressed: () => setState(() => _showRawJson = !_showRawJson),
                         icon: Icon(
                           _showRawJson
@@ -1589,7 +1590,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                   )
                 else
                   Text(
-                    'Interactive MCP App ready (${widget.serverName}).',
+                    context.tr('Interactive MCP App ready ({0}).', [widget.serverName]),
                     style: textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -1656,7 +1657,7 @@ class _StructuredContentView extends StatelessWidget {
         if (data.length > entries.length) ...[
           const SizedBox(height: 6),
           Text(
-            '+ ${data.length - entries.length} more fields',
+            context.tr('+ {0} more fields', [data.length - entries.length]),
             style: textTheme.labelSmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),

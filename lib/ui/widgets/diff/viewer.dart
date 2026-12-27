@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/strings.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../file_icon.dart';
 
@@ -213,7 +214,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
               if (widget.onCopyPath != null) ...[
                 const SizedBox(width: 6),
                 Tooltip(
-                  message: 'Copy path',
+                  message: context.tr('Copy path'),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(6),
                     onTap: widget.onCopyPath,
@@ -231,7 +232,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
               if (widget.onOpenFile != null) ...[
                 const SizedBox(width: 2),
                 Tooltip(
-                  message: 'Open file',
+                  message: context.tr('Open file'),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(6),
                     onTap: widget.onOpenFile,
@@ -282,7 +283,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                     const SizedBox(width: 5),
                     Flexible(
                       child: Text(
-                        '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                        context.tr(row.collapsedCount == 1 ? '+{0} more line' : '+{0} more lines', [row.collapsedCount]),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.labelSmall?.copyWith(
@@ -303,7 +304,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
               _hunkStepButton(
                 context,
                 label: '+10',
-                tooltip: 'Show 10 lines down',
+                tooltip: context.tr('Show 10 lines down'),
                 onTap: () => expandPartial(row.hunkId, fromTop: true),
               ),
             if (row.hasUpperContext && row.hasLowerContext)
@@ -312,7 +313,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
               _hunkStepButton(
                 context,
                 label: '↑10',
-                tooltip: 'Show 10 lines up',
+                tooltip: context.tr('Show 10 lines up'),
                 onTap: () => expandPartial(row.hunkId, fromTop: false),
               ),
           ],
@@ -451,8 +452,8 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                     style: Theme.of(context).textTheme.bodySmall,
                     decoration: InputDecoration(
                       hintText: row.kind == DiffRowKind.removed
-                          ? 'Comment on original line $lineNo for agent…'
-                          : 'Comment on line $lineNo for agent…',
+                          ? context.tr('Comment on original line {0} for agent…', [lineNo])
+                          : context.tr('Comment on line {0} for agent…', [lineNo]),
                       border: InputBorder.none,
                       isDense: true,
                     ),
@@ -468,7 +469,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                       vertical: 4,
                     ),
                   ),
-                  child: const Text('Add'),
+                  child: Text(context.tr('Add')),
                 ),
                 const SizedBox(width: 2),
                 IconButton(
