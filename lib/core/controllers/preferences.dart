@@ -292,9 +292,17 @@ class ServerPreferences {
   /// not stay on its default approval policy while the UI displays `Turbo`.
   Future<void> syncPermissionsForRemoteHost() async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    // Clear any chat-specific override from the previous host before syncing
+    // so the first message on the new host inherits the host's global preset.
+    final clearedLocalOverride = _state.localPermissionPreset != null;
+    _state.localPermissionPreset = null;
+    _pendingLocalRollback = null;
     final remoteId = _session.activeRemoteId;
     if (remoteId == null || remoteId.isEmpty) {
       await refreshServerSettings();
+      if (clearedLocalOverride && !_session.disposed) {
+        _notify({ChangeSlice.mainConversation});
+      }
       return;
     }
     final context = _session.serverContext;

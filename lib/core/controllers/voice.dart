@@ -65,6 +65,7 @@ class VoiceController {
   bool _droppedAfterCancel = false;
   bool _startingRecording = false;
   bool _startingVoiceMode = false;
+  bool _creatingVoiceModeConversation = false;
   String? _startingVoiceModeCascadeId;
 
   bool get supportsVoiceMode => _backend.supportsVoiceMode;
@@ -455,7 +456,12 @@ class VoiceController {
     try {
       var cascadeId = _readActiveCascadeId?.call();
       if (cascadeId == null || cascadeId.trim().isEmpty) {
-        cascadeId = await _createNewConversation?.call();
+        _creatingVoiceModeConversation = true;
+        try {
+          cascadeId = await _createNewConversation?.call();
+        } finally {
+          _creatingVoiceModeConversation = false;
+        }
         if (_session.disposed || _voiceModeCancelEpoch != cancelEpoch) {
           return;
         }
@@ -539,6 +545,7 @@ class VoiceController {
       _emit();
     } finally {
       _startingVoiceMode = false;
+      _creatingVoiceModeConversation = false;
       _startingVoiceModeCascadeId = null;
     }
   }
@@ -550,6 +557,13 @@ class VoiceController {
     if (_session.disposed) return;
     if (!voiceModeState.isActive && !_startingVoiceMode) return;
     final boundId = voiceModeState.cascadeId ?? _startingVoiceModeCascadeId;
+    if (_creatingVoiceModeConversation &&
+        boundId == null &&
+        nextCascadeId != null &&
+        nextCascadeId.isNotEmpty) {
+      _startingVoiceModeCascadeId = nextCascadeId;
+      return;
+    }
     if (nextCascadeId != null &&
         nextCascadeId.isNotEmpty &&
         boundId != null &&

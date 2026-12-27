@@ -138,6 +138,28 @@ void main() {
         controller.globalPermissionPreset,
         'AGENT_PERMISSION_PRESET_AUTO',
       );
+      expect(
+        controller.effectivePermissionPreset,
+        'AGENT_PERMISSION_PRESET_AUTO',
+      );
+
+      // The first message sent on the SSH host must not inherit the old chat's Turbo override.
+      await controller.sendMessage('check perms');
+      final sendBody =
+          backend.rpcBodies['SendUserCascadeMessage:$_firstRemoteService']!;
+      final toolCfg =
+          ((sendBody['cascadeConfig'] as Map)['plannerConfig']
+                  as Map)['toolConfig']
+              as Map;
+      expect(
+        (toolCfg['permissionConfig'] as Map)['effectivePermissionPreset'],
+        'AGENT_PERMISSION_PRESET_AUTO',
+      );
+      expect(
+        ((toolCfg['runCommand'] as Map)['autoCommandConfig']
+            as Map)['autoExecutionPolicy'],
+        'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+      );
     },
   );
 

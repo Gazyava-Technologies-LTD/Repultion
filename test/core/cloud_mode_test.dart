@@ -565,4 +565,131 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'same-length stale Cloud snapshot after idle keeps completed reply and retries until caught up',
+    (tester) async {
+      Map<String, dynamic> userStep(String text) => {
+        'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'userInput': {
+          'items': [
+            {'text': text},
+          ],
+        },
+      };
+      Map<String, dynamic> replyStep(
+        String text, {
+        String status = 'CORTEX_STEP_STATUS_DONE',
+      }) => {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': status,
+        'plannerResponse': {'response': text},
+      };
+
+      final backend = _CloudBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.setExecutionMode('cloud');
+      final id = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(id, isNotNull);
+
+      backend.stepsById[id!] = [userStep('turn 1'), replyStep('reply 1')];
+      await _pumpFuture(tester, ctrl.selectConversation(id));
+
+      await _pumpFuture(tester, ctrl.sendMessage('turn 2'));
+      backend.enqueueEvent(
+        CoreEvent(
+          type: 'streamMessage',
+          raw: {
+            'streamId': 'agent_state',
+            'payload': {
+              'update': {
+                'conversationId': id,
+                'status': 'CASCADE_RUN_STATUS_RUNNING',
+                'mainTrajectoryUpdate': {
+                  'fullyIdle': false,
+                  'stepsUpdate': {
+                    'indices': [2, 3],
+                    'steps': [
+                      userStep('turn 2'),
+                      replyStep('Full streamed reply for turn 2.'),
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Snapshot has the SAME length (4) but step 3 is stale/partial.
+      backend.stepsById[id] = [
+        userStep('turn 1'),
+        replyStep('reply 1'),
+        userStep('turn 2'),
+        replyStep('Full ', status: 'CORTEX_STEP_STATUS_RUNNING'),
+      ];
+      backend.rpcCalls.clear();
+
+      backend.enqueueEvent(
+        CoreEvent(
+          type: 'streamMessage',
+          raw: {
+            'streamId': 'agent_state',
+            'payload': {
+              'update': {
+                'conversationId': id,
+                'status': 'CASCADE_RUN_STATUS_IDLE',
+                'mainTrajectoryUpdate': {'fullyIdle': true},
+              },
+            },
+          },
+        ),
+      );
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      // Must NOT regress the completed reply to partial text.
+      expect(
+        ctrl.activeSteps.map((s) => s.text),
+        ['turn 1', 'reply 1', 'turn 2', 'Full streamed reply for turn 2.'],
+      );
+      final initialSyncCalls = backend.rpcCalls
+          .where((c) => c.$1 == 'GetCascadeTrajectorySteps')
+          .length;
+      expect(initialSyncCalls, greaterThanOrEqualTo(1));
+
+      // Cloud persists the final reply before the 1s retry triggers.
+      backend.stepsById[id] = [
+        userStep('turn 1'),
+        replyStep('reply 1'),
+        userStep('turn 2'),
+        replyStep('Full streamed reply for turn 2. (final)'),
+      ];
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(
+        backend.rpcCalls
+            .where((c) => c.$1 == 'GetCascadeTrajectorySteps')
+            .length,
+        greaterThan(initialSyncCalls),
+      );
+      expect(
+        ctrl.activeSteps.map((s) => s.text),
+        [
+          'turn 1',
+          'reply 1',
+          'turn 2',
+          'Full streamed reply for turn 2. (final)',
+        ],
+      );
+    },
+  );
 }

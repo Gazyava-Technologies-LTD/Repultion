@@ -5,6 +5,41 @@ import 'package:flutter_test/flutter_test.dart';
 import '../helpers/fake_backend.dart';
 import '../helpers/test_controller.dart';
 
+class _AutoCreateVoiceBackend extends FakeNativeBackend {
+  _AutoCreateVoiceBackend()
+    : super(
+        supportsVoiceInput: true,
+        supportsVoiceMode: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+
+  int _seq = 0;
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    if (method == 'StartCascade') {
+      enqueueEvent(
+        CoreEvent(
+          type: 'rpcResult',
+          raw: {
+            'requestId': requestId,
+            'ok': true,
+            'data': {'cascadeId': 'auto-conv-${++_seq}'},
+          },
+        ),
+      );
+      return;
+    }
+    super.rpcAsync(requestId, service, method, body);
+  }
+}
+
 class _VoiceTestController extends HermeticTestController {
   _VoiceTestController(FakeNativeBackend backend) : super(backend: backend);
 
@@ -489,6 +524,31 @@ void main() {
       ctrl.startNewDraft();
       expect(ctrl.isVoiceModeActive, isFalse);
       expect(backend.stopVoiceModeCalls, 2);
+    },
+  );
+
+  test(
+    'starting Voice mode from an empty draft auto-creates and selects a conversation without self-cancelling',
+    () async {
+      final backend = _AutoCreateVoiceBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+
+      expect(ctrl.activeCascadeId, isNull);
+      await ctrl.startVoiceMode();
+
+      expect(ctrl.activeCascadeId, 'auto-conv-1');
+      expect(backend.startVoiceModeCalls, 1);
+      expect(backend.lastVoiceModeCascadeId, 'auto-conv-1');
+      expect(backend.stopVoiceModeCalls, 0);
+      expect(ctrl.isVoiceModeActive, isTrue);
+      expect(ctrl.voiceModeState.cascadeId, 'auto-conv-1');
+
+      // Switching away after auto-creation still disconnects Voice mode.
+      await ctrl.selectConversation('other-conv');
+      expect(ctrl.isVoiceModeActive, isFalse);
+      expect(backend.stopVoiceModeCalls, 1);
     },
   );
 
