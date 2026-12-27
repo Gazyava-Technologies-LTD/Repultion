@@ -62,19 +62,45 @@ class RemoteControlInfo {
 
 class CloudEnvironmentInfo {
   const CloudEnvironmentInfo({
-    required this.capsuleId,
+    this.capsuleId = '',
+    this.providerType = 'capsule',
+    this.tags = const [],
     this.isDefault = false,
     this.connectionState = '',
   });
 
   final String capsuleId;
+
+  /// Provider variant returned by `EnvironmentInfo.provider`: `'capsule'` or `'ace'`.
+  final String providerType;
+  final List<String> tags;
   final bool isDefault;
   final String connectionState;
 
+  bool get isCapsule => providerType == 'capsule' && capsuleId.isNotEmpty;
+  bool get isAce => providerType == 'ace';
+
+  String get displayLabel {
+    if (isCapsule) return capsuleId;
+    if (isAce) return 'ACE Cloud';
+    return capsuleId.isNotEmpty ? capsuleId : 'Cloud';
+  }
+
   factory CloudEnvironmentInfo.fromJson(Map<String, dynamic> json) {
     final cap = json['capsule'] as Map<String, dynamic>?;
+    final hasAce = json['ace'] is Map<String, dynamic>;
+    final capsuleId = cap?['capsuleId']?.toString() ?? '';
+    final providerType = capsuleId.isNotEmpty
+        ? 'capsule'
+        : (hasAce ? 'ace' : '');
+    final rawTags = cap?['tags'] as List<dynamic>? ?? const [];
     return CloudEnvironmentInfo(
-      capsuleId: cap?['capsuleId']?.toString() ?? '',
+      capsuleId: capsuleId,
+      providerType: providerType,
+      tags: [
+        for (final tag in rawTags)
+          if (tag.toString().isNotEmpty) tag.toString(),
+      ],
       isDefault: json['isDefault'] as bool? ?? false,
       connectionState: json['connectionState']?.toString() ?? '',
     );

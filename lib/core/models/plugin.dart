@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
@@ -20,6 +21,8 @@ class McpServerItem {
   const McpServerItem({
     required this.name,
     required this.status,
+    this.version = '',
+    this.serverInfoName = '',
     this.error = '',
     this.tools = const [],
     this.prompts = const [],
@@ -32,6 +35,8 @@ class McpServerItem {
 
   final String name;
   final String status;
+  final String version;
+  final String serverInfoName;
   final String error;
   final List<String> tools;
   final List<McpPromptItem> prompts;
@@ -40,6 +45,53 @@ class McpServerItem {
   final bool needsPluginSignIn;
   final bool disabled;
   final String pluginName;
+
+  /// Formats a raw version string as a compact badge (e.g. `7.2.0` -> `v7.2.0`).
+  static String formatVersionBadge(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('v') || trimmed.startsWith('V')) {
+      return 'v${trimmed.substring(1)}';
+    }
+    return RegExp(r'^\d').hasMatch(trimmed) ? 'v$trimmed' : trimmed;
+  }
+
+  String get displayVersion => formatVersionBadge(version);
+
+  String get normalizedStatus {
+    final upper = status.trim().toUpperCase();
+    const prefix = 'MCP_SERVER_STATUS_';
+    return upper.startsWith(prefix) ? upper.substring(prefix.length) : upper;
+  }
+
+  bool get isReady =>
+      !disabled &&
+      const {'READY', 'CONNECTED', 'AUTHENTICATED', 'AUTHORIZED'}.contains(
+        normalizedStatus,
+      );
+
+  String get statusLabel {
+    if (disabled) return 'Disabled';
+    return switch (normalizedStatus) {
+      'READY' || 'CONNECTED' || 'AUTHENTICATED' || 'AUTHORIZED' => 'Ready',
+      'PENDING' || 'CONNECTING' || 'STARTING' => 'Connecting…',
+      'ERROR' || 'FAILED' => 'Error',
+      'DISABLED_BY_ADMIN' => 'Disabled by admin',
+      'DISABLED' => 'Disabled',
+      'NEEDS_AUTH' ||
+      'NEEDS_SIGN_IN' ||
+      'UNAUTHENTICATED' ||
+      'AUTH_REQUIRED' => 'Sign in required',
+      '' || 'UNSPECIFIED' || 'UNKNOWN' => 'Unknown',
+      final other =>
+        other
+            .toLowerCase()
+            .split('_')
+            .where((w) => w.isNotEmpty)
+            .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
+            .join(' '),
+    };
+  }
 
   bool get needsAuth {
     if (disabled) return false;
@@ -59,9 +111,51 @@ class McpServerItem {
         (!hasAuthToken && authUrl.isNotEmpty);
   }
 
+  static String _inferVersionFromSpec(Map<String, dynamic> spec) {
+    final rawArgs = spec['args'];
+    final candidates = <String>[
+      if (rawArgs is List)
+        for (final arg in rawArgs) arg?.toString() ?? '',
+      spec['command']?.toString() ?? '',
+    ];
+    for (final raw in candidates) {
+      final candidate = raw.trim();
+      if (candidate.isEmpty) continue;
+      // Only inspect local script/package entrypoints (e.g. node_modules/<pkg>/scripts/cli.mjs).
+      final lower = candidate.toLowerCase();
+      if (!lower.endsWith('.js') &&
+          !lower.endsWith('.mjs') &&
+          !lower.endsWith('.cjs')) {
+        continue;
+      }
+      try {
+        var dir = Directory(p.dirname(candidate));
+        for (var depth = 0; depth < 3; depth++) {
+          final pkgFile = File(p.join(dir.path, 'package.json'));
+          if (pkgFile.existsSync()) {
+            final parsed = jsonDecode(pkgFile.readAsStringSync());
+            if (parsed is Map) {
+              final v = parsed['version']?.toString().trim() ?? '';
+              if (v.isNotEmpty) return v;
+            }
+            break;
+          }
+          final parent = dir.parent;
+          if (parent.path == dir.path) break;
+          dir = parent;
+        }
+      } catch (_) {
+        // ignore-silent-catch: Best-effort local package.json version lookup may hit missing or unreadable paths.
+      }
+    }
+    return '';
+  }
+
   factory McpServerItem.fromJson(Map<String, dynamic> json) {
     final spec = json['spec'] as Map<String, dynamic>? ?? const {};
-    final info = json['serverInfo'] as Map<String, dynamic>? ?? const {};
+    final info =
+        (json['serverInfo'] ?? json['server_info']) as Map<String, dynamic>? ??
+        const {};
     final rawTools = json['tools'] as List<dynamic>? ?? const [];
     final toolNames = rawTools
         .whereType<Map<String, dynamic>>()
@@ -77,12 +171,21 @@ class McpServerItem {
             ))
         .where((p) => p.name.isNotEmpty)
         .toList();
+    final directVersion =
+        (info['version'] ?? json['version'] ?? spec['version'] ?? '')
+            .toString()
+            .trim();
+    final resolvedVersion = directVersion.isNotEmpty
+        ? directVersion
+        : _inferVersionFromSpec(spec);
     return McpServerItem(
       name: spec['serverName']?.toString() ??
           info['name']?.toString() ??
           spec['name']?.toString() ??
           'MCP Server',
       status: json['status']?.toString() ?? 'UNKNOWN',
+      version: resolvedVersion,
+      serverInfoName: info['name']?.toString().trim() ?? '',
       error: json['error']?.toString() ?? '',
       tools: toolNames,
       prompts: promptItems,

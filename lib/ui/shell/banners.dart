@@ -94,14 +94,6 @@ class ShellBanner extends StatelessWidget {
                       : null,
                   onDismiss: ctrl.appUpdater.dismissBanner,
                 )
-              : ctrl.inAppNotice != null
-              ? _ShellMessageBanner(
-                  color: scheme.primary,
-                  icon: Icons.notifications_active_outlined,
-                  message: context.tr(ctrl.inAppNotice!),
-                  title: context.tr('Notice details'),
-                  onDismiss: ctrl.clearInAppNotice,
-                )
               : ctrl.appUpdater.shouldShowBanner && appUpdateLatest.isNotEmpty
               ? Padding(
                   key: const ValueKey('shell_app_update_banner'),
@@ -239,4 +231,80 @@ class _ShellMessageBanner extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Floating bottom-right toast matching Antigravity 2.0's compact notification
+/// viewport (no layout shift, no intrusive top Copy/Details/Dismiss bar).
+class ShellNoticeToast extends StatelessWidget {
+  const ShellNoticeToast(this.ctrl, {super.key});
+
+  final AgyController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final notice = ctrl.inAppNotice;
+    if (notice == null || notice.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Positioned(
+      right: 16,
+      bottom: 16,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Material(
+          key: const ValueKey('shell_notice_toast'),
+          color: scheme.surfaceContainerHigh,
+          elevation: 6,
+          shadowColor: Colors.black.withValues(alpha: 0.35),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.55),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 9, 6, 9),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.notifications_none_rounded,
+                  size: 16,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    notice,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurface,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Dismiss',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(),
+                  onPressed: ctrl.clearInAppNotice,
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

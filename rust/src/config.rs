@@ -110,6 +110,10 @@ pub struct ClientSettings {
     pub voice_api_model: String,
     #[serde(default)]
     pub voice_api_key: String,
+    #[serde(default)]
+    pub voice_mode_voice: String,
+    #[serde(default = "default_voice_mode_speed")]
+    pub voice_mode_speed: f64,
 }
 
 fn default_account_id() -> String {
@@ -161,7 +165,7 @@ fn default_conversation_width() -> String {
 }
 
 fn default_voice_engine() -> String {
-    "local".to_string()
+    "antigravity".to_string()
 }
 
 fn default_voice_model_id() -> String {
@@ -178,6 +182,10 @@ fn default_voice_api_url() -> String {
 
 fn default_voice_api_model() -> String {
     "whisper-large-v3-turbo".to_string()
+}
+
+fn default_voice_mode_speed() -> f64 {
+    1.0
 }
 
 impl Default for ClientSettings {
@@ -221,6 +229,8 @@ impl Default for ClientSettings {
             voice_api_url: default_voice_api_url(),
             voice_api_model: default_voice_api_model(),
             voice_api_key: String::new(),
+            voice_mode_voice: String::new(),
+            voice_mode_speed: default_voice_mode_speed(),
         }
     }
 }
@@ -1523,7 +1533,7 @@ mod tests {
         let settings_dir = Some(dir.path());
         fs::write(settings_file_path(settings_dir), r#"{"themeMode":"dark"}"#).unwrap();
         let legacy = load_settings(settings_dir).unwrap();
-        assert_eq!(legacy.voice_engine, "local");
+        assert_eq!(legacy.voice_engine, "antigravity");
         assert_eq!(legacy.voice_model_id, "giga-am-v4-ru-en");
         assert_eq!(legacy.voice_language, "auto");
         assert_eq!(legacy.voice_input_device, None);

@@ -93,7 +93,7 @@ BEGIN
             VALUE "FileDescription", "Repultion" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "repultion" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 Gazyava Technologies LTD. Licensed under AGPL-3.0." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Gazyava Technologies LTD. Licensed under GPL-3.0." "\0"
             VALUE "OriginalFilename", "repultion.exe" "\0"
             VALUE "ProductName", "Repultion" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

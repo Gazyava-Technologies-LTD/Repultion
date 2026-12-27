@@ -157,3 +157,214 @@ class _ArcSpinnerPainter extends CustomPainter {
       oldDelegate.color != color ||
       oldDelegate.strokeWidth != strokeWidth;
 }
+
+/// Material Design 3 Expressive morphing-shape loading indicator.
+///
+/// Cycles smoothly through soft rounded M3 Expressive silhouettes (4-lobe
+/// clover, squircle, 6-lobe scallop, rounded triangle) inside an optional
+/// circular `primaryContainer` badge, and stops ticking automatically under
+/// reduced motion, disabled [TickerMode], or hidden app lifecycle states.
+class AgyExpressiveLoadingIndicator extends StatefulWidget {
+  const AgyExpressiveLoadingIndicator({
+    super.key,
+    this.size = 22,
+    this.contained = true,
+    this.color,
+    this.containerColor,
+    this.semanticsLabel,
+  });
+
+  final double size;
+  final bool contained;
+  final Color? color;
+  final Color? containerColor;
+  final String? semanticsLabel;
+
+  @override
+  State<AgyExpressiveLoadingIndicator> createState() =>
+      _AgyExpressiveLoadingIndicatorState();
+}
+
+class _AgyExpressiveLoadingIndicatorState
+    extends State<AgyExpressiveLoadingIndicator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2600),
+  );
+  late final AppLifecycleListener _lifecycle;
+  ValueListenable<TickerModeData>? _ticking;
+  bool _reduceMotion = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onStateChange: (_) => _sync());
+  }
+
+  void _followTickerMode() {
+    final next = TickerMode.getValuesNotifier(context);
+    if (next != _ticking) {
+      _ticking?.removeListener(_sync);
+      _ticking = next..addListener(_sync);
+    }
+    _sync();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
+  }
+
+  void _sync() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final visible =
+        lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
+    final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
+    if (active) {
+      if (!_controller.isAnimating) {
+        _controller.repeat();
+      }
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticking?.removeListener(_sync);
+    _lifecycle.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final shapeColor = widget.color ??
+        (widget.contained ? scheme.onPrimaryContainer : scheme.primary);
+    final bgColor = widget.contained
+        ? (widget.containerColor ?? scheme.primaryContainer)
+        : null;
+
+    return Semantics(
+      label: widget.semanticsLabel ?? 'Working',
+      child: SizedBox.square(
+        dimension: widget.size,
+        child: RepaintBoundary(
+          child: CustomPaint(
+            painter: _ExpressiveMorphPainter(
+              progress: _reduceMotion ? null : _controller,
+              shapeColor: shapeColor,
+              containerColor: bgColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ExpressiveMorphPainter extends CustomPainter {
+  _ExpressiveMorphPainter({
+    required this.progress,
+    required this.shapeColor,
+    required this.containerColor,
+  }) : super(repaint: progress);
+
+  final Animation<double>? progress;
+  final Color shapeColor;
+  final Color? containerColor;
+
+  static const int _shapeCount = 4;
+  static const int _samples = 72;
+
+  static double _radiusForShape(int shapeIndex, double theta) {
+    return switch (shapeIndex % _shapeCount) {
+      // 0: Soft 4-lobe M3 clover
+      0 => 0.84 + 0.17 * math.cos(4 * theta),
+      // 1: Soft rounded squircle
+      1 => math.pow(
+        math.pow(math.cos(theta).abs(), 3.6) +
+            math.pow(math.sin(theta).abs(), 3.6),
+        -1 / 3.6,
+      ).toDouble() * 0.86,
+      // 2: Soft 6-lobe M3 scalloped flower
+      2 => 0.88 + 0.12 * math.cos(6 * theta),
+      // 3: Soft rounded 3-lobe / soft diamond
+      _ => 0.85 + 0.16 * math.cos(3 * theta),
+    };
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final outerRadius = math.min(size.width, size.height) / 2;
+    if (outerRadius <= 0) return;
+
+    if (containerColor != null) {
+      canvas.drawCircle(
+        center,
+        outerRadius,
+        Paint()
+          ..color = containerColor!
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true,
+      );
+    }
+
+    final shapeRadius = containerColor != null
+        ? outerRadius * 0.64
+        : outerRadius * 0.92;
+    final t = progress?.value ?? 0.0;
+    final scaled = t * _shapeCount;
+    final fromIdx = scaled.floor() % _shapeCount;
+    final toIdx = (fromIdx + 1) % _shapeCount;
+    final localT = scaled - scaled.floor();
+    final easedT = Curves.easeInOutCubicEmphasized.transform(localT);
+    // Gentle continuous rotation with an expressive impulse per morph step.
+    final rotation =
+        (t * math.pi * 2) + (easedT * (math.pi / 4));
+
+    final path = Path();
+    for (var i = 0; i <= _samples; i++) {
+      final theta = (i / _samples) * math.pi * 2;
+      final r0 = _radiusForShape(fromIdx, theta);
+      final r1 = _radiusForShape(toIdx, theta);
+      final r = (r0 + (r1 - r0) * easedT) * shapeRadius;
+      final angle = theta + rotation;
+      final x = center.dx + r * math.cos(angle);
+      final y = center.dy + r * math.sin(angle);
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    path.close();
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = shapeColor
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ExpressiveMorphPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.shapeColor != shapeColor ||
+      oldDelegate.containerColor != containerColor;
+}

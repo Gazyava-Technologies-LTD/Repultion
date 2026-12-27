@@ -100,6 +100,33 @@ abstract class AgyCoreBackend {
   bool deleteLocalVoiceModel(String modelId) => false;
   Future<bool> deleteLocalVoiceModelAsync(String modelId) =>
       Future<bool>.sync(() => deleteLocalVoiceModel(modelId));
+  bool get supportsVoiceMode => false;
+  VoiceModeState getVoiceModeStatus() => const VoiceModeState();
+  VoiceModeState startVoiceMode({
+    required String cascadeId,
+    String? voiceName,
+    double? playbackSpeed,
+    int? planModel,
+    String? language,
+  }) => throw StateError('Voice mode is not supported by this native library.');
+  Future<VoiceModeState> startVoiceModeAsync({
+    required String cascadeId,
+    String? voiceName,
+    double? playbackSpeed,
+    int? planModel,
+    String? language,
+  }) => Future<VoiceModeState>.sync(
+    () => startVoiceMode(
+      cascadeId: cascadeId,
+      voiceName: voiceName,
+      playbackSpeed: playbackSpeed,
+      planModel: planModel,
+      language: language,
+    ),
+  );
+  VoiceModeState stopVoiceMode() => const VoiceModeState();
+  VoiceModeState setVoiceModeMuted(bool muted) => const VoiceModeState();
+  VoiceModeState setVoiceModeSpeed(double speed) => const VoiceModeState();
   bool removeProfileDir(String profileId) => false;
   void shutdown();
 }
@@ -214,6 +241,27 @@ class AgyCoreFfi extends AgyCoreBackend {
         'agy_core_voice_delete_model',
       );
     }
+    if (_lib.providesSymbol('agy_core_voice_mode_status') &&
+        _lib.providesSymbol('agy_core_voice_mode_start') &&
+        _lib.providesSymbol('agy_core_voice_mode_stop') &&
+        _lib.providesSymbol('agy_core_voice_mode_set_muted') &&
+        _lib.providesSymbol('agy_core_voice_mode_set_speed')) {
+      _voiceModeStatus = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
+        'agy_core_voice_mode_status',
+      );
+      _voiceModeStart = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+        'agy_core_voice_mode_start',
+      );
+      _voiceModeStop = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
+        'agy_core_voice_mode_stop',
+      );
+      _voiceModeSetMuted = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+        'agy_core_voice_mode_set_muted',
+      );
+      _voiceModeSetSpeed = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+        'agy_core_voice_mode_set_speed',
+      );
+    }
     if (_lib.providesSymbol('agy_core_remove_profile_dir')) {
       _removeProfileDir = _lib.lookupFunction<_Str1Native, _Str1Dart>(
         'agy_core_remove_profile_dir',
@@ -257,6 +305,11 @@ class AgyCoreFfi extends AgyCoreBackend {
   _NoArgDart? _voiceCancel;
   _Str1Dart? _voiceInstallLocal;
   _Str1Dart? _voiceDeleteModel;
+  _NoArgDart? _voiceModeStatus;
+  _Str1Dart? _voiceModeStart;
+  _NoArgDart? _voiceModeStop;
+  _Str1Dart? _voiceModeSetMuted;
+  _Str1Dart? _voiceModeSetSpeed;
   _Str1Dart? _removeProfileDir;
   late final _NoArgDart _shutdown;
 
@@ -754,6 +807,88 @@ class AgyCoreFfi extends AgyCoreBackend {
   @override
   Future<bool> deleteLocalVoiceModelAsync(String modelId) =>
       _runInIsolate((ffi) => ffi.deleteLocalVoiceModel(modelId));
+
+  @override
+  bool get supportsVoiceMode =>
+      _voiceModeStatus != null &&
+      _voiceModeStart != null &&
+      _voiceModeStop != null &&
+      _voiceModeSetMuted != null &&
+      _voiceModeSetSpeed != null;
+
+  @override
+  VoiceModeState getVoiceModeStatus() {
+    final fn = _voiceModeStatus;
+    if (fn == null) return const VoiceModeState();
+    final data = _consume(fn());
+    return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  VoiceModeState startVoiceMode({
+    required String cascadeId,
+    String? voiceName,
+    double? playbackSpeed,
+    int? planModel,
+    String? language,
+  }) {
+    final fn = _voiceModeStart;
+    if (fn == null) {
+      throw StateError('Voice mode is not supported by this native library.');
+    }
+    final data = _call1(
+      fn,
+      jsonEncode({
+        'cascadeId': cascadeId,
+        if (voiceName != null && voiceName.isNotEmpty) 'voiceName': voiceName,
+        'playbackSpeed': ?playbackSpeed,
+        if (planModel != null && planModel > 0) 'planModel': planModel,
+        if (language != null && language.isNotEmpty) 'language': language,
+      }),
+    );
+    return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  Future<VoiceModeState> startVoiceModeAsync({
+    required String cascadeId,
+    String? voiceName,
+    double? playbackSpeed,
+    int? planModel,
+    String? language,
+  }) => _runInIsolate(
+    (ffi) => ffi.startVoiceMode(
+      cascadeId: cascadeId,
+      voiceName: voiceName,
+      playbackSpeed: playbackSpeed,
+      planModel: planModel,
+      language: language,
+    ),
+  );
+
+  @override
+  VoiceModeState stopVoiceMode() {
+    final fn = _voiceModeStop;
+    if (fn == null) return const VoiceModeState();
+    final data = _consume(fn());
+    return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  VoiceModeState setVoiceModeMuted(bool muted) {
+    final fn = _voiceModeSetMuted;
+    if (fn == null) return const VoiceModeState();
+    final data = _call1(fn, jsonEncode({'muted': muted}));
+    return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  VoiceModeState setVoiceModeSpeed(double speed) {
+    final fn = _voiceModeSetSpeed;
+    if (fn == null) return const VoiceModeState();
+    final data = _call1(fn, jsonEncode({'speed': speed}));
+    return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
 
   @override
   bool removeProfileDir(String profileId) {

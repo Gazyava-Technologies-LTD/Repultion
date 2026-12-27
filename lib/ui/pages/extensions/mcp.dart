@@ -23,6 +23,9 @@ Widget _buildMcpRow(
   final textTheme = Theme.of(context).textTheme;
   final owner = ctrl.findPluginForMcpServer(srv);
   final managedByPlugin = owner != null || srv.pluginName.isNotEmpty;
+  final effectiveVersion = McpServerItem.formatVersionBadge(
+    srv.version.isNotEmpty ? srv.version : (owner?.version ?? ''),
+  );
   final toggling = ctrl.isMcpServerToggling(srv.name);
   final expanded = expandedServers.contains(srv.name);
   final badgeLabel = srv.disabled ? context.tr('Disabled') : context.tr('Enabled');
@@ -35,6 +38,13 @@ Widget _buildMcpRow(
   final tooltipMessage = owner != null
       ? context.tr('Managed by {0} plugin. Open the plugin to enable or disable it.', [owner.effectiveDisplayName])
       : context.tr('Managed by a plugin and cannot be toggled individually.');
+  final statusDotColor = srv.disabled
+      ? scheme.onSurfaceVariant.withValues(alpha: 0.45)
+      : srv.error.isNotEmpty || srv.normalizedStatus == 'ERROR'
+      ? scheme.error
+      : srv.isReady
+      ? scheme.primary
+      : scheme.onSurfaceVariant;
 
   return ExpressiveGroupTile(
     color: scheme.surfaceContainerLow,
@@ -75,6 +85,24 @@ Widget _buildMcpRow(
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                        if (effectiveVersion.isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              effectiveVersion,
+                              style: textTheme.labelSmall?.copyWith(
+                                fontFamily: kCodeFontFamily,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
                         if (owner != null)
                           InlineCustomizationPill(
                             label: owner.effectiveDisplayName,
@@ -86,11 +114,28 @@ Widget _buildMcpRow(
                           ),
                       ],
                     ),
-                    Text(
-                      context.tr('{0} tools · {1}', [srv.tools.length, srv.status]),
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                    const SizedBox(height: 2),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: statusDotColor,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            context.tr('{0} tools · {1}', [srv.tools.length, srv.statusLabel]),
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     if (srv.error.isNotEmpty)
                       Text(

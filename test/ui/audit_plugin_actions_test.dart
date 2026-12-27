@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/controllers/settings.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/design/design.dart';
 import 'package:agy_client/ui/pages/chat/mcp.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/plugin_detail_view.dart';
@@ -416,7 +417,7 @@ void main() {
     final serverTitle = find.text('acme_api');
     final serverTile = find.ancestor(
       of: serverTitle,
-      matching: find.byType(Wrap),
+      matching: find.byType(ExpressiveGroupTile),
     ).first;
     final rowRefresh = find.descendant(
       of: serverTile,

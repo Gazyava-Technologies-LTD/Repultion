@@ -502,28 +502,34 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
         onKeyEvent: _handleShellKeyEvent,
         child: Scaffold(
           backgroundColor: scheme.surfaceContainerLow,
-          body: Column(
+          body: Stack(
             children: [
-              if (theme.platform == TargetPlatform.windows)
-                _buildDesktopTitleBar(context, ctrl),
-              ShellBanner(ctrl),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) =>
-                        ValueListenableBuilder<double?>(
-                          valueListenable: _inspectorWidthNotifier,
-                          builder: (context, draggedWidth, _) => _buildWorkspace(
-                            context,
-                            ctrl,
-                            constraints.maxWidth,
-                            draggedWidth,
-                          ),
-                        ),
+              Column(
+                children: [
+                  if (theme.platform == TargetPlatform.windows)
+                    _buildDesktopTitleBar(context, ctrl),
+                  ShellBanner(ctrl),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: LayoutBuilder(
+                        builder: (context, constraints) =>
+                            ValueListenableBuilder<double?>(
+                              valueListenable: _inspectorWidthNotifier,
+                              builder: (context, draggedWidth, _) =>
+                                  _buildWorkspace(
+                                    context,
+                                    ctrl,
+                                    constraints.maxWidth,
+                                    draggedWidth,
+                                  ),
+                            ),
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
+              ShellNoticeToast(ctrl),
             ],
           ),
         ),

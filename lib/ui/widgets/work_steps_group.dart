@@ -29,6 +29,7 @@ class WorkStepsGroupCard extends StatefulWidget {
     required this.isActiveTurn,
     this.conversationRunning = false,
     this.focusTitle,
+    this.phaseEndAt,
     this.onOpenFile,
   });
 
@@ -38,6 +39,7 @@ class WorkStepsGroupCard extends StatefulWidget {
   final bool isActiveTurn;
   final bool conversationRunning;
   final String? focusTitle;
+  final DateTime? phaseEndAt;
   final ValueChanged<String>? onOpenFile;
 
   @override
@@ -106,9 +108,10 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
   DateTime? _earliestStepStart() {
     DateTime? firstStart;
     for (final s in widget.steps) {
-      if (s.startedAt != null &&
-          (firstStart == null || s.startedAt!.isBefore(firstStart))) {
-        firstStart = s.startedAt;
+      final candidate = s.startedAt ?? s.completedAt;
+      if (candidate != null &&
+          (firstStart == null || candidate.isBefore(firstStart))) {
+        firstStart = candidate;
       }
     }
     return firstStart;
@@ -119,9 +122,10 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
     DateTime? lastEnd;
     Duration summed = Duration.zero;
     for (final s in widget.steps) {
-      if (s.completedAt != null &&
-          (lastEnd == null || s.completedAt!.isAfter(lastEnd))) {
-        lastEnd = s.completedAt;
+      final candidate = s.completedAt ?? s.startedAt;
+      if (candidate != null &&
+          (lastEnd == null || candidate.isAfter(lastEnd))) {
+        lastEnd = candidate;
       }
       final d = s.effectiveThinkingDuration;
       if (d != null) summed += d;
@@ -138,8 +142,15 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       }
       return summed > Duration.zero ? summed : null;
     }
+    final phaseEnd = widget.phaseEndAt;
+    if (phaseEnd != null && (lastEnd == null || phaseEnd.isAfter(lastEnd))) {
+      lastEnd = phaseEnd;
+    }
     if (firstStart != null && lastEnd != null && !lastEnd.isBefore(firstStart)) {
-      return lastEnd.difference(firstStart);
+      final span = lastEnd.difference(firstStart);
+      if (span.inMilliseconds >= 500 || summed <= span) {
+        return span;
+      }
     }
     if (_localCapturedDuration != null && _localCapturedDuration! > Duration.zero) {
       return _localCapturedDuration;
@@ -175,9 +186,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       return '$base$elapsedSuffix';
     }
 
-    // Match Antigravity 2.0 completed work phase line: `Worked for 3m`
+    // Match Antigravity 2.0 completed work phase line: `Worked for 3m` / `Worked for 18s`.
     if (totalDur != null && totalDur.inMilliseconds >= 500) {
-      return context.tr('Worked for {0}', [formatThoughtDuration(totalDur)]);
+      return context.tr('Worked for {0}', [formatWorkedDuration(totalDur)]);
     }
     final summary = _compactActionSummary(steps);
     return summary.isNotEmpty ? summary : context.tr('Worked');

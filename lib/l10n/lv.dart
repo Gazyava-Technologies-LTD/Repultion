@@ -1514,4 +1514,40 @@ const latvian = <String, String>{
   '{0}m {1}s': '{0} min {1} s',
   '{0}{1} / {2} tokens ({3}%)': '{0}{1} / {2} leksēmu ({3}%)',
   '· Exited with code {0}': '· Izejas kods {0}',
+  'Assistant voice used in two-way Voice mode sessions.':
+      'Asistenta balss divvirzienu balss režīma sesijās.',
+  'Creates a remote project in Antigravity Cloud (ACE on-demand).':
+      'Izveido attālinātu projektu Antigravity Cloud (ACE pēc pieprasījuma).',
+  'Dismiss Voice mode error': 'Aizvērt balss režīma kļūdu',
+  'End': 'Beigt',
+  'End Voice mode (Esc)': 'Beigt balss režīmu (Esc)',
+  'Hide': 'Paslēpt',
+  'Listening': 'Klausās',
+  'Live speech dictation and two-way Voice mode streamed through Antigravity language_server.':
+      'Tiešraides runas diktēšana un divvirzienu balss režīms caur Antigravity language_server.',
+  'Local machine or Antigravity Cloud sandbox (ACE on-demand).':
+      'Vietējais dators vai Antigravity Cloud smilškaste (ACE pēc pieprasījuma).',
+  'Mute microphone': 'Izslēgt mikrofonu',
+  'Muted': 'Izslēgts',
+  'Playback speed ({0})': 'Atskaņošanas ātrums ({0})',
+  'Ready: Antigravity Cloud (ACE on-demand)':
+      'Gatavs: Antigravity Cloud (ACE pēc pieprasījuma)',
+  'Ready: {0}': 'Gatavs: {0}',
+  'Show': 'Rādīt',
+  'Speaking': 'Runā',
+  'Speech playback speed during Voice mode responses.':
+      'Runas atskaņošanas ātrums balss režīma atbildēs.',
+  'Start Voice mode': 'Sākt balss režīmu',
+  'Start language_server to check Cloud availability.':
+      'Palaidiet language_server, lai pārbaudītu Cloud pieejamību.',
+  'Start server to use Voice mode': 'Palaidiet serveri, lai izmantotu balss režīmu',
+  'Started from "{0}"': 'Sākts no “{0}”',
+  'Started from parent conversation ({0} steps)':
+      'Sākts no pamatsarunas ({0} soļi)',
+  'Stop Voice mode': 'Apturēt balss režīmu',
+  'Tokens': 'Leksēmas',
+  'Unmute microphone': 'Ieslēgt mikrofonu',
+  'Voice mode speed': 'Balss režīma ātrums',
+  'Voice mode voice': 'Balss režīma balss',
+  'Worked time': 'Darba laiks',
 };

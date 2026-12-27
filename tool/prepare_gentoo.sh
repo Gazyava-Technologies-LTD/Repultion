@@ -26,6 +26,7 @@ base=("$package"/repultion-bin-*.ebuild)
 ebuild="$package/repultion-bin-$version.ebuild"
 if [[ ${base[0]} != "$ebuild" ]]; then
   mv "${base[0]}" "$ebuild"
+  sed -i 's/^LICENSE="AGPL-3 /LICENSE="GPL-3 /' "$ebuild"
 fi
 bash -n "$ebuild"
 blake=$(b2sum < "$archive")

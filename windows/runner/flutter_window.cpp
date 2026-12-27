@@ -431,9 +431,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       break;
 
+    case WM_ACTIVATE: {
+      const bool focused = LOWORD(wparam) != WA_INACTIVE;
+      if (tray_channel_) {
+        tray_channel_->InvokeMethod(
+            "onWindowFocusChanged",
+            std::make_unique<flutter::EncodableValue>(focused));
+      }
+      break;
+    }
+
     case kTrayIconMessage: {
       const UINT ev = static_cast<UINT>(lparam);
-      if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
+      if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK ||
+          ev == NIN_BALLOONUSERCLICK) {
         ShowFromTray();
       } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
         ShowTrayContextMenu();

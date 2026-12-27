@@ -53,6 +53,10 @@ jobs:
         with:
           flutter-version: '3.50.3'
           channel: stable
+          cache: true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
       - run: flutter pub get --enforce-lockfile
       - name: Analyze Flutter code
         run: flutter analyze --no-pub
@@ -144,6 +148,9 @@ jobs:
           persist-credentials: false
       - name: Add x86_64-apple-darwin target
         run: rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
       - name: Run Rust Clippy (x86_64-apple-darwin)
         run: cargo clippy --locked --manifest-path rust/Cargo.toml --target x86_64-apple-darwin --lib -- -D warnings
 

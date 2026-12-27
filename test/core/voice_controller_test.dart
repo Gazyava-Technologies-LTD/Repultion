@@ -5,6 +5,41 @@ import 'package:flutter_test/flutter_test.dart';
 import '../helpers/fake_backend.dart';
 import '../helpers/test_controller.dart';
 
+class _AutoCreateVoiceBackend extends FakeNativeBackend {
+  _AutoCreateVoiceBackend()
+    : super(
+        supportsVoiceInput: true,
+        supportsVoiceMode: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+
+  int _seq = 0;
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    if (method == 'StartCascade') {
+      enqueueEvent(
+        CoreEvent(
+          type: 'rpcResult',
+          raw: {
+            'requestId': requestId,
+            'ok': true,
+            'data': {'cascadeId': 'auto-conv-${++_seq}'},
+          },
+        ),
+      );
+      return;
+    }
+    super.rpcAsync(requestId, service, method, body);
+  }
+}
+
 class _VoiceTestController extends HermeticTestController {
   _VoiceTestController(FakeNativeBackend backend) : super(backend: backend);
 
@@ -18,8 +53,21 @@ class _VoiceTestController extends HermeticTestController {
     voiceController.handleVoiceStateEvent(event);
   }
 
+  void emitVoiceModeState(Map<String, dynamic> event) {
+    voiceController.handleVoiceModeStateEvent(event);
+  }
+
   void emitVoiceTranscript(Map<String, dynamic> event) {
     voiceController.handleVoiceTranscriptEvent(event);
+  }
+
+  int createdConversationCalls = 0;
+
+  @override
+  Future<String?> createNewConversation({String? workspaceUri}) async {
+    createdConversationCalls++;
+    activeCascadeId = 'created-conv-$createdConversationCalls';
+    return activeCascadeId;
   }
 }
 
@@ -49,7 +97,7 @@ void main() {
     'ClientSettings voice defaults, copyWith clear flags, and JSON round-trip',
     () {
       const defaults = ClientSettings();
-      expect(defaults.voiceEngine, 'local');
+      expect(defaults.voiceEngine, 'antigravity');
       expect(defaults.voiceModelId, 'giga-am-v4-ru-en');
       expect(defaults.voiceLanguage, 'auto');
       expect(defaults.voiceInputDevice, isNull);
@@ -62,7 +110,7 @@ void main() {
       expect(defaults.voiceApiKey, '');
 
       final legacyDecoded = ClientSettings.fromJson(const {});
-      expect(legacyDecoded.voiceEngine, 'local');
+      expect(legacyDecoded.voiceEngine, 'antigravity');
       expect(legacyDecoded.voiceModelId, 'giga-am-v4-ru-en');
       expect(legacyDecoded.voiceLanguage, 'auto');
 
@@ -77,7 +125,7 @@ void main() {
         voiceApiKey: 'test-token-value',
       );
       final roundTrip = ClientSettings.fromJson(custom.toJson());
-      expect(roundTrip.voiceEngine, 'openai_compatible');
+      expect(roundTrip.voiceEngine, 'antigravity');
       expect(roundTrip.voiceModelId, 'whisper-small');
       expect(roundTrip.voiceLanguage, 'ru');
       expect(roundTrip.voiceInputDevice, 'mic-usb');
@@ -98,48 +146,59 @@ void main() {
     },
   );
 
-  test('VoiceController prompts when local engine missing, then installs and records', () async {
-    final backend = FakeNativeBackend(
-      supportsVoiceInput: true,
-      serverState: 'running',
-      initialVoiceStatus: const VoiceStatus(
-        runtimeInstalled: false,
-        activeModelInstalled: false,
-      ),
-    );
-    final ctrl = _VoiceTestController(backend);
-    addTearDown(ctrl.dispose);
+  test(
+    'VoiceController starts live streaming immediately without local install prompt and delivers interim/final transcripts',
+    () async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: const VoiceStatus(
+          runtimeInstalled: false,
+          activeModelInstalled: false,
+        ),
+      );
+      final ctrl = _VoiceTestController(backend);
+      addTearDown(ctrl.dispose);
 
-    await ctrl.toggleVoiceInput(targetKey: 'main');
-    expect(ctrl.voiceNeedsLocalSetupPrompt, isTrue);
-    expect(ctrl.voiceSetupPromptTargetKey, 'main');
-    expect(backend.startVoiceCalls, 0);
+      final received = <String>[];
+      final unregister = ctrl.registerVoiceTranscriptHandler('main', (text) {
+        received.add(text);
+        return true;
+      });
+      addTearDown(unregister);
 
-    await ctrl.installLocalVoiceEngine();
-    expect(backend.installVoiceCalls, 1);
-    expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
-    expect(ctrl.voiceState.isInstalling, isTrue);
+      await ctrl.toggleVoiceInput(targetKey: 'main');
+      expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
+      expect(backend.startVoiceCalls, 1);
+      expect(ctrl.voiceState.isRecording, isTrue);
 
-    backend.voiceStatus = _readyStatus();
-    ctrl.emitVoiceState({
-      'type': 'voiceState',
-      'state': const VoiceState(phase: VoicePhase.idle).toJson(),
-    });
-    await Future<void>.delayed(Duration.zero);
-    expect(ctrl.voiceStatus.localReady, isTrue);
+      // Interim transcript updates live preview without committing to composer yet.
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'hello wor',
+        'isFinal': false,
+      });
+      expect(ctrl.voiceInterimTranscript, 'hello wor');
+      expect(received, isEmpty);
 
-    await ctrl.toggleVoiceInput(targetKey: 'main');
-    expect(backend.startVoiceCalls, 1);
-    expect(ctrl.voiceState.isRecording, isTrue);
+      // Final transcript clears interim preview and inserts text.
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'hello world',
+        'isFinal': true,
+      });
+      expect(ctrl.voiceInterimTranscript, '');
+      expect(received, ['hello world']);
 
-    await ctrl.stopVoiceRecording();
-    expect(backend.stopVoiceCalls, 1);
-    expect(ctrl.voiceState.isTranscribing, isTrue);
+      await ctrl.stopVoiceRecording();
+      expect(backend.stopVoiceCalls, 1);
+      expect(ctrl.voiceState.isTranscribing, isTrue);
 
-    ctrl.cancelVoiceInput();
-    expect(backend.cancelVoiceCalls, 1);
-    expect(ctrl.voiceState.isIdle, isTrue);
-  });
+      ctrl.cancelVoiceInput();
+      expect(backend.cancelVoiceCalls, 1);
+      expect(ctrl.voiceState.isIdle, isTrue);
+    },
+  );
 
   test('Voice transcript writes to active handler or captured draft after conversation switch', () async {
     final backend = FakeNativeBackend(
@@ -355,4 +414,186 @@ void main() {
     expect(ctrl.voiceState.isIdle, isTrue);
     expect(ctrl.voiceStatus.localReady, isTrue);
   });
+
+  test('VoiceModeState JSON round-trip and formatting', () {
+    const state = VoiceModeState(
+      phase: VoiceModePhase.speaking,
+      cascadeId: 'conv-42',
+      muted: false,
+      micLevel: 0.25,
+      agentLevel: 0.85,
+      elapsedMs: 65000,
+      userTranscript: 'Hello there',
+      agentTranscript: 'Hi! How can I help?',
+      playbackSpeed: 1.25,
+      voiceName: 'Aoede',
+      generation: 3,
+    );
+    expect(state.isActive, isTrue);
+    expect(state.isSpeaking, isTrue);
+    expect(state.formattedDuration, '1:05');
+    expect(state.formattedSpeed, '1.25x');
+    expect(VoiceModeState.fromJson(state.toJson()), state);
+  });
+
+  test('Voice mode auto-creates conversation, toggles mute/speed, and stops dictation', () async {
+    final backend = FakeNativeBackend(
+      supportsVoiceInput: true,
+      supportsVoiceMode: true,
+      serverState: 'running',
+      initialVoiceStatus: _readyStatus(),
+      initialSettings: const ClientSettings(
+        voiceLanguage: 'ru',
+        voiceModeVoice: 'Aoede',
+        voiceModeSpeed: 1.0,
+      ),
+    );
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    ctrl.activeCascadeId = null;
+
+    // Start dictation first, then starting Voice mode cancels dictation cleanly.
+    await ctrl.toggleVoiceInput(targetKey: 'main');
+    expect(ctrl.voiceState.isRecording, isTrue);
+
+    await ctrl.startVoiceMode();
+    expect(backend.cancelVoiceCalls, 1);
+    expect(ctrl.createdConversationCalls, 1);
+    expect(backend.startVoiceModeCalls, 1);
+    expect(backend.lastVoiceModeCascadeId, 'created-conv-1');
+    expect(backend.lastVoiceModeVoiceName, 'Aoede');
+    expect(backend.lastVoiceModeSpeed, 1.0);
+    expect(backend.lastVoiceModeLanguage, 'ru');
+    expect(ctrl.isVoiceModeActive, isTrue);
+    expect(ctrl.voiceModeState.isListening, isTrue);
+
+    ctrl.toggleVoiceModeMute();
+    expect(backend.muteVoiceModeCalls, 1);
+    expect(ctrl.voiceModeState.muted, isTrue);
+
+    ctrl.cycleVoiceModeSpeed();
+    expect(backend.speedVoiceModeCalls, 1);
+    expect(ctrl.voiceModeState.playbackSpeed, 1.25);
+    expect(ctrl.settings.voiceModeSpeed, 1.25);
+
+    ctrl.stopVoiceMode();
+    expect(backend.stopVoiceModeCalls, 1);
+    expect(ctrl.isVoiceModeActive, isFalse);
+
+    ctrl.emitVoiceModeState({
+      'type': 'voiceModeState',
+      'state': const VoiceModeState(
+        phase: VoiceModePhase.idle,
+        error: 'Voice service unavailable.',
+        generation: 99,
+      ).toJson(),
+    });
+    expect(ctrl.voiceModeError, 'Voice service unavailable.');
+    ctrl.dismissVoiceModeError();
+    expect(ctrl.voiceModeError, isNull);
+  });
+
+  test(
+    'switching conversations or starting a new draft stops an active Voice mode session',
+    () async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        supportsVoiceMode: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+
+      await ctrl.selectConversation('conv-1');
+      await ctrl.startVoiceMode();
+      expect(ctrl.isVoiceModeActive, isTrue);
+      expect(ctrl.voiceModeState.cascadeId, 'conv-1');
+
+      // Switching to another conversation disconnects Voice mode from conv-1.
+      await ctrl.selectConversation('conv-2');
+      expect(ctrl.isVoiceModeActive, isFalse);
+      expect(backend.stopVoiceModeCalls, 1);
+
+      // Starting a new draft also stops an active Voice mode session.
+      await ctrl.startVoiceMode();
+      expect(ctrl.isVoiceModeActive, isTrue);
+      expect(ctrl.voiceModeState.cascadeId, 'conv-2');
+      ctrl.startNewDraft();
+      expect(ctrl.isVoiceModeActive, isFalse);
+      expect(backend.stopVoiceModeCalls, 2);
+    },
+  );
+
+  test(
+    'starting Voice mode from an empty draft auto-creates and selects a conversation without self-cancelling',
+    () async {
+      final backend = _AutoCreateVoiceBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+
+      expect(ctrl.activeCascadeId, isNull);
+      await ctrl.startVoiceMode();
+
+      expect(ctrl.activeCascadeId, 'auto-conv-1');
+      expect(backend.startVoiceModeCalls, 1);
+      expect(backend.lastVoiceModeCascadeId, 'auto-conv-1');
+      expect(backend.stopVoiceModeCalls, 0);
+      expect(ctrl.isVoiceModeActive, isTrue);
+      expect(ctrl.voiceModeState.cascadeId, 'auto-conv-1');
+
+      // Switching away after auto-creation still disconnects Voice mode.
+      await ctrl.selectConversation('other-conv');
+      expect(ctrl.isVoiceModeActive, isFalse);
+      expect(backend.stopVoiceModeCalls, 1);
+    },
+  );
+
+  test(
+    'multiple final transcript fragments after Stop stay bound to the captured draft',
+    () async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        serverState: 'running',
+        initialVoiceStatus: _readyStatus(),
+      );
+      final ctrl = _VoiceTestController(backend);
+      addTearDown(ctrl.dispose);
+
+      ctrl.setDraftText('conv-1', 'Base');
+      ctrl.activeCascadeId = 'conv-1';
+      await ctrl.toggleVoiceInput(targetKey: 'main');
+      expect(ctrl.voiceState.isRecording, isTrue);
+
+      // User stops recording (phase -> transcribing) and switches to conv-2.
+      await ctrl.stopVoiceRecording();
+      expect(ctrl.voiceState.isTranscribing, isTrue);
+      ctrl.activeCascadeId = 'conv-2';
+
+      // Multiple final fragments arrive before voiceState returns to idle.
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'first part',
+        'isFinal': true,
+      });
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'second part',
+        'isFinal': true,
+      });
+      ctrl.emitVoiceState({
+        'type': 'voiceState',
+        'state': VoiceState(
+          phase: VoicePhase.idle,
+          generation: ctrl.voiceState.generation,
+        ).toJson(),
+      });
+
+      expect(ctrl.getDraftText('conv-1'), 'Base first part second part');
+      expect(ctrl.getDraftText('conv-2'), '');
+    },
+  );
 }

@@ -248,6 +248,30 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
 }
 
 Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
+  final unavailableReason = ctrl.cloudUnavailableReason?.trim();
+  final hasUnavailable =
+      unavailableReason != null && unavailableReason.isNotEmpty;
+  final capsuleCount = ctrl.cloudEnvironments.where((e) => e.isCapsule).length;
+  final backendSubtitle = !ctrl.serverStatus.isRunning
+      ? context.tr('Start language_server to check Cloud availability.')
+      : (hasUnavailable
+            ? unavailableReason
+            : (ctrl.cloudEnvironments.isNotEmpty
+                  ? context.tr('Ready: {0}', [
+                      ctrl.cloudEnvironments
+                          .map((e) => e.displayLabel)
+                          .join(', '),
+                    ])
+                  : context.tr('Ready: Antigravity Cloud (ACE on-demand)')));
+  final targetSubtitle = hasUnavailable
+      ? unavailableReason
+      : (capsuleCount > 0
+            ? context.tr('{0} Capsule environment(s) + ACE Cloud ready.', [
+                capsuleCount,
+              ])
+            : context.tr(
+                'Local machine or Antigravity Cloud sandbox (ACE on-demand).',
+              ));
   return pageShell(
     context,
     page: SettingsPageId.environment,
@@ -260,9 +284,7 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
           settingTile(
             context,
             title: context.tr('New conversations run on'),
-            subtitle: ctrl.cloudEnvironments.isNotEmpty
-                ? context.tr('{0} Capsule environment(s) + ACE Cloud ready.', [ctrl.cloudEnvironments.length])
-                : context.tr('Local machine or Cloud sandbox (ACE / Production backend).'),
+            subtitle: targetSubtitle,
             action: choiceGroup(
               context,
               options: [
@@ -276,9 +298,7 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
           settingTile(
             context,
             title: context.tr('Cloud sandbox backend'),
-            subtitle: ctrl.cloudEnvironments.isNotEmpty
-                ? context.tr('Capsule: {0}', [ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')])
-                : 'Antigravity Cloud (BACKEND_TYPE_REMOTE_AICODE)',
+            subtitle: backendSubtitle,
             action: TextButton(
               onPressed: ctrl.serverStatus.isRunning
                   ? ctrl.refreshCloudEnvironments

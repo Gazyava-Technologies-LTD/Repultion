@@ -134,6 +134,10 @@ class _AgyClientAppState extends State<AgyClientApp>
     unawaited(widget.controller.setTrayThemeMode(_resolveEffectiveThemeMode()));
   }
 
+  void _syncWindowFocusFromLifecycle(AppLifecycleState state) {
+    widget.controller.setWindowFocused(state == AppLifecycleState.resumed);
+  }
+
   Future<AppExitResponse> _onExitRequested() async {
     await widget.controller.prepareForExit();
     return AppExitResponse.exit;
@@ -143,8 +147,13 @@ class _AgyClientAppState extends State<AgyClientApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final initialLifecycle = WidgetsBinding.instance.lifecycleState;
+    if (initialLifecycle != null) {
+      _syncWindowFocusFromLifecycle(initialLifecycle);
+    }
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: _onExitRequested,
+      onStateChange: _syncWindowFocusFromLifecycle,
     );
     final s = widget.controller.settings;
     _uiLanguage = s.uiLanguage;

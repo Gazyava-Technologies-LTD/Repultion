@@ -525,23 +525,6 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     ('ja', 'Japanese'),
   ];
 
-  static const _presets = <(String, String, String)>[
-    (
-      'Groq',
-      'https://api.groq.com/openai/v1/audio/transcriptions',
-      'whisper-large-v3-turbo',
-    ),
-    (
-      'OpenAI',
-      'https://api.openai.com/v1/audio/transcriptions',
-      'whisper-1',
-    ),
-    (
-      'Local server',
-      'http://127.0.0.1:8000/v1/audio/transcriptions',
-      'whisper-1',
-    ),
-  ];
 
   void _scheduleStatusRefresh() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -573,54 +556,25 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
       builder: (context, _) {
         final settings = ctrl.settings;
         final status = ctrl.voiceStatus;
-        final state = ctrl.voiceState;
         final error = ctrl.voiceError;
-        final isLocal = settings.voiceEngine != 'openai_compatible';
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SettingsHeading(
               context.tr('Voice Input'),
-              subtitle: context.tr('Dictate messages using an offline speech model or an OpenAI-compatible API.'),
+              subtitle: context.tr(
+                'Live speech dictation and two-way Voice mode streamed through Antigravity language_server.',
+              ),
             ),
             SettingsGroup(
               children: [
                 if (error != null && error.isNotEmpty)
                   _buildErrorTile(context, ctrl, error),
-                settingTile(
-                  context,
-                  title: context.tr('Speech engine'),
-                  subtitle: context.tr('Run recognition locally on this device or send audio to a configured API.'),
-                  action: choiceGroup(
-                    context,
-                    options: [
-                      ('local', context.tr('Local (Offline)')),
-                      ('openai_compatible', 'API'),
-                    ],
-                    selected: isLocal ? 'local' : 'openai_compatible',
-                    onSelected: (v) {
-                      ctrl.updateClientSettings(
-                        ctrl.settings.copyWith(voiceEngine: v),
-                      );
-                      if (v == 'local') {
-                        unawaited(ctrl.refreshVoiceStatus());
-                      }
-                    },
-                  ),
-                ),
                 _buildMicrophoneTile(context, ctrl, settings, status),
                 _buildLanguageTile(context, ctrl, settings),
-                if (isLocal) ...[
-                  _buildModelTile(context, ctrl, settings, status),
-                  _buildLocalStatusTile(context, ctrl, settings, status, state),
-                  _buildRuntimePathTile(context, ctrl, settings),
-                ] else ...[
-                  _buildApiPresetsTile(context, ctrl, settings),
-                  _buildApiEndpointTile(context, ctrl, settings),
-                  _buildApiModelTile(context, ctrl, settings),
-                  _buildApiKeyTile(context, ctrl, settings),
-                ],
+                _buildVoiceModeVoiceTile(context, ctrl, settings),
+                _buildVoiceModeSpeedTile(context, ctrl, settings),
               ],
             ),
           ],
@@ -761,354 +715,59 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     );
   }
 
-  Widget _buildModelTile(
+  Widget _buildVoiceModeVoiceTile(
     BuildContext context,
     AgyController ctrl,
     ClientSettings settings,
-    VoiceStatus status,
   ) {
-    final models = status.models.isNotEmpty
-        ? status.models
-        : [
-            VoiceModelInfo(
-              id: settings.voiceModelId,
-              displayName: settings.voiceModelId,
-              description: '',
-              kind: 'nemo_transducer',
-              sizeBytes: 0,
-              installed: status.activeModelInstalled,
-              isDefault: true,
-            ),
-          ];
-    final selected = models
-        .where((m) => m.id == settings.voiceModelId)
-        .firstOrNull;
-    final label = selected == null
-        ? settings.voiceModelId
-        : (selected.sizeBytes > 0
-              ? '${selected.displayName} (${selected.sizeLabel})'
-              : selected.displayName);
-
+    final current = settings.voiceModeVoice;
+    final label =
+        kVoiceModeVoices
+            .where((entry) => entry.$1 == current)
+            .map((entry) => entry.$2)
+            .firstOrNull ??
+        current;
     return settingTile(
       context,
-      title: context.tr('Local model'),
-      subtitle: context.tr('Choose the offline speech recognition model.'),
+      title: context.tr('Voice mode voice'),
+      subtitle: context.tr('Assistant voice used in two-way Voice mode sessions.'),
       action: _buildMenuButton<String>(
         context,
         label: label,
-        initialValue: settings.voiceModelId,
-        onSelected: (v) {
-          ctrl.updateClientSettings(ctrl.settings.copyWith(voiceModelId: v));
-          unawaited(ctrl.refreshVoiceStatus());
-        },
+        initialValue: current,
+        onSelected: (v) => ctrl.updateClientSettings(
+          ctrl.settings.copyWith(voiceModeVoice: v),
+        ),
         items: [
-          for (final m in models)
-            PopupMenuItem<String>(
-              value: m.id,
-              child: Text(
-                [
-                  m.displayName,
-                  if (m.sizeBytes > 0) m.sizeLabel,
-                  if (m.installed) 'installed',
-                ].join(' · '),
-              ),
-            ),
+          for (final entry in kVoiceModeVoices)
+            PopupMenuItem<String>(value: entry.$1, child: Text(entry.$2)),
         ],
       ),
     );
   }
 
-  Widget _buildLocalStatusTile(
-    BuildContext context,
-    AgyController ctrl,
-    ClientSettings settings,
-    VoiceStatus status,
-    VoiceState state,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final modelId = settings.voiceModelId;
-    final modelInfo = status.models.where((m) => m.id == modelId).firstOrNull;
-    final modelInstalled = modelInfo?.installed ?? status.activeModelInstalled;
-    final ready = status.runtimeInstalled && modelInstalled;
-
-    if (state.isInstalling || state.isCancelling) {
-      final reduceMotion = MediaQuery.disableAnimationsOf(context);
-      final isCancelling = state.isCancelling;
-      final progress = !isCancelling && state.progress > 0 && state.progress <= 1.0
-          ? state.progress
-          : null;
-      final pct = progress != null ? ' ${(progress * 100).round()}%' : '';
-      return SettingsTile(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: [
-            settingsActionRow(
-              label: settingLabel(
-                context,
-                context.tr('Offline engine'),
-                isCancelling
-                    ? (context.tr(state.statusMessage ?? 'Cancelling…'))
-                    : '${context.tr(state.statusMessage ?? 'Downloading local voice engine…')}$pct',
-              ),
-              action: TextButton(
-                onPressed: isCancelling ? null : ctrl.cancelVoiceInput,
-                child: Text(isCancelling ? context.tr('Cancelling…') : context.tr('Cancel')),
-              ),
-            ),
-            if (progress == null && reduceMotion)
-              Text(
-                isCancelling
-                    ? context.tr('Cancellation in progress…')
-                    : context.tr('Progress unavailable while reduced motion is enabled.'),
-                style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              )
-            else
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  minHeight: 5,
-                  backgroundColor: scheme.surfaceContainerHighest,
-                ),
-              ),
-          ],
-        ),
-      );
-    }
-
-    final subtitle = ready
-        ? context.tr('Ready offline ({0}).', [status.runtimeVersion])
-        : (!status.runtimeInstalled && !modelInstalled)
-        ? context.tr('Runtime and selected model are not installed.')
-        : (!status.runtimeInstalled
-              ? context.tr('Speech runtime is missing.')
-              : context.tr('Selected model is not installed.'));
-
-    return SettingsTile(
-      child: settingsActionRow(
-        label: settingLabel(
-          context,
-          context.tr('Offline engine'),
-          subtitle,
-          subtitleColor: ready ? scheme.primary : null,
-        ),
-        action: Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (!ready)
-              FilledButton.tonal(
-                onPressed: () =>
-                    unawaited(ctrl.installLocalVoiceEngine(modelId: modelId)),
-                child: Text(
-                  status.runtimeInstalled ? context.tr('Download model') : context.tr('Install'),
-                ),
-              ),
-            if (modelInstalled && state.isIdle)
-              TextButton(
-                onPressed: () => showDestructiveActionDialog(
-                  context: context,
-                  title: context.tr('Delete model?'),
-                  target: modelInfo?.displayName ?? modelId,
-                  actionLabel: context.tr('Delete'),
-                  onConfirm: () async {
-                    if (!mounted ||
-                        !identical(widget.ctrl, ctrl) ||
-                        ctrl.settings.voiceEngine == 'openai_compatible' ||
-                        ctrl.settings.voiceModelId != modelId ||
-                        !ctrl.voiceState.isIdle) {
-                      return false;
-                    }
-                    return ctrl.deleteLocalVoiceModel(modelId);
-                  },
-                ),
-                style: TextButton.styleFrom(
-                  foregroundColor: scheme.error,
-                  textStyle: textTheme.labelLarge,
-                ),
-                child: Text(context.tr('Delete model')),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRuntimePathTile(
+  Widget _buildVoiceModeSpeedTile(
     BuildContext context,
     AgyController ctrl,
     ClientSettings settings,
   ) {
-    final current = settings.voiceRuntimePath;
-    final hasCustom = current != null && current.isNotEmpty;
+    final current = settings.voiceModeSpeed;
+    String formatSpeed(double speed) =>
+        (speed - speed.roundToDouble()).abs() < 0.01
+        ? '${speed.toStringAsFixed(1)}x'
+        : '${speed.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')}x';
     return settingTile(
       context,
-      title: context.tr('Custom binary path'),
-      subtitle: hasCustom
-          ? current
-          : context.tr('Optional override for sherpa-onnx-offline.'),
-      action: Wrap(
-        spacing: 6,
-        runSpacing: 4,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          TextButton(
-            onPressed: () => _editTextSetting(
-              context,
-              title: context.tr('Custom sherpa-onnx-offline path'),
-              hintText: context.tr('Leave empty to use the managed runtime'),
-              initialValue: current ?? '',
-              onSave: (val) {
-                ctrl.updateClientSettings(
-                  val.isEmpty
-                      ? ctrl.settings.copyWith(clearVoiceRuntimePath: true)
-                      : ctrl.settings.copyWith(voiceRuntimePath: val),
-                );
-                unawaited(ctrl.refreshVoiceStatus());
-              },
-            ),
-            child: Text(context.tr('Set path')),
-          ),
-          if (hasCustom)
-            TextButton(
-              onPressed: () {
-                ctrl.updateClientSettings(
-                  ctrl.settings.copyWith(clearVoiceRuntimePath: true),
-                );
-                unawaited(ctrl.refreshVoiceStatus());
-              },
-              child: Text(context.tr('Clear')),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildApiPresetsTile(
-    BuildContext context,
-    AgyController ctrl,
-    ClientSettings settings,
-  ) {
-    return SettingsTile(
-      child: settingsActionRow(
-        label: settingLabel(
-          context,
-          context.tr('API presets'),
-          context.tr('Fill the endpoint URL and default model for common providers.'),
-        ),
-        action: Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final preset in _presets)
-              ActionChip(
-                label: Text(context.tr(preset.$1)),
-                onPressed: () => ctrl.updateClientSettings(
-                  ctrl.settings.copyWith(
-                    voiceApiUrl: preset.$2,
-                    voiceApiModel: preset.$3,
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildApiEndpointTile(
-    BuildContext context,
-    AgyController ctrl,
-    ClientSettings settings,
-  ) {
-    return settingTile(
-      context,
-      title: context.tr('Endpoint URL'),
-      subtitle: settings.voiceApiUrl.isNotEmpty
-          ? settings.voiceApiUrl
-          : context.tr('Not set'),
-      action: TextButton(
-        onPressed: () => _editTextSetting(
-          context,
-          title: context.tr('Transcription endpoint URL'),
-          hintText: 'https://api.groq.com/openai/v1/audio/transcriptions',
-          initialValue: settings.voiceApiUrl,
-          onSave: (val) => ctrl.updateClientSettings(
-            ctrl.settings.copyWith(voiceApiUrl: val),
-          ),
-        ),
-        child: Text(context.tr('Edit')),
-      ),
-    );
-  }
-
-  Widget _buildApiModelTile(
-    BuildContext context,
-    AgyController ctrl,
-    ClientSettings settings,
-  ) {
-    return settingTile(
-      context,
-      title: context.tr('API model'),
-      subtitle: settings.voiceApiModel.isNotEmpty
-          ? settings.voiceApiModel
-          : context.tr('Not set'),
-      action: TextButton(
-        onPressed: () => _editTextSetting(
-          context,
-          title: context.tr('Transcription model'),
-          hintText: 'whisper-large-v3-turbo',
-          initialValue: settings.voiceApiModel,
-          onSave: (val) => ctrl.updateClientSettings(
-            ctrl.settings.copyWith(voiceApiModel: val),
-          ),
-        ),
-        child: Text(context.tr('Edit')),
-      ),
-    );
-  }
-
-  Widget _buildApiKeyTile(
-    BuildContext context,
-    AgyController ctrl,
-    ClientSettings settings,
-  ) {
-    final configured = settings.voiceApiKey.trim().isNotEmpty;
-    return settingTile(
-      context,
-      title: context.tr('API key'),
-      subtitle: configured ? context.tr('Configured') : context.tr('Not set'),
-      action: Wrap(
-        spacing: 6,
-        runSpacing: 4,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          TextButton(
-            onPressed: () => _editTextSetting(
-              context,
-              title: context.tr('Voice API key'),
-              hintText: context.tr('Enter API key'),
-              initialValue: '',
-              obscureText: true,
-              onSave: (val) => ctrl.updateClientSettings(
-                ctrl.settings.copyWith(voiceApiKey: val),
-              ),
-            ),
-            child: Text(context.tr('Set key')),
-          ),
-          if (configured)
-            TextButton(
-              onPressed: () => ctrl.updateClientSettings(
-                ctrl.settings.copyWith(voiceApiKey: ''),
-              ),
-              child: Text(context.tr('Clear')),
-            ),
+      title: context.tr('Voice mode speed'),
+      subtitle: context.tr('Speech playback speed during Voice mode responses.'),
+      action: _buildMenuButton<double>(
+        context,
+        label: formatSpeed(current),
+        initialValue: current,
+        onSelected: ctrl.setVoiceModeSpeed,
+        items: [
+          for (final speed in kVoiceModeSpeeds)
+            PopupMenuItem<double>(value: speed, child: Text(formatSpeed(speed))),
         ],
       ),
     );
@@ -1161,41 +820,4 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     );
   }
 
-  Future<void> _editTextSetting(
-    BuildContext context, {
-    required String title,
-    required String hintText,
-    required String initialValue,
-    bool obscureText = false,
-    required ValueChanged<String> onSave,
-  }) async {
-    final textCtrl = TextEditingController(text: initialValue);
-    final result = await showManagedDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: textCtrl,
-          autofocus: true,
-          obscureText: obscureText,
-          decoration: agyFieldDecoration(ctx, hintText: hintText),
-          onSubmitted: (v) => popRouteOnce(ctx, v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => popRouteOnce(ctx),
-            child: Text(ctx.tr('Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => popRouteOnce(ctx, textCtrl.text.trim()),
-            child: Text(ctx.tr('Save')),
-          ),
-        ],
-      ),
-    );
-    textCtrl.dispose();
-    if (mounted && result != null) {
-      onSave(result);
-    }
-  }
 }

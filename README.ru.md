@@ -6,7 +6,7 @@
 
 [English](README.md) · **Русский** · [Latviešu](README.lv.md)
 
-**Настольный клиент Antigravity 2.0 для Windows и Linux.**
+**Настольный клиент Antigravity для Windows и Linux.**
 
 Общайтесь с агентом, проверяйте изменения и запускайте тесты в одном окне. Repultion Cluster позволяет распределить задачу между несколькими аккаунтами.
 
@@ -261,5 +261,5 @@ flutter test --no-pub
 | [Участие в разработке](CONTRIBUTING.md) | Правила проекта и проверка перед отправкой изменений |
 
 <div align="center">
-<sub>Лицензия Repultion — <a href="LICENSE">AGPL-3.0</a>. Проект использует <a href="https://flutter.dev/">Flutter</a> и <a href="https://www.rust-lang.org/">Rust</a>.</sub>
+<sub>Лицензия Repultion — <a href="LICENSE">GPL-3.0</a>. Проект использует <a href="https://flutter.dev/">Flutter</a> и <a href="https://www.rust-lang.org/">Rust</a>.</sub>
 </div>

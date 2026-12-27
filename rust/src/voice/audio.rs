@@ -27,6 +27,144 @@ pub struct VoiceInputDevice {
     pub is_default: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureConfig {
+    /// Maximum number of samples to record before stopping automatically (`None` = unlimited).
+    pub max_samples: Option<usize>,
+    /// Whether captured PCM samples should be accumulated in memory for `CaptureOutcome.samples`.
+    pub retain_samples: bool,
+}
+
+impl CaptureConfig {
+    pub const RECORDING: Self = Self {
+        max_samples: Some(VOICE_MAX_SAMPLES),
+        retain_samples: true,
+    };
+
+    pub const LIVE_STREAM: Self = Self {
+        max_samples: None,
+        retain_samples: false,
+    };
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", test))]
+struct CaptureAccumulator {
+    config: CaptureConfig,
+    samples: Vec<i16>,
+    scratch: Vec<i16>,
+    total_samples: u64,
+    hit_max_duration: bool,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", test))]
+impl CaptureAccumulator {
+    fn new(config: CaptureConfig) -> Self {
+        let initial_cap = if config.retain_samples {
+            VOICE_SAMPLE_RATE as usize * 15
+        } else {
+            0
+        };
+        Self {
+            config,
+            samples: Vec::with_capacity(initial_cap),
+            scratch: Vec::new(),
+            total_samples: 0,
+            hit_max_duration: false,
+        }
+    }
+
+    fn remaining_budget(&self) -> usize {
+        match self.config.max_samples {
+            Some(max) => (max as u64).saturating_sub(self.total_samples) as usize,
+            None => usize::MAX,
+        }
+    }
+
+    fn push_pcm16_le(&mut self, bytes: &[u8], carry: &mut Option<u8>) -> &[i16] {
+        let remaining = self.remaining_budget();
+        if self.config.retain_samples {
+            let prev = self.samples.len();
+            let max_total = self.config.max_samples.unwrap_or(usize::MAX);
+            decode_pcm16_le_bytes(bytes, carry, &mut self.samples, max_total);
+            let added = self.samples.len().saturating_sub(prev);
+            self.total_samples = self.total_samples.saturating_add(added as u64);
+            if self
+                .config
+                .max_samples
+                .is_some_and(|max| self.total_samples >= max as u64)
+            {
+                self.hit_max_duration = true;
+            }
+            &self.samples[prev..]
+        } else {
+            self.scratch.clear();
+            decode_pcm16_le_bytes(bytes, carry, &mut self.scratch, remaining);
+            self.total_samples = self.total_samples.saturating_add(self.scratch.len() as u64);
+            if self
+                .config
+                .max_samples
+                .is_some_and(|max| self.total_samples >= max as u64)
+            {
+                self.hit_max_duration = true;
+            }
+            &self.scratch
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn push_i16_slice(&mut self, chunk: &[i16]) -> &[i16] {
+        let take = chunk.len().min(self.remaining_budget());
+        if self.config.retain_samples {
+            let prev = self.samples.len();
+            self.samples.extend_from_slice(&chunk[..take]);
+            self.total_samples = self.total_samples.saturating_add(take as u64);
+            if self
+                .config
+                .max_samples
+                .is_some_and(|max| self.total_samples >= max as u64)
+            {
+                self.hit_max_duration = true;
+            }
+            &self.samples[prev..]
+        } else {
+            self.scratch.clear();
+            self.scratch.extend_from_slice(&chunk[..take]);
+            self.total_samples = self.total_samples.saturating_add(take as u64);
+            if self
+                .config
+                .max_samples
+                .is_some_and(|max| self.total_samples >= max as u64)
+            {
+                self.hit_max_duration = true;
+            }
+            &self.scratch
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn total_samples(&self) -> u64 {
+        self.total_samples
+    }
+
+    fn hit_max_duration(&self) -> bool {
+        self.hit_max_duration
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.total_samples.saturating_mul(1000) / u64::from(VOICE_SAMPLE_RATE)
+    }
+
+    fn into_outcome(mut self, cancelled: bool) -> CaptureOutcome {
+        if cancelled {
+            self.samples.clear();
+        }
+        CaptureOutcome {
+            samples: self.samples,
+            hit_max_duration: self.hit_max_duration,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CaptureOutcome {
     pub samples: Vec<i16>,
@@ -405,37 +543,52 @@ pub fn list_input_devices() -> Vec<VoiceInputDevice> {
     }
 }
 
+pub type PcmChunkCallback = Arc<dyn Fn(&[i16]) + Send + Sync>;
+
+#[allow(dead_code)]
 pub fn spawn_capture(
     device_id: Option<String>,
     on_progress: impl Fn(f32, u64) + Send + 'static,
+) -> CoreResult<CaptureHandle> {
+    spawn_capture_with_chunks(device_id, on_progress, None)
+}
+
+pub fn spawn_capture_with_chunks(
+    device_id: Option<String>,
+    on_progress: impl Fn(f32, u64) + Send + 'static,
+    on_chunk: Option<PcmChunkCallback>,
+) -> CoreResult<CaptureHandle> {
+    spawn_capture_configured(device_id, on_progress, on_chunk, CaptureConfig::RECORDING)
+}
+
+pub fn spawn_capture_configured(
+    device_id: Option<String>,
+    on_progress: impl Fn(f32, u64) + Send + 'static,
+    on_chunk: Option<PcmChunkCallback>,
+    config: CaptureConfig,
 ) -> CoreResult<CaptureHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Arc::new(AtomicBool::new(false));
 
     #[cfg(target_os = "windows")]
     {
-        winmm::spawn_capture(device_id, stop, cancel, on_progress)
+        winmm::spawn_capture(device_id, stop, cancel, on_progress, on_chunk, config)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::spawn_capture(device_id, stop, cancel, on_progress)
+        linux::spawn_capture(device_id, stop, cancel, on_progress, on_chunk, config)
     }
     #[cfg(target_os = "macos")]
     {
-        macos::spawn_capture(device_id, stop, cancel, on_progress)
+        macos::spawn_capture(device_id, stop, cancel, on_progress, on_chunk, config)
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        let _ = (device_id, on_progress, stop, cancel);
+        let _ = (device_id, on_progress, on_chunk, config, stop, cancel);
         Err(CoreError::InvalidInput(
             "Voice recording is not supported on this platform".to_string(),
         ))
     }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-fn elapsed_ms_for_samples(samples_len: usize) -> u64 {
-    (samples_len as u64).saturating_mul(1000) / u64::from(VOICE_SAMPLE_RATE)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -769,6 +922,8 @@ mod winmm {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
+        config: CaptureConfig,
     ) -> CoreResult<CaptureHandle> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<CoreResult<()>>(1);
         let thread_stop = Arc::clone(&stop);
@@ -777,7 +932,15 @@ mod winmm {
         let join = std::thread::Builder::new()
             .name("agy-voice-winmm".to_string())
             .spawn(move || {
-                capture_thread(device_id, thread_stop, thread_cancel, on_progress, ready_tx)
+                capture_thread(
+                    device_id,
+                    thread_stop,
+                    thread_cancel,
+                    on_progress,
+                    on_chunk,
+                    config,
+                    ready_tx,
+                )
             })
             .map_err(CoreError::Io)?;
 
@@ -809,6 +972,8 @@ mod winmm {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
+        config: CaptureConfig,
         ready_tx: mpsc::SyncSender<CoreResult<()>>,
     ) -> CoreResult<CaptureOutcome> {
         let event = unsafe { CreateEventW(ptr::null_mut(), 0, 0, ptr::null()) };
@@ -910,22 +1075,22 @@ mod winmm {
 
         let _ = ready_tx.send(Ok(()));
 
-        let mut samples = Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 15);
-        let mut hit_max_duration = false;
+        let mut acc = CaptureAccumulator::new(config);
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
         let mut last_done_at = Instant::now();
         let mut next_idx = 0usize;
         let mut buffer_states = [BufferState::default(); BUFFER_COUNT];
 
         loop {
-            let stopping =
-                stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) || hit_max_duration;
+            let stopping = stop.load(Ordering::Acquire)
+                || cancel.load(Ordering::Acquire)
+                || acc.hit_max_duration();
             if stopping {
                 unsafe {
                     waveInStop(hwi);
                     waveInReset(hwi);
                 }
-                if cancel.load(Ordering::Acquire) || hit_max_duration {
+                if cancel.load(Ordering::Acquire) || acc.hit_max_duration() {
                     break;
                 }
             } else {
@@ -943,14 +1108,19 @@ mod winmm {
             let drained = drain_done_buffers(&mut buffer_states, next_idx, stopping);
             let drained_any = !drained.is_empty();
             for idx in drained {
-                let prev_len = samples.len();
                 let valid_bytes = buffer_states[idx].bytes.min(buffers[idx].len()) & !1;
-                decode_pcm16_le_bytes(
-                    &buffers[idx][..valid_bytes],
-                    &mut None,
-                    &mut samples,
-                    VOICE_MAX_SAMPLES,
-                );
+                let mut carry = None;
+                let new_chunk = acc.push_pcm16_le(&buffers[idx][..valid_bytes], &mut carry);
+                let chunk_level = if !new_chunk.is_empty() {
+                    if !cancel.load(Ordering::Acquire) {
+                        if let Some(cb) = &on_chunk {
+                            cb(new_chunk);
+                        }
+                    }
+                    Some(compute_rms_level(new_chunk))
+                } else {
+                    None
+                };
                 headers[idx].dw_bytes_recorded = 0;
                 headers[idx].dw_flags &= !WHDR_DONE;
                 next_idx = (idx + 1) % BUFFER_COUNT;
@@ -958,13 +1128,13 @@ mod winmm {
                 if stopping {
                     continue;
                 }
-                if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
-                    let level = compute_rms_level(&samples[prev_len..]);
-                    on_progress(level, elapsed_ms_for_samples(samples.len()));
-                    last_progress = Instant::now();
+                if last_progress.elapsed() >= PROGRESS_INTERVAL {
+                    if let Some(level) = chunk_level {
+                        on_progress(level, acc.elapsed_ms());
+                        last_progress = Instant::now();
+                    }
                 }
-                if samples.len() >= VOICE_MAX_SAMPLES {
-                    hit_max_duration = true;
+                if acc.hit_max_duration() {
                     break;
                 }
                 if !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
@@ -979,8 +1149,9 @@ mod winmm {
             if stopping {
                 break;
             }
-            let stopping_now =
-                stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) || hit_max_duration;
+            let stopping_now = stop.load(Ordering::Acquire)
+                || cancel.load(Ordering::Acquire)
+                || acc.hit_max_duration();
             if let Err(err) = check_winmm_done_timeout(
                 drained_any,
                 &mut last_done_at,
@@ -1004,13 +1175,7 @@ mod winmm {
             waveInClose(hwi);
         }
 
-        if cancel.load(Ordering::Acquire) {
-            samples.clear();
-        }
-        Ok(CaptureOutcome {
-            samples,
-            hit_max_duration,
-        })
+        Ok(acc.into_outcome(cancel.load(Ordering::Acquire)))
     }
 }
 
@@ -1172,6 +1337,8 @@ mod linux {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
+        config: CaptureConfig,
     ) -> CoreResult<CaptureHandle> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<CoreResult<()>>(1);
         let thread_stop = Arc::clone(&stop);
@@ -1180,7 +1347,15 @@ mod linux {
         let join = std::thread::Builder::new()
             .name("agy-voice-linux".to_string())
             .spawn(move || {
-                capture_thread(device_id, thread_stop, thread_cancel, on_progress, ready_tx)
+                capture_thread(
+                    device_id,
+                    thread_stop,
+                    thread_cancel,
+                    on_progress,
+                    on_chunk,
+                    config,
+                    ready_tx,
+                )
             })
             .map_err(CoreError::Io)?;
 
@@ -1220,20 +1395,46 @@ mod linux {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
+        config: CaptureConfig,
         ready_tx: mpsc::SyncSender<CoreResult<()>>,
     ) -> CoreResult<CaptureOutcome> {
         let dev = normalized_device(device_id.as_deref());
         let mut errors = Vec::new();
 
-        match try_capture_pulse(dev, &stop, &cancel, &on_progress, &ready_tx) {
+        match try_capture_pulse(
+            dev,
+            &stop,
+            &cancel,
+            &on_progress,
+            on_chunk.as_ref(),
+            config,
+            &ready_tx,
+        ) {
             PulseOrAlsa::Done(res) => return res,
             PulseOrAlsa::Unavailable(reason) => errors.push(reason),
         }
-        match try_capture_alsa(dev, &stop, &cancel, &on_progress, &ready_tx) {
+        match try_capture_alsa(
+            dev,
+            &stop,
+            &cancel,
+            &on_progress,
+            on_chunk.as_ref(),
+            config,
+            &ready_tx,
+        ) {
             PulseOrAlsa::Done(res) => return res,
             PulseOrAlsa::Unavailable(reason) => errors.push(reason),
         }
-        match try_capture_cli(dev, &stop, &cancel, &on_progress, &ready_tx) {
+        match try_capture_cli(
+            dev,
+            &stop,
+            &cancel,
+            &on_progress,
+            on_chunk.as_ref(),
+            config,
+            &ready_tx,
+        ) {
             PulseOrAlsa::Done(res) => return res,
             PulseOrAlsa::Unavailable(reason) => errors.push(reason),
         }
@@ -1264,6 +1465,8 @@ mod linux {
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
+        config: CaptureConfig,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         type PaSimpleNewFn = unsafe extern "C" fn(
@@ -1354,9 +1557,8 @@ mod linux {
 
         let _ = ready_tx.send(Ok(()));
         let mut buf = vec![0u8; CHUNK_BYTES];
-        let mut samples = Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 15);
+        let mut acc = CaptureAccumulator::new(config);
         let mut carry = None;
-        let mut hit_max_duration = false;
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
 
         while !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
@@ -1377,28 +1579,27 @@ mod linux {
                     "Microphone read failed: {detail}"
                 )))));
             }
-            let prev_len = samples.len();
-            decode_pcm16_le_bytes(&buf, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
-            if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
-                on_progress(
-                    compute_rms_level(&samples[prev_len..]),
-                    elapsed_ms_for_samples(samples.len()),
-                );
-                last_progress = Instant::now();
+            let new_chunk = acc.push_pcm16_le(&buf, &mut carry);
+            let chunk_level = if !new_chunk.is_empty() {
+                if let Some(cb) = on_chunk {
+                    cb(new_chunk);
+                }
+                Some(compute_rms_level(new_chunk))
+            } else {
+                None
+            };
+            if last_progress.elapsed() >= PROGRESS_INTERVAL {
+                if let Some(level) = chunk_level {
+                    on_progress(level, acc.elapsed_ms());
+                    last_progress = Instant::now();
+                }
             }
-            if samples.len() >= VOICE_MAX_SAMPLES {
-                hit_max_duration = true;
+            if acc.hit_max_duration() {
                 break;
             }
         }
 
-        if cancel.load(Ordering::Acquire) {
-            samples.clear();
-        }
-        PulseOrAlsa::Done(Ok(CaptureOutcome {
-            samples,
-            hit_max_duration,
-        }))
+        PulseOrAlsa::Done(Ok(acc.into_outcome(cancel.load(Ordering::Acquire))))
     }
 
     fn try_capture_alsa(
@@ -1406,6 +1607,8 @@ mod linux {
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
+        config: CaptureConfig,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         type SndPcmOpenFn = unsafe extern "C" fn(
@@ -1510,8 +1713,7 @@ mod linux {
 
         let _ = ready_tx.send(Ok(()));
         let mut chunk = vec![0i16; CHUNK_FRAMES];
-        let mut samples = Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 15);
-        let mut hit_max_duration = false;
+        let mut acc = CaptureAccumulator::new(config);
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
 
         while !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
@@ -1543,29 +1745,27 @@ mod linux {
                 continue;
             }
             let frames = (read as usize).min(chunk.len());
-            let take = frames.min(VOICE_MAX_SAMPLES.saturating_sub(samples.len()));
-            let prev_len = samples.len();
-            samples.extend_from_slice(&chunk[..take]);
-            if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len {
-                on_progress(
-                    compute_rms_level(&samples[prev_len..]),
-                    elapsed_ms_for_samples(samples.len()),
-                );
-                last_progress = Instant::now();
+            let new_chunk = acc.push_i16_slice(&chunk[..frames]);
+            let chunk_level = if !new_chunk.is_empty() {
+                if let Some(cb) = on_chunk {
+                    cb(new_chunk);
+                }
+                Some(compute_rms_level(new_chunk))
+            } else {
+                None
+            };
+            if last_progress.elapsed() >= PROGRESS_INTERVAL {
+                if let Some(level) = chunk_level {
+                    on_progress(level, acc.elapsed_ms());
+                    last_progress = Instant::now();
+                }
             }
-            if samples.len() >= VOICE_MAX_SAMPLES {
-                hit_max_duration = true;
+            if acc.hit_max_duration() {
                 break;
             }
         }
 
-        if cancel.load(Ordering::Acquire) {
-            samples.clear();
-        }
-        PulseOrAlsa::Done(Ok(CaptureOutcome {
-            samples,
-            hit_max_duration,
-        }))
+        PulseOrAlsa::Done(Ok(acc.into_outcome(cancel.load(Ordering::Acquire))))
     }
 
     const CLI_FIRST_DATA_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -1575,6 +1775,8 @@ mod linux {
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
+        config: CaptureConfig,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
@@ -1621,22 +1823,48 @@ mod linux {
         }
         candidates.push(("arecord".to_string(), arecord_args));
 
-        try_capture_cli_candidates(
+        try_capture_cli_candidates_with_chunks(
             candidates,
             CLI_FIRST_DATA_TIMEOUT,
             stop,
             cancel,
             on_progress,
+            on_chunk,
+            config,
             ready_tx,
         )
     }
 
+    #[cfg(test)]
     pub(super) fn try_capture_cli_candidates(
         candidates: Vec<(String, Vec<String>)>,
         first_data_timeout: Duration,
         stop: &AtomicBool,
         cancel: &AtomicBool,
         on_progress: &impl Fn(f32, u64),
+        ready_tx: &mpsc::SyncSender<CoreResult<()>>,
+    ) -> PulseOrAlsa {
+        try_capture_cli_candidates_with_chunks(
+            candidates,
+            first_data_timeout,
+            stop,
+            cancel,
+            on_progress,
+            None,
+            CaptureConfig::RECORDING,
+            ready_tx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_capture_cli_candidates_with_chunks(
+        candidates: Vec<(String, Vec<String>)>,
+        first_data_timeout: Duration,
+        stop: &AtomicBool,
+        cancel: &AtomicBool,
+        on_progress: &impl Fn(f32, u64),
+        on_chunk: Option<&PcmChunkCallback>,
+        config: CaptureConfig,
         ready_tx: &mpsc::SyncSender<CoreResult<()>>,
     ) -> PulseOrAlsa {
         for (program, args) in candidates {
@@ -1675,13 +1903,12 @@ mod linux {
                 }
             });
 
-            let mut samples = Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 15);
+            let mut acc = CaptureAccumulator::new(config);
             let mut carry = None;
             let mut header_checked = false;
             let mut header_buf = Vec::with_capacity(128);
             let mut got_first_data = false;
             let first_data_deadline = Instant::now() + first_data_timeout;
-            let mut hit_max_duration = false;
             let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
             let mut candidate_failed = false;
 
@@ -1730,25 +1957,29 @@ mod linux {
                         if slice.is_empty() {
                             continue;
                         }
-                        let prev_len = samples.len();
-                        decode_pcm16_le_bytes(slice, &mut carry, &mut samples, VOICE_MAX_SAMPLES);
+                        let new_chunk = acc.push_pcm16_le(slice, &mut carry);
+                        let chunk_level = if !new_chunk.is_empty() {
+                            if let Some(cb) = on_chunk {
+                                cb(new_chunk);
+                            }
+                            Some(compute_rms_level(new_chunk))
+                        } else {
+                            None
+                        };
                         if !got_first_data {
-                            if samples.is_empty() {
+                            if acc.total_samples() == 0 {
                                 continue;
                             }
                             got_first_data = true;
                             let _ = ready_tx.send(Ok(()));
                         }
-                        if last_progress.elapsed() >= PROGRESS_INTERVAL && samples.len() > prev_len
-                        {
-                            on_progress(
-                                compute_rms_level(&samples[prev_len..]),
-                                elapsed_ms_for_samples(samples.len()),
-                            );
-                            last_progress = Instant::now();
+                        if last_progress.elapsed() >= PROGRESS_INTERVAL {
+                            if let Some(level) = chunk_level {
+                                on_progress(level, acc.elapsed_ms());
+                                last_progress = Instant::now();
+                            }
                         }
-                        if samples.len() >= VOICE_MAX_SAMPLES {
-                            hit_max_duration = true;
+                        if acc.hit_max_duration() {
                             break;
                         }
                     }
@@ -1772,13 +2003,7 @@ mod linux {
                 let _ = ready_tx.send(Err(CoreError::InvalidInput(msg.clone())));
                 return PulseOrAlsa::Done(Err(CoreError::InvalidInput(msg)));
             }
-            if cancel.load(Ordering::Acquire) {
-                samples.clear();
-            }
-            return PulseOrAlsa::Done(Ok(CaptureOutcome {
-                samples,
-                hit_max_duration,
-            }));
+            return PulseOrAlsa::Done(Ok(acc.into_outcome(cancel.load(Ordering::Acquire))));
         }
 
         PulseOrAlsa::Unavailable("pw-record/parec/arecord unavailable".to_string())
@@ -1860,10 +2085,10 @@ mod macos {
     }
 
     struct MacState {
-        samples: Vec<i16>,
+        acc: CaptureAccumulator,
         last_level: f32,
         stopping: bool,
-        hit_max: bool,
+        on_chunk: Option<PcmChunkCallback>,
     }
 
     unsafe extern "C" fn input_callback(
@@ -1883,14 +2108,21 @@ mod macos {
         let keep_enqueueing = if let Ok(mut guard) = state.lock() {
             if byte_size >= 2 && !data_ptr.is_null() && !guard.stopping {
                 let bytes = std::slice::from_raw_parts(data_ptr, byte_size & !1);
-                let prev = guard.samples.len();
                 let mut carry = None;
-                decode_pcm16_le_bytes(bytes, &mut carry, &mut guard.samples, VOICE_MAX_SAMPLES);
-                if guard.samples.len() > prev {
-                    guard.last_level = compute_rms_level(&guard.samples[prev..]);
+                let on_chunk = guard.on_chunk.clone();
+                let new_chunk = guard.acc.push_pcm16_le(bytes, &mut carry);
+                let level = if !new_chunk.is_empty() {
+                    if let Some(cb) = on_chunk {
+                        cb(new_chunk);
+                    }
+                    Some(compute_rms_level(new_chunk))
+                } else {
+                    None
+                };
+                if let Some(level) = level {
+                    guard.last_level = level;
                 }
-                if guard.samples.len() >= VOICE_MAX_SAMPLES {
-                    guard.hit_max = true;
+                if guard.acc.hit_max_duration() {
                     guard.stopping = true;
                 }
             }
@@ -1908,6 +2140,8 @@ mod macos {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
+        config: CaptureConfig,
     ) -> CoreResult<CaptureHandle> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<CoreResult<()>>(1);
         let thread_stop = Arc::clone(&stop);
@@ -1915,7 +2149,16 @@ mod macos {
 
         let join = std::thread::Builder::new()
             .name("agy-voice-macos".to_string())
-            .spawn(move || capture_thread(thread_stop, thread_cancel, on_progress, ready_tx))
+            .spawn(move || {
+                capture_thread(
+                    thread_stop,
+                    thread_cancel,
+                    on_progress,
+                    on_chunk,
+                    config,
+                    ready_tx,
+                )
+            })
             .map_err(CoreError::Io)?;
 
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -1945,6 +2188,8 @@ mod macos {
         stop: Arc<AtomicBool>,
         cancel: Arc<AtomicBool>,
         on_progress: impl Fn(f32, u64) + Send + 'static,
+        on_chunk: Option<PcmChunkCallback>,
+        config: CaptureConfig,
         ready_tx: mpsc::SyncSender<CoreResult<()>>,
     ) -> CoreResult<CaptureOutcome> {
         let format = AudioStreamBasicDescription {
@@ -1960,10 +2205,10 @@ mod macos {
             m_reserved: 0,
         };
         let state = Box::new(Mutex::new(MacState {
-            samples: Vec::with_capacity(VOICE_SAMPLE_RATE as usize * 15),
+            acc: CaptureAccumulator::new(config),
             last_level: 0.0,
             stopping: false,
-            hit_max: false,
+            on_chunk,
         }));
         let state_ptr = (&*state as *const Mutex<MacState>) as *mut c_void;
         let mut aq: *mut c_void = ptr::null_mut();
@@ -2022,13 +2267,10 @@ mod macos {
             std::thread::sleep(Duration::from_millis(30));
             if let Ok(guard) = state.lock() {
                 if last_progress.elapsed() >= PROGRESS_INTERVAL {
-                    on_progress(
-                        guard.last_level,
-                        elapsed_ms_for_samples(guard.samples.len()),
-                    );
+                    on_progress(guard.last_level, guard.acc.elapsed_ms());
                     last_progress = Instant::now();
                 }
-                if guard.hit_max {
+                if guard.acc.hit_max_duration() {
                     break;
                 }
             }
@@ -2042,18 +2284,17 @@ mod macos {
             AudioQueueDispose(aq, 1);
         }
 
-        let mut samples = Vec::new();
-        let mut hit_max_duration = false;
-        if let Ok(mut guard) = state.lock() {
-            hit_max_duration = guard.hit_max;
-            if !cancel.load(Ordering::Acquire) {
-                samples = std::mem::take(&mut guard.samples);
+        let cancelled = cancel.load(Ordering::Acquire);
+        let outcome = if let Ok(mut guard) = state.lock() {
+            let acc = std::mem::replace(&mut guard.acc, CaptureAccumulator::new(config));
+            acc.into_outcome(cancelled)
+        } else {
+            CaptureOutcome {
+                samples: Vec::new(),
+                hit_max_duration: false,
             }
-        }
-        Ok(CaptureOutcome {
-            samples,
-            hit_max_duration,
-        })
+        };
+        Ok(outcome)
     }
 }
 
@@ -2490,5 +2731,27 @@ plughw:CARD=Mic,DEV=0
                 panic!("expected working candidate: {reason}")
             }
         }
+    }
+
+    #[test]
+    fn live_stream_capture_config_has_no_300s_limit_and_constant_memory() {
+        let mut acc = CaptureAccumulator::new(CaptureConfig::LIVE_STREAM);
+        let mut carry = None;
+        let one_sec_pcm = vec![0x34u8; VOICE_SAMPLE_RATE as usize * 2];
+        for _ in 0..(VOICE_MAX_DURATION_SECS + 15) {
+            let chunk = acc.push_pcm16_le(&one_sec_pcm, &mut carry);
+            assert_eq!(chunk.len(), VOICE_SAMPLE_RATE as usize);
+            assert!(!acc.hit_max_duration());
+        }
+        let extra = acc.push_i16_slice(&[123i16; 160]);
+        assert_eq!(extra.len(), 160);
+        assert_eq!(
+            acc.total_samples(),
+            ((VOICE_MAX_DURATION_SECS + 15) as u64) * u64::from(VOICE_SAMPLE_RATE) + 160
+        );
+        assert!(acc.elapsed_ms() >= ((VOICE_MAX_DURATION_SECS + 15) as u64) * 1000);
+        let outcome = acc.into_outcome(false);
+        assert!(!outcome.hit_max_duration);
+        assert!(outcome.samples.is_empty());
     }
 }

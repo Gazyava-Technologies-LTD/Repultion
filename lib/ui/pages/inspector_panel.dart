@@ -1271,7 +1271,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       if (s.kind == ChatStepKind.userInput) {
         flush();
         curStepIdx = s.index;
-        final raw = s.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        final raw = s.displayUserText.replaceAll(RegExp(r'\s+'), ' ').trim();
         curLabel = raw.isEmpty
             ? context.tr('Turn {0}', [turns.length + 1])
             : (raw.length > 52 ? '${raw.substring(0, 52)}…' : raw);

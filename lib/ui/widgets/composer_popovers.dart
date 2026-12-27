@@ -837,7 +837,11 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  sel != null ? Icons.folder_outlined : Icons.folder_off_outlined,
+                  sel != null
+                      ? (sel.isCloud
+                            ? Icons.cloud_outlined
+                            : Icons.folder_outlined)
+                      : Icons.folder_off_outlined,
                   size: 14,
                   color: sel != null ? scheme.onSurface : scheme.onSurfaceVariant,
                 ),
@@ -933,7 +937,9 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           for (final proj in filtered)
                             _projectRow(
                               context,
-                              icon: Icons.folder_outlined,
+                              icon: proj.isCloud
+                                  ? Icons.cloud_outlined
+                                  : Icons.folder_outlined,
                               label: proj.name,
                               selected: widget.selected?.id == proj.id,
                               onTap: () {

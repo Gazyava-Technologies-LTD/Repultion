@@ -2,8 +2,8 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/pages/chat/voice_controls.dart';
 import 'package:agy_client/ui/pages/settings/general.dart';
-import 'package:agy_client/ui/shell/navigation.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/chat_step_card.dart';
 import 'package:agy_client/ui/widgets/split_chat_pane.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +30,10 @@ class _VoiceUiController extends HermeticTestController {
 
   void emitVoiceState(Map<String, dynamic> event) {
     voiceController.handleVoiceStateEvent(event);
+  }
+
+  void emitVoiceModeState(Map<String, dynamic> event) {
+    voiceController.handleVoiceModeStateEvent(event);
   }
 
   void emitVoiceTranscript(Map<String, dynamic> event) {
@@ -226,18 +230,12 @@ void main() {
   });
 
   testWidgets(
-    'GeneralSettings Voice Input switches local/API, hides secret key, and has no overflow at 2x scale',
+    'GeneralSettings Voice Input renders streaming dictation settings with no overflow at 2x scale',
     (tester) async {
       final backend = FakeNativeBackend(
         supportsVoiceInput: true,
         serverState: 'running',
-        initialVoiceStatus: _voiceStatus(
-          runtimeInstalled: false,
-          modelInstalled: false,
-        ),
-        initialSettings: const ClientSettings(
-          voiceApiKey: 'super-secret-token',
-        ),
+        initialVoiceStatus: _voiceStatus(),
       );
       final ctrl = _VoiceUiController(backend);
       addTearDown(ctrl.dispose);
@@ -265,92 +263,52 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Voice Input'), findsOneWidget);
-      expect(find.text('Install'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
-      // Switch to API mode and ensure raw API key is never rendered.
-      await tester.scrollUntilVisible(
-        find.text('API'),
-        150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('API'));
-      await tester.pump();
-      await tester.tap(find.text('API'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(ctrl.settings.voiceEngine, 'openai_compatible');
-      expect(find.text('Configured'), findsOneWidget);
-      expect(find.textContaining('super-secret-token'), findsNothing);
-      expect(find.text('Groq'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
-      // Return to Local mode and trigger install.
-      await tester.scrollUntilVisible(
-        find.text('Local (Offline)'),
-        -150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('Local (Offline)'));
-      await tester.pump();
-      await tester.tap(find.text('Local (Offline)'));
-      await tester.pump();
-      await tester.scrollUntilVisible(
-        find.text('Install'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('Install'));
-      await tester.pump();
-      await tester.tap(find.text('Install'));
-      await tester.pump();
-      expect(backend.installVoiceCalls, 1);
+      expect(ctrl.settings.voiceEngine, 'antigravity');
+      expect(find.text('Local (Offline)'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'ComposerVoiceStrip handles installing/transcribing/error/setup prompt at narrow 2x scale with reduced motion',
+    'ComposerVoiceStrip handles recording/interim/transcribing/cancelling/error at narrow 2x scale with reduced motion',
     (tester) async {
       final backend = FakeNativeBackend(
         supportsVoiceInput: true,
         serverState: 'running',
-        initialVoiceStatus: _voiceStatus(
-          runtimeInstalled: false,
-          modelInstalled: false,
-        ),
+        initialVoiceStatus: _voiceStatus(),
       );
       final ctrl = _VoiceUiController(backend);
       addTearDown(ctrl.dispose);
 
-      var settingsOpened = 0;
       await tester.pumpWidget(
         _wrap(
-          _FakeShellHost(
-            onOpenSettings: () => settingsOpened++,
-            child: SizedBox(
-              width: 340,
-              child: ComposerVoiceStrip(controller: ctrl, targetKey: 'main'),
-            ),
+          SizedBox(
+            width: 340,
+            child: ComposerVoiceStrip(controller: ctrl, targetKey: 'main'),
           ),
           textScale: 2.0,
           disableAnimations: true,
         ),
       );
 
-      // Indeterminate installing state has 0 repeating animations under reduced motion.
+      // Recording state with live interim transcript has no overflow under reduced motion.
       ctrl.emitVoiceState({
         'type': 'voiceState',
         'state': const VoiceState(
-          phase: VoicePhase.installing,
-          progress: 0.0,
-          statusMessage: 'Downloading speech engine…',
+          phase: VoicePhase.recording,
+          targetKey: 'main',
+          elapsedMs: 3000,
         ).toJson(),
+      });
+      ctrl.emitVoiceTranscript({
+        'targetKey': 'main',
+        'text': 'live streaming words',
+        'isFinal': false,
       });
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(tester.binding.transientCallbackCount, 0);
-      expect(find.textContaining('Downloading speech engine'), findsOneWidget);
+      expect(find.text('live streaming words'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pump();
       expect(backend.cancelVoiceCalls, 1);
@@ -396,40 +354,209 @@ void main() {
       await tester.pump();
       expect(ctrl.voiceError, isNull);
       expect(find.text('Microphone access denied.'), findsNothing);
-
-      // Setup prompt resolves ancestor ShellNavigation.openSettings().
-      await ctrl.toggleVoiceInput(targetKey: 'main');
-      await tester.pump();
-      expect(ctrl.voiceNeedsLocalSetupPrompt, isTrue);
-      expect(find.text('Settings'), findsOneWidget);
-      await tester.tap(find.text('Settings'));
-      await tester.pump();
-      expect(settingsOpened, 1);
-      expect(ctrl.voiceNeedsLocalSetupPrompt, isFalse);
       expect(tester.takeException(), isNull);
     },
   );
-}
 
-class _FakeShellHost extends StatefulWidget {
-  const _FakeShellHost({required this.onOpenSettings, required this.child});
+  testWidgets(
+    'ChatComposer shows Antigravity Start Voice mode button when empty and switches to Send on text input',
+    (tester) async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        supportsVoiceMode: true,
+        serverState: 'running',
+        initialVoiceStatus: _voiceStatus(),
+      );
+      final ctrl = _VoiceUiController(backend);
+      addTearDown(ctrl.dispose);
 
-  final VoidCallback onOpenSettings;
-  final Widget child;
+      await tester.pumpWidget(
+        _wrap(
+          SizedBox(
+            width: 680,
+            child: ChatComposer(
+              controller: ctrl,
+              isEmptyDraft: false,
+              onOpenPlugins: () {},
+              onSend: (_, _) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
 
-  @override
-  State<_FakeShellHost> createState() => _FakeShellHostState();
-}
+      // Empty composer shows circular Start Voice mode button right of mic.
+      final voiceModeBtn = find.byKey(const ValueKey('btn_voice_mode'));
+      expect(voiceModeBtn, findsOneWidget);
+      expect(find.byTooltip('Start Voice mode'), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn_send')), findsNothing);
 
-class _FakeShellHostState extends State<_FakeShellHost> with ShellNavigation {
-  @override
-  Future<void> openSettings({bool openAccount = false}) async {
-    widget.onOpenSettings();
-  }
+      // Entering text switches the slot to the Send button.
+      await tester.enterText(find.byType(TextField), 'Hello');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('btn_send')), findsOneWidget);
+      expect(voiceModeBtn, findsNothing);
 
-  @override
-  Widget build(BuildContext context) => widget.child;
+      // Clearing text restores Start Voice mode; tapping starts session & shows bar.
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      expect(voiceModeBtn, findsOneWidget);
 
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+      await tester.tap(voiceModeBtn);
+      await tester.pump();
+      expect(backend.startVoiceModeCalls, 1);
+      expect(find.byKey(const ValueKey('voice_mode_bar')), findsOneWidget);
+      expect(find.text('Listening'), findsOneWidget);
+      expect(find.text('End'), findsOneWidget);
+
+      // Mute & speed controls work in-bar.
+      await tester.tap(find.byKey(const ValueKey('btn_voice_mode_mute')));
+      await tester.pump();
+      expect(backend.muteVoiceModeCalls, 1);
+      expect(find.text('Muted'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('btn_voice_mode_speed')));
+      await tester.pump();
+      expect(backend.speedVoiceModeCalls, 1);
+      expect(find.text('1.25x'), findsOneWidget);
+
+      // Escape ends active Voice mode cleanly.
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(backend.stopVoiceModeCalls, 1);
+      expect(find.byKey(const ValueKey('voice_mode_bar')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'ComposerVoiceModeBar renders cleanly at 340px, 2x text scale, and reduced motion',
+    (tester) async {
+      final backend = FakeNativeBackend(
+        supportsVoiceInput: true,
+        supportsVoiceMode: true,
+        serverState: 'running',
+        initialVoiceStatus: _voiceStatus(),
+      );
+      final ctrl = _VoiceUiController(backend);
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        _wrap(
+          SizedBox(width: 340, child: ComposerVoiceModeBar(controller: ctrl)),
+          textScale: 2.0,
+          disableAnimations: true,
+        ),
+      );
+
+      ctrl.emitVoiceModeState({
+        'type': 'voiceModeState',
+        'state': const VoiceModeState(
+          phase: VoiceModePhase.speaking,
+          cascadeId: 'main-chat',
+          agentLevel: 0.72,
+          elapsedMs: 14000,
+          userTranscript: 'Can you check the build?',
+          agentTranscript: 'Checking the latest release build now.',
+          playbackSpeed: 1.0,
+          generation: 1,
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(find.text('Speaking'), findsOneWidget);
+      expect(find.text('0:14'), findsOneWidget);
+      expect(
+        find.text('Checking the latest release build now.'),
+        findsOneWidget,
+      );
+
+      ctrl.emitVoiceModeState({
+        'type': 'voiceModeState',
+        'state': const VoiceModeState(
+          phase: VoiceModePhase.listening,
+          cascadeId: 'main-chat',
+          micLevel: 0.45,
+          elapsedMs: 16000,
+          userTranscript: 'Can you check the build?',
+          playbackSpeed: 1.0,
+          generation: 2,
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(find.text('Listening'), findsOneWidget);
+      expect(find.text('Can you check the build?'), findsOneWidget);
+
+      ctrl.emitVoiceModeState({
+        'type': 'voiceModeState',
+        'state': const VoiceModeState(
+          phase: VoiceModePhase.idle,
+          error: 'Voice mode access denied.',
+          generation: 3,
+        ).toJson(),
+      });
+      await tester.pump();
+      expect(find.text('Voice mode access denied.'), findsOneWidget);
+      await tester.tap(find.byTooltip('Dismiss Voice mode error'));
+      await tester.pump();
+      expect(ctrl.voiceModeError, isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ChatStepCard strips <voice_instructions> and synthetic wav chip from Voice mode user turns',
+    (tester) async {
+      const rawVoicePrompt = '''
+<voice_instructions>
+With <talker_agent_context>, a live voice handles casual chat, sends tasks here, and speaks your reply.
+</voice_instructions>
+<talker_agent_context>
+[2026-12-26T11:49:31-08:00] user: "Проверь, сколько места на диске C."
+[2026-12-26T11:49:33-08:00] talker: "Проверяю состояние вашей памяти."
+</talker_agent_context>''';
+
+      const step = ChatStep(
+        index: 0,
+        kind: ChatStepKind.userInput,
+        rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        text: rawVoicePrompt,
+        mediaBase64: [
+          PendingAttachment(
+            name: 'uploaded_media_1798314574319.wav',
+            mimeType: 'audio/wav',
+            base64Data: '',
+          ),
+        ],
+      );
+
+      expect(step.voiceUserMessage, isNotNull);
+      expect(step.displayUserText, 'Проверь, сколько места на диске C.');
+      expect(step.visibleUserMedia, isEmpty);
+
+      await tester.pumpWidget(
+        _wrap(
+          const SizedBox(
+            width: 680,
+            child: ChatStepCard(
+              step: step,
+              codeFontSize: 13.0,
+              showThinking: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Проверь, сколько места на диске C.'), findsOneWidget);
+      expect(find.text('Проверяю состояние вашей памяти.'), findsOneWidget);
+      expect(find.byType(VoiceModeIcon), findsOneWidget);
+      expect(find.textContaining('<voice_instructions>'), findsNothing);
+      expect(find.textContaining('uploaded_media_1798314574319.wav'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

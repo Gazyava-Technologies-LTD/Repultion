@@ -50,6 +50,8 @@ class ChatComposerState extends State<ChatComposer> {
   late final ComposerTextEditingController _inputCtrl =
       ComposerTextEditingController(
         resolveCommandIcon: _resolveInlineCommandIcon,
+        resolveConversationChip: (cid, fallback) =>
+            widget.controller.conversationChipInfo(cid, fallbackTitle: fallback),
       );
   late final FocusNode _inputFocusNode;
   final _composerStatusScrollCtrl = ScrollController(keepScrollOffset: false);
@@ -97,10 +99,7 @@ class ChatComposerState extends State<ChatComposer> {
     _lastCascadeId = ctrl.activeCascadeId;
     _lastNewDraftRevision = ctrl.newDraftRevision;
     final savedText = ctrl.getDraftText(_lastCascadeId);
-    _inputCtrl.value = TextEditingValue(
-      text: savedText,
-      selection: TextSelection.collapsed(offset: savedText.length),
-    );
+    _inputCtrl.setSerializedText(savedText);
     _hasInput = savedText.trim().isNotEmpty;
     _attachments.addAll(ctrl.getDraftAttachments(_lastCascadeId));
     _inputCtrl.addListener(_onInputChanged);
@@ -167,20 +166,17 @@ class ChatComposerState extends State<ChatComposer> {
       _mentionSearchRequestId++;
     }
     final text = ctrl.getDraftText(id);
-    if (text != _inputCtrl.text) {
+    if (text != _inputCtrl.serializedText) {
       final selection = _inputCtrl.selection;
       final keepSelection =
           !changedConversation &&
-          text.startsWith(_inputCtrl.text) &&
-          selection.isValid &&
-          selection.end <= text.length;
+          text.startsWith(_inputCtrl.serializedText) &&
+          selection.isValid;
       _syncingDraft = true;
       try {
-        _inputCtrl.value = TextEditingValue(
-          text: text,
-          selection: keepSelection
-              ? selection
-              : TextSelection.collapsed(offset: text.length),
+        _inputCtrl.setSerializedText(
+          text,
+          selection: keepSelection ? selection : null,
         );
       } finally {
         _syncingDraft = false;
@@ -597,6 +593,10 @@ class ChatComposerState extends State<ChatComposer> {
     }
 
     if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+      if (widget.controller.isVoiceModeActive) {
+        widget.controller.stopVoiceMode();
+        return KeyEventResult.handled;
+      }
       final voice = widget.controller.voiceState;
       if ((voice.isRecording || voice.isTranscribing) &&
           (voice.targetKey == null || voice.targetKey == 'main')) {
@@ -808,8 +808,11 @@ class ChatComposerState extends State<ChatComposer> {
 
   void _onInputChanged() {
     final text = _inputCtrl.text;
-    if (!_syncingDraft) widget.controller.setDraftText(_lastCascadeId, text);
-    final nextHasInput = text.trim().isNotEmpty;
+    final serialized = _inputCtrl.serializedText;
+    if (!_syncingDraft) {
+      widget.controller.setDraftText(_lastCascadeId, serialized);
+    }
+    final nextHasInput = serialized.trim().isNotEmpty;
     final rawCursor = _inputCtrl.selection.baseOffset;
     final cursor = rawCursor >= 0
         ? rawCursor.clamp(0, text.length)
@@ -963,7 +966,7 @@ class ChatComposerState extends State<ChatComposer> {
         isImeComposing(_inputCtrl.value)) {
       return;
     }
-    final text = _inputCtrl.text.trim();
+    final text = _inputCtrl.serializedText.trim();
     final staged = List<PendingAttachment>.from(_attachments);
     if (text.isEmpty && staged.isEmpty) return;
     ctrl.clearDraft(_lastCascadeId);
@@ -1028,7 +1031,7 @@ class ChatComposerState extends State<ChatComposer> {
   }
 
   void insertInputPrefix(String snippet) {
-    final cur = _inputCtrl.text;
+    final cur = _inputCtrl.serializedText;
     final next = cur.isEmpty || cur.endsWith(' ') || cur.endsWith('\n')
         ? '$cur$snippet'
         : '$cur $snippet';
@@ -1036,10 +1039,7 @@ class ChatComposerState extends State<ChatComposer> {
       _slashOpenedExplicitly = true;
       _slashExplicitPrefix = next.substring(0, next.length - 1);
     }
-    _inputCtrl.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: next.length),
-    );
+    _inputCtrl.setSerializedText(next);
     _inputFocusNode.requestFocus();
   }
 
@@ -1339,24 +1339,16 @@ class ChatComposerState extends State<ChatComposer> {
           buildQueuedMessage(context, ctrl, message),
         if (ctrl.activeIsRunning)
           Padding(
-            padding: const EdgeInsets.only(left: 14, bottom: 8),
+            padding: const EdgeInsets.only(left: 10, bottom: 8),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                SizedBox(
-                  width: 13,
-                  height: 13,
-                  child: MediaQuery.disableAnimationsOf(context)
-                      ? Icon(
-                          Icons.sync_rounded,
-                          size: 13,
-                          color: scheme.primary,
-                        )
-                      : CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: scheme.primary,
-                        ),
+                const AgyExpressiveLoadingIndicator(
+                  key: ValueKey('composer_working_indicator'),
+                  size: 22,
+                  contained: true,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
                     ctrl.activeExecutionStatus.isNotEmpty
@@ -1370,13 +1362,16 @@ class ChatComposerState extends State<ChatComposer> {
                         : context.tr('Working…'),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium
-                        ?.copyWith(color: scheme.onSurfaceVariant),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ],
             ),
           ),
+        ComposerVoiceModeBar(controller: ctrl),
         ComposerVoiceStrip(
           controller: ctrl,
           targetKey: 'main',
@@ -1588,22 +1583,32 @@ class ChatComposerState extends State<ChatComposer> {
                       enabled: ctrl.serverStatus.isRunning,
                     ),
                     const SizedBox(width: 6),
-                    ComposerSendButton(
-                      generating: ctrl.activeGenerating,
-                      hasContent: _hasInput || _attachments.isNotEmpty,
-                      sendImmediately:
-                          ctrl.settings.queuedMessageDelivery == 'immediate',
-                      useCtrlEnter: ctrl.settings.sendKeyMode == 'ctrl_enter',
-                      queuedCount: ctrl.queuedMessages.length,
-                      blockedByFailedMessage: ctrl.queuedMessages.any(
-                        (m) => m.error != null,
+                    ListenableBuilder(
+                      listenable: ctrl.voiceChanges,
+                      builder: (context, _) => ComposerSendButton(
+                        generating: ctrl.activeGenerating,
+                        hasContent: _hasInput || _attachments.isNotEmpty,
+                        sendImmediately:
+                            ctrl.settings.queuedMessageDelivery == 'immediate',
+                        useCtrlEnter: ctrl.settings.sendKeyMode == 'ctrl_enter',
+                        queuedCount: ctrl.queuedMessages.length,
+                        blockedByFailedMessage: ctrl.queuedMessages.any(
+                          (m) => m.error != null,
+                        ),
+                        showVoiceModeButton: ctrl.supportsVoiceMode,
+                        voiceModeActive: ctrl.isVoiceModeActive,
+                        voiceModeEnabled:
+                            ctrl.serverStatus.isRunning &&
+                            !ctrl.creatingConversation,
+                        onToggleVoiceMode: () =>
+                            unawaited(ctrl.toggleVoiceMode()),
+                        onCancel: ctrl.cancelActiveCascade,
+                        onSubmit:
+                            ctrl.serverStatus.isRunning &&
+                                !ctrl.creatingConversation
+                            ? () => _submit()
+                            : null,
                       ),
-                      onCancel: ctrl.cancelActiveCascade,
-                      onSubmit:
-                          ctrl.serverStatus.isRunning &&
-                              !ctrl.creatingConversation
-                          ? () => _submit()
-                          : null,
                     ),
                   ],
                 );

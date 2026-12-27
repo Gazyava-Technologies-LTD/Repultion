@@ -369,6 +369,7 @@ fn serializes_core_event_fields_as_camel_case() {
         CoreEvent::VoiceTranscript {
             target_key: "main".to_string(),
             text: "тест".to_string(),
+            is_final: true,
             generation: 7,
         },
     ] {
@@ -504,6 +505,7 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
         CoreEvent::VoiceTranscript {
             target_key: "main".to_string(),
             text: "первая фраза".to_string(),
+            is_final: true,
             generation: 1,
         },
     );
@@ -512,6 +514,7 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
         CoreEvent::VoiceTranscript {
             target_key: "main".to_string(),
             text: "вторая фраза".to_string(),
+            is_final: true,
             generation: 2,
         },
     );
@@ -529,6 +532,7 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
             target_key,
             text,
             generation,
+            ..
         } => {
             assert_eq!(target_key, "main");
             assert_eq!(text, "первая фраза");
@@ -541,6 +545,7 @@ fn voice_state_coalesces_without_dropping_voice_transcripts() {
             target_key,
             text,
             generation,
+            ..
         } => {
             assert_eq!(target_key, "main");
             assert_eq!(text, "вторая фраза");
@@ -768,6 +773,7 @@ fn non_evictable_events_evict_oldest_stream_and_keep_counters() {
                         CoreEvent::VoiceTranscript {
                             target_key: "main".to_owned(),
                             text: "hello".to_owned(),
+                            is_final: true,
                             generation: 42,
                         },
                     );
@@ -933,6 +939,7 @@ fn non_evictable_event_logs_warn_when_nothing_is_evictable() {
         CoreEvent::VoiceTranscript {
             target_key: "main".to_owned(),
             text: "dropped".to_owned(),
+            is_final: true,
             generation: 9999,
         },
     );
@@ -974,6 +981,7 @@ fn dropped_event_logging_is_rate_limited_and_deferred_outside_lock() {
             CoreEvent::VoiceTranscript {
                 target_key: "main".to_owned(),
                 text: "dropped".to_owned(),
+                is_final: true,
                 generation,
             },
         )
@@ -1030,6 +1038,7 @@ fn event_notice_merge_preserves_multiple_drop_logs() {
         CoreEvent::VoiceTranscript {
             target_key: "main".to_owned(),
             text: "dropped".to_owned(),
+            is_final: true,
             generation: 10_000,
         },
     );
@@ -1051,6 +1060,7 @@ fn voice_transcript_is_capped_at_reserve_and_pool_status_evicts_stream() {
             CoreEvent::VoiceTranscript {
                 target_key: "main".to_owned(),
                 text: format!("t{index}"),
+                is_final: true,
                 generation: index as u64,
             },
         );

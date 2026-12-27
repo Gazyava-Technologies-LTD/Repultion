@@ -15,6 +15,8 @@ for version in 0.3 0.3.1; do
   bash tool/prepare_gentoo.sh "v$version" "$tmp"
   pkg=repultion/dev-util/repultion-bin
   [[ $(unzip -Z1 "$zip" '*.ebuild') == "$pkg/repultion-bin-$version.ebuild" ]]
+  expected_license=$([[ $version == 0.3 ]] && echo AGPL-3 || echo GPL-3)
+  unzip -p "$zip" "$pkg/repultion-bin-$version.ebuild" | grep -Fq "LICENSE=\"$expected_license "
   [[ $(unzip -p "$zip" repultion/profiles/repo_name) == repultion ]]
   read -r type name size b2 digest sha hash < <(unzip -p "$zip" "$pkg/Manifest")
   [[ "$type $name $size $b2 $sha" == "DIST repultion-bin-$version-linux-x64.tar.gz $(stat -c %s "$file") BLAKE2B SHA512" ]]

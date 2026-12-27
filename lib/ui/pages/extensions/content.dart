@@ -165,15 +165,45 @@ Widget buildMcpServersSection(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        live?.name ?? srv.effectiveName,
-                        style: textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            live?.name ?? srv.effectiveName,
+                            style: textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if ((live?.version.isNotEmpty == true) ||
+                              plugin.version.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                McpServerItem.formatVersionBadge(
+                                  live?.version.isNotEmpty == true
+                                      ? live!.version
+                                      : plugin.version,
+                                ),
+                                style: textTheme.labelSmall?.copyWith(
+                                  fontFamily: kCodeFontFamily,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       Text(
                         live != null
-                            ? context.tr('{0} tools · {1}', [live.tools.length, live.status])
+                            ? context.tr('{0} tools · {1}', [live.tools.length, live.statusLabel])
                             : (srv.serverUrl.isNotEmpty
                                   ? srv.serverUrl
                                   : srv.command),

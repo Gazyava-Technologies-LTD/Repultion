@@ -35,9 +35,65 @@ class TrajectoryController {
   final DesktopService _desktop;
   final Future<void> Function() _refreshConversations;
   Timer? _cloudSyncTimer;
+  Timer? _cloudIdleRetryTimer;
+  int _cloudIdleRetryAttempt = 0;
+
+  static const List<Duration> _cloudIdleRetryDelays = [
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 6),
+  ];
 
   ({int context, int selection})? _activeSync;
   int _activeSyncSeq = 0;
+
+  void _cancelCloudIdleRetry() {
+    _cloudIdleRetryTimer?.cancel();
+    _cloudIdleRetryTimer = null;
+    _cloudIdleRetryAttempt = 0;
+  }
+
+  void _scheduleCloudIdleRetry(
+    String cascadeId, {
+    required int context,
+    required int revision,
+  }) {
+    if (_session.disposed ||
+        _readInTray() ||
+        !_session.serverStatus.isRunning ||
+        context != _session.serverContext ||
+        _state.activeCascadeId != cascadeId ||
+        _state.activeSelectionRevision != revision ||
+        !_readActiveIsCloud()) {
+      _cancelCloudIdleRetry();
+      return;
+    }
+    if (_cloudIdleRetryAttempt >= _cloudIdleRetryDelays.length) {
+      return;
+    }
+    final delay = _cloudIdleRetryDelays[_cloudIdleRetryAttempt++];
+    _cloudIdleRetryTimer?.cancel();
+    _cloudIdleRetryTimer = Timer(delay, () {
+      _cloudIdleRetryTimer = null;
+      if (_session.disposed ||
+          _readInTray() ||
+          !_session.serverStatus.isRunning ||
+          context != _session.serverContext ||
+          _state.activeCascadeId != cascadeId ||
+          _state.activeSelectionRevision != revision ||
+          !_readActiveIsCloud()) {
+        return;
+      }
+      unawaited(
+        syncActiveTrajectory(
+          cascadeId,
+          force: true,
+          preserveStreamedTailOnLag: true,
+        ),
+      );
+    });
+  }
 
   void ensureCloudSyncTimer(String cascadeId) {
     if (_session.disposed ||
@@ -66,9 +122,33 @@ class TrajectoryController {
     });
   }
 
+  static bool _isCloudStepRegression(ChatStep existing, ChatStep incoming) {
+    if (ChatStep.isTerminalStepStatus(existing.status) &&
+        !ChatStep.isTerminalStepStatus(incoming.status)) {
+      return true;
+    }
+    if (existing.kind != incoming.kind) return false;
+    if (existing.completedAt != null && incoming.completedAt == null) {
+      return true;
+    }
+    final existingText = existing.text.trim();
+    final incomingText = incoming.text.trim();
+    if (existingText.isNotEmpty && incomingText.length < existingText.length) {
+      return true;
+    }
+    final existingThinking = existing.thinking.trim();
+    final incomingThinking = incoming.thinking.trim();
+    if (existingThinking.isNotEmpty &&
+        incomingThinking.length < existingThinking.length) {
+      return true;
+    }
+    return false;
+  }
+
   Future<void> syncActiveTrajectory(
     String cascadeId, {
     bool force = false,
+    bool preserveStreamedTailOnLag = false,
   }) async {
     if (_session.disposed ||
         !_session.serverStatus.isRunning ||
@@ -100,6 +180,8 @@ class TrajectoryController {
           ? rawStepsField
           : (rawStepsField == null ? const [] : null);
       var stepsChanged = false;
+      var cloudSnapshotLagsStream = false;
+      final isCloud = _readActiveIsCloud();
       if (rawSteps != null) {
         for (var i = 0; i < rawSteps.length; i++) {
           final item = rawSteps[i];
@@ -114,6 +196,13 @@ class TrajectoryController {
             );
             if (resolved == null) continue;
             var step = resolved;
+            final prevStep = previous[i];
+            if (isCloud &&
+                prevStep != null &&
+                _isCloudStepRegression(prevStep, step)) {
+              cloudSnapshotLagsStream = true;
+              continue;
+            }
             if (step.kind == ChatStepKind.userInput &&
                 _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
               step = _queue.confirmUserStep(step);
@@ -122,13 +211,28 @@ class TrajectoryController {
             stepsChanged = true;
           }
         }
-        final staleTrailing = [
+        // Cloud `GetCascadeTrajectorySteps` can lag behind `StreamAgentStateUpdates`
+        // both while running and shortly after transitioning to idle; never prune
+        // streamed trailing steps on a stale Cloud snapshot and retry until caught up.
+        final isRunningOrPending =
+            !_state.stateFor(cascadeId).idle ||
+            _readActiveIsRunning() ||
+            _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+        final trailingIndices = [
           for (final idx in _state.activeStepsByIndex.keys)
             if (idx >= rawSteps.length &&
                 previous.containsKey(idx) &&
                 identical(_state.activeStepsByIndex[idx], previous[idx]))
               idx,
         ];
+        cloudSnapshotLagsStream =
+            cloudSnapshotLagsStream || (isCloud && trailingIndices.isNotEmpty);
+        final staleTrailing =
+            (isRunningOrPending ||
+                preserveStreamedTailOnLag ||
+                cloudSnapshotLagsStream)
+            ? const <int>[]
+            : trailingIndices;
         if (staleTrailing.isNotEmpty) {
           final staleSet = staleTrailing.toSet();
           for (final idx in staleTrailing) {
@@ -139,6 +243,15 @@ class TrajectoryController {
             (_, rec) => staleSet.contains(rec.maxStep),
           );
           stepsChanged = true;
+        }
+        if (cloudSnapshotLagsStream && !isRunningOrPending) {
+          _scheduleCloudIdleRetry(
+            cascadeId,
+            context: context,
+            revision: revision,
+          );
+        } else if (!cloudSnapshotLagsStream) {
+          _cancelCloudIdleRetry();
         }
       }
       if (stepsChanged) {
@@ -272,13 +385,19 @@ class TrajectoryController {
             changed = true;
           }
         }
-        final staleTrailing = [
-          for (final idx in _state.splitStepsByIndex.keys)
-            if (idx >= rawSteps.length &&
-                previous.containsKey(idx) &&
-                identical(_state.splitStepsByIndex[idx], previous[idx]))
-              idx,
-        ];
+        final isRunningOrPending =
+            !_state.stateFor(cascadeId).idle ||
+            _queue.isConversationGenerating(cascadeId) ||
+            _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+        final staleTrailing = isRunningOrPending
+            ? const <int>[]
+            : [
+                for (final idx in _state.splitStepsByIndex.keys)
+                  if (idx >= rawSteps.length &&
+                      previous.containsKey(idx) &&
+                      identical(_state.splitStepsByIndex[idx], previous[idx]))
+                    idx,
+              ];
         if (staleTrailing.isNotEmpty) {
           for (final idx in staleTrailing) {
             _state.splitStepsByIndex.remove(idx);
@@ -388,14 +507,22 @@ class TrajectoryController {
         final List<dynamic> l => l,
         _ => const <dynamic>[],
       };
-      _ingestGeneratorMetadatas(list);
+      _ingestGeneratorMetadatas(list, replace: true);
       _notify({ChangeSlice.mainConversation});
     } catch (e) {
       _reportCaught('GEN_METADATA', e, null, 'DEBUG');
     }
   }
 
-  void _ingestGeneratorMetadatas(List<dynamic> list) {
+  void _ingestGeneratorMetadatas(
+    List<dynamic> list, {
+    List<dynamic>? indices,
+    bool replace = false,
+  }) {
+    if (replace && list.isNotEmpty) {
+      _state.genCallUsage.clear();
+      _state.stepTokenUsage.clear();
+    }
     final fallbackMaxStep = _state.activeStepsByIndex.isNotEmpty
         ? _state.activeStepsByIndex.keys.reduce((a, b) => a > b ? a : b)
         : -1;
@@ -413,18 +540,20 @@ class TrajectoryController {
       if (usageMap == null) continue;
       final usage = StepTokenUsage.fromUsageJson(usageMap);
       if (!usage.hasData) continue;
-      final indices = switch (item['stepIndices']) {
+      final rawStepIndices = switch (item['stepIndices']) {
         final List<dynamic> l => l,
         _ => const <dynamic>[],
       };
+      final parsedSteps = <int>[];
       var maxIdx = -1;
-      for (final rawIdx in indices) {
+      for (final rawIdx in rawStepIndices) {
         final idx = switch (rawIdx) {
           final num n when n.isFinite => n.toInt(),
           final Object o => int.tryParse(o.toString()),
           null => null,
         };
         if (idx != null) {
+          parsedSteps.add(idx);
           _state.stepTokenUsage[idx] = usage;
           if (idx > maxIdx) maxIdx = idx;
         }
@@ -433,11 +562,35 @@ class TrajectoryController {
         maxIdx = fallbackMaxStep;
       }
       if (maxIdx >= 0) {
-        final execId = item['executionId']?.toString() ?? '';
-        final msgId = usageMap['messageId']?.toString() ?? '';
-        final key = execId.isNotEmpty
-            ? execId
-            : (msgId.isNotEmpty ? msgId : 'call_${i}_step_$maxIdx');
+        int? metaIndex;
+        if (indices != null && i < indices.length) {
+          final rawMetaIdx = indices[i];
+          metaIndex = switch (rawMetaIdx) {
+            final num n when n.isFinite => n.toInt(),
+            final Object o => int.tryParse(o.toString()),
+            null => null,
+          };
+        } else if (replace) {
+          metaIndex = i;
+        }
+        final msgId = (usageMap['messageId'] ?? usageMap['message_id'])
+                ?.toString()
+                .trim() ??
+            '';
+        // Never key solely by `executionId`: a single turn shares one
+        // executionId across all tool/planner LLM calls, which overwrote
+        // earlier calls and underreported multi-call turns.
+        final String key;
+        if (metaIndex != null) {
+          key = 'meta:$metaIndex';
+        } else if (msgId.isNotEmpty) {
+          key = 'msg:$msgId';
+        } else if (parsedSteps.isNotEmpty) {
+          parsedSteps.sort();
+          key = 'steps:${parsedSteps.join(",")}';
+        } else {
+          key = 'call_${i}_step_$maxIdx';
+        }
         _state.genCallUsage[key] = (maxStep: maxIdx, usage: usage);
       }
     }
@@ -726,6 +879,9 @@ class TrajectoryController {
         if (genUpd != null && genUpd['generatorMetadatas'] is List) {
           _ingestGeneratorMetadatas(
             genUpd['generatorMetadatas'] as List<dynamic>,
+            indices: genUpd['indices'] is List
+                ? genUpd['indices'] as List<dynamic>
+                : null,
           );
         }
       }
@@ -760,12 +916,25 @@ class TrajectoryController {
           if (wasBusy &&
               !(_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
                   true)) {
+            unawaited(loadGeneratorMetadata(activeId));
             unawaited(_refreshConversations());
+            if (_readActiveIsCloud()) {
+              _cancelCloudIdleRetry();
+              unawaited(
+                syncActiveTrajectory(
+                  activeId,
+                  force: true,
+                  preserveStreamedTailOnLag: true,
+                ),
+              );
+            }
             _desktop.triggerNotification(
               isPermission: false,
               message: 'Agent completed response',
             );
           }
+        } else {
+          _cancelCloudIdleRetry();
         }
       }
       if (state != null || newUserStep) {
@@ -805,5 +974,6 @@ class TrajectoryController {
   void cancelCloudSync() {
     _cloudSyncTimer?.cancel();
     _cloudSyncTimer = null;
+    _cancelCloudIdleRetry();
   }
 }

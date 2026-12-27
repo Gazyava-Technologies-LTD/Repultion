@@ -7,7 +7,7 @@ Thank you for contributing. These guidelines apply to changes across the project
 ## Before you start
 
 1. Read the [architecture overview](docs/ARCHITECTURE.en.md) and [build instructions](docs/DEVELOPMENT.en.md).
-2. Base colors and components on `lib/ui/theme.dart` and `lib/ui/design/` (`DynamicSchemeVariant.tonalSpot`). Follow the Antigravity 2.0 layout and avoid visual clutter.
+2. Base colors and components on `lib/ui/theme.dart` and `lib/ui/design/` (`DynamicSchemeVariant.tonalSpot`). Follow the Antigravity layout and avoid visual clutter.
 3. Leave third-party binaries in the Antigravity installation untouched. Keep local files such as `backend/` and `language_server*` out of Git. The only existing exception is **Region fix (experimental)** in `rust/src/alpha_patch.rs`. It currently modifies the selected Windows `language_server.exe` in place and retains one backup record in `alpha_gate_backup.json`. A separate copy is still pending. Get explicit agreement before extending this behavior.
 
 ## Pull request checklist

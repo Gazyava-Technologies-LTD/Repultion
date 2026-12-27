@@ -50,6 +50,7 @@ class ChatController {
     required this._callForkConversation,
     required this._callExportConversationMarkdown,
     required this._refreshSlashCommands,
+    this._onActiveConversationChanged,
     DateTime Function()? interactionNow,
     Duration? interactionAnswerTimeout,
   }) : _interactionNow = interactionNow ?? DateTime.now,
@@ -103,11 +104,18 @@ class ChatController {
   final Future<void> Function(String) _callForkConversation;
   final Future<String?> Function(String) _callExportConversationMarkdown;
   final Future<void> Function() _refreshSlashCommands;
+  final void Function(String? nextCascadeId)? _onActiveConversationChanged;
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
 
   void setDraftProject(ProjectItem? proj) {
+    if (proj != null) {
+      final targetMode = proj.isCloud ? 'cloud' : 'local';
+      if (_session.settings.executionMode != targetMode) {
+        _setExecutionMode(targetMode);
+      }
+    }
     final oldKey = _drafts.draftKey(null);
     if (_state.draftProject?.id != proj?.id) {
       _drafts.newDraftRevision++;
@@ -120,7 +128,7 @@ class ChatController {
     if (oldKey != newKey) {
       _drafts.moveDraft(oldKey, newKey);
     }
-    if (proj != null && proj.workspaceUris.isNotEmpty) {
+    if (proj != null && !proj.isCloud && proj.workspaceUris.isNotEmpty) {
       unawaited(_openWorkspace(proj.workspaceUris.first));
     }
     _notify({ChangeSlice.mainConversation}, shellVisible: true);
@@ -270,7 +278,6 @@ class ChatController {
       try {
         final response = await _rpc('ReadProjects', {
           'ids': [createdId],
-          if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
         });
         if (!current()) return (ok: true, project: null, error: null);
         final raw = response['projects'] as List<dynamic>? ?? const [];
@@ -369,6 +376,13 @@ class ChatController {
     required bool isCloud,
     required ModelOption? model,
   }) {
+    final preset = _readEffectivePermissionPreset();
+    final autoExecPolicy = switch (preset) {
+      'AGENT_PERMISSION_PRESET_TURBO' => 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+      'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' =>
+        'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+      _ => 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+    };
     final plannerConfig = <String, dynamic>{
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
       'supportsLatexRendering': true,
@@ -379,7 +393,12 @@ class ChatController {
       if (!isCloud)
         'toolConfig': {
           'permissionConfig': {
-            'effectivePermissionPreset': _readEffectivePermissionPreset(),
+            'effectivePermissionPreset': preset,
+          },
+          'runCommand': {
+            'autoCommandConfig': {
+              'autoExecutionPolicy': autoExecPolicy,
+            },
           },
         },
     };
@@ -417,7 +436,10 @@ class ChatController {
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
-    if (switching) _releaseInactiveCaches();
+    if (switching) {
+      _onActiveConversationChanged?.call(cascadeId);
+      _releaseInactiveCaches();
+    }
     if (_state.activeIsCloud != prevIsCloud) {
       unawaited(_refreshSlashCommands());
     }
@@ -544,7 +566,10 @@ class ChatController {
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
-    if (switching) _releaseInactiveCaches();
+    if (switching) {
+      _onActiveConversationChanged?.call(null);
+      _releaseInactiveCaches();
+    }
     if (_state.activeIsCloud != prevIsCloud && _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());
     }
@@ -562,7 +587,7 @@ class ChatController {
         : null;
     try {
       final isCloud = _session.settings.executionMode == 'cloud';
-      final CloudEnvironmentInfo? selectedCapsule =
+      final CloudEnvironmentInfo? selectedCloudEnv =
           isCloud && _session.cloudEnvironments.isNotEmpty
           ? _session.cloudEnvironments.firstWhere(
               (e) => e.isDefault,
@@ -589,11 +614,12 @@ class ChatController {
           'projectEnvConfig': {'projectId': proj.id},
         if (isCloud) ...{
           'backend': 'BACKEND_TYPE_REMOTE_AICODE',
-          if (selectedCapsule != null)
-            'cloudOptions': {
-              'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
-              'capsuleId': selectedCapsule.capsuleId,
-            },
+          'cloudOptions': selectedCloudEnv != null && selectedCloudEnv.isCapsule
+              ? {
+                  'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
+                  'capsuleId': selectedCloudEnv.capsuleId,
+                }
+              : const {'environmentType': 'ENVIRONMENT_TYPE_ACE'},
         },
       };
       final resp = await _rpc('StartCascade', body);
@@ -636,7 +662,10 @@ class ChatController {
         if (isCloud) {
           _state.sessionCloudConversations[id] = tempSummary;
           unawaited(
-            _rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((Object e) {
+            _rpc('WarmUpEnvironment', {
+              'cascadeId': id,
+              if (projectId.isNotEmpty) 'projectId': projectId,
+            }).catchError((Object e) {
               _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
               return const <String, dynamic>{};
             }),

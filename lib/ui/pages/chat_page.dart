@@ -520,11 +520,22 @@ class _ChatPageState extends State<_ChatPageContent> {
     final contextUsage = ctrl.settings.showContextWindow
         ? ctrl.activeContextUsage
         : null;
+    final taskTiming = TaskElapsedTiming.fromSteps(
+      ctrl.activeSteps,
+      fallbackCreatedAt: active?.createdTime,
+      fallbackLastModifiedAt: active?.lastModifiedTime,
+    );
     final tools = {
       InspectorTab.overview: (Icons.dashboard_outlined, context.tr('Overview')),
       InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
-      InspectorTab.files: (Icons.folder_copy_outlined, context.tr('Files & Editor')),
-      InspectorTab.diffs: (Icons.difference_outlined, context.tr('Changes & Diffs')),
+      InspectorTab.files: (
+        Icons.folder_copy_outlined,
+        context.tr('Files & Editor'),
+      ),
+      InspectorTab.diffs: (
+        Icons.difference_outlined,
+        context.tr('Changes & Diffs'),
+      ),
       InspectorTab.terminal: (Icons.terminal_rounded, context.tr('Terminal')),
       InspectorTab.sidecars: (
         Icons.devices_other_rounded,
@@ -555,6 +566,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                   active: active,
                   contextUsage: contextUsage,
                   showFullContext: showFullContext,
+                  taskTiming: taskTiming,
+                  isRunning: ctrl.activeIsRunning,
+                  conversationUsage: ctrl.conversationTokenUsage,
                   activeSshRemote: ctrl.activeRemote,
                   onTapSshRemote: () =>
                       unawaited(showSshHostConnectDialog(context, ctrl)),
@@ -862,6 +876,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                             isActiveTurn: isLatestEntry && ctrl.activeIsRunning,
                             conversationRunning: ctrl.activeIsRunning,
                             focusTitle: entry.focusTitle,
+                            phaseEndAt: entry.phaseEndAt,
                             onOpenFile: openFile,
                           )
                         : ChatStepCard(
@@ -873,6 +888,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                             controller: ctrl,
                             tokenUsage: showActionBar
                                 ? ctrl.turnTokenUsageForStep(entry.step!.index)
+                                : null,
+                            turnTiming: showActionBar
+                                ? ctrl.turnElapsedForStep(entry.step!.index)
                                 : null,
                             turnFooter:
                                 turnChanges != null && turnChanges.files > 0
@@ -985,7 +1003,7 @@ class _ChatPageState extends State<_ChatPageContent> {
       final step = entries[i].step;
       if (step?.kind != ChatStepKind.userInput) continue;
       turnNo++;
-      final firstLine = step!.text
+      final firstLine = step!.displayUserText
           .trim()
           .split('\n')
           .first

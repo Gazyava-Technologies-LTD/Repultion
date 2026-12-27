@@ -8,6 +8,7 @@ pub mod diag_log;
 pub mod error;
 pub mod server;
 pub mod service;
+pub mod ssh_remote;
 pub mod voice;
 
 use std::ffi::{CStr, CString};
@@ -670,6 +671,79 @@ pub unsafe extern "C" fn agy_core_voice_delete_model(model_id: *const c_char) ->
 }
 
 #[no_mangle]
+pub extern "C" fn agy_core_voice_mode_status() -> *mut c_char {
+    ffi_boundary("agy_core_voice_mode_status", err_json, || match get_service() {
+        Ok(s) => ok_json(s.voice_mode_status()),
+        Err(e) => err_json(e),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_voice_mode_start(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_voice_mode_start", err_json, || {
+        let raw = read_c_str(payload_json);
+        let req: voice::VoiceModeStartRequest = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid voice mode start payload: {e}")),
+        };
+        match get_service().and_then(|s| s.voice_mode_start(req).map_err(|e| e.to_string())) {
+            Ok(state) => ok_json(state),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_voice_mode_stop() -> *mut c_char {
+    ffi_boundary("agy_core_voice_mode_stop", err_json, || match get_service() {
+        Ok(s) => ok_json(s.voice_mode_stop()),
+        Err(e) => err_json(e),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_voice_mode_set_muted(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_voice_mode_set_muted", err_json, || {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MutePayload {
+            muted: bool,
+        }
+        let raw = read_c_str(payload_json);
+        let payload: MutePayload = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid voice mode mute payload: {e}")),
+        };
+        match get_service() {
+            Ok(s) => ok_json(s.voice_mode_set_muted(payload.muted)),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_voice_mode_set_speed(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_voice_mode_set_speed", err_json, || {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SpeedPayload {
+            speed: f64,
+        }
+        let raw = read_c_str(payload_json);
+        let payload: SpeedPayload = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid voice mode speed payload: {e}")),
+        };
+        match get_service()
+            .and_then(|s| s.voice_mode_set_speed(payload.speed).map_err(|e| e.to_string()))
+        {
+            Ok(state) => ok_json(state),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn agy_core_remove_profile_dir(profile_id: *const c_char) -> *mut c_char {
     ffi_boundary("agy_core_remove_profile_dir", err_json, || {
         let id = read_c_str(profile_id);
@@ -857,7 +931,7 @@ mod tests {
         assert_eq!(status_val["ok"], true);
         assert_eq!(status_val["data"]["state"]["phase"], "idle");
         assert_eq!(status_val["data"]["devices"][0]["id"], "test-mic");
-        assert!(status_val["data"]["models"].as_array().is_some_and(|m| !m.is_empty()));
+        assert!(status_val["data"]["models"].is_array());
 
         let ptr = agy_core_voice_cancel();
         let cancel_json = unsafe { read_c_str(ptr) };

@@ -18,7 +18,7 @@ Future<void> editPastUserMessage(
   bool Function() isMounted,
 ) async {
   final conversation = ctrl.activeCascadeId;
-  var text = step.text;
+  var text = step.displayUserText;
   final updated = await showDialog<String>(
     context: context,
     barrierDismissible: false,

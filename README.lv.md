@@ -6,7 +6,7 @@
 
 [English](README.md) · [Русский](README.ru.md) · **Latviešu**
 
-**Antigravity 2.0 darbvirsmas klients sistēmām Windows un Linux.**
+**Antigravity darbvirsmas klients sistēmām Windows un Linux.**
 
 Sarunājieties ar aģentu, pārskatiet izmaiņas un palaidiet testus vienā logā. Repultion Cluster var sadalīt uzdevumu starp vairākiem kontiem.
 
@@ -261,5 +261,5 @@ flutter test --no-pub
 | [Līdzdalība](CONTRIBUTING.lv.md) | Projekta principi un izmaiņu pieprasījuma pārbaudes |
 
 <div align="center">
-<sub>Repultion licence ir <a href="LICENSE">AGPL-3.0</a>. Veidots ar <a href="https://flutter.dev/">Flutter</a> un <a href="https://www.rust-lang.org/">Rust</a>.</sub>
+<sub>Repultion licence ir <a href="LICENSE">GPL-3.0</a>. Veidots ar <a href="https://flutter.dev/">Flutter</a> un <a href="https://www.rust-lang.org/">Rust</a>.</sub>
 </div>

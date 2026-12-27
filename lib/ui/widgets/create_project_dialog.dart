@@ -835,6 +835,9 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     final defaultEnv = envs.isNotEmpty
         ? envs.firstWhere((e) => e.isDefault, orElse: () => envs.first)
         : null;
+    final unavailableReason = widget.controller.cloudUnavailableReason?.trim();
+    final isUnavailable =
+        unavailableReason != null && unavailableReason.isNotEmpty;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -867,20 +870,24 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
         Row(
           children: [
             Icon(
-              Icons.cloud_done_outlined,
+              isUnavailable
+                  ? Icons.cloud_off_outlined
+                  : Icons.cloud_done_outlined,
               size: 15,
-              color: scheme.onSurfaceVariant,
+              color: isUnavailable ? scheme.error : scheme.onSurfaceVariant,
             ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                defaultEnv != null && defaultEnv.capsuleId.isNotEmpty
-                    ? context.tr('Environment: {0}', [defaultEnv.capsuleId])
-                    : context.tr('Creates a remote project in your Antigravity cloud workspace.'),
+                isUnavailable
+                    ? unavailableReason
+                    : (defaultEnv != null
+                          ? context.tr('Environment: {0}', [defaultEnv.displayLabel])
+                          : context.tr('Creates a remote project in Antigravity Cloud (ACE on-demand).')),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
+                  color: isUnavailable ? scheme.error : scheme.onSurfaceVariant,
                 ),
               ),
             ),

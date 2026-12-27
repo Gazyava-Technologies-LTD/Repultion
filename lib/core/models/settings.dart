@@ -32,7 +32,7 @@ class ClientSettings {
     this.conversationWidth = 'standard',
     this.showContextWindow = true,
     this.loadRemoteImages = false,
-    this.voiceEngine = 'local',
+    this.voiceEngine = 'antigravity',
     this.voiceModelId = 'giga-am-v4-ru-en',
     this.voiceLanguage = 'auto',
     this.voiceInputDevice,
@@ -40,6 +40,8 @@ class ClientSettings {
     this.voiceApiUrl = 'https://api.groq.com/openai/v1/audio/transcriptions',
     this.voiceApiModel = 'whisper-large-v3-turbo',
     this.voiceApiKey = '',
+    this.voiceModeVoice = '',
+    this.voiceModeSpeed = 1.0,
   });
 
   final String? languageServerPath;
@@ -80,6 +82,8 @@ class ClientSettings {
   final String voiceApiUrl;
   final String voiceApiModel;
   final String voiceApiKey;
+  final String voiceModeVoice;
+  final double voiceModeSpeed;
 
   double get conversationMaxWidth => switch (conversationWidth) {
         'compact' => 700.0,
@@ -133,6 +137,8 @@ class ClientSettings {
     String? voiceApiUrl,
     String? voiceApiModel,
     String? voiceApiKey,
+    String? voiceModeVoice,
+    double? voiceModeSpeed,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
@@ -187,6 +193,8 @@ class ClientSettings {
       voiceApiUrl: voiceApiUrl ?? this.voiceApiUrl,
       voiceApiModel: voiceApiModel ?? this.voiceApiModel,
       voiceApiKey: voiceApiKey ?? this.voiceApiKey,
+      voiceModeVoice: voiceModeVoice ?? this.voiceModeVoice,
+      voiceModeSpeed: voiceModeSpeed ?? this.voiceModeSpeed,
     );
   }
 
@@ -229,9 +237,7 @@ class ClientSettings {
         conversationWidth: json['conversationWidth'] as String? ?? 'standard',
         showContextWindow: json['showContextWindow'] as bool? ?? true,
         loadRemoteImages: json['loadRemoteImages'] == true,
-        voiceEngine: json['voiceEngine'] == 'openai_compatible'
-            ? 'openai_compatible'
-            : 'local',
+        voiceEngine: 'antigravity',
         voiceModelId: json['voiceModelId'] as String? ?? 'giga-am-v4-ru-en',
         voiceLanguage: json['voiceLanguage'] as String? ?? 'auto',
         voiceInputDevice: json['voiceInputDevice'] as String?,
@@ -241,6 +247,10 @@ class ClientSettings {
         voiceApiModel:
             json['voiceApiModel'] as String? ?? 'whisper-large-v3-turbo',
         voiceApiKey: json['voiceApiKey'] as String? ?? '',
+        voiceModeVoice: json['voiceModeVoice'] as String? ?? '',
+        voiceModeSpeed:
+            ((json['voiceModeSpeed'] as num?)?.toDouble() ?? 1.0)
+                .clamp(0.5, 2.5),
       );
 
   Map<String, dynamic> toJson() => {
@@ -282,6 +292,8 @@ class ClientSettings {
         'voiceApiUrl': voiceApiUrl,
         'voiceApiModel': voiceApiModel,
         'voiceApiKey': voiceApiKey,
+        'voiceModeVoice': voiceModeVoice,
+        'voiceModeSpeed': voiceModeSpeed,
       };
 }
 
