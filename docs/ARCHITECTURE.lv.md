@@ -59,7 +59,7 @@ Ar `disableSidecars` izlaiž `--enable_sidecars`, piemēram, `poolStartProbeWork
 ### Vietējie moduļi
 
 - `config.rs` saglabā `ClientSettings`, tostarp `uiLanguage`, `plannerMode` (plānošana vai ātrais režīms) un `killOnExitJob`. Tas pārvalda profilu ceļus (`profile_gemini_dir`, `remove_profile_dir`), starpprocesu slēdzeni `.lease` ar `acquire_profile_lease` un argumentus ar `build_ls_args` un `build_ls_args_with_sidecars`. `server.rs` izolē vidi. Dart sinhronizē `userSettings` ar `~/.gemini/config/config.json`.
-- `alpha_patch.rs` nosaka eksperimentālā Windows reģiona labojuma stāvokli un pārvalda esošo labojumu uz vietas ar `sync_alpha_override_on_disk`. Vienīgais rezerves kopijas ieraksts failā `alpha_gate_backup.json` ir piesaistīts ceļam un faila lielumam. Versijas maiņa to var pārrakstīt, tāpēc atjaunošana ir atkarīga no versijas un faila stāvokļa.
+- `region_fix.rs` nosaka eksperimentālā reģiona labojuma stāvokli Windows (PE64) un Linux (ELF64 x86-64) binārajos failos un pārvalda esošo labojumu uz vietas ar `sync_alpha_override_on_disk`. Vienīgais rezerves kopijas ieraksts failā `alpha_gate_backup.json` ir piesaistīts ceļam un faila lielumam. Versijas maiņa to var pārrakstīt, tāpēc atjaunošana ir atkarīga no versijas un faila stāvokļa.
 - `error.rs` definē `CoreError` un `CoreResult` dzīves cikla, transporta, RPC, ievades, datņu ievades un izvades un JSON kļūdām. `diag_log.rs` rotē žurnālus pie 2 MiB. Vietējais `agy-watchdog` ziņo par `[UI_FREEZE]` un `[SLOW_FFI]`.
 - `clipboard.rs` sistēmā Windows nolasa `CF_HDROP`, `PNG` un `CF_DIB`. Linux lieto `wl-paste` vidē Wayland vai `xclip` vidē X11 formātiem `x-special/gnome-copied-files`, `text/uri-list` un PNG, JPEG, WebP vai GIF attēliem. macOS starpliktuves multivide nav ieviesta.
 

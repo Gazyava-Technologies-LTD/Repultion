@@ -95,16 +95,16 @@ fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes))
 }
 
-struct PeSections<'a> {
-    image_base: u64,
-    text_va: u32,
+struct BinarySections<'a> {
+    text_va_abs: u64,
     text_raw_ptr: usize,
     text: &'a [u8],
-    rdata: Option<&'a [u8]>,
+    /// Sections that may hold Go's `gopclntab` (`.rdata` on PE64; `.gopclntab` / `.rodata` on ELF64).
+    pcln_sections: [Option<&'a [u8]>; 2],
 }
 
 /// Locates `.text` and `.rdata` sections in a PE64 image.
-fn parse_pe_sections(pe: &[u8]) -> Option<PeSections<'_>> {
+fn parse_pe_sections(pe: &[u8]) -> Option<BinarySections<'_>> {
     if pe.get(0..2) != Some(b"MZ") {
         return None;
     }
@@ -139,28 +139,131 @@ fn parse_pe_sections(pe: &[u8]) -> Option<PeSections<'_>> {
     }
 
     let (text_va, text_raw_ptr, text) = text_info?;
-    Some(PeSections {
-        image_base,
-        text_va,
+    let text_va_abs = image_base.checked_add(text_va as u64)?;
+    Some(BinarySections {
+        text_va_abs,
         text_raw_ptr,
         text,
-        rdata: rdata_slice,
+        pcln_sections: [rdata_slice, None],
     })
 }
 
+/// Locates `.text`, `.gopclntab`, and `.rodata` sections in an ELF64 x86-64 image.
+fn parse_elf64_sections(elf: &[u8]) -> Option<BinarySections<'_>> {
+    if elf.len() < 64 || elf.get(0..4) != Some(b"\x7FELF") {
+        return None;
+    }
+    // ELFCLASS64 (2), ELFDATA2LSB (1), EM_X86_64 (62).
+    if elf[4] != 2 || elf[5] != 1 || read_u16_le(elf, 18)? != 62 {
+        return None;
+    }
+    let shoff = usize::try_from(read_u64_le(elf, 40)?).ok()?;
+    let shentsize = read_u16_le(elf, 58)? as usize;
+    if shoff == 0 || shentsize < 64 {
+        return None;
+    }
+    let sh0 = elf.get(shoff..shoff.checked_add(shentsize)?)?;
+    let mut shnum = read_u16_le(elf, 60)? as usize;
+    if shnum == 0 {
+        shnum = usize::try_from(read_u64_le(sh0, 32)?).ok()?;
+    }
+    let mut shstrndx = read_u16_le(elf, 62)? as usize;
+    if shstrndx == 0xFFFF {
+        shstrndx = read_u32_le(sh0, 40)? as usize;
+    }
+    if shnum == 0 || shstrndx >= shnum {
+        return None;
+    }
+    let table_end = shoff.checked_add(shnum.checked_mul(shentsize)?)?;
+    if table_end > elf.len() {
+        return None;
+    }
+
+    let shstr_hdr_off = shoff.checked_add(shstrndx.checked_mul(shentsize)?)?;
+    let shstr_hdr = elf.get(shstr_hdr_off..shstr_hdr_off.checked_add(64)?)?;
+    let shstr_off = usize::try_from(read_u64_le(shstr_hdr, 24)?).ok()?;
+    let shstr_size = usize::try_from(read_u64_le(shstr_hdr, 32)?).ok()?;
+    let shstrtab = elf.get(shstr_off..shstr_off.checked_add(shstr_size)?)?;
+
+    let mut text_info: Option<(u64, usize, &[u8])> = None;
+    let mut gopclntab_slice: Option<&[u8]> = None;
+    let mut rodata_slice: Option<&[u8]> = None;
+
+    for i in 0..shnum {
+        let hdr_off = shoff + i * shentsize;
+        let hdr = elf.get(hdr_off..hdr_off + 64)?;
+        let sh_name = read_u32_le(hdr, 0)? as usize;
+        let sh_type = read_u32_le(hdr, 4)?;
+        if sh_type == 8 {
+            // SHT_NOBITS has no file-backed bytes.
+            continue;
+        }
+        let Some(name_tail) = shstrtab.get(sh_name..) else {
+            continue;
+        };
+        let name_end = name_tail.iter().position(|&b| b == 0).unwrap_or(name_tail.len());
+        let name = &name_tail[..name_end];
+        if name != b".text" && name != b".gopclntab" && name != b".rodata" {
+            continue;
+        }
+        let sh_addr = read_u64_le(hdr, 16)?;
+        let sh_offset = usize::try_from(read_u64_le(hdr, 24)?).ok()?;
+        let sh_size = usize::try_from(read_u64_le(hdr, 32)?).ok()?;
+        let slice = elf.get(sh_offset..sh_offset.checked_add(sh_size)?)?;
+        match name {
+            b".text" => text_info = Some((sh_addr, sh_offset, slice)),
+            b".gopclntab" => gopclntab_slice = Some(slice),
+            b".rodata" => rodata_slice = Some(slice),
+            _ => {}
+        }
+    }
+
+    let (text_va_abs, text_raw_ptr, text) = text_info?;
+    Some(BinarySections {
+        text_va_abs,
+        text_raw_ptr,
+        text,
+        pcln_sections: [gopclntab_slice, rodata_slice],
+    })
+}
+
+fn parse_binary_sections(bin: &[u8]) -> Option<BinarySections<'_>> {
+    if bin.get(0..2) == Some(b"MZ") {
+        parse_pe_sections(bin)
+    } else if bin.get(0..4) == Some(b"\x7FELF") {
+        parse_elf64_sections(bin)
+    } else {
+        None
+    }
+}
+
 /// Resolves the byte range `(start_in_text, end_in_text)` of `TARGET_GO_SYMBOL` via Go 1.20+ `gopclntab`.
-fn find_go_func_bounds_in_text(pe: &PeSections<'_>) -> Option<(usize, usize)> {
-    let rdata = pe.rdata?;
+fn find_go_func_bounds_in_text(sections: &BinarySections<'_>) -> Option<(usize, usize)> {
+    for pcln_slice in sections.pcln_sections.into_iter().flatten() {
+        if let Some(bounds) =
+            find_go_func_bounds_in_slice(sections.text_va_abs, sections.text.len(), pcln_slice)
+        {
+            return Some(bounds);
+        }
+    }
+    None
+}
+
+fn find_go_func_bounds_in_slice(
+    text_va_abs: u64,
+    text_len: usize,
+    pcln_slice: &[u8],
+) -> Option<(usize, usize)> {
     let mut search_from = 0usize;
 
-    while let Some(rel_idx) = rdata[search_from..]
+    while let Some(rel_idx) = pcln_slice[search_from..]
         .windows(GOPCLNTAB_MAGIC.len())
         .position(|w| w == GOPCLNTAB_MAGIC)
     {
         let pcln = search_from + rel_idx;
         search_from = pcln + 4;
 
-        let Some(hdr) = rdata.get(pcln..pcln + 72) else {
+        let Some(hdr) = pcln_slice.get(pcln..pcln + 72) else {
             continue;
         };
         let min_lc = hdr[6];
@@ -178,25 +281,24 @@ fn find_go_func_bounds_in_text(pe: &PeSections<'_>) -> Option<(usize, usize)> {
         if nfunc == 0 || nfunc > 2_000_000 || cu_off <= funcname_off {
             continue;
         }
-        let Some(funcnames) = rdata.get(pcln + funcname_off..pcln + cu_off) else {
+        let Some(funcnames) = pcln_slice.get(pcln + funcname_off..pcln + cu_off) else {
             continue;
         };
         let ftab_bytes = (nfunc + 1).checked_mul(8)?;
-        let Some(ftab) = rdata.get(pcln + pcln_off..pcln + pcln_off + ftab_bytes) else {
+        let Some(ftab) = pcln_slice.get(pcln + pcln_off..pcln + pcln_off + ftab_bytes) else {
             continue;
         };
 
-        let text_va_abs = pe.image_base.checked_add(pe.text_va as u64)?;
-        let base_delta: i64 = if text_start == 0 {
+        let base_delta: i128 = if text_start == 0 {
             0
         } else {
-            (text_start as i64) - (text_va_abs as i64)
+            i128::from(text_start) - i128::from(text_va_abs)
         };
 
         for i in 0..nfunc {
             let entry_off = read_u32_le(ftab, i * 8)?;
             let func_off = read_u32_le(ftab, i * 8 + 4)? as usize;
-            let name_off = read_i32_le(rdata, pcln + pcln_off + func_off + 4)?;
+            let name_off = read_i32_le(pcln_slice, pcln + pcln_off + func_off + 4)?;
             if name_off < 0 {
                 continue;
             }
@@ -214,9 +316,13 @@ fn find_go_func_bounds_in_text(pe: &PeSections<'_>) -> Option<(usize, usize)> {
             }
 
             let next_entry_off = read_u32_le(ftab, (i + 1) * 8)?;
-            let start = (base_delta + entry_off as i64) as usize;
-            let end_pos = (base_delta + next_entry_off as i64) as usize;
-            if start < end_pos && end_pos <= pe.text.len() {
+            let Ok(start) = usize::try_from(base_delta + i128::from(entry_off)) else {
+                continue;
+            };
+            let Ok(end_pos) = usize::try_from(base_delta + i128::from(next_entry_off)) else {
+                continue;
+            };
+            if start < end_pos && end_pos <= text_len {
                 return Some((start, end_pos));
             }
         }
@@ -313,9 +419,9 @@ fn find_unique_match(re: &Regex, text: &[u8]) -> Option<usize> {
     Some(first.start())
 }
 
-/// Finds the file offset of the original (`0`) alpha gate in `pe` (gopclntab first, AOB fallback).
-pub fn find_alpha_gate_file_offset(pe: &[u8]) -> Option<u64> {
-    let sections = parse_pe_sections(pe)?;
+/// Finds the file offset of the original (`0`) alpha gate in a PE64 or ELF64 x86-64 binary (gopclntab first, AOB fallback).
+pub fn find_alpha_gate_file_offset(bin: &[u8]) -> Option<u64> {
+    let sections = parse_binary_sections(bin)?;
     if let Some((start, end)) = find_go_func_bounds_in_text(&sections) {
         if let Some((false, site)) =
             find_gate_inside_func(sections.text_raw_ptr, start, &sections.text[start..end])
@@ -328,9 +434,9 @@ pub fn find_alpha_gate_file_offset(pe: &[u8]) -> Option<u64> {
     Some((sections.text_raw_ptr + rel) as u64)
 }
 
-/// Finds the file offset of the already-patched (`1`) alpha gate in `pe` (gopclntab first, AOB fallback).
-pub fn find_patched_gate_file_offset(pe: &[u8]) -> Option<u64> {
-    let sections = parse_pe_sections(pe)?;
+/// Finds the file offset of the already-patched (`1`) alpha gate in a PE64 or ELF64 x86-64 binary (gopclntab first, AOB fallback).
+pub fn find_patched_gate_file_offset(bin: &[u8]) -> Option<u64> {
+    let sections = parse_binary_sections(bin)?;
     if let Some((start, end)) = find_go_func_bounds_in_text(&sections) {
         if let Some((true, site)) =
             find_gate_inside_func(sections.text_raw_ptr, start, &sections.text[start..end])
@@ -343,8 +449,8 @@ pub fn find_patched_gate_file_offset(pe: &[u8]) -> Option<u64> {
     Some((sections.text_raw_ptr + rel) as u64)
 }
 
-fn find_unpatched_site(pe: &[u8]) -> Option<AlphaSite> {
-    let sections = parse_pe_sections(pe)?;
+fn find_unpatched_site(bin: &[u8]) -> Option<AlphaSite> {
+    let sections = parse_binary_sections(bin)?;
     if let Some((start, end)) = find_go_func_bounds_in_text(&sections) {
         if let Some((false, site)) =
             find_gate_inside_func(sections.text_raw_ptr, start, &sections.text[start..end])
@@ -357,7 +463,7 @@ fn find_unpatched_site(pe: &[u8]) -> Option<AlphaSite> {
     let off = sections.text_raw_ptr + rel;
     Some(AlphaSite {
         file_offset: off as u64,
-        orig_bytes: pe.get(off..off + 6)?.to_vec(),
+        orig_bytes: bin.get(off..off + 6)?.to_vec(),
         patch_bytes: ALPHA_PATCH_BYTES.to_vec(),
     })
 }
@@ -760,5 +866,173 @@ mod tests {
         let res = sync_alpha_override_on_disk(&exe_path, Some(&data_dir), false).expect("skip");
         assert_eq!(res, AlphaDiskOutcome::AlreadyMatches(false));
         assert_eq!(fs::read(&exe_path).expect("unchanged"), updated_pe);
+    }
+
+    fn build_synthetic_elf64(
+        machine: u16,
+        text_va: u64,
+        text_payload: &[u8],
+        extra_section: Option<(&[u8], &[u8])>,
+    ) -> Vec<u8> {
+        let mut shstrtab = vec![0u8]; // index 0 = ""
+        let shstr_name = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".shstrtab\0");
+        let text_name = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".text\0");
+        let extra_name = extra_section.map(|(name, _)| {
+            let off = shstrtab.len() as u32;
+            shstrtab.extend_from_slice(name);
+            shstrtab.push(0);
+            off
+        });
+
+        let shstr_off = 0x100usize;
+        let text_off = 0x200usize;
+        let extra_off = text_off + text_payload.len();
+        let extra_len = extra_section.map(|(_, data)| data.len()).unwrap_or(0);
+        let shoff = extra_off + extra_len;
+        let shnum: u16 = if extra_section.is_some() { 4 } else { 3 };
+        let shstrndx: u16 = 1;
+
+        let mut elf = vec![0u8; shoff + shnum as usize * 64];
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = 1; // ELFDATA2LSB
+        elf[6] = 1; // EV_CURRENT
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[18..20].copy_from_slice(&machine.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+        elf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        elf[60..62].copy_from_slice(&shnum.to_le_bytes());
+        elf[62..64].copy_from_slice(&shstrndx.to_le_bytes());
+
+        elf[shstr_off..shstr_off + shstrtab.len()].copy_from_slice(&shstrtab);
+        elf[text_off..text_off + text_payload.len()].copy_from_slice(text_payload);
+        if let Some((_, data)) = extra_section {
+            elf[extra_off..extra_off + data.len()].copy_from_slice(data);
+        }
+
+        let write_shdr = |buf: &mut [u8], idx: usize, name: u32, sh_type: u32, addr: u64, off: usize, size: usize| {
+            let s = shoff + idx * 64;
+            buf[s..s + 4].copy_from_slice(&name.to_le_bytes());
+            buf[s + 4..s + 8].copy_from_slice(&sh_type.to_le_bytes());
+            buf[s + 16..s + 24].copy_from_slice(&addr.to_le_bytes());
+            buf[s + 24..s + 32].copy_from_slice(&(off as u64).to_le_bytes());
+            buf[s + 32..s + 40].copy_from_slice(&(size as u64).to_le_bytes());
+        };
+
+        // Section 0: SHT_NULL
+        write_shdr(&mut elf, 1, shstr_name, 3, 0, shstr_off, shstrtab.len()); // SHT_STRTAB
+        write_shdr(&mut elf, 2, text_name, 1, text_va, text_off, text_payload.len()); // SHT_PROGBITS
+        if let (Some(name_off), Some((_, data))) = (extra_name, extra_section) {
+            write_shdr(&mut elf, 3, name_off, 1, 0x800000, extra_off, data.len());
+        }
+        elf
+    }
+
+    #[test]
+    fn elf64_gopclntab_finds_and_restores_with_nonzero_text_start() {
+        let dir = tempdir().expect("tempdir");
+        let bin_path = dir.path().join("language_server");
+        let data_dir = dir.path().join("data");
+
+        let mut text = vec![0x90u8; 0x160];
+        // Duplicate noise outside the target function.
+        text[0..6].copy_from_slice(&[0x80, 0x78, 0x08, 0x00, 0x74, 0x10]);
+        // Inside Validate (offset 0x120..0x140 in .text): cmp byte ptr [rsi+8], 0; je rel32
+        let long_orig = [0x80, 0x7E, 0x08, 0x00, 0x0F, 0x84, 0x40, 0x00, 0x00, 0x00];
+        text[0x124..0x124 + long_orig.len()].copy_from_slice(&long_orig);
+
+        let text_va = 0x401000u64;
+        let mut pcln = build_synthetic_gopclntab(
+            32,
+            64,
+            b"google3/third_party/jetski/language_server/auth_client/authclient.(*PersonalAuthValidator).Validate",
+        );
+        // textStart = text_va + 0x100 (non-zero delta to exercise ELF VA math).
+        pcln[24..32].copy_from_slice(&(text_va + 0x100).to_le_bytes());
+
+        let original_elf = build_synthetic_elf64(62, text_va, &text, Some((b".gopclntab", &pcln)));
+        fs::write(&bin_path, &original_elf).expect("write elf");
+
+        let res1 = sync_alpha_override_on_disk(&bin_path, Some(&data_dir), true).expect("enable");
+        assert_eq!(
+            res1,
+            AlphaDiskOutcome::Updated {
+                enabled: true,
+                file_offset: 0x324,
+            }
+        );
+        let patched = fs::read(&bin_path).expect("read patched");
+        assert_eq!(
+            &patched[0x324..0x32E],
+            &[0xC6, 0x46, 0x08, 0x01, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90]
+        );
+        assert_eq!(
+            inspect_alpha_gate_status(Some(&bin_path), Some(&data_dir)).state,
+            "patched"
+        );
+
+        let res2 = sync_alpha_override_on_disk(&bin_path, Some(&data_dir), false).expect("disable");
+        assert_eq!(
+            res2,
+            AlphaDiskOutcome::Updated {
+                enabled: false,
+                file_offset: 0x324,
+            }
+        );
+        assert_eq!(fs::read(&bin_path).expect("restored"), original_elf);
+    }
+
+    #[test]
+    fn elf64_rodata_and_aob_fallback_and_arm64_rejected() {
+        let dir = tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+
+        // 1. gopclntab inside .rodata
+        let mut text = vec![0x90u8; 48];
+        text[20..26].copy_from_slice(&[0x80, 0x78, 0x08, 0x00, 0x74, 0x18]);
+        let rodata = build_synthetic_gopclntab(
+            16,
+            48,
+            b"google3/third_party/jetski/language_server/auth_client/authclient.(*PersonalAuthValidator).Validate",
+        );
+        let rodata_path = dir.path().join("ls_rodata");
+        let rodata_elf = build_synthetic_elf64(62, 0x401000, &text, Some((b".rodata", &rodata)));
+        fs::write(&rodata_path, &rodata_elf).expect("write rodata elf");
+        assert_eq!(
+            inspect_alpha_gate_status(Some(&rodata_path), Some(&data_dir)).state,
+            "unpatched"
+        );
+        assert_eq!(find_alpha_gate_file_offset(&rodata_elf), Some(0x214));
+
+        // 2. AOB fallback when neither .gopclntab nor .rodata is present
+        let mut aob_text = vec![0x90u8; 32];
+        let orig_seq = [
+            0x80, 0x78, 0x08, 0x00, 0x74, 0x30, 0x48, 0x8B, 0x54, 0x24, 0x78, 0x48, 0x89, 0x50,
+            0x60,
+        ];
+        aob_text[8..8 + orig_seq.len()].copy_from_slice(&orig_seq);
+        let aob_path = dir.path().join("ls_aob");
+        let aob_elf = build_synthetic_elf64(62, 0x401000, &aob_text, None);
+        fs::write(&aob_path, &aob_elf).expect("write aob elf");
+        sync_alpha_override_on_disk(&aob_path, Some(&data_dir), true).expect("patch aob");
+        assert_eq!(
+            &fs::read(&aob_path).expect("read aob")[0x208..0x20E],
+            &ALPHA_PATCH_BYTES
+        );
+        sync_alpha_override_on_disk(&aob_path, Some(&data_dir), false).expect("restore aob");
+        assert_eq!(fs::read(&aob_path).expect("restored aob"), aob_elf);
+
+        // 3. ARM64 ELF64 (EM_AARCH64 = 183) must be rejected cleanly.
+        let arm_path = dir.path().join("ls_arm64");
+        let arm_elf = build_synthetic_elf64(183, 0x401000, &aob_text, None);
+        fs::write(&arm_path, &arm_elf).expect("write arm64 elf");
+        assert_eq!(
+            inspect_alpha_gate_status(Some(&arm_path), Some(&data_dir)).state,
+            "unknown"
+        );
     }
 }

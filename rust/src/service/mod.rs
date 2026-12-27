@@ -367,14 +367,14 @@ impl AgyService {
         .map(|p| p.to_string_lossy().to_string())
     }
 
-    pub fn get_alpha_gate_status(&self) -> crate::alpha_patch::AlphaGateStatus {
+    pub fn get_alpha_gate_status(&self) -> crate::region_fix::AlphaGateStatus {
         let settings = self.get_settings();
         let data_dir = lock_or_recover(&self.data_dir).clone();
         let binary = discover_language_server_binary_in(
             settings.language_server_path.as_deref(),
             settings.managed_backends_dir.as_deref(),
         );
-        crate::alpha_patch::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
+        crate::region_fix::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
     }
 
     pub fn voice_status(&self) -> crate::voice::VoiceStatus {

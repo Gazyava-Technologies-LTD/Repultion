@@ -1,6 +1,6 @@
 #![allow(clippy::missing_safety_doc)]
 
-pub mod alpha_patch;
+pub mod region_fix;
 pub mod clipboard;
 pub mod config;
 pub mod connect;

@@ -59,7 +59,7 @@ language_server
 ### Native modules
 
 - `config.rs` persists `ClientSettings`, including `uiLanguage`, `plannerMode` (Planning or Fast) and `killOnExitJob`. It manages profile paths (`profile_gemini_dir`, `remove_profile_dir`), the interprocess `.lease` lock via `acquire_profile_lease` and arguments via `build_ls_args` and `build_ls_args_with_sidecars`. `server.rs` isolates the environment. Dart synchronizes `userSettings` with `~/.gemini/config/config.json`.
-- `alpha_patch.rs` detects the experimental Windows Region fix state and manages the existing in-place change via `sync_alpha_override_on_disk`. The single backup record in `alpha_gate_backup.json` is tied to a path and file size. Switching versions can replace it, so restoration depends on the version and file state.
+- `region_fix.rs` detects the experimental Region fix state on Windows (PE64) and Linux (ELF64 x86-64) binaries and manages the existing in-place change via `sync_alpha_override_on_disk`. The single backup record in `alpha_gate_backup.json` is tied to a path and file size. Switching versions can replace it, so restoration depends on the version and file state.
 - `error.rs` defines `CoreError` and `CoreResult` for lifecycle, transport, RPC, input, file I/O and JSON failures. `diag_log.rs` rotates persistent logs at 2 MiB. The native `agy-watchdog` reports `[UI_FREEZE]` and `[SLOW_FFI]`.
 - `clipboard.rs` reads Windows `CF_HDROP`, `PNG` and `CF_DIB`. Linux uses `wl-paste` on Wayland or `xclip` on X11 for `x-special/gnome-copied-files`, `text/uri-list` and PNG, JPEG, WebP or GIF images. macOS clipboard media is unimplemented.
 

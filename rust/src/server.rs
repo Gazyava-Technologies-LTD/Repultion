@@ -1695,22 +1695,22 @@ where
             .as_deref()
             .is_some_and(|d| d.join("alpha_gate_backup.json").is_file())
     {
-        let log_line = match crate::alpha_patch::sync_alpha_override_on_disk(
+        let log_line = match crate::region_fix::sync_alpha_override_on_disk(
             &binary_path,
             data_dir.as_deref(),
             alpha_channel_override,
         ) {
-            Ok(crate::alpha_patch::AlphaDiskOutcome::Updated {
+            Ok(crate::region_fix::AlphaDiskOutcome::Updated {
                 enabled,
                 file_offset,
             }) => Some(format!(
                 "[alpha-override] Disk binary set to {} at file+0x{file_offset:X}",
                 if enabled { 1 } else { 0 }
             )),
-            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(true)) => {
+            Ok(crate::region_fix::AlphaDiskOutcome::AlreadyMatches(true)) => {
                 Some("[alpha-override] Disk binary already set to 1".to_string())
             }
-            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(false)) => None,
+            Ok(crate::region_fix::AlphaDiskOutcome::AlreadyMatches(false)) => None,
             Err(err) => Some(format!("[alpha-override] Skipped: {err}")),
         };
         if let Some(msg) = log_line {
