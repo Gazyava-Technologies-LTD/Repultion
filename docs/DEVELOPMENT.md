@@ -18,7 +18,7 @@
 - На Debian и Ubuntu для сборки и тестов установите `clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev`. Заголовки GTK 3, X11 и Xi нужны хуку нативной сборки `cnativeapi`, от которого зависит `window_manager`.
 - Опциональные зависимости во время выполнения:
   - **Входят в Nix-пакет (`flake.nix`):**
-    - `extraWrapProgramArgs`: `git`, `xdg-utils` (`xdg-open` — открытие ссылок и файлов во внешних приложениях), `wl-clipboard` (`wl-paste` для Wayland) и `xclip` (для X11 — вставка изображений и файлов по `Ctrl+V`), `gnutar` (`tar`) и `bzip2` (распаковка архивов `sherpa-onnx` и моделей голосового ввода);
+    - `extraWrapProgramArgs`: `git`, `xdg-utils` (`xdg-open` — открытие ссылок и файлов во внешних приложениях), `wl-clipboard` (`wl-paste` для Wayland) и `xclip` (для X11 — вставка изображений и файлов по `Ctrl+V`), `gnutar` (`tar`) и `bzip2` (распаковка архивов);
     - `runtimeDependencies`: `libglvnd` (OpenGL), `libpulseaudio` (`libpulse-simple.so.0`) и `alsa-lib` (`libasound.so.2`) для записи с микрофона.
   - **Системные CLI-фолбэки (не входят в `flake.nix`):** `pw-record` (`pipewire`), `parec` / `pactl` (`pulseaudio`) и `arecord` (`alsa-utils`).
 - macOS не поддерживается (см. `README.md`).
@@ -49,7 +49,7 @@ flutter run -d linux --no-pub
 
 ## Локальный `language_server`
 
-Для работы клиента требуется совместимый бинарник `language_server` (или установленный официальный Antigravity, или скачанный через встроенный менеджер версий в `Settings → Application → Language Server`). Клиент автоматически определяет локальный протокол по логу запуска сервера (`http://` в `language_server >= 2.42.0`, `https://` в более ранних версиях).
+Для работы клиента требуется совместимый бинарник `language_server` (или установленный официальный Antigravity, или скачанный через встроенный менеджер версий в `Settings → Application → Language Server`). Клиент автоматически определяет локальный протокол по логу запуска сервера (`http://` в `language_server >= 2.42.0`, `https://` в более ранних версиях). Начиная с `2.43.0` поддерживаются потоковая диктовка, двусторонний Voice mode (`/voice/ws`), клиентский SSH-туннель и облачные песочницы (`BACKEND_TYPE_REMOTE_AICODE`: ACE on-demand и Capsule).
 
 Для изолированных аккаунтов (добавленных через переключатель внизу сайдбара) OAuth-токен хранится в отдельном каталоге профиля `profiles/<folder>/home/.gemini/jetski-standalone-oauth-token` (а блокировка `.lease` — в `profiles/<folder>/.lease`), тогда как история чатов, проекты и плагины остаются общими в `--gemini_dir`. Каталог `profiles/` создаётся относительно базового каталога конфигурации клиента (`ProjectDirs::from("dev", "gitveu", "AgyClient").config_dir()` в `rust/src/config.rs`, резервный вариант — `~/.agy_client`):
 - Windows: `%APPDATA%\gitveu\AgyClient\config`

@@ -323,7 +323,12 @@ class AgyController extends ControllerNotifications
   }
 
   bool get isInTray => _tray.inTray;
+  bool get isWindowFocused => _tray.windowFocused;
   ValueListenable<bool> get trayMode => _tray.mode;
+  void setWindowFocused(bool focused) {
+    if (_session.disposed) return;
+    _tray.setWindowFocused(focused);
+  }
   Future<void> hideToTray() => _tray.hideToTray();
   Future<void> quitApp() => _tray.quitApp();
   Future<void> setTrayThemeMode(String mode) => _tray.setThemeMode(mode);
@@ -502,6 +507,10 @@ class AgyController extends ControllerNotifications
         voiceController.isTranscribing ||
         voiceController.isStartingRecording) {
       voiceController.cancelVoiceInput();
+    }
+    if (voiceController.isVoiceModeActive ||
+        voiceController.isStartingVoiceMode) {
+      voiceController.stopVoiceMode();
     }
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
@@ -713,6 +722,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     readHasActiveVoice: () => voiceController.isActive,
     handleVoiceState: voiceController.handleVoiceStateEvent,
+    handleVoiceModeState: voiceController.handleVoiceModeStateEvent,
     handleVoiceTranscript: voiceController.handleVoiceTranscriptEvent,
   );
 
@@ -792,6 +802,7 @@ class AgyController extends ControllerNotifications
     callForkConversation: forkConversation,
     callExportConversationMarkdown: exportConversationMarkdown,
     refreshSlashCommands: refreshSlashCommands,
+    onActiveConversationChanged: voiceController.handleActiveConversationChanged,
     interactionNow: _interactionNow,
     interactionAnswerTimeout: _interactionAnswerTimeout,
   );
@@ -890,6 +901,7 @@ class AgyController extends ControllerNotifications
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
     readSelectedModelOption: () => selectedModelOption,
+    clearDraftProject: () => setDraftProject(null),
   );
 
   @override
@@ -1006,6 +1018,8 @@ class AgyController extends ControllerNotifications
     launchExternalUrl: _launchExternalUrl,
     refreshOnConnect: _refreshOnConnect,
     removeProfileDir: _removeProfileDir,
+    refreshCloudEnvironments: refreshCloudEnvironments,
+    hasCloudUnavailableReason: () => cloudUnavailableReason != null,
     isClusterRunActive: () =>
         harness.isRunning || harness.phase == HarnessPhase.awaitingPlanApproval,
   );
@@ -1055,6 +1069,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     reportUserError: _reportUserError,
     readInTray: () => _tray.inTray,
+    readWindowFocused: () => _tray.windowFocused,
     showTrayNotification: _tray.showNotification,
   );
 
@@ -1084,6 +1099,10 @@ class AgyController extends ControllerNotifications
         voiceController.isStartingRecording) {
       voiceController.cancelVoiceInput();
     }
+    if (voiceController.isVoiceModeActive ||
+        voiceController.isStartingVoiceMode) {
+      voiceController.stopVoiceMode();
+    }
     _advanceServerContext();
     _rpc.clearPendingRpcs('Remote host changed');
     _clearTransientRunState();
@@ -1099,6 +1118,7 @@ class AgyController extends ControllerNotifications
     if (accountController.models.isEmpty) unawaited(refreshModels());
     unawaited(refreshQuota(forceRefresh: false));
     await Future.wait([
+      serverPreferences.syncPermissionsForRemoteHost(),
       refreshConversations(),
       refreshWorkspaces(),
       refreshTerminals(),
@@ -1187,6 +1207,11 @@ class AgyController extends ControllerNotifications
     readSplitCascadeId: () => splitCascadeId,
     scheduleNextPoll: _scheduleNextPoll,
     setInAppNotice: _setInAppNotice,
+    readActiveCascadeId: () => activeCascadeId,
+    readServerRunning: () => serverStatus.isRunning,
+    createNewConversation: createNewConversation,
+    readSettings: () => settings,
+    updateClientSettings: updateClientSettings,
   );
 
   // These callbacks defer access to features that depend on each other.

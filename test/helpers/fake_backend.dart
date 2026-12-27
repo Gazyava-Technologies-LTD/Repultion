@@ -10,9 +10,12 @@ class FakeNativeBackend extends MockAgyCoreBackend {
     this.serverState = 'stopped',
     this.supportsEventWakeup = false,
     this.supportsVoiceInput = false,
+    this.supportsVoiceMode = false,
     VoiceStatus? initialVoiceStatus,
+    VoiceModeState? initialVoiceModeState,
     ClientSettings? initialSettings,
   }) : voiceStatus = initialVoiceStatus ?? const VoiceStatus(),
+       voiceModeState = initialVoiceModeState ?? const VoiceModeState(),
        _storedSettings = initialSettings ?? const ClientSettings();
 
   final bool nativeLoaded;
@@ -23,15 +26,26 @@ class FakeNativeBackend extends MockAgyCoreBackend {
   final bool supportsEventWakeup;
   @override
   bool supportsVoiceInput;
+  @override
+  bool supportsVoiceMode;
   VoiceStatus voiceStatus;
+  VoiceModeState voiceModeState;
   int startVoiceCalls = 0;
   int stopVoiceCalls = 0;
   int cancelVoiceCalls = 0;
   int installVoiceCalls = 0;
   int deleteModelCalls = 0;
+  int startVoiceModeCalls = 0;
+  int stopVoiceModeCalls = 0;
+  int muteVoiceModeCalls = 0;
+  int speedVoiceModeCalls = 0;
   String? lastVoiceTargetKey;
   String? lastInstalledModelId;
   String? lastDeletedModelId;
+  String? lastVoiceModeCascadeId;
+  String? lastVoiceModeVoiceName;
+  double? lastVoiceModeSpeed;
+  String? lastVoiceModeLanguage;
   VoiceState Function(String targetKey)? onStartVoice;
   VoiceState Function()? onStopVoice;
   VoiceState Function()? onCancelVoice;
@@ -429,4 +443,86 @@ class FakeNativeBackend extends MockAgyCoreBackend {
     devices: base.devices,
     state: next,
   );
+
+  @override
+  VoiceModeState getVoiceModeStatus() => voiceModeState;
+
+  @override
+  VoiceModeState startVoiceMode({
+    required String cascadeId,
+    String? voiceName,
+    double? playbackSpeed,
+    int? planModel,
+    String? language,
+  }) {
+    startVoiceModeCalls++;
+    lastVoiceModeCascadeId = cascadeId;
+    lastVoiceModeVoiceName = voiceName;
+    lastVoiceModeSpeed = playbackSpeed;
+    lastVoiceModeLanguage = language;
+    if (!supportsVoiceMode) {
+      throw StateError('Voice mode is not supported by this native library.');
+    }
+    voiceModeState = VoiceModeState(
+      phase: VoiceModePhase.listening,
+      cascadeId: cascadeId,
+      playbackSpeed: playbackSpeed ?? 1.0,
+      voiceName: voiceName,
+      generation: voiceModeState.generation + 1,
+    );
+    return voiceModeState;
+  }
+
+  @override
+  VoiceModeState stopVoiceMode() {
+    stopVoiceModeCalls++;
+    voiceModeState = VoiceModeState(
+      phase: VoiceModePhase.idle,
+      playbackSpeed: voiceModeState.playbackSpeed,
+      voiceName: voiceModeState.voiceName,
+      generation: voiceModeState.generation + 1,
+    );
+    return voiceModeState;
+  }
+
+  @override
+  VoiceModeState setVoiceModeMuted(bool muted) {
+    muteVoiceModeCalls++;
+    voiceModeState = VoiceModeState(
+      phase: voiceModeState.phase,
+      cascadeId: voiceModeState.cascadeId,
+      muted: muted,
+      micLevel: muted ? 0.0 : voiceModeState.micLevel,
+      agentLevel: voiceModeState.agentLevel,
+      elapsedMs: voiceModeState.elapsedMs,
+      userTranscript: voiceModeState.userTranscript,
+      agentTranscript: voiceModeState.agentTranscript,
+      statusMessage: voiceModeState.statusMessage,
+      playbackSpeed: voiceModeState.playbackSpeed,
+      voiceName: voiceModeState.voiceName,
+      generation: voiceModeState.generation,
+    );
+    return voiceModeState;
+  }
+
+  @override
+  VoiceModeState setVoiceModeSpeed(double speed) {
+    speedVoiceModeCalls++;
+    lastVoiceModeSpeed = speed;
+    voiceModeState = VoiceModeState(
+      phase: voiceModeState.phase,
+      cascadeId: voiceModeState.cascadeId,
+      muted: voiceModeState.muted,
+      micLevel: voiceModeState.micLevel,
+      agentLevel: voiceModeState.agentLevel,
+      elapsedMs: voiceModeState.elapsedMs,
+      userTranscript: voiceModeState.userTranscript,
+      agentTranscript: voiceModeState.agentTranscript,
+      statusMessage: voiceModeState.statusMessage,
+      playbackSpeed: speed,
+      voiceName: voiceModeState.voiceName,
+      generation: voiceModeState.generation,
+    );
+    return voiceModeState;
+  }
 }

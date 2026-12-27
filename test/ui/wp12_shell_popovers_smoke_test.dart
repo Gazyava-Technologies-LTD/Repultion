@@ -360,7 +360,7 @@ void main() {
     await _pump(tester, AgyAppShell(controller: ctrl));
     final pane = find.byType(SplitChatPane);
     expect(pane, findsOneWidget);
-    expect(find.text('Side Question (/btw)').hitTestable(), findsOneWidget);
+    expect(find.text('Side Question').hitTestable(), findsOneWidget);
     final composer = find.widgetWithText(TextField, 'Ask a side question…');
     expect(composer.hitTestable(), findsOneWidget);
     expect(

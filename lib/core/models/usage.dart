@@ -49,6 +49,7 @@ class StepTokenUsage {
     this.outputTokens = 0,
     this.thinkingOutputTokens = 0,
     this.responseOutputTokens = 0,
+    this.toolCallOutputTokens = 0,
     this.cacheReadTokens = 0,
     this.cacheWriteTokens = 0,
     this.llmCalls = 1,
@@ -58,13 +59,15 @@ class StepTokenUsage {
   final int outputTokens;
   final int thinkingOutputTokens;
   final int responseOutputTokens;
+  final int toolCallOutputTokens;
   final int cacheReadTokens;
   final int cacheWriteTokens;
   final int llmCalls;
 
   int get totalInputTokens => inputTokens + cacheReadTokens;
   int get effectiveOutputTokens {
-    final splitSum = thinkingOutputTokens + responseOutputTokens;
+    final splitSum =
+        thinkingOutputTokens + responseOutputTokens + toolCallOutputTokens;
     return outputTokens >= splitSum ? outputTokens : splitSum;
   }
 
@@ -72,13 +75,15 @@ class StepTokenUsage {
   bool get hasData =>
       inputTokens > 0 ||
       effectiveOutputTokens > 0 ||
-      cacheReadTokens > 0;
+      cacheReadTokens > 0 ||
+      cacheWriteTokens > 0;
 
   StepTokenUsage operator +(StepTokenUsage other) => StepTokenUsage(
         inputTokens: inputTokens + other.inputTokens,
         outputTokens: outputTokens + other.outputTokens,
         thinkingOutputTokens: thinkingOutputTokens + other.thinkingOutputTokens,
         responseOutputTokens: responseOutputTokens + other.responseOutputTokens,
+        toolCallOutputTokens: toolCallOutputTokens + other.toolCallOutputTokens,
         cacheReadTokens: cacheReadTokens + other.cacheReadTokens,
         cacheWriteTokens: cacheWriteTokens + other.cacheWriteTokens,
         llmCalls: llmCalls + other.llmCalls,
@@ -87,7 +92,8 @@ class StepTokenUsage {
   String get compactLabel {
     final parts = <String>[
       if (totalInputTokens > 0) '${formatTokenCount(totalInputTokens)} in',
-      if (effectiveOutputTokens > 0) '${formatTokenCount(effectiveOutputTokens)} out',
+      if (effectiveOutputTokens > 0)
+        '${formatTokenCount(effectiveOutputTokens)} out',
     ];
     final base = parts.join(' · ');
     if (llmCalls > 1 && base.isNotEmpty) {
@@ -107,20 +113,34 @@ class StepTokenUsage {
       'Output: ${formatTokenCount(effectiveOutputTokens)} ($effectiveOutputTokens)',
       if (thinkingOutputTokens > 0)
         'Thinking: ${formatTokenCount(thinkingOutputTokens)} ($thinkingOutputTokens)',
-      if (responseOutputTokens > 0 && responseOutputTokens != effectiveOutputTokens)
+      if (responseOutputTokens > 0 &&
+          responseOutputTokens != effectiveOutputTokens)
         'Response: ${formatTokenCount(responseOutputTokens)} ($responseOutputTokens)',
+      if (toolCallOutputTokens > 0)
+        'Tool calls: ${formatTokenCount(toolCallOutputTokens)} ($toolCallOutputTokens)',
       'Total (in + cached + out): ${formatTokenCount(totalTokens)} ($totalTokens)',
     ];
     return lines.join('\n');
   }
 
-  factory StepTokenUsage.fromUsageJson(Map<String, dynamic> json) =>
-      StepTokenUsage(
-        inputTokens: parseInt64(json['inputTokens']),
-        outputTokens: parseInt64(json['outputTokens']),
-        thinkingOutputTokens: parseInt64(json['thinkingOutputTokens']),
-        responseOutputTokens: parseInt64(json['responseOutputTokens']),
-        cacheReadTokens: parseInt64(json['cacheReadTokens']),
-        cacheWriteTokens: parseInt64(json['cacheWriteTokens']),
-      );
+  factory StepTokenUsage.fromUsageJson(Map<String, dynamic> json) {
+    int read(String camel, [String? snake]) =>
+        parseInt64(json[camel] ?? (snake != null ? json[snake] : null));
+
+    final rawOutput = read('outputTokens', 'output_tokens');
+    final candidatesOutput =
+        read('candidatesTokenCount', 'candidates_token_count');
+    return StepTokenUsage(
+      inputTokens: read('inputTokens', 'input_tokens'),
+      outputTokens: rawOutput > 0 ? rawOutput : candidatesOutput,
+      thinkingOutputTokens:
+          read('thinkingOutputTokens', 'thinking_output_tokens'),
+      responseOutputTokens:
+          read('responseOutputTokens', 'response_output_tokens'),
+      toolCallOutputTokens:
+          read('toolCallOutputTokens', 'tool_call_output_tokens'),
+      cacheReadTokens: read('cacheReadTokens', 'cache_read_tokens'),
+      cacheWriteTokens: read('cacheWriteTokens', 'cache_write_tokens'),
+    );
+  }
 }

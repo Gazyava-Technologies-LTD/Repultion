@@ -32,6 +32,7 @@ class EventPoller {
     required this._reportCaught,
     this._readHasActiveVoice,
     this._handleVoiceState,
+    this._handleVoiceModeState,
     this._handleVoiceTranscript,
   });
 
@@ -57,8 +58,11 @@ class EventPoller {
   final ReportCaught _reportCaught;
   final bool Function()? _readHasActiveVoice;
   final void Function(Map<String, dynamic>)? _handleVoiceState;
+  final void Function(Map<String, dynamic>)? _handleVoiceModeState;
   final void Function(Map<String, dynamic>)? _handleVoiceTranscript;
   Timer? _pollTimer;
+  Timer? _yieldTimer;
+  Completer<void>? _yieldCompleter;
   bool _pollInFlight = false;
   bool _pollQueued = false;
   bool _wakeupRegistered = false;
@@ -171,6 +175,7 @@ class EventPoller {
                 event.type == 'rpcResult' ||
                 event.type == 'poolWorkerStatus' ||
                 event.type == 'voiceState' ||
+                event.type == 'voiceModeState' ||
                 event.type == 'voiceTranscript' ||
                 ((event.type == 'streamMessage' ||
                         event.type == 'streamClosed') &&
@@ -186,7 +191,16 @@ class EventPoller {
           break;
         }
         // Give the UI event loop a turn during a sustained burst.
-        await Future<void>.delayed(Duration.zero);
+        final yieldCompleter = Completer<void>();
+        _yieldCompleter = yieldCompleter;
+        _yieldTimer = Timer(Duration.zero, () {
+          _yieldTimer = null;
+          if (identical(_yieldCompleter, yieldCompleter)) {
+            _yieldCompleter = null;
+          }
+          if (!yieldCompleter.isCompleted) yieldCompleter.complete();
+        });
+        await yieldCompleter.future;
       } while (!_session.disposed);
     } catch (e, stack) {
       _reportCaught('POLL_EVENTS', e, stack);
@@ -264,6 +278,9 @@ class EventPoller {
             case 'voiceState':
               _handleVoiceState?.call(ev.raw);
 
+            case 'voiceModeState':
+              _handleVoiceModeState?.call(ev.raw);
+
             case 'voiceTranscript':
               _handleVoiceTranscript?.call(ev.raw);
 
@@ -287,5 +304,12 @@ class EventPoller {
   void cancelPoll() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _yieldTimer?.cancel();
+    _yieldTimer = null;
+    final yieldCompleter = _yieldCompleter;
+    _yieldCompleter = null;
+    if (yieldCompleter != null && !yieldCompleter.isCompleted) {
+      yieldCompleter.complete();
+    }
   }
 }

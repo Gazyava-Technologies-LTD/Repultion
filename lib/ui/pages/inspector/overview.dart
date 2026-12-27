@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +8,7 @@ import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/agy_animated_size.dart';
+import '../../widgets/chat_step_card.dart' show ElapsedDurationLabel;
 import '../../widgets/code_syntax.dart';
 import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
@@ -253,6 +255,13 @@ class InspectorOverviewTab extends StatelessWidget {
     final artifacts = artifactByKey.values.toList().reversed.toList();
 
     final ctx = ctrl.activeContextUsage;
+    final activeSummary = ctrl.activeConversationSummary;
+    final taskTiming = TaskElapsedTiming.fromSteps(
+      steps,
+      fallbackCreatedAt: activeSummary?.createdTime,
+      fallbackLastModifiedAt: activeSummary?.lastModifiedTime,
+    );
+    final conversationUsage = ctrl.conversationTokenUsage;
 
     // Compute stable total +added / -removed via the lightweight stats cache so
     // Overview numbers never oscillate or trigger Review cache eviction loops.
@@ -362,8 +371,14 @@ class InspectorOverviewTab extends StatelessWidget {
     final pullRequests = _extractPullRequests(steps);
 
     final hidden = state.hiddenOverviewSections;
+    final hasContext = ctx != null && ctx.maxContextTokens > 0;
+    final hasTaskStats =
+        (taskTiming != null &&
+            taskTiming.elapsed(clock.now(), isRunning: ctrl.activeIsRunning) !=
+                null) ||
+        (conversationUsage != null && conversationUsage.hasData);
     final showContext =
-        !hidden.contains('context') && ctx != null && ctx.maxContextTokens > 0;
+        !hidden.contains('context') && (hasContext || hasTaskStats);
     final showPrs =
         !hidden.contains('pullRequests') && pullRequests.isNotEmpty;
     final showSubagents =
@@ -389,7 +404,12 @@ class InspectorOverviewTab extends StatelessWidget {
           if (showContext) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              child: _contextWindow(context, ctx),
+              child: _contextWindow(
+                context,
+                hasContext ? ctx : null,
+                taskTiming: taskTiming,
+                conversationUsage: conversationUsage,
+              ),
             ),
             divider,
           ],
@@ -541,9 +561,20 @@ class InspectorOverviewTab extends StatelessWidget {
     ];
   }
 
-  Widget _contextWindow(BuildContext context, ContextUsage ctx) {
+  Widget _contextWindow(
+    BuildContext context,
+    ContextUsage? ctx, {
+    TaskElapsedTiming? taskTiming,
+    StepTokenUsage? conversationUsage,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final isRunning = ctrl.activeIsRunning;
+    final hasStopwatch =
+        taskTiming != null &&
+        taskTiming.elapsed(clock.now(), isRunning: isRunning) != null;
+    final hasTokens = conversationUsage != null && conversationUsage.hasData;
+
     return ExpressiveCard(
       color: scheme.surfaceContainer,
       corner: 10,
@@ -551,43 +582,128 @@ class InspectorOverviewTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Context Window',
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
+          if (ctx != null) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Context Window',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
-              Text(
-                '${(ctx.fraction * 100).round()}%',
-                style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                Text(
+                  '${(ctx.fraction * 100).round()}%',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          LinearProgressIndicator(
-            value: ctx.fraction,
-            minHeight: 6,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
-            backgroundColor: scheme.surfaceContainerHighest,
-            color: ctx.fraction > 0.85 ? scheme.error : scheme.primary,
-          ),
-          const SizedBox(height: 5),
-          Text(
-            '${formatTokenCount(ctx.estimatedTokensUsed)} / '
-            '${formatTokenCount(ctx.maxContextTokens)} '
-            '(${formatTokenCount(ctx.remainingTokens)} left)',
-            style: textTheme.labelSmall?.copyWith(
-              color: scheme.onSurfaceVariant,
+              ],
             ),
-          ),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(
+              value: ctx.fraction,
+              minHeight: 6,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+              backgroundColor: scheme.surfaceContainerHighest,
+              color: ctx.fraction > 0.85 ? scheme.error : scheme.primary,
+            ),
+            const SizedBox(height: 5),
+            Text(
+              '${formatTokenCount(ctx.estimatedTokensUsed)} / '
+              '${formatTokenCount(ctx.maxContextTokens)} '
+              '(${formatTokenCount(ctx.remainingTokens)} left)',
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          if (ctx != null && (hasStopwatch || hasTokens))
+            Divider(
+              height: 12,
+              thickness: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.35),
+            ),
+          if (hasStopwatch)
+            Tooltip(
+              message: taskTiming.tooltipText(
+                clock.now(),
+                isRunning: isRunning,
+                conversationUsage: conversationUsage,
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.timer_outlined,
+                    size: 13,
+                    color: isRunning ? scheme.primary : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      'Worked time',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  ElapsedDurationLabel(
+                    active: isRunning,
+                    label: () {
+                      final d = taskTiming.elapsed(
+                        clock.now(),
+                        isRunning: isRunning,
+                      );
+                      return d != null ? formatStopwatchDuration(d) : '';
+                    },
+                    style: textTheme.labelSmall?.copyWith(
+                      color: isRunning ? scheme.primary : scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (hasStopwatch && hasTokens) const SizedBox(height: 4),
+          if (hasTokens)
+            Tooltip(
+              message: conversationUsage.tooltipText,
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.token_outlined,
+                    size: 13,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Tokens',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      conversationUsage.compactLabel,
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );

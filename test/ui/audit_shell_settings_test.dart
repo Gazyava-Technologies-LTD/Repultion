@@ -229,7 +229,7 @@ void main() {
     },
   );
 
-  testWidgets('openai voice preset uses /v1/audio/transcriptions', (
+  testWidgets('voice settings configure streaming language, voice and speed', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 1200);
@@ -238,10 +238,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final ctrl = _ShellSettingsController(
-      initialSettings: const ClientSettings(
-        autoStartServer: false,
-        voiceEngine: 'openai_compatible',
-      ),
+      initialSettings: const ClientSettings(autoStartServer: false),
     );
     addTearDown(ctrl.dispose);
 
@@ -257,25 +254,22 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.scrollUntilVisible(
-      find.text('OpenAI'),
+      find.text('Voice mode speed'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('OpenAI'));
-    await tester.pumpAndSettle();
-    expect(
-      ctrl.settings.voiceApiUrl,
-      'https://api.openai.com/v1/audio/transcriptions',
-    );
+    expect(find.text('Voice Input'), findsOneWidget);
+    expect(find.text('Language'), findsOneWidget);
+    expect(find.text('Voice mode voice'), findsOneWidget);
+    expect(find.text('Voice mode speed'), findsOneWidget);
 
-    await tester.tap(find.text('Groq'));
+    await tester.tap(find.text('1.0x'));
     await tester.pumpAndSettle();
-    expect(
-      ctrl.settings.voiceApiUrl,
-      'https://api.groq.com/openai/v1/audio/transcriptions',
-    );
+    await tester.tap(find.text('1.25x').last);
+    await tester.pumpAndSettle();
+    expect(ctrl.settings.voiceModeSpeed, 1.25);
   });
 
   testWidgets('voice setting save after background change keeps other fields', (
@@ -289,7 +283,6 @@ void main() {
     final ctrl = _ShellSettingsController(
       initialSettings: const ClientSettings(
         autoStartServer: false,
-        voiceEngine: 'local',
         activeWorkspaceUri: 'file:///old',
       ),
     );
@@ -306,107 +299,45 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    Future<void> editAndVerify({
-      required String triggerLabel,
-      required String newValue,
-      required String bgWorkspace,
-      required VoidCallback verify,
-    }) async {
-      final scrollable = find.byType(Scrollable).first;
-      await tester.scrollUntilVisible(
-        find.text(triggerLabel),
-        200,
-        scrollable: scrollable,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(triggerLabel));
-      await tester.pumpAndSettle();
-
-      ctrl.updateClientSettings(
-        ctrl.settings.copyWith(activeWorkspaceUri: bgWorkspace),
-      );
-      await tester.pump();
-
-      await tester.enterText(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.byType(TextField),
-        ),
-        newValue,
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
-      await tester.pumpAndSettle();
-      expect(ctrl.settings.activeWorkspaceUri, bgWorkspace);
-      verify();
-    }
-
-    await editAndVerify(
-      triggerLabel: 'Set path',
-      newValue: '/opt/sherpa-onnx',
-      bgWorkspace: 'file:///bg-1',
-      verify: () => expect(ctrl.settings.voiceRuntimePath, '/opt/sherpa-onnx'),
-    );
-
-    ctrl.updateClientSettings(
-      ctrl.settings.copyWith(voiceEngine: 'openai_compatible'),
-    );
-    await tester.pumpAndSettle();
-
     await tester.scrollUntilVisible(
-      find.text('Endpoint URL'),
+      find.text('Voice mode speed'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, 'Edit').first);
+
+    final languageRow = find
+        .ancestor(
+          of: find.text('Language'),
+          matching: find.byType(Row),
+        )
+        .first;
+    await tester.tap(
+      find.descendant(of: languageRow, matching: find.text('Auto')),
+    );
+    await tester.pumpAndSettle();
+
+    ctrl.updateClientSettings(
+      ctrl.settings.copyWith(activeWorkspaceUri: 'file:///bg-1'),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('English').last);
+    await tester.pumpAndSettle();
+    expect(ctrl.settings.activeWorkspaceUri, 'file:///bg-1');
+    expect(ctrl.settings.voiceLanguage, 'en');
+
+    await tester.tap(find.text('1.0x'));
     await tester.pumpAndSettle();
     ctrl.updateClientSettings(
       ctrl.settings.copyWith(activeWorkspaceUri: 'file:///bg-2'),
     );
-    await tester.enterText(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.byType(TextField),
-      ),
-      'https://api.openai.com/v1/audio/transcriptions',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pump();
+
+    await tester.tap(find.text('1.5x').last);
     await tester.pumpAndSettle();
     expect(ctrl.settings.activeWorkspaceUri, 'file:///bg-2');
-    expect(
-      ctrl.settings.voiceApiUrl,
-      'https://api.openai.com/v1/audio/transcriptions',
-    );
-
-    await tester.scrollUntilVisible(
-      find.text('API model'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, 'Edit').last);
-    await tester.pumpAndSettle();
-    ctrl.updateClientSettings(
-      ctrl.settings.copyWith(activeWorkspaceUri: 'file:///bg-3'),
-    );
-    await tester.enterText(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.byType(TextField),
-      ),
-      'whisper-1',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
-    await tester.pumpAndSettle();
-    expect(ctrl.settings.activeWorkspaceUri, 'file:///bg-3');
-    expect(ctrl.settings.voiceApiModel, 'whisper-1');
-
-    await editAndVerify(
-      triggerLabel: 'Set key',
-      newValue: 'sk-test-123',
-      bgWorkspace: 'file:///bg-4',
-      verify: () => expect(ctrl.settings.voiceApiKey, 'sk-test-123'),
-    );
+    expect(ctrl.settings.voiceModeSpeed, 1.5);
   });
 
   testWidgets('project groups apply the sidebar filter and offer show more', (

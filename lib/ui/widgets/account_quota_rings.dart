@@ -55,8 +55,9 @@ class AccountQuotaRings extends StatelessWidget {
     final scheme = theme.colorScheme;
     final snapshot = this.snapshot;
     final scale = _scale(context);
-    // The server provides fractions, not the sizes of the individual model
-    // pools. Show the most constrained group and list the others on hover.
+    // Prefer Gemini model pool limits for the summary rings (5h and 7d);
+    // fall back to the lowest available pool when no Gemini group is present,
+    // and list all pools on hover.
     final limits =
         [
           if (snapshot != null)
@@ -70,7 +71,11 @@ class AccountQuotaRings extends StatelessWidget {
           (a, b) =>
               a.bucket.remainingFraction.compareTo(b.bucket.remainingFraction),
         );
-    final fraction = limits.firstOrNull?.bucket.remainingFraction.clamp(
+    final geminiLimit = limits
+        .where((entry) => entry.group.toLowerCase().contains('gemini'))
+        .firstOrNull;
+    final primaryLimit = geminiLimit ?? limits.firstOrNull;
+    final fraction = primaryLimit?.bucket.remainingFraction.clamp(
       0.0,
       1.0,
     );
@@ -97,12 +102,20 @@ class AccountQuotaRings extends StatelessWidget {
         : color.withValues(alpha: fraction == null ? 0.45 : 0.22);
     final localizations = MaterialLocalizations.of(context);
     final updated = snapshot?.fetchedAt.toLocal();
+    final primaryQualifier = limits.length <= 1
+        ? ''
+        : (geminiLimit != null && geminiLimit.group.trim().isNotEmpty
+              ? ' (${geminiLimit.group.trim()})'
+              : ' (lowest)');
+    final orderedLimits = geminiLimit == null
+        ? limits
+        : [geminiLimit, ...limits.where((l) => !identical(l, geminiLimit))];
     final tooltip = [
       if (fraction == null)
         '$title · No data'
       else
-        '$title · $value left${limits.length > 1 ? ' (lowest)' : ''}',
-      for (final limit in limits)
+        '$title · $value left$primaryQualifier',
+      for (final limit in orderedLimits)
         [
           if (limit.group.trim().isNotEmpty) limit.group.trim(),
           if (limits.length > 1)

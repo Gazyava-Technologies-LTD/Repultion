@@ -41,12 +41,13 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
   ChatStep? activeFocusStep;
   int? turnChecklistEntryIdx;
 
-  void flushWork() {
+  void flushWork({DateTime? phaseEndAt}) {
     if (workBuf.isNotEmpty) {
       entries.add(
         ChatTimelineEntry.workGroup(
           List<ChatStep>.unmodifiable(workBuf),
           focusTitle: activeFocus,
+          phaseEndAt: phaseEndAt,
         ),
       );
       workBuf = <ChatStep>[];
@@ -76,7 +77,12 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
             ...entries[removedIdx - 1].workGroup!,
             ...entries[removedIdx].workGroup!,
           ]),
-          focusTitle: entries[removedIdx - 1].focusTitle,
+          focusTitle:
+              entries[removedIdx].focusTitle ??
+              entries[removedIdx - 1].focusTitle,
+          phaseEndAt:
+              entries[removedIdx].phaseEndAt ??
+              entries[removedIdx - 1].phaseEndAt,
         );
         entries[removedIdx - 1] = merged;
         entries.removeAt(removedIdx);
@@ -97,7 +103,8 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
     }
 
     if (step.kind == ChatStepKind.updateFocus) {
-      flushWork();
+      // Keep consecutive work steps in a single Antigravity-style phase group
+      // instead of fragmenting into multiple `Worked for ...` rows per focus.
       final focus = step.text.trim();
       if (focus.isNotEmpty) {
         activeFocus = focus;
@@ -123,14 +130,18 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
           upsertChecklist(_checklistFromStep(step));
         }
         if (step.inlineFocus.isNotEmpty) {
-          flushWork();
           activeFocus = step.inlineFocus;
           activeFocusStep = _focusFromStep(step);
         }
       }
       workBuf.add(step);
     } else {
-      flushWork();
+      final closesAgentPhase =
+          step.kind == ChatStepKind.plannerResponse ||
+          step.kind == ChatStepKind.notifyUser;
+      flushWork(
+        phaseEndAt: closesAgentPhase ? (step.completedAt ?? step.startedAt) : null,
+      );
       if (step.kind == ChatStepKind.userInput) {
         activeFocus = null;
         activeFocusStep = null;
@@ -145,6 +156,7 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
           activeFocus = step.inlineFocus;
           activeFocusStep = _focusFromStep(step);
         } else {
+          activeFocus = null;
           activeFocusStep = null;
         }
       }

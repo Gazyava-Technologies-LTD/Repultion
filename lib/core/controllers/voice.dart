@@ -19,6 +19,11 @@ class VoiceController {
     required this._readSplitCascadeId,
     required this._scheduleNextPoll,
     required this._setInAppNotice,
+    this._readActiveCascadeId,
+    this._readServerRunning,
+    this._createNewConversation,
+    this._readSettings,
+    this._updateClientSettings,
   });
 
   final AgyCoreBackend _backend;
@@ -29,35 +34,53 @@ class VoiceController {
   final String? Function() _readSplitCascadeId;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final void Function(String) _setInAppNotice;
+  final String? Function()? _readActiveCascadeId;
+  final bool Function()? _readServerRunning;
+  final Future<String?> Function()? _createNewConversation;
+  final ClientSettings Function()? _readSettings;
+  final void Function(ClientSettings)? _updateClientSettings;
 
   final Map<String, VoiceTranscriptHandler> _transcriptHandlers = {};
 
   VoiceStatus status = const VoiceStatus();
   VoiceState state = const VoiceState();
+  VoiceModeState voiceModeState = const VoiceModeState();
   bool statusLoaded = false;
   bool loadingStatus = false;
   bool needsLocalSetupPrompt = false;
   String? setupPromptTargetKey;
   String? transientError;
+  String? voiceModeTransientError;
+  String liveInterimText = '';
 
   ChatDraftTarget? _capturedMainDraft;
   ChatDraftTarget? _capturedSplitDraft;
   String? _activeTargetKey;
   int? _capturedTargetGeneration;
   int _currentGeneration = 0;
+  int _voiceModeGeneration = 0;
   int _startCancelEpoch = 0;
+  int _voiceModeCancelEpoch = 0;
   Future<void>? _refreshStatusFuture;
   bool _droppedAfterCancel = false;
   bool _startingRecording = false;
+  bool _startingVoiceMode = false;
+  bool _creatingVoiceModeConversation = false;
+  String? _startingVoiceModeCascadeId;
 
+  bool get supportsVoiceMode => _backend.supportsVoiceMode;
   bool get isRecording => state.isRecording;
   bool get isStartingRecording => _startingRecording;
   bool get isTranscribing => state.isTranscribing;
   bool get isInstalling => state.isInstalling;
   bool get isCancelling => state.isCancelling;
-  bool get isActive => state.isActive;
+  bool get isVoiceModeActive => voiceModeState.isActive;
+  bool get isStartingVoiceMode => _startingVoiceMode;
+  bool get isActive => state.isActive || voiceModeState.isActive;
 
   String? get activeError => transientError ?? state.error;
+  String? get activeVoiceModeError =>
+      voiceModeTransientError ?? voiceModeState.error;
 
   VoidCallback registerTranscriptHandler(
     String targetKey,
@@ -107,10 +130,8 @@ class VoiceController {
         }
       }
       statusLoaded = true;
-      if (_session.settings.voiceEngine != 'local' || fetched.localReady) {
-        needsLocalSetupPrompt = false;
-        setupPromptTargetKey = null;
-      }
+      needsLocalSetupPrompt = false;
+      setupPromptTargetKey = null;
       _emit();
     } catch (e, st) {
       _reportCaught('VOICE_STATUS', e, st);
@@ -150,11 +171,11 @@ class VoiceController {
       return;
     }
 
+    if (voiceModeState.isActive || _startingVoiceMode) {
+      stopVoiceMode();
+    }
+
     if (!statusLoaded) {
-      await refreshVoiceStatus();
-      if (_session.disposed) return;
-    } else if (_session.settings.voiceEngine == 'local' && !status.localReady) {
-      // Re-check disk state once in case model or binary was added externally.
       await refreshVoiceStatus();
       if (_session.disposed) return;
     }
@@ -167,17 +188,11 @@ class VoiceController {
       return;
     }
 
-    if (_session.settings.voiceEngine == 'local' && !status.localReady) {
-      needsLocalSetupPrompt = true;
-      setupPromptTargetKey = targetKey;
-      _emit();
-      return;
-    }
-
     _startingRecording = true;
     final cancelEpoch = _startCancelEpoch;
     needsLocalSetupPrompt = false;
     setupPromptTargetKey = null;
+    liveInterimText = '';
     _activeTargetKey = targetKey;
     if (isSplit) {
       _capturedSplitDraft = _drafts.captureSplitDraft(_readSplitCascadeId());
@@ -290,6 +305,7 @@ class VoiceController {
     _startCancelEpoch++;
     _droppedAfterCancel = true;
     _clearCapturedTarget();
+    liveInterimText = '';
     transientError = null;
     needsLocalSetupPrompt = false;
     setupPromptTargetKey = null;
@@ -326,6 +342,10 @@ class VoiceController {
           'Voice input requires the updated native agy_core library.';
       _emit();
       return;
+    }
+
+    if (voiceModeState.isActive || _startingVoiceMode) {
+      stopVoiceMode();
     }
     transientError = null;
     needsLocalSetupPrompt = false;
@@ -389,6 +409,295 @@ class VoiceController {
     _emit();
   }
 
+  Future<void> toggleVoiceMode() async {
+    if (_session.disposed) return;
+    if (voiceModeState.isActive || _startingVoiceMode) {
+      stopVoiceMode();
+      return;
+    }
+    await startVoiceMode();
+  }
+
+  Future<void> startVoiceMode() async {
+    if (_session.disposed || voiceModeState.isActive || _startingVoiceMode) {
+      return;
+    }
+    voiceModeTransientError = null;
+    if (!_backend.supportsVoiceMode) {
+      voiceModeTransientError =
+          'Voice mode requires the updated native agy_core library.';
+      _emit();
+      return;
+    }
+    if (!(_readServerRunning?.call() ?? _session.serverStatus.isRunning)) {
+      voiceModeTransientError = 'Start language_server before using Voice mode.';
+      _emit();
+      return;
+    }
+    if (state.isActive || _startingRecording) {
+      cancelVoiceInput();
+    }
+
+    _startingVoiceMode = true;
+    final cancelEpoch = _voiceModeCancelEpoch;
+    final settings = _session.settings;
+    voiceModeState = VoiceModeState(
+      phase: VoiceModePhase.connecting,
+      cascadeId: _readActiveCascadeId?.call(),
+      statusMessage: 'Connecting…',
+      playbackSpeed: settings.voiceModeSpeed,
+      voiceName: settings.voiceModeVoice.isEmpty
+          ? null
+          : settings.voiceModeVoice,
+      generation: _voiceModeGeneration,
+    );
+    _emit();
+
+    try {
+      var cascadeId = _readActiveCascadeId?.call();
+      if (cascadeId == null || cascadeId.trim().isEmpty) {
+        _creatingVoiceModeConversation = true;
+        try {
+          cascadeId = await _createNewConversation?.call();
+        } finally {
+          _creatingVoiceModeConversation = false;
+        }
+        if (_session.disposed || _voiceModeCancelEpoch != cancelEpoch) {
+          return;
+        }
+        final activeAfterCreate = _readActiveCascadeId?.call();
+        if (activeAfterCreate != null &&
+            activeAfterCreate.isNotEmpty &&
+            activeAfterCreate != cascadeId) {
+          return;
+        }
+      }
+      if (cascadeId == null || cascadeId.trim().isEmpty) {
+        voiceModeState = VoiceModeState(
+          playbackSpeed: settings.voiceModeSpeed,
+          voiceName: settings.voiceModeVoice.isEmpty
+              ? null
+              : settings.voiceModeVoice,
+          generation: _voiceModeGeneration,
+        );
+        voiceModeTransientError =
+            'Could not create a conversation for Voice mode.';
+        _emit();
+        return;
+      }
+
+      _startingVoiceModeCascadeId = cascadeId;
+      final started = await _backend.startVoiceModeAsync(
+        cascadeId: cascadeId,
+        voiceName: settings.voiceModeVoice.isEmpty
+            ? null
+            : settings.voiceModeVoice,
+        playbackSpeed: settings.voiceModeSpeed,
+        language: settings.voiceLanguage,
+      );
+      if (_session.disposed) {
+        if (started.isActive) {
+          try {
+            _backend.stopVoiceMode();
+          } catch (e, st) {
+            _reportCaught('VOICE_MODE_STOP', e, st);
+          }
+        }
+        return;
+      }
+      final currentActiveId = _readActiveCascadeId?.call();
+      final switchedAway =
+          currentActiveId != null &&
+          currentActiveId.isNotEmpty &&
+          currentActiveId != cascadeId;
+      if (_voiceModeCancelEpoch != cancelEpoch || switchedAway) {
+        if (started.isActive) {
+          try {
+            final stopped = _backend.stopVoiceMode();
+            if (stopped.generation >= _voiceModeGeneration) {
+              _voiceModeGeneration = stopped.generation;
+              voiceModeState = stopped;
+            }
+          } catch (e, st) {
+            _reportCaught('VOICE_MODE_STOP', e, st);
+          }
+          _emit();
+        }
+        return;
+      }
+      if (started.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = started.generation;
+        voiceModeState = started;
+      }
+      _scheduleNextPoll(onlyIfFaster: true);
+      _emit();
+    } catch (e, st) {
+      if (_voiceModeCancelEpoch != cancelEpoch) return;
+      voiceModeState = VoiceModeState(
+        playbackSpeed: settings.voiceModeSpeed,
+        voiceName: settings.voiceModeVoice.isEmpty
+            ? null
+            : settings.voiceModeVoice,
+        generation: _voiceModeGeneration,
+      );
+      voiceModeTransientError = e is StateError ? e.message : e.toString();
+      _reportCaught('VOICE_MODE_START', e, st);
+      _emit();
+    } finally {
+      _startingVoiceMode = false;
+      _creatingVoiceModeConversation = false;
+      _startingVoiceModeCascadeId = null;
+    }
+  }
+
+  /// Stops an active or connecting Voice mode session when the user switches
+  /// to a different conversation or starts a fresh draft so audio never stays
+  /// bound to the previous conversation.
+  void handleActiveConversationChanged(String? nextCascadeId) {
+    if (_session.disposed) return;
+    if (!voiceModeState.isActive && !_startingVoiceMode) return;
+    final boundId = voiceModeState.cascadeId ?? _startingVoiceModeCascadeId;
+    if (_creatingVoiceModeConversation &&
+        boundId == null &&
+        nextCascadeId != null &&
+        nextCascadeId.isNotEmpty) {
+      _startingVoiceModeCascadeId = nextCascadeId;
+      return;
+    }
+    if (nextCascadeId != null &&
+        nextCascadeId.isNotEmpty &&
+        boundId != null &&
+        boundId == nextCascadeId) {
+      return;
+    }
+    stopVoiceMode();
+  }
+
+  void stopVoiceMode() {
+    if (_session.disposed) return;
+    _voiceModeCancelEpoch++;
+    voiceModeTransientError = null;
+    try {
+      final next = _backend.stopVoiceMode();
+      if (_session.disposed) return;
+      if (next.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = next.generation;
+        voiceModeState = next;
+      } else {
+        voiceModeState = VoiceModeState(
+          playbackSpeed: voiceModeState.playbackSpeed,
+          voiceName: voiceModeState.voiceName,
+          generation: _voiceModeGeneration,
+        );
+      }
+    } catch (e, st) {
+      voiceModeState = VoiceModeState(
+        playbackSpeed: voiceModeState.playbackSpeed,
+        voiceName: voiceModeState.voiceName,
+        generation: _voiceModeGeneration,
+      );
+      _reportCaught('VOICE_MODE_STOP', e, st);
+    }
+    _emit();
+  }
+
+  void toggleVoiceModeMute() {
+    if (_session.disposed || !voiceModeState.isActive) return;
+    final nextMuted = !voiceModeState.muted;
+    try {
+      final next = _backend.setVoiceModeMuted(nextMuted);
+      if (_session.disposed) return;
+      if (next.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = next.generation;
+        voiceModeState = next;
+      }
+    } catch (e, st) {
+      _reportCaught('VOICE_MODE_MUTE', e, st);
+    }
+    _emit();
+  }
+
+  void setVoiceModeSpeed(double speed) {
+    if (_session.disposed) return;
+    final clamped = speed.clamp(0.5, 2.5);
+    final currentSettings = _readSettings?.call() ?? _session.settings;
+    _updateClientSettings?.call(
+      currentSettings.copyWith(voiceModeSpeed: clamped),
+    );
+    if (!voiceModeState.isActive) {
+      voiceModeState = VoiceModeState(
+        playbackSpeed: clamped,
+        voiceName: voiceModeState.voiceName,
+        generation: _voiceModeGeneration,
+      );
+      _emit();
+      return;
+    }
+    try {
+      final next = _backend.setVoiceModeSpeed(clamped);
+      if (_session.disposed) return;
+      if (next.generation >= _voiceModeGeneration) {
+        _voiceModeGeneration = next.generation;
+        voiceModeState = next;
+      }
+    } catch (e, st) {
+      _reportCaught('VOICE_MODE_SPEED', e, st);
+    }
+    _emit();
+  }
+
+  void cycleVoiceModeSpeed() {
+    final current = voiceModeState.isActive
+        ? voiceModeState.playbackSpeed
+        : _session.settings.voiceModeSpeed;
+    var nextIndex = 0;
+    for (var i = 0; i < kVoiceModeSpeeds.length; i++) {
+      if ((kVoiceModeSpeeds[i] - current).abs() < 0.05) {
+        nextIndex = (i + 1) % kVoiceModeSpeeds.length;
+        break;
+      }
+    }
+    setVoiceModeSpeed(kVoiceModeSpeeds[nextIndex]);
+  }
+
+  void dismissVoiceModeError() {
+    if (voiceModeTransientError == null && voiceModeState.error == null) return;
+    voiceModeTransientError = null;
+    if (voiceModeState.error != null) {
+      voiceModeState = VoiceModeState(
+        phase: voiceModeState.phase,
+        cascadeId: voiceModeState.cascadeId,
+        muted: voiceModeState.muted,
+        micLevel: voiceModeState.micLevel,
+        agentLevel: voiceModeState.agentLevel,
+        elapsedMs: voiceModeState.elapsedMs,
+        userTranscript: voiceModeState.userTranscript,
+        agentTranscript: voiceModeState.agentTranscript,
+        statusMessage: voiceModeState.statusMessage,
+        playbackSpeed: voiceModeState.playbackSpeed,
+        voiceName: voiceModeState.voiceName,
+        generation: voiceModeState.generation,
+      );
+    }
+    _emit();
+  }
+
+  void handleVoiceModeStateEvent(Map<String, dynamic> raw) {
+    if (_session.disposed) return;
+    final rawState = raw['state'];
+    if (rawState is! Map<String, dynamic>) return;
+    final next = VoiceModeState.fromJson(rawState);
+    if (next.generation < _voiceModeGeneration) {
+      return;
+    }
+    _voiceModeGeneration = next.generation;
+    voiceModeState = next;
+    if (next.error != null && next.error!.isNotEmpty) {
+      voiceModeTransientError = null;
+    }
+    _emit();
+  }
+
   void handleVoiceStateEvent(Map<String, dynamic> raw) {
     if (_session.disposed) return;
     final rawState = raw['state'];
@@ -409,7 +718,14 @@ class VoiceController {
       _capturedTargetGeneration = next.generation;
     }
     if (next.isIdle && previousPhase != VoicePhase.idle) {
-      if (_capturedTargetGeneration == null ||
+      final leftoverInterim = liveInterimText.trim();
+      final targetKey = next.targetKey ?? _activeTargetKey ?? 'main';
+      liveInterimText = '';
+      if (leftoverInterim.isNotEmpty &&
+          !_droppedAfterCancel &&
+          (next.error == null || next.error!.isEmpty)) {
+        _deliverTranscript(targetKey, leftoverInterim, clearTarget: true);
+      } else if (_capturedTargetGeneration == null ||
           next.generation > _capturedTargetGeneration!) {
         _clearCapturedTarget();
       }
@@ -429,11 +745,39 @@ class VoiceController {
         ? transcript.targetKey
         : (_activeTargetKey ?? 'main');
     final text = transcript.text.trim();
+    if (!transcript.isFinal) {
+      if (text != liveInterimText) {
+        liveInterimText = text;
+        _emit();
+      }
+      return;
+    }
+    if (liveInterimText.isNotEmpty) {
+      liveInterimText = '';
+      _emit();
+    }
     if (text.isEmpty) return;
 
+    // Keep the captured draft target until the voice session transitions to
+    // idle (or is cancelled) so multiple final fragments after Stop stay bound
+    // to the originating draft even if the user switched conversations.
+    _deliverTranscript(
+      targetKey,
+      text,
+      clearTarget: false,
+    );
+  }
+
+  void _deliverTranscript(
+    String targetKey,
+    String text, {
+    required bool clearTarget,
+  }) {
     final mainTarget = _capturedMainDraft;
     final splitTarget = _capturedSplitDraft;
-    _clearCapturedTarget();
+    if (clearTarget) {
+      _clearCapturedTarget();
+    }
 
     // If the user switched conversations or accounts while transcribing, keep
     // the transcript bound to the captured draft instead of leaking it.

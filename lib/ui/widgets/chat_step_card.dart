@@ -9,6 +9,9 @@ import '../../core/agy_controller.dart';
 import '../../core/chat/interaction_decision.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../pages/chat/composer.dart'
+    show InlineSideQuestionMentionChip, kConversationMentionPattern;
+import '../pages/chat/voice_controls.dart' show VoiceModeIcon;
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
 import 'file_icon.dart';
@@ -111,6 +114,7 @@ class ChatStepCard extends StatefulWidget {
     this.controller,
     this.cascadeId,
     this.tokenUsage,
+    this.turnTiming,
     this.turnFooter,
     this.onOpenFile,
     this.onAddToChat,
@@ -127,6 +131,7 @@ class ChatStepCard extends StatefulWidget {
     this.onFeedback,
     this.onRevertHere,
     this.onEditMessage,
+    this.onInsertToMain,
   });
 
   final ChatStep step;
@@ -137,6 +142,7 @@ class ChatStepCard extends StatefulWidget {
   final AgyController? controller;
   final String? cascadeId;
   final StepTokenUsage? tokenUsage;
+  final TurnElapsedTiming? turnTiming;
   final Widget? turnFooter;
   final ValueChanged<String>? onOpenFile;
   final ValueChanged<String>? onAddToChat;
@@ -154,6 +160,7 @@ class ChatStepCard extends StatefulWidget {
   final ValueChanged<bool>? onFeedback;
   final VoidCallback? onRevertHere;
   final VoidCallback? onEditMessage;
+  final VoidCallback? onInsertToMain;
 
   @override
   State<ChatStepCard> createState() => _ChatStepCardState();
@@ -278,19 +285,23 @@ class _ChatStepCardState extends State<ChatStepCard> {
   Widget _buildUserBubble(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
     final actionsVisible = _hovered || _actionsFocused;
+    final voiceMsg = step.voiceUserMessage;
+    final visibleMedia = step.visibleUserMedia;
+    final displayText = step.displayUserText;
+    final talkerLines = voiceMsg?.talkerLines ?? const <VoiceContextLine>[];
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (step.mediaBase64.isNotEmpty) ...[
+          if (visibleMedia.isNotEmpty) ...[
             Wrap(
               spacing: 8,
               runSpacing: 8,
               alignment: WrapAlignment.end,
               children: [
-                for (final att in step.mediaBase64)
+                for (final att in visibleMedia)
                   if (att.isImage)
                     _buildImageThumb(context, att)
                   else
@@ -331,7 +342,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             ),
             const SizedBox(height: 6),
           ],
-          if (step.text.isNotEmpty)
+          if (displayText.isNotEmpty)
             Align(
               alignment: Alignment.centerRight,
               child: ConstrainedBox(
@@ -373,13 +384,31 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           buttonItems: items,
                         );
                       },
-                      child: Text(
-                        step.text,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: scheme.onSurface,
-                              height: 1.5,
-                            ),
-                      ),
+                      child: voiceMsg != null
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Tooltip(
+                                    message: 'Voice mode',
+                                    child: VoiceModeIcon(
+                                      color: scheme.onSurfaceVariant,
+                                      size: 16,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: _buildUserMessageText(
+                                    context,
+                                    displayText,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : _buildUserMessageText(context, displayText),
                     ),
                   ),
                 ),
@@ -407,7 +436,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             ? Icons.check_rounded
                             : Icons.copy_rounded,
                         tooltip: 'Copy message',
-                        onTap: () => _copyText(step.text),
+                        onTap: () => _copyText(displayText),
                       ),
                       if (widget.onEditMessage != null) ...[
                         const SizedBox(width: 2),
@@ -433,6 +462,37 @@ class _ChatStepCardState extends State<ChatStepCard> {
               ),
             ),
           ),
+          if (talkerLines.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(
+                        Icons.graphic_eq_rounded,
+                        size: 14,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        talkerLines.map((l) => l.text).join('\n'),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -585,6 +645,53 @@ class _ChatStepCardState extends State<ChatStepCard> {
     );
   }
 
+  Widget _buildUserMessageText(BuildContext context, String text) {
+    final scheme = Theme.of(context).colorScheme;
+    final style = Theme.of(context).textTheme.bodyMedium?.copyWith(
+      color: scheme.onSurface,
+      height: 1.5,
+    );
+    if (!text.contains('](conversation://')) {
+      return Text(text, style: style);
+    }
+    final matches = kConversationMentionPattern.allMatches(text).toList();
+    if (matches.isEmpty) return Text(text, style: style);
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final m in matches) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, m.start), style: style));
+      }
+      final fallbackTitle = m.group(1)!.trim();
+      final cid = m.group(2)!.trim();
+      final resolved = widget.controller?.conversationChipInfo(
+        cid,
+        fallbackTitle: fallbackTitle,
+      );
+      final title = (resolved?.title.isNotEmpty == true)
+          ? resolved!.title
+          : fallbackTitle;
+      final snippet = resolved?.snippet ?? '';
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: InlineSideQuestionMentionChip(
+            title: title,
+            snippet: snippet,
+            onTap: widget.onOpenConversation != null
+                ? () => widget.onOpenConversation!(cid)
+                : null,
+          ),
+        ),
+      );
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor), style: style));
+    }
+    return Text.rich(TextSpan(style: style, children: spans));
+  }
+
   Widget _buildAssistantActionBar(BuildContext context, ChatStep step) {
     final theme = Theme.of(context);
     final captionStyle = theme.textTheme.labelSmall?.copyWith(
@@ -592,6 +699,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     );
     final timestamp = step.completedAt ?? step.startedAt;
     final usage = widget.tokenUsage;
+    final turnTiming = widget.turnTiming;
     final feedback =
         widget.feedbackGiven ??
         (step.messageId.isNotEmpty && widget.controller != null
@@ -626,6 +734,13 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 tooltip: 'Copy response',
                 onTap: () => _copyText(step.text),
               ),
+              if (widget.onInsertToMain != null)
+                _miniAction(
+                  context,
+                  icon: Icons.subdirectory_arrow_left_rounded,
+                  tooltip: 'Insert into main conversation',
+                  onTap: widget.onInsertToMain!,
+                ),
               if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
                 _miniAction(
                   context,
@@ -657,6 +772,27 @@ class _ChatStepCardState extends State<ChatStepCard> {
           ),
           if (timestamp != null)
             _RelativeAgeLabel(timestamp: timestamp, style: captionStyle),
+          if (turnTiming != null)
+            Tooltip(
+              message: turnTiming.tooltipText,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.timer_outlined,
+                    size: 12,
+                    color: captionStyle?.color,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    turnTiming.label,
+                    style: captionStyle?.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (step.modelLabel.isNotEmpty)
             Text(step.modelLabel, style: captionStyle),
           if (usage != null && usage.hasData)
@@ -2078,16 +2214,11 @@ class ChatRunningIndicator extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: size,
-    child: MediaQuery.disableAnimationsOf(context)
-        ? Icon(
-            Icons.hourglass_top_rounded,
-            size: size,
-            color: color,
-            semanticLabel: 'In progress',
-          )
-        : CircularProgressIndicator(strokeWidth: strokeWidth, color: color),
+  Widget build(BuildContext context) => AgyLoadingIndicator(
+    size: size,
+    strokeWidth: strokeWidth,
+    color: color,
+    semanticsLabel: 'In progress',
   );
 }
 

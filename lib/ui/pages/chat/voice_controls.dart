@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import '../../design/design.dart';
@@ -6,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
-import '../../shell/navigation.dart';
 
 /// Inserts [transcript] at the active cursor or at the end of a non-empty
 /// selection of [ctrl] with smart spacing around neighboring text. Places the
@@ -81,10 +79,8 @@ class ComposerVoiceButton extends StatelessWidget {
             state.targetKey == null || state.targetKey == targetKey;
         final isRecordingHere = state.isRecording && isOwnTarget;
         final isTranscribingHere = state.isTranscribing && isOwnTarget;
-        final isInstalling = state.isInstalling;
         final isCancelling = state.isCancelling;
-        final activeElsewhere =
-            state.isActive && !isOwnTarget && !isInstalling && !isCancelling;
+        final activeElsewhere = state.isActive && !isOwnTarget && !isCancelling;
 
         final VoidCallback? onPressed;
         final String tooltip;
@@ -115,25 +111,6 @@ class ComposerVoiceButton extends StatelessWidget {
                 : CircularProgressIndicator(
                     strokeWidth: 2,
                     color: scheme.onSecondaryContainer,
-                  ),
-          );
-        } else if (isInstalling) {
-          onPressed = null;
-          tooltip = 'Downloading local voice model…';
-          backgroundColor = scheme.surfaceContainerHigh;
-          foregroundColor = scheme.onSurfaceVariant;
-          icon = SizedBox(
-            width: 15,
-            height: 15,
-            child: reduceMotion
-                ? Icon(
-                    Icons.downloading_rounded,
-                    size: 15,
-                    color: scheme.onSurfaceVariant,
-                  )
-                : CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: scheme.primary,
                   ),
           );
         } else if (isCancelling) {
@@ -229,15 +206,8 @@ class ComposerVoiceStrip extends StatelessWidget {
         final state = controller.voiceState;
         final isOwnTarget =
             state.targetKey == null || state.targetKey == targetKey;
-        final showPrompt =
-            controller.voiceNeedsLocalSetupPrompt &&
-            controller.voiceSetupPromptTargetKey == targetKey;
         final showRecording = state.isRecording && isOwnTarget;
         final showTranscribing = state.isTranscribing && isOwnTarget;
-        final showInstalling =
-            state.isInstalling &&
-            (state.targetKey == targetKey ||
-                (state.targetKey == null && targetKey == 'main'));
         final showCancelling =
             state.isCancelling &&
             (state.targetKey == targetKey ||
@@ -248,14 +218,11 @@ class ComposerVoiceStrip extends StatelessWidget {
             error.isNotEmpty &&
             !state.isRecording &&
             !state.isTranscribing &&
-            !state.isInstalling &&
             !state.isCancelling &&
             isOwnTarget;
 
-        if (!showPrompt &&
-            !showRecording &&
+        if (!showRecording &&
             !showTranscribing &&
-            !showInstalling &&
             !showCancelling &&
             !showError) {
           return const SizedBox.shrink();
@@ -270,9 +237,7 @@ class ComposerVoiceStrip extends StatelessWidget {
             children: [
               if (showRecording) _buildRecording(context, state),
               if (showTranscribing) _buildTranscribing(context, state),
-              if (showInstalling) _buildInstalling(context, state),
               if (showCancelling) _buildCancelling(context, state),
-              if (showPrompt) _buildSetupPrompt(context),
               if (showError) _buildError(context, error),
             ],
           ),
@@ -304,75 +269,93 @@ class ComposerVoiceStrip extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final interim = controller.voiceInterimTranscript;
     return _buildShell(
       context,
       backgroundColor: scheme.errorContainer.withValues(alpha: 0.35),
       borderColor: scheme.error.withValues(alpha: 0.4),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 6,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 6,
         children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: scheme.error,
-                ),
-              ),
-              const SizedBox(width: 8),
-              _VoiceLevelBars(
-                level: state.level,
-                color: scheme.error,
-                reduceMotion: reduceMotion,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                state.formattedDuration,
-                style: textTheme.labelMedium?.copyWith(
-                  color: scheme.onSurface,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
           Wrap(
-            spacing: 6,
-            runSpacing: 4,
+            spacing: 10,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              TextButton(
-                onPressed: controller.cancelVoiceInput,
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: scheme.error,
+                    ),
                   ),
-                ),
-                child: const Text('Cancel'),
+                  const SizedBox(width: 8),
+                  _VoiceLevelBars(
+                    level: state.level,
+                    color: scheme.error,
+                    reduceMotion: reduceMotion,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    state.formattedDuration,
+                    style: textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
               ),
-              FilledButton.tonal(
-                onPressed: () => controller.stopVoiceRecording(),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TextButton(
+                    onPressed: controller.cancelVoiceInput,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                    ),
+                    child: const Text('Cancel'),
                   ),
-                  backgroundColor: scheme.errorContainer,
-                  foregroundColor: scheme.onErrorContainer,
-                ),
-                child: const Text('Done'),
+                  FilledButton.tonal(
+                    onPressed: () => controller.stopVoiceRecording(),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      backgroundColor: scheme.errorContainer,
+                      foregroundColor: scheme.onErrorContainer,
+                    ),
+                    child: const Text('Done'),
+                  ),
+                ],
               ),
             ],
           ),
+          if (interim.isNotEmpty)
+            Text(
+              interim,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
         ],
       ),
     );
@@ -433,76 +416,6 @@ class ComposerVoiceStrip extends StatelessWidget {
     );
   }
 
-  Widget _buildInstalling(BuildContext context, VoiceState state) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final progress = state.progress > 0 && state.progress <= 1.0
-        ? state.progress
-        : null;
-    final pct = progress != null ? ' ${(progress * 100).round()}%' : '';
-    return _buildShell(
-      context,
-      backgroundColor: scheme.surfaceContainerHigh,
-      borderColor: scheme.primary.withValues(alpha: 0.35),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 6,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.downloading_rounded,
-                    size: 15,
-                    color: scheme.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      '${state.statusMessage ?? 'Downloading local voice engine…'}$pct',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              TextButton(
-                onPressed: controller.cancelVoiceInput,
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                ),
-                child: const Text('Cancel'),
-              ),
-            ],
-          ),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: progress ?? (reduceMotion ? 0.35 : null),
-              minHeight: 4,
-              backgroundColor: scheme.surfaceContainerHighest,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildCancelling(BuildContext context, VoiceState state) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -535,102 +448,6 @@ class ComposerVoiceStrip extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  VoidCallback? _resolveOpenSettings(BuildContext context) {
-    if (onOpenSettings != null) return onOpenSettings;
-    VoidCallback? resolved;
-    context.visitAncestorElements((element) {
-      if (element is StatefulElement) {
-        if (element.state case final ShellNavigation nav) {
-          resolved = () {
-            if (element.mounted) unawaited(nav.openSettings());
-          };
-          return false;
-        }
-      }
-      return true;
-    });
-    return resolved;
-  }
-
-  Widget _buildSetupPrompt(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final openSettings = _resolveOpenSettings(context);
-    return _buildShell(
-      context,
-      backgroundColor: scheme.surfaceContainerHigh,
-      borderColor: scheme.outlineVariant.withValues(alpha: 0.65),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.mic_none_rounded, size: 16, color: scheme.primary),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  'Install the local speech engine to dictate offline.',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
-                ),
-              ),
-            ],
-          ),
-          Wrap(
-            spacing: 4,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              FilledButton.tonal(
-                onPressed: () => controller.installLocalVoiceEngine(),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                ),
-                child: const Text('Install'),
-              ),
-              if (openSettings != null)
-                TextButton(
-                  onPressed: () {
-                    controller.dismissVoicePrompt();
-                    openSettings();
-                  },
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                  ),
-                  child: const Text('Settings'),
-                ),
-              IconButton(
-                tooltip: 'Dismiss',
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.all(4),
-                constraints: const BoxConstraints(),
-                onPressed: controller.dismissVoicePrompt,
-                icon: Icon(
-                  Icons.close_rounded,
-                  size: 14,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
           ),
         ],
       ),
@@ -721,6 +538,454 @@ class _VoiceLevelBars extends StatelessWidget {
                   ),
                   child: const SizedBox(width: 3, height: 16),
                 ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Official Antigravity 2.0 Voice Mode icon: 3 vertical rounded soundwave bars
+/// paired with a 4-point Gemini sparkle star in the top-right corner.
+class VoiceModeIcon extends StatelessWidget {
+  const VoiceModeIcon({
+    super.key,
+    required this.color,
+    this.size = 18,
+  });
+
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _VoiceModeIconPainter(color: color),
+    );
+  }
+}
+
+class _VoiceModeIconPainter extends CustomPainter {
+  const _VoiceModeIconPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.shortestSide;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    final barWidth = s * 0.115;
+    final barRadius = Radius.circular(barWidth / 2);
+
+    void drawBar(double cx, double top, double bottom) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTRB(cx - barWidth / 2, top, cx + barWidth / 2, bottom),
+          barRadius,
+        ),
+        paint,
+      );
+    }
+
+    // Three balanced vertical audio bars shifted slightly left-down,
+    // leaving room for the 4-point sparkle at the top-right.
+    drawBar(s * 0.24, s * 0.44, s * 0.80);
+    drawBar(s * 0.43, s * 0.30, s * 0.88);
+    drawBar(s * 0.62, s * 0.47, s * 0.77);
+
+    // 4-point Gemini sparkle star at top-right.
+    final starCx = s * 0.76;
+    final starCy = s * 0.24;
+    final outer = s * 0.20;
+    final inner = s * 0.055;
+    final star = Path()
+      ..moveTo(starCx, starCy - outer)
+      ..quadraticBezierTo(starCx + inner, starCy - inner, starCx + outer, starCy)
+      ..quadraticBezierTo(starCx + inner, starCy + inner, starCx, starCy + outer)
+      ..quadraticBezierTo(starCx - inner, starCy + inner, starCx - outer, starCy)
+      ..quadraticBezierTo(starCx - inner, starCy - inner, starCx, starCy - outer)
+      ..close();
+    canvas.drawPath(star, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _VoiceModeIconPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class ComposerVoiceModeBar extends StatelessWidget {
+  const ComposerVoiceModeBar({
+    super.key,
+    required this.controller,
+    this.bottomPadding = 8,
+  });
+
+  final AgyController controller;
+  final double bottomPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller.voiceChanges,
+      builder: (context, _) {
+        final state = controller.voiceModeState;
+        final error = controller.voiceModeError;
+        final showActive = state.isActive;
+        final showError = !showActive && error != null && error.isNotEmpty;
+
+        if (!showActive && !showError) {
+          return const SizedBox.shrink();
+        }
+
+        return Padding(
+          padding: EdgeInsets.only(bottom: bottomPadding),
+          child: showActive
+              ? _buildActive(context, state)
+              : _buildError(context, error!),
+        );
+      },
+    );
+  }
+
+  Widget _buildActive(BuildContext context, VoiceModeState state) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final isSpeaking = state.isSpeaking;
+    final isConnecting = state.isConnecting || state.isRetrying;
+    final isStopping = state.isStopping;
+    final accentColor = state.muted
+        ? scheme.onSurfaceVariant
+        : isSpeaking
+        ? scheme.tertiary
+        : scheme.primary;
+    final activeLevel = state.muted
+        ? 0.0
+        : isSpeaking
+        ? state.agentLevel
+        : state.micLevel;
+
+    final statusLabel = switch (state.phase) {
+      VoiceModePhase.connecting => state.statusMessage ?? 'Connecting…',
+      VoiceModePhase.retrying => state.statusMessage ?? 'Reconnecting…',
+      VoiceModePhase.stopping => state.statusMessage ?? 'Ending…',
+      VoiceModePhase.speaking => 'Speaking',
+      VoiceModePhase.listening => state.muted ? 'Muted' : 'Listening',
+      VoiceModePhase.idle => '',
+    };
+
+    final userText = state.userTranscript?.trim() ?? '';
+    final agentText = state.agentTranscript?.trim() ?? '';
+    final activeCaption = isSpeaking
+        ? (agentText.isNotEmpty ? agentText : userText)
+        : (userText.isNotEmpty ? userText : agentText);
+    final captionIsAgent = isSpeaking
+        ? agentText.isNotEmpty
+        : (userText.isEmpty && agentText.isNotEmpty);
+
+    return Material(
+      key: const ValueKey('voice_mode_bar'),
+      color: scheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: accentColor.withValues(alpha: 0.14),
+                      ),
+                      alignment: Alignment.center,
+                      child: (isConnecting || isStopping)
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: reduceMotion
+                                  ? Icon(
+                                      Icons.graphic_eq_rounded,
+                                      size: 14,
+                                      color: accentColor,
+                                    )
+                                  : CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: accentColor,
+                                    ),
+                            )
+                          : _VoiceModeOrbBars(
+                              level: activeLevel,
+                              color: accentColor,
+                              muted: state.muted,
+                              reduceMotion: reduceMotion,
+                            ),
+                    ),
+                    const SizedBox(width: 9),
+                    Flexible(
+                      child: Text(
+                        statusLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelLarge?.copyWith(
+                          color: scheme.onSurface,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '·',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      state.formattedDuration,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Tooltip(
+                      message: 'Playback speed (${state.formattedSpeed})',
+                      child: Material(
+                        color: scheme.surfaceContainerHighest.withValues(
+                          alpha: 0.7,
+                        ),
+                        shape: const StadiumBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          key: const ValueKey('btn_voice_mode_speed'),
+                          onTap: isStopping
+                              ? null
+                              : controller.cycleVoiceModeSpeed,
+                          child: Container(
+                            constraints: const BoxConstraints(
+                              minWidth: 42,
+                              minHeight: 30,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              state.formattedSpeed,
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Tooltip(
+                      message: state.muted
+                          ? 'Unmute microphone'
+                          : 'Mute microphone',
+                      child: IconButton(
+                        key: const ValueKey('btn_voice_mode_mute'),
+                        onPressed: isStopping
+                            ? null
+                            : controller.toggleVoiceModeMute,
+                        style: IconButton.styleFrom(
+                          backgroundColor: state.muted
+                              ? scheme.error.withValues(alpha: 0.14)
+                              : scheme.surfaceContainerHighest.withValues(
+                                  alpha: 0.7,
+                                ),
+                          foregroundColor: state.muted
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                          shape: const CircleBorder(),
+                          fixedSize: const Size.square(30),
+                          minimumSize: Size.zero,
+                          padding: EdgeInsets.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: Icon(
+                          state.muted
+                              ? Icons.mic_off_rounded
+                              : Icons.mic_none_rounded,
+                          size: 16,
+                        ),
+                      ),
+                    ),
+                    Tooltip(
+                      message: 'End Voice mode (Esc)',
+                      child: FilledButton.tonalIcon(
+                        key: const ValueKey('btn_voice_mode_end'),
+                        onPressed: isStopping ? null : controller.stopVoiceMode,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: scheme.error.withValues(alpha: 0.14),
+                          foregroundColor: scheme.error,
+                          shape: const StadiumBorder(),
+                          elevation: 0,
+                          shadowColor: Colors.transparent,
+                          minimumSize: const Size(0, 30),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 0,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          textStyle: textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        icon: const Icon(Icons.close_rounded, size: 15),
+                        label: const Text('End'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            if (activeCaption.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Padding(
+                padding: const EdgeInsets.only(left: 37, right: 4, bottom: 2),
+                child: Text(
+                  activeCaption,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: captionIsAgent
+                        ? scheme.onSurface
+                        : scheme.onSurfaceVariant,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildError(BuildContext context, String error) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Material(
+      key: const ValueKey('voice_mode_error_bar'),
+      color: scheme.error.withValues(alpha: 0.12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.error.withValues(alpha: 0.35)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Icon(Icons.error_outline_rounded, size: 16, color: scheme.error),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Tooltip(
+                message: error,
+                child: Text(
+                  error,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodySmall?.copyWith(color: scheme.onSurface),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Dismiss Voice mode error',
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.all(4),
+              constraints: const BoxConstraints(),
+              onPressed: controller.dismissVoiceModeError,
+              icon: Icon(
+                Icons.close_rounded,
+                size: 14,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _VoiceModeOrbBars extends StatelessWidget {
+  const _VoiceModeOrbBars({
+    required this.level,
+    required this.color,
+    required this.muted,
+    required this.reduceMotion,
+  });
+
+  final double level;
+  final Color color;
+  final bool muted;
+  final bool reduceMotion;
+
+  static const _weights = [0.55, 1.0, 0.78, 0.45];
+
+  @override
+  Widget build(BuildContext context) {
+    final clamped = muted ? 0.0 : level.clamp(0.0, 1.0);
+    final duration = reduceMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 95);
+    return SizedBox(
+      height: 14,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        spacing: 2,
+        children: [
+          for (var i = 0; i < _weights.length; i++)
+            AnimatedContainer(
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              width: 2.4,
+              height: muted
+                  ? 3.0
+                  : reduceMotion
+                  ? 4.0 + 7.5 * _weights[i]
+                  : (3.5 + clamped * 10.5 * _weights[i]).clamp(3.5, 14.0),
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(2),
               ),
             ),
         ],

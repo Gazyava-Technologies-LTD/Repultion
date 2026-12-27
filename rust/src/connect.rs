@@ -150,6 +150,44 @@ fn reject_redirect(status: reqwest::StatusCode, method: &str) -> CoreResult<()> 
     Ok(())
 }
 
+fn content_type_media(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(CONTENT_TYPE)?.to_str().ok()?;
+    let media = raw.split(';').next()?.trim().to_ascii_lowercase();
+    if media.is_empty() {
+        None
+    } else {
+        Some(media)
+    }
+}
+
+fn check_unary_content_type(headers: &HeaderMap, method: &str) -> CoreResult<()> {
+    if let Some(media) = content_type_media(headers) {
+        if media == "text/html" || media == "application/xhtml+xml" {
+            return Err(CoreError::Rpc {
+                code: "unimplemented".to_string(),
+                message: format!(
+                    "{method} is not supported by this language_server (unexpected content-type: {media})"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_stream_content_type(headers: &HeaderMap, method: &str) -> CoreResult<()> {
+    if let Some(media) = content_type_media(headers) {
+        if !media.starts_with("application/connect") {
+            return Err(CoreError::Rpc {
+                code: "unimplemented".to_string(),
+                message: format!(
+                    "{method} stream is not supported by this language_server (unexpected content-type: {media})"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn parse_connect_http_error(status: reqwest::StatusCode, bytes: &[u8]) -> CoreError {
     let text = String::from_utf8_lossy(bytes);
     if let Ok(err_val) = serde_json::from_str::<Value>(&text) {
@@ -203,6 +241,10 @@ impl ConnectClient {
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    pub(crate) fn csrf_token(&self) -> &str {
+        &self.csrf_token
     }
 
     fn build_headers(&self, content_type: &'static str) -> CoreResult<HeaderMap> {
@@ -261,6 +303,9 @@ impl ConnectClient {
 
         let status = resp.status();
         reject_redirect(status, method)?;
+        if status.is_success() {
+            check_unary_content_type(resp.headers(), method)?;
+        }
         let max_bytes = if status.is_success() {
             MAX_RPC_RESPONSE_BYTES
         } else {
@@ -374,6 +419,7 @@ impl ConnectClient {
             })??;
             return Err(parse_connect_http_error(status, &bytes));
         }
+        check_stream_content_type(resp.headers(), method)?;
 
         read_connect_stream(
             resp.bytes_stream(),
@@ -1113,6 +1159,61 @@ mod tests {
             error.to_string().contains("timed out") && error.to_string().contains("idle"),
             "expected idle timeout error, got: {error}"
         );
+    }
+
+    #[tokio::test]
+    async fn html_fallback_on_200_ok_returns_unimplemented_instead_of_frame_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ConnectClient::new_with_scheme(
+            listener.local_addr().unwrap().port(),
+            false,
+            "test-token".to_string(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let html = b"<!doctype html><html><body>SPA fallback</body></html>";
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    html.len()
+                );
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                socket.write_all(html).await.unwrap();
+                socket.flush().await.unwrap();
+            }
+        });
+
+        let stream_err = client
+            .call_server_stream(
+                "exa.remoting.RemotingService",
+                "ConnectRemote",
+                &serde_json::json!({"remoteMultiHop": "ssh://vps"}),
+                |_| {},
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(stream_err, CoreError::Rpc { ref code, .. } if code == "unimplemented"),
+            "expected unimplemented RPC error for HTML stream fallback, got: {stream_err:?}"
+        );
+
+        let unary_err = client
+            .call_unary_json(
+                "exa.remoting.RemotingService",
+                "ListRemotes",
+                b"{}".to_vec(),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(unary_err, CoreError::Rpc { ref code, .. } if code == "unimplemented"),
+            "expected unimplemented RPC error for HTML unary fallback, got: {unary_err:?}"
+        );
+        server.await.unwrap();
     }
 }
 

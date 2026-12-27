@@ -163,14 +163,55 @@ class SplitChatController {
     final account = _state.conversationAccountRevision;
     try {
       final selModel = _readSplitSelectedModel();
-      final resp = await _rpc('StartCascade', {
+      final parentId = _state.activeCascadeId;
+      final parentSummary = parentId != null ? _state.summaryFor(parentId) : null;
+      final lastStepIndex = _state.activeStepsByIndex.isNotEmpty
+          ? _state.activeStepsByIndex.keys.last
+          : ((parentSummary?.stepCount ?? 0) > 0
+                ? parentSummary!.stepCount - 1
+                : -1);
+      final workspaceUris = <String>[
+        if (parentSummary != null && parentSummary.workspaceUris.isNotEmpty)
+          ...parentSummary.workspaceUris
+        else if (_session.settings.activeWorkspaceUri != null &&
+            _session.settings.activeWorkspaceUri!.isNotEmpty)
+          _session.settings.activeWorkspaceUri!,
+      ];
+      final basePayload = <String, dynamic>{
         'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
         'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+        if (parentId != null && parentId.isNotEmpty)
+          'parentConversationId': parentId,
         if (selModel?.modelEnum != null) 'requestedModel': selModel!.modelEnum,
-        if (_session.settings.activeWorkspaceUri != null &&
-            _session.settings.activeWorkspaceUri!.isNotEmpty)
-          'workspaceUris': [_session.settings.activeWorkspaceUri!],
-      });
+        if (workspaceUris.isNotEmpty) 'workspaceUris': workspaceUris,
+      };
+      Map<String, dynamic> resp;
+      if (parentId != null && parentId.isNotEmpty) {
+        try {
+          resp = await _rpc('StartCascade', {
+            ...basePayload,
+            'baseTrajectoryIdentifier': lastStepIndex >= 0
+                ? {
+                    'forkFrom': {
+                      'cascadeId': parentId,
+                      'stepIndex': lastStepIndex,
+                      'referenceType': 'CORTEX_TRAJECTORY_REFERENCE_TYPE_FORK',
+                    },
+                  }
+                : {'cascadeId': parentId},
+          });
+        } catch (e) {
+          if (lastStepIndex < 0) rethrow;
+          // If the parent step index shifted mid-turn, fall back to direct
+          // cascadeId base trajectory so parent context is still inherited.
+          resp = await _rpc('StartCascade', {
+            ...basePayload,
+            'baseTrajectoryIdentifier': {'cascadeId': parentId},
+          });
+        }
+      } else {
+        resp = await _rpc('StartCascade', basePayload);
+      }
       if (_session.disposed ||
           context != _session.serverContext ||
           _state.conversationAccountRevision != account) {

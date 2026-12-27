@@ -360,9 +360,10 @@ December 8, 2026
     }
   });
 
-  test('McpServerItem parses prompts and SlashCommandItem normalizes names', () {
+  test('McpServerItem parses prompts, version, statusLabel, and SlashCommandItem normalizes names', () {
     final srv = McpServerItem.fromJson({
       'spec': {'serverName': 'rea'},
+      'serverInfo': {'name': 'rea-agents', 'version': '7.2.0'},
       'status': 'MCP_SERVER_STATUS_READY',
       'prompts': [
         {
@@ -372,8 +373,27 @@ December 8, 2026
       ],
     });
     expect(srv.name, 'rea');
+    expect(srv.version, '7.2.0');
+    expect(srv.displayVersion, 'v7.2.0');
+    expect(srv.statusLabel, 'Ready');
+    expect(srv.isReady, isTrue);
     expect(srv.prompts.length, 1);
     expect(srv.prompts.first.name, 'investigate_feature');
+    expect(
+      const McpServerItem(
+        name: 'pending_srv',
+        status: 'MCP_SERVER_STATUS_PENDING',
+      ).statusLabel,
+      'Connecting…',
+    );
+    expect(
+      const McpServerItem(
+        name: 'disabled_srv',
+        status: 'MCP_SERVER_STATUS_READY',
+        disabled: true,
+      ).statusLabel,
+      'Disabled',
+    );
 
     final cmd = SlashCommandItem.fromJson({
       'name': 'btw',

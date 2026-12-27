@@ -19,8 +19,14 @@ class TrayLifecycle {
   String? _lastSentThemeMode;
 
   final _trayMode = ValueNotifier(false);
+  bool _windowFocused = true;
 
   bool get inTray => _trayMode.value;
+  bool get windowFocused => _windowFocused;
+
+  void setWindowFocused(bool focused) {
+    _windowFocused = focused;
+  }
 
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
   static TrayLifecycle? _trayOwner;
@@ -37,6 +43,8 @@ class TrayLifecycle {
         _trayChannel.setMethodCallHandler((call) async {
           if (call.method == 'onTrayStateChanged') {
             setInTray(call.arguments == true);
+          } else if (call.method == 'onWindowFocusChanged') {
+            _windowFocused = call.arguments == true;
           } else if (call.method == 'onOpenWorkspace') {
             final uri = call.arguments is String
                 ? (call.arguments as String).trim()

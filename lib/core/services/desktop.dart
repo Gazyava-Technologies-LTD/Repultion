@@ -256,6 +256,7 @@ class DesktopService {
     required this._reportUserError,
     this._processStarter,
     this._readInTray,
+    this._readWindowFocused,
     this._showTrayNotification,
   });
 
@@ -267,6 +268,7 @@ class DesktopService {
   final void Function(String, String, Object, [StackTrace?]) _reportUserError;
   final ProcessStarter? _processStarter;
   final bool Function()? _readInTray;
+  final bool Function()? _readWindowFocused;
   final SystemNotificationSender? _showTrayNotification;
   List<String> _wslDistros = const [];
   String? _inAppNotice;
@@ -317,12 +319,18 @@ class DesktopService {
         _settings.geminiUserSettings.enableSoundsForSpecialEvents) {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
-    if (!_session.disposed && _readInTray?.call() == true) {
+    final inBackground =
+        _readInTray?.call() == true || _readWindowFocused?.call() == false;
+    if (!_session.disposed && inBackground) {
       final title = isPermission
           ? 'Repultion — Confirmation needed'
           : 'Repultion';
       unawaited(_sendSystemNotification(title: title, body: message));
     }
+    // Match original Antigravity: do not show an intrusive top in-app banner
+    // whenever an agent finishes responding while the user is already viewing
+    // the window. Only surface in-app floating toasts for permission prompts.
+    if (!isPermission) return;
     _inAppNotice = message;
     _noticeTimer?.cancel();
     _noticeTimer = Timer(const Duration(seconds: 6), () {
@@ -351,6 +359,13 @@ class DesktopService {
           title,
           body,
         ]);
+      } else if (defaultTargetPlatform == TargetPlatform.macOS) {
+        final escapedTitle = title.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+        final escapedBody = body.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+        await _startDetached('osascript', [
+          '-e',
+          'display notification "$escapedBody" with title "$escapedTitle"',
+        ]);
       }
     } on ProcessException catch (e) {
       _reportCaught('NOTIFY_SEND', e, null, 'DEBUG');
@@ -364,6 +379,12 @@ class DesktopService {
         _settings.geminiUserSettings.enableSoundsForSpecialEvents) {
       unawaited(SystemSound.play(SystemSoundType.alert));
     }
+    unawaited(
+      _sendSystemNotification(
+        title: 'Repultion',
+        body: 'Notifications are active',
+      ),
+    );
     _inAppNotice = 'Notifications are active';
     _noticeTimer?.cancel();
     _noticeTimer = Timer(const Duration(seconds: 4), () {
