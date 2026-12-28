@@ -536,8 +536,6 @@ class _ChatPageState extends State<_ChatPageContent> {
       fallbackLastModifiedAt: active?.lastModifiedTime,
     );
     final tools = {
-      InspectorTab.overview: (Icons.dashboard_outlined, context.tr('Overview')),
-      InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
       InspectorTab.files: (
         Icons.folder_copy_outlined,
         context.tr('Files & Editor'),
@@ -547,6 +545,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         context.tr('Changes & Diffs'),
       ),
       InspectorTab.terminal: (Icons.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
       InspectorTab.sidecars: (
         Icons.devices_other_rounded,
         context.tr('Device Hub & Compose Preview'),
@@ -559,7 +558,6 @@ class _ChatPageState extends State<_ChatPageContent> {
         builder: (context, constraints) {
           final showTools = !ctrl.isKnowledgeLayout;
           final labelScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-          final compact = constraints.maxWidth < 360 + 260 * labelScale;
           final showFullContext =
               constraints.maxWidth >= 450 + 380 * labelScale;
           return Row(
@@ -605,32 +603,10 @@ class _ChatPageState extends State<_ChatPageContent> {
                       : null,
                 ),
               ),
-              if (showTools && !compact)
-                for (final MapEntry(key: tab, value: (icon, label))
-                    in tools.entries) ...[
-                  const SizedBox(width: 4),
-                  Badge(
-                    isLabelVisible:
-                        tab == InspectorTab.diffs &&
-                        ctrl.activeDiffs.isNotEmpty,
-                    label: Text('${ctrl.activeDiffs.length}'),
-                    child: _topActionPill(
-                      context,
-                      icon: icon,
-                      tooltip: label,
-                      active: tab == InspectorTab.overview
-                          ? (_page.overviewOpen ||
-                                (_page.inspectorOpen &&
-                                    _page.inspectorTab == tab))
-                          : (_page.inspectorOpen && _page.inspectorTab == tab),
-                      onTap: () => _page.onOpenInspectorTab(tab),
-                    ),
-                  ),
-                ],
-              if (cascadeId != null || (showTools && compact))
+              if (cascadeId != null || showTools)
                 ConversationActionsMenu(
                   controller: ctrl,
-                  showTools: showTools && compact,
+                  showTools: showTools,
                   hasConversation: cascadeId != null,
                   tools: tools,
                   activeTab: _page.inspectorOpen ? _page.inspectorTab : null,
@@ -670,6 +646,37 @@ class _ChatPageState extends State<_ChatPageContent> {
                     }
                   },
                 ),
+              if (showTools) ...[
+                const SizedBox(width: 4),
+                Badge(
+                  isLabelVisible: ctrl.activeDiffs.isNotEmpty,
+                  label: Text('${ctrl.activeDiffs.length}'),
+                  child: _topActionPill(
+                    context,
+                    icon: Icons.dashboard_outlined,
+                    tooltip: context.tr('Overview'),
+                    active:
+                        _page.overviewOpen ||
+                        (_page.inspectorOpen &&
+                            _page.inspectorTab == InspectorTab.overview),
+                    onTap: () => _page.onOpenInspectorTab(InspectorTab.overview),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                _topActionPill(
+                  context,
+                  icon: Icons.vertical_split_outlined,
+                  tooltip: context.tr('Toggle inspector'),
+                  active:
+                      _page.inspectorOpen &&
+                      _page.inspectorTab != InspectorTab.overview,
+                  onTap: () => _page.onOpenInspectorTab(
+                    _page.inspectorTab == InspectorTab.overview
+                        ? InspectorTab.files
+                        : _page.inspectorTab,
+                  ),
+                ),
+              ],
             ],
           );
         },

@@ -220,7 +220,7 @@ void main() {
       size: const Size(920, 620),
       textScale: 2,
     );
-    final search = find.widgetWithText(TextField, 'Search files…');
+    final search = find.widgetWithText(TextField, 'Filter files…');
     final editableSearch = find.descendant(
       of: search,
       matching: find.byType(EditableText),
@@ -280,7 +280,7 @@ void main() {
       }
 
       await _pumpPage(tester, _inspector(ctrl, InspectorTab.files, 560));
-      final search = find.widgetWithText(TextField, 'Search files…');
+      final search = find.widgetWithText(TextField, 'Filter files…');
       await tester.tap(search);
       await tester.pumpAndSettle();
       expectRoundedOutline(search);

@@ -122,6 +122,9 @@ mixin ChatApi {
   Future<String> readBackgroundTaskOutput(BackgroundTaskItem task) =>
       chatController.readBackgroundTaskOutput(task);
 
+  Future<bool> stopBackgroundTask(BackgroundTaskItem task) =>
+      chatController.stopBackgroundTask(task);
+
   bool get activeHasRunningSubagents =>
       conversationState.activeHasRunningSubagents;
 
@@ -217,6 +220,9 @@ mixin ChatApi {
 
   void retryQueuedMessage(QueuedChatMessage message) =>
       messageQueue.retryQueuedMessage(message);
+
+  Future<void> sendQueuedMessageNow(QueuedChatMessage message) =>
+      messageQueue.sendQueuedMessageNow(message);
 
   Future<void> sendMessage(
     String text, {

@@ -189,6 +189,7 @@ class DiffLineRow extends StatefulWidget {
     this.wordHighlightBg,
     this.hScrollOffset,
     this.height,
+    this.wrapLines = false,
     this.onToggleComment,
   });
 
@@ -210,6 +211,7 @@ class DiffLineRow extends StatefulWidget {
   final Color? wordHighlightBg;
   final ValueNotifier<double>? hScrollOffset;
   final double? height;
+  final bool wrapLines;
   final VoidCallback? onToggleComment;
 
   @override
@@ -245,9 +247,9 @@ class _DiffLineRowState extends State<DiffLineRow> {
 
     final codeWidget = Text.rich(
       codeSpan,
-      maxLines: 1,
-      softWrap: false,
-      overflow: TextOverflow.clip,
+      maxLines: widget.wrapLines ? null : 1,
+      softWrap: widget.wrapLines,
+      overflow: widget.wrapLines ? TextOverflow.visible : TextOverflow.clip,
     );
 
     final signText = Text(
@@ -260,12 +262,20 @@ class _DiffLineRowState extends State<DiffLineRow> {
     );
 
     final rowContent = Container(
-      height: widget.height,
+      height: widget.wrapLines ? null : widget.height,
+      constraints: widget.wrapLines && widget.height != null
+          ? BoxConstraints(minHeight: widget.height!)
+          : null,
       color: widget.bg,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
+      padding: EdgeInsets.symmetric(
+        horizontal: 6,
+        vertical: widget.wrapLines ? 1.5 : 0,
+      ),
       alignment: Alignment.centerLeft,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: widget.wrapLines
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: [
           SelectionContainer.disabled(
             child: Row(
@@ -323,25 +333,27 @@ class _DiffLineRowState extends State<DiffLineRow> {
           ),
           const SizedBox(width: 4),
           Expanded(
-            child: ClipRect(
-              child: UnconstrainedBox(
-                alignment: Alignment.centerLeft,
-                constrainedAxis: Axis.vertical,
-                clipBehavior: Clip.hardEdge,
-                child: widget.hScrollOffset == null
-                    ? codeWidget
-                    : ValueListenableBuilder<double>(
-                        valueListenable: widget.hScrollOffset!,
-                        child: codeWidget,
-                        builder: (_, dx, child) => dx == 0.0
-                            ? child!
-                            : Transform.translate(
-                                offset: Offset(-dx, 0),
-                                child: child,
-                              ),
-                      ),
-              ),
-            ),
+            child: widget.wrapLines
+                ? codeWidget
+                : ClipRect(
+                    child: UnconstrainedBox(
+                      alignment: Alignment.centerLeft,
+                      constrainedAxis: Axis.vertical,
+                      clipBehavior: Clip.hardEdge,
+                      child: widget.hScrollOffset == null
+                          ? codeWidget
+                          : ValueListenableBuilder<double>(
+                              valueListenable: widget.hScrollOffset!,
+                              child: codeWidget,
+                              builder: (_, dx, child) => dx == 0.0
+                                  ? child!
+                                  : Transform.translate(
+                                      offset: Offset(-dx, 0),
+                                      child: child,
+                                    ),
+                            ),
+                    ),
+                  ),
           ),
         ],
       ),

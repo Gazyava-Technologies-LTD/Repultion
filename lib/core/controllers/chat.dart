@@ -993,6 +993,40 @@ class ChatController {
     }
   }
 
+  Future<bool> stopBackgroundTask(BackgroundTaskItem task) async {
+    final id = _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning) return false;
+    final context = _session.serverContext;
+    try {
+      if (task.stepIndex >= 0) {
+        try {
+          await _rpc('CancelCascadeSteps', {
+            'cascadeId': id,
+            'stepIndices': [task.stepIndex],
+          });
+          return true;
+        } catch (e) {
+          if (_session.disposed || context != _session.serverContext) {
+            return false;
+          }
+          if (!e.toString().toLowerCase().contains('unimplemented')) {
+            rethrow;
+          }
+        }
+      }
+      await _rpc('CancelCascadeInvocation', {
+        'cascadeId': id,
+        'killBackgroundTasks': true,
+      });
+      return true;
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return false;
+      _session.lastError = e.toString();
+      _notify({});
+      return false;
+    }
+  }
+
   Future<void> deleteConversation(String cascadeId) async {
     if (!_session.serverStatus.isRunning) return;
     final isCurrent = captureConversationContext();
@@ -1325,8 +1359,8 @@ class ChatController {
             raf.closeSync();
           }
         }
-      } catch (_) {
-        // Fall through to RPC / inline output.
+      } catch (e) {
+        _reportCaught('BG_TASK_LOG', e, null, 'DEBUG');
       }
     }
 
@@ -1341,8 +1375,8 @@ class ChatController {
         if (content is String && content.isNotEmpty) {
           return content;
         }
-      } catch (_) {
-        // Fall through to step / inline output.
+      } catch (e) {
+        _reportCaught('BG_TASK_LOG', e, null, 'DEBUG');
       }
     }
 

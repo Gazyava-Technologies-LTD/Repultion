@@ -600,7 +600,49 @@ class MessageQueue {
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
-    await _sendDirectMessage(cascadeId, trimmed, const [], request);
+    await _sendDirectMessage(
+      cascadeId,
+      trimmed,
+      const [],
+      request,
+      immediate: forceImmediate,
+    );
+  }
+
+  Future<void> sendQueuedMessageNow(QueuedChatMessage message) async {
+    final id = message._cascadeId;
+    final queues = messageQueues;
+    final queue = queues[id];
+    if (_session.disposed ||
+        _session.switchingProfile ||
+        !_session.serverStatus.isRunning ||
+        queue == null ||
+        message.sending ||
+        message._editing ||
+        !queue.messages.contains(message)) {
+      return;
+    }
+    message._error = null;
+    message._sending = true;
+    final hadPendingBefore = queue.pendingTurns.isNotEmpty;
+    _notify(_state.conversationSlicesFor(id));
+    final error = await _transmitMessage(message, queue, immediate: true);
+    if (_session.disposed || !identical(queues[id], queue)) return;
+    message._sending = false;
+    if (error == null) {
+      queue.messages.remove(message);
+    } else {
+      message._error = error.toString();
+    }
+    if (!identical(messageQueues, queues)) return;
+    final pendingNow = queue.pendingTurns.isNotEmpty;
+    _pruneMessageQueue(id, queue);
+    _notify({
+      ..._state.conversationSlicesFor(id),
+      if (hadPendingBefore != pendingNow || error != null || !pendingNow)
+        ChangeSlice.sidebar,
+    });
+    if (error == null) unawaited(_dispatchQueuedMessage(id));
   }
 
   void dismissQueuedMessage(QueuedChatMessage message) {
@@ -1199,6 +1241,7 @@ class MessageQueue {
       staged,
       request,
       recoveryDraft: selectedId == null ? null : sourceDraft,
+      immediate: forceImmediate,
     );
   }
 
@@ -1245,6 +1288,7 @@ class MessageQueue {
     List<PendingAttachment> attachments,
     Map<String, dynamic> request, {
     ChatDraftTarget? recoveryDraft,
+    bool immediate = false,
   }) async {
     final queues = messageQueues;
     final queue = queues.putIfAbsent(
@@ -1254,7 +1298,7 @@ class MessageQueue {
             ..ready = !isConversationGenerating(cascadeId),
     );
     final message = QueuedChatMessage._(cascadeId, text, attachments, request);
-    final error = await _transmitMessage(message, queue);
+    final error = await _transmitMessage(message, queue, immediate: immediate);
     if (_session.disposed || !identical(queues[cascadeId], queue)) return;
     final current =
         identical(messageQueues, queues) && !_session.switchingProfile;
@@ -1742,8 +1786,9 @@ class MessageQueue {
 
   Future<Object?> _transmitMessage(
     QueuedChatMessage message,
-    ConversationMessageQueue queue,
-  ) async {
+    ConversationMessageQueue queue, {
+    bool immediate = false,
+  }) async {
     final cascadeId = message._cascadeId;
     final context = _session.serverContext;
     bool current() =>
@@ -1846,10 +1891,15 @@ class MessageQueue {
       if (_state.activeCascadeId == cascadeId && _readActiveIsCloud()) {
         _ensureCloudSyncTimer(cascadeId);
       }
+      final deliveryStrategy =
+          immediate || _session.settings.queuedMessageDelivery == 'immediate'
+          ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+          : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
       final response = _rpc('SendUserCascadeMessage', {
         ...message._request,
         'cascadeId': cascadeId,
         'clientMessageId': clientMessageId,
+        'deliveryStrategy': deliveryStrategy,
         'items': buildUserMessageItems(text),
         if (sendableAttachments.isNotEmpty)
           'media': [
@@ -1946,15 +1996,16 @@ class MessageQueue {
   }
 
   bool beginQueuedMessageEdit(QueuedChatMessage message) {
+    final id = message._cascadeId;
     if (message.sending ||
         message._editing ||
         message._unconfirmedTurn != null ||
-        messageQueues[_state.activeCascadeId]?.messages.contains(message) !=
-            true) {
+        (id != _state.activeCascadeId && id != _state.splitCascadeId) ||
+        messageQueues[id]?.messages.contains(message) != true) {
       return false;
     }
     message._editing = true;
-    _notify(_state.conversationSlicesFor(message._cascadeId));
+    _notify(_state.conversationSlicesFor(id));
     return true;
   }
 

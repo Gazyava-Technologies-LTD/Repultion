@@ -8,6 +8,7 @@ import '../../../core/models.dart';
 import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import '../../theme.dart' show kCodeFontFamily;
+import '../../widgets/ansi_terminal_view.dart' show parseAnsiToTextSpans;
 
 /// Side-panel viewer matching Antigravity 2.0's `Background Task Output`
 /// view: command header, numbered monospace log output, and a collapsible
@@ -39,7 +40,10 @@ class _InspectorBackgroundTasksTabState
   bool _loading = false;
   bool _showTaskListNarrow = false;
   bool _showJumpToBottom = false;
+  String? _stoppingTaskId;
   int _readSeq = 0;
+  (String, double, Brightness, Color)? _parsedLogKey;
+  List<List<TextSpan>> _parsedLogLines = const [];
 
   @override
   void initState() {
@@ -207,6 +211,51 @@ class _InspectorBackgroundTasksTabState
     );
   }
 
+  List<List<TextSpan>> _ansiLinesFor(
+    String raw, {
+    required TextStyle lineStyle,
+    required Brightness brightness,
+    required Color surface,
+  }) {
+    if (raw.isEmpty) return const [];
+    final key = (raw, lineStyle.fontSize ?? 12.0, brightness, surface);
+    if (_parsedLogKey == key) return _parsedLogLines;
+    final flat = parseAnsiToTextSpans(
+      raw,
+      baseStyle: lineStyle,
+      isDark: brightness == Brightness.dark,
+      terminalBackground: surface,
+      maxColumn: null,
+    );
+    final out = <List<TextSpan>>[<TextSpan>[]];
+    for (final span in flat) {
+      final text = span.text ?? '';
+      if (text.isEmpty) continue;
+      final parts = text.split('\n');
+      for (var i = 0; i < parts.length; i++) {
+        if (i > 0) out.add(<TextSpan>[]);
+        if (parts[i].isNotEmpty) {
+          out.last.add(TextSpan(text: parts[i], style: span.style));
+        }
+      }
+    }
+    _parsedLogKey = key;
+    _parsedLogLines = out;
+    return out;
+  }
+
+  Future<void> _stopTask(BackgroundTaskItem task) async {
+    if (_stoppingTaskId == task.id) return;
+    setState(() => _stoppingTaskId = task.id);
+    try {
+      await widget.controller.stopBackgroundTask(task);
+    } finally {
+      if (mounted && _stoppingTaskId == task.id) {
+        setState(() => _stoppingTaskId = null);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final tasks = widget.controller.activeBackgroundTasks;
@@ -301,11 +350,23 @@ class _InspectorBackgroundTasksTabState
       );
     }
 
-    final lines = _output.isEmpty ? const <String>[] : _output.split('\n');
-    final gutterWidth = (lines.length.toString().length * 8.0 + 18.0).clamp(
+    final lineStyle = TextStyle(
+      fontFamily: kCodeFontFamily,
+      fontSize: codeSize - 0.5,
+      height: 1.45,
+      color: scheme.onSurface,
+    );
+    final ansiLines = _ansiLinesFor(
+      _output,
+      lineStyle: lineStyle,
+      brightness: Theme.of(context).brightness,
+      surface: scheme.surface,
+    );
+    final gutterWidth = (ansiLines.length.toString().length * 8.0 + 18.0).clamp(
       34.0,
       72.0,
     );
+    final stopping = _stoppingTaskId == selected.id;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -333,6 +394,26 @@ class _InspectorBackgroundTasksTabState
                   ),
                 ),
               ),
+              if (selected.isRunning)
+                IconButton(
+                  tooltip: context.tr('Stop task'),
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 16,
+                  onPressed: stopping ? null : () => unawaited(_stopTask(selected)),
+                  icon: stopping
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: scheme.error,
+                          ),
+                        )
+                      : Icon(
+                          Icons.stop_circle_outlined,
+                          color: scheme.error,
+                        ),
+                ),
               IconButton(
                 tooltip: context.tr('Copy command'),
                 visualDensity: VisualDensity.compact,
@@ -382,7 +463,7 @@ class _InspectorBackgroundTasksTabState
         Expanded(
           child: Stack(
             children: [
-              if (lines.isEmpty)
+              if (ansiLines.isEmpty)
                 Center(
                   child: Text(
                     _loading || selected.isRunning
@@ -398,8 +479,9 @@ class _InspectorBackgroundTasksTabState
                   child: ListView.builder(
                     controller: _scrollCtrl,
                     padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: lines.length,
+                    itemCount: ansiLines.length,
                     itemBuilder: (context, index) {
+                      final rowSpans = ansiLines[index];
                       return Padding(
                         padding: const EdgeInsets.only(right: 12),
                         child: Row(
@@ -427,14 +509,13 @@ class _InspectorBackgroundTasksTabState
                               ),
                             ),
                             Expanded(
-                              child: Text(
-                                lines[index],
-                                style: TextStyle(
-                                  fontFamily: kCodeFontFamily,
-                                  fontSize: codeSize - 0.5,
-                                  height: 1.45,
-                                  color: scheme.onSurface,
+                              child: Text.rich(
+                                TextSpan(
+                                  children: rowSpans.isEmpty
+                                      ? const [TextSpan(text: ' ')]
+                                      : rowSpans,
                                 ),
+                                style: lineStyle,
                               ),
                             ),
                           ],
@@ -443,7 +524,7 @@ class _InspectorBackgroundTasksTabState
                     },
                   ),
                 ),
-              if (_showJumpToBottom && lines.isNotEmpty)
+              if (_showJumpToBottom && ansiLines.isNotEmpty)
                 Positioned(
                   right: 14,
                   bottom: 12,

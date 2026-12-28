@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/agy_controller.dart';
 import '../../core/chat/interaction_decision.dart';
 import '../../core/models.dart';
+import '../pages/chat/message_actions.dart';
 import '../pages/chat/timeline_index.dart';
 import '../pages/chat/voice_controls.dart';
 import 'chat_composer_shortcuts.dart';
@@ -904,7 +905,22 @@ class _SplitQueue extends StatelessWidget {
               onPressed: () => ctrl.retryQueuedMessage(message),
               icon: const Icon(Icons.refresh_rounded, size: 16),
             ),
-          if (!message.sending && !message.editing)
+          if (!message.sending && !message.editing) ...[
+            if (error == null)
+              IconButton(
+                tooltip: context.tr('Send now'),
+                visualDensity: VisualDensity.compact,
+                color: scheme.primary,
+                onPressed: () => ctrl.sendQueuedMessageNow(message),
+                icon: const Icon(Icons.send_rounded, size: 16),
+              ),
+            IconButton(
+              tooltip: context.tr('Edit queued message'),
+              visualDensity: VisualDensity.compact,
+              color: detailColor,
+              onPressed: () => editQueuedMessageDialog(context, ctrl, message),
+              icon: const Icon(Icons.edit_outlined, size: 16),
+            ),
             IconButton(
               tooltip: context.tr('Dismiss message'),
               visualDensity: VisualDensity.compact,
@@ -912,6 +928,7 @@ class _SplitQueue extends StatelessWidget {
               onPressed: () => ctrl.dismissQueuedMessage(message),
               icon: const Icon(Icons.close_rounded, size: 16),
             ),
+          ],
         ],
       ),
     );

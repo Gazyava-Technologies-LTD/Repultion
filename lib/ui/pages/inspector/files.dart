@@ -302,27 +302,285 @@ class InspectorFilesTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final searchScope = state.currentFileSearchScope(ctrl);
     final searchRequest = state.workspaceSearchRequest;
+    final artifacts = _collectArtifacts();
+
+    void focusQuickOpen() {
+      if (!state.showFilesSidebar || !state.showFilesSidebarNarrow) {
+        state.updatePanel(() {
+          state.showFilesSidebar = true;
+          state.showFilesSidebarNarrow = true;
+        });
+      }
+      if (state.workspaceGrepMode) {
+        state.updatePanel(() {
+          state.workspaceGrepMode = false;
+          state.resetWorkspaceSearch();
+        });
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (state.mounted) state.searchFocusNode.requestFocus();
+      });
+    }
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyP, control: true):
+            focusQuickOpen,
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 480;
+          final hasOpenedFile = ctrl.openedFileUri != null;
+          final showNarrowSidebar =
+              state.showFilesSidebarNarrow || state.searchFocusNode.hasFocus;
+
+          final sidebar = KeyedSubtree(
+            key: state.filesSidebarKey,
+            child: _buildFilesSidebar(
+              context,
+              tree: tree,
+              artifacts: artifacts,
+              searchRequest: searchRequest,
+              searchScope: searchScope,
+            ),
+          );
+
+          final mainArea = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (state.openFileTabs.isNotEmpty) _fileTabs(context),
+              Expanded(
+                child: hasOpenedFile
+                    ? _editorPaneBody(
+                        context,
+                        showSidebarToggle: !wide || !state.showFilesSidebar,
+                        isWideLayout: wide,
+                      )
+                    : _emptyEditorCenter(
+                        context,
+                        tree: tree,
+                        onOpenFileShortcut: focusQuickOpen,
+                      ),
+              ),
+            ],
+          );
+
+          if (wide) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: mainArea),
+                if (state.showFilesSidebar) ...[
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: scheme.outlineVariant.withValues(alpha: 0.45),
+                  ),
+                  SizedBox(width: 224, child: sidebar),
+                ],
+              ],
+            );
+          }
+
+          if (!hasOpenedFile) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (state.openFileTabs.isNotEmpty) _fileTabs(context),
+                Expanded(child: sidebar),
+              ],
+            );
+          }
+
+          if (!showNarrowSidebar) {
+            return mainArea;
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(flex: 4, child: sidebar),
+              Divider(
+                height: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.55),
+              ),
+              Expanded(flex: 6, child: mainArea),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  List<ChatStep> _collectArtifacts() {
+    final seen = <String>{};
+    final out = <ChatStep>[];
+    for (final s in ctrl.activeSteps.reversed) {
+      final uri = s.fileUri;
+      if (!s.isArtifact || uri == null || uri.isEmpty) continue;
+      final key = reviewPathKey(fileUriToPath(uri));
+      if (seen.add(key)) out.add(s);
+    }
+    return out;
+  }
+
+  Widget _emptyEditorCenter(
+    BuildContext context, {
+    required _WorkspaceFileTree? tree,
+    required VoidCallback onOpenFileShortcut,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.description_outlined,
+              size: 28,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              onPressed: tree != null ? onOpenFileShortcut : state.pickFolder,
+              icon: Icon(
+                tree != null ? Icons.search_rounded : Icons.folder_open_outlined,
+                size: 16,
+              ),
+              label: Text(
+                tree != null
+                    ? context.tr('Open File (Ctrl+P)')
+                    : context.tr('Open folder'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilesSidebar(
+    BuildContext context, {
+    required _WorkspaceFileTree? tree,
+    required List<ChatStep> artifacts,
+    required int searchRequest,
+    required (AgyController, int, String?, String?) searchScope,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _directoryToolbar(context, tree),
-          const SizedBox(height: 4),
-          _searchBar(context),
-          const SizedBox(height: 4),
-          if (state.workspaceGrepMode &&
-              (state.grepSearching || state.grepHits.isNotEmpty)) ...[
-            _grepResults(context, searchRequest, searchScope),
-            Divider(height: 1, color: scheme.outlineVariant),
-          ],
-          _directoryEntries(context, tree),
-          if (ctrl.openedFileUri != null) ...[
-            Divider(
-              height: 1,
-              color: scheme.outlineVariant.withValues(alpha: 0.65),
+          if (artifacts.isNotEmpty) ...[
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => state.updatePanel(
+                () => state.filesArtifactsExpanded =
+                    !state.filesArtifactsExpanded,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                child: Row(
+                  children: [
+                    Icon(
+                      state.filesArtifactsExpanded
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_right_rounded,
+                      size: 15,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        context.tr('Artifacts'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${artifacts.length}',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            _editorPane(context),
+            if (state.filesArtifactsExpanded)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 130),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: artifacts.length,
+                  itemBuilder: (context, idx) {
+                    final art = artifacts[idx];
+                    final uri = art.fileUri!;
+                    final selected = uri == ctrl.openedFileUri;
+                    return Material(
+                      color: selected
+                          ? scheme.secondaryContainer
+                          : Colors.transparent,
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.small,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => ctrl.openFile(uri),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            spacing: 6,
+                            children: [
+                              AgyFileIcon(uri, size: 14),
+                              Expanded(
+                                child: Text(
+                                  art.text.isNotEmpty
+                                      ? art.text
+                                      : p.basename(fileUriToPath(uri)),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: selected
+                                        ? scheme.onSecondaryContainer
+                                        : scheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            Divider(
+              height: 10,
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ],
+          _directoryToolbar(context, tree),
+          if (state.filesWorkspaceExpanded) ...[
+            const SizedBox(height: 4),
+            _searchBar(context),
+            const SizedBox(height: 4),
+            if (state.workspaceGrepMode &&
+                (state.grepSearching || state.grepHits.isNotEmpty)) ...[
+              _grepResults(context, searchRequest, searchScope),
+              Divider(height: 1, color: scheme.outlineVariant),
+            ],
+            _directoryEntries(context, tree),
           ],
         ],
       ),
@@ -340,7 +598,7 @@ class InspectorFilesTab extends StatelessWidget {
             focusNode: state.searchFocusNode,
             hintText: state.workspaceGrepMode
                 ? context.tr('Grep text across workspace…')
-                : context.tr('Search files…'),
+                : context.tr('Filter files…'),
             icon: state.workspaceGrepMode
                 ? Icons.manage_search_rounded
                 : Icons.search_rounded,
@@ -442,24 +700,50 @@ class InspectorFilesTab extends StatelessWidget {
     final theme = Theme.of(context);
     final rootPath = tree == null ? '' : fileUriToPath(tree.rootUri);
     final name = p.basename(rootPath);
+    final compactIconStyle = IconButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(24, 24),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     return Row(
       spacing: 2,
       children: [
-        const SizedBox(width: 4),
-        if (tree != null)
-          AgyFileIcon(rootPath, isDirectory: true, expanded: true),
-        const SizedBox(width: 4),
         Expanded(
-          child: Tooltip(
-            message: tree == null ? context.tr('Workspace') : rootPath,
-            excludeFromSemantics: true,
-            child: Text(
-              name.isEmpty ? context.tr('Workspace') : name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.onSurface,
-                fontWeight: FontWeight.w600,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => state.updatePanel(
+              () => state.filesWorkspaceExpanded =
+                  !state.filesWorkspaceExpanded,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Row(
+                children: [
+                  Icon(
+                    state.filesWorkspaceExpanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.keyboard_arrow_right_rounded,
+                    size: 15,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 2),
+                  Expanded(
+                    child: Tooltip(
+                      message: tree == null ? context.tr('Workspace') : rootPath,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        name.isEmpty ? context.tr('Workspace') : name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: theme.colorScheme.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -467,13 +751,15 @@ class InspectorFilesTab extends StatelessWidget {
         if (ctrl.canNavigateFileBack || ctrl.canNavigateFileForward) ...[
           IconButton(
             tooltip: context.tr('Previous file'),
-            iconSize: 16,
+            iconSize: 15,
+            style: compactIconStyle,
             onPressed: ctrl.canNavigateFileBack ? ctrl.navigateFileBack : null,
             icon: const Icon(Icons.arrow_back_rounded),
           ),
           IconButton(
             tooltip: context.tr('Next file'),
-            iconSize: 16,
+            iconSize: 15,
+            style: compactIconStyle,
             onPressed: ctrl.canNavigateFileForward
                 ? ctrl.navigateFileForward
                 : null,
@@ -482,7 +768,8 @@ class InspectorFilesTab extends StatelessWidget {
         ],
         IconButton(
           tooltip: context.tr('Refresh workspace files'),
-          iconSize: 16,
+          iconSize: 15,
+          style: compactIconStyle,
           onPressed:
               tree != null && ctrl.serverStatus.isRunning && !tree.refreshing
               ? () => tree.refresh(ctrl)
@@ -491,7 +778,8 @@ class InspectorFilesTab extends StatelessWidget {
         ),
         IconButton(
           tooltip: context.tr('Open folder'),
-          iconSize: 16,
+          iconSize: 15,
+          style: compactIconStyle,
           onPressed: state.pickFolder,
           icon: const Icon(Icons.folder_open_outlined),
         ),
@@ -534,8 +822,33 @@ class InspectorFilesTab extends StatelessWidget {
         ),
       );
     }
-    final rows = tree.rows(ctrl);
+    final allRows = tree.rows(ctrl);
+    final localFilter = state.workspaceGrepMode
+        ? ''
+        : state.searchCtrl.text.trim().toLowerCase();
+    final rows = localFilter.isEmpty
+        ? allRows
+        : allRows
+              .where(
+                (r) =>
+                    r.entry != null &&
+                    r.entry!.name.toLowerCase().contains(localFilter),
+              )
+              .toList();
     if (rows.isEmpty) {
+      if (localFilter.isNotEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              context.tr('No matching files'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        );
+      }
       return Center(child: _directoryStatus(context, tree, tree.rootUri));
     }
     return ListView.builder(
@@ -689,43 +1002,47 @@ class InspectorFilesTab extends StatelessWidget {
     );
   }
 
-  Widget _editorPane(BuildContext context) {
+  Widget _editorPaneBody(
+    BuildContext context, {
+    required bool showSidebarToggle,
+    required bool isWideLayout,
+  }) {
     final scheme = Theme.of(context).colorScheme;
-    return Expanded(
-      flex: 6,
-      child: Column(
-        children: [
-          if (state.openFileTabs.length > 1) _fileTabs(context),
-          _editorToolbar(context),
-          if (ctrl.openedFileReadOnlyEncoding)
-            Padding(
-              padding: EdgeInsets.all(8),
-              child: Text(context.tr('Not UTF-8, editing disabled')),
-            ),
-          if (ctrl.openedFileConflict != null)
-            TextButton.icon(
-              onPressed: () => state.compareFileConflict(ctrl),
-              icon: const Icon(Icons.warning_amber_rounded, size: 16),
-              label: Text(context.tr('File changed on disk · Compare')),
-            ),
-          if (state.fileFindOpen) _findBar(context),
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(child: _fileContent(context)),
-                if (state.splitFileUri != null &&
-                    state.splitFileUri != ctrl.openedFileUri) ...[
-                  VerticalDivider(
-                    width: 1,
-                    color: scheme.outlineVariant.withValues(alpha: 0.35),
-                  ),
-                  Expanded(child: _splitFile(context)),
-                ],
-              ],
-            ),
+    return Column(
+      children: [
+        _editorToolbar(
+          context,
+          showSidebarToggle: showSidebarToggle,
+          isWideLayout: isWideLayout,
+        ),
+        if (ctrl.openedFileReadOnlyEncoding)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(context.tr('Not UTF-8, editing disabled')),
           ),
-        ],
-      ),
+        if (ctrl.openedFileConflict != null)
+          TextButton.icon(
+            onPressed: () => state.compareFileConflict(ctrl),
+            icon: const Icon(Icons.warning_amber_rounded, size: 16),
+            label: Text(context.tr('File changed on disk · Compare')),
+          ),
+        if (state.fileFindOpen) _findBar(context),
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(child: _fileContent(context)),
+              if (state.splitFileUri != null &&
+                  state.splitFileUri != ctrl.openedFileUri) ...[
+                VerticalDivider(
+                  width: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.35),
+                ),
+                Expanded(child: _splitFile(context)),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -872,7 +1189,11 @@ class InspectorFilesTab extends StatelessWidget {
     );
   }
 
-  Widget _editorToolbar(BuildContext context) {
+  Widget _editorToolbar(
+    BuildContext context, {
+    bool showSidebarToggle = false,
+    bool isWideLayout = true,
+  }) {
     final theme = Theme.of(context);
     final filePath = fileUriToPath(ctrl.openedFileUri!);
     final fileName = Tooltip(
@@ -912,7 +1233,11 @@ class InspectorFilesTab extends StatelessWidget {
             ],
           )
         : fileName;
-    final actions = _editorActions(context);
+    final actions = _editorActions(
+      context,
+      showSidebarToggle: showSidebarToggle,
+      isWideLayout: isWideLayout,
+    );
     return Container(
       decoration: BoxDecoration(
         border: Border(
@@ -948,14 +1273,40 @@ class InspectorFilesTab extends StatelessWidget {
     );
   }
 
-  Widget _editorActions(BuildContext context) {
+  Widget _editorActions(
+    BuildContext context, {
+    bool showSidebarToggle = false,
+    bool isWideLayout = true,
+  }) {
     final scheme = Theme.of(context).colorScheme;
+    final sidebarActive = isWideLayout
+        ? state.showFilesSidebar
+        : (state.showFilesSidebarNarrow || state.searchFocusNode.hasFocus);
     return Wrap(
       alignment: WrapAlignment.end,
       spacing: 2,
       runSpacing: 2,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (showSidebarToggle)
+          IconButton(
+            tooltip: sidebarActive
+                ? context.tr('Hide file sidebar')
+                : context.tr('Show file sidebar'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            onPressed: () => state.updatePanel(() {
+              if (isWideLayout) {
+                state.showFilesSidebar = !state.showFilesSidebar;
+              } else {
+                state.showFilesSidebarNarrow = !state.showFilesSidebarNarrow;
+              }
+            }),
+            icon: Icon(
+              Icons.view_sidebar_outlined,
+              color: sidebarActive ? scheme.primary : null,
+            ),
+          ),
         if (ctrl.openedFileKind == FilePreviewKind.markdown ||
             ctrl.openedFileKind == FilePreviewKind.notebook) ...[
           TextButton(

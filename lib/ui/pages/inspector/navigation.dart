@@ -81,6 +81,12 @@ mixin InspectorSession implements OverviewHost {
   String? secondaryTerminalId;
   int terminalViewRevision = 0;
   bool showReviewSidebar = true;
+  bool wrapReviewLines = true;
+  bool showFilesSidebar = true;
+  bool showFilesSidebarNarrow = false;
+  final GlobalKey filesSidebarKey = GlobalKey();
+  bool filesArtifactsExpanded = true;
+  bool filesWorkspaceExpanded = true;
   bool expandAllDiffHunks = false;
   bool reviewVisibilityCheckScheduled = false;
   bool confirmingRevertHunk = false;

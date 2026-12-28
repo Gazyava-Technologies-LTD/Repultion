@@ -1,11 +1,12 @@
 import 'dart:convert';
 
+import '../../l10n/messages.dart';
 import '../diag_reporter.dart';
 
 import 'attachment.dart';
 import 'parsing.dart';
 import 'plugin.dart';
-import 'usage.dart' show StepTokenUsage, formatTokenCount;
+import 'usage.dart' show StepTokenUsage;
 
 class SlashCommandItem {
   const SlashCommandItem({
@@ -1277,20 +1278,25 @@ String formatWorkedDuration(Duration d) {
 }
 
 /// Formats a task stopwatch duration with second precision (`42s`, `14m 05s`, `1h 05m 12s`).
-String formatStopwatchDuration(Duration d) {
-  if (d.isNegative) return '0s';
+String formatStopwatchDuration(Duration d, {String language = 'en'}) {
+  final (hUnit, mUnit, sUnit) = switch (language) {
+    'ru' => ('ч', 'м', 'с'),
+    'lv' => ('h', 'min', 's'),
+    _ => ('h', 'm', 's'),
+  };
+  if (d.isNegative) return '0$sUnit';
   final totalSeconds = d.inSeconds;
-  if (totalSeconds < 60) return '${totalSeconds}s';
+  if (totalSeconds < 60) return '$totalSeconds$sUnit';
   if (totalSeconds < 3600) {
     final mins = totalSeconds ~/ 60;
     final secs = totalSeconds % 60;
-    return '${mins}m ${secs.toString().padLeft(2, '0')}s';
+    return '$mins$mUnit ${secs.toString().padLeft(2, '0')}$sUnit';
   }
   final hours = totalSeconds ~/ 3600;
   final mins = (totalSeconds % 3600) ~/ 60;
   final secs = totalSeconds % 60;
-  return '${hours}h ${mins.toString().padLeft(2, '0')}m '
-      '${secs.toString().padLeft(2, '0')}s';
+  return '$hours$hUnit ${mins.toString().padLeft(2, '0')}$mUnit '
+      '${secs.toString().padLeft(2, '0')}$sUnit';
 }
 
 /// Active worked-time stopwatch for a conversation: sums the input-to-output
@@ -1533,6 +1539,7 @@ class TaskElapsedTiming {
     DateTime now, {
     required bool isRunning,
     StepTokenUsage? conversationUsage,
+    String language = 'en',
   }) {
     final total = elapsed(now, isRunning: isRunning);
     final turn = latestTurnElapsed(now, isRunning: isRunning);
@@ -1548,19 +1555,32 @@ class TaskElapsedTiming {
     final lines = <String>[
       if (total != null)
         userTurnCount > 1
-            ? 'Total worked ($userTurnCount turns): ${formatStopwatchDuration(total)}'
-            : 'Worked time (input → ${isRunning ? 'now' : 'output'}): '
-                  '${formatStopwatchDuration(total)}',
+            ? translate(language, 'Total worked ({0} turns): {1}', [
+                userTurnCount,
+                formatStopwatchDuration(total, language: language),
+              ])
+            : translate(
+                language,
+                isRunning
+                    ? 'Worked time (input → now): {0}'
+                    : 'Worked time (input → output): {0}',
+                [formatStopwatchDuration(total, language: language)],
+              ),
       if (turn != null)
-        'Latest turn: ${formatStopwatchDuration(turn)}',
-      'Started: ${formatClock(firstInputAt, includeDate: crossDay)}',
+        translate(language, 'Latest turn: {0}', [
+          formatStopwatchDuration(turn, language: language),
+        ]),
+      translate(language, 'Started: {0}', [
+        formatClock(firstInputAt, includeDate: crossDay),
+      ]),
       if (!isRunning && lastOutputAt != null)
-        'Last output: ${formatClock(lastOutputAt!, includeDate: crossDay)}',
+        translate(language, 'Last output: {0}', [
+          formatClock(lastOutputAt!, includeDate: crossDay),
+        ]),
       if (conversationUsage != null && conversationUsage.hasData) ...[
-        'Conversation tokens: ${conversationUsage.compactLabel}',
-        'Output breakdown: ${formatTokenCount(conversationUsage.effectiveOutputTokens)} out'
-            '${conversationUsage.thinkingOutputTokens > 0 ? ' · ${formatTokenCount(conversationUsage.thinkingOutputTokens)} thinking' : ''}'
-            '${conversationUsage.toolCallOutputTokens > 0 ? ' · ${formatTokenCount(conversationUsage.toolCallOutputTokens)} tool calls' : ''}',
+        translate(language, 'Conversation tokens: {0}', [
+          conversationUsage.compactLabelFor(language),
+        ]),
       ],
     ];
     return lines.join('\n');
@@ -1583,18 +1603,23 @@ class TurnElapsedTiming {
     return diff.isNegative ? Duration.zero : diff;
   }
 
-  String get label => formatStopwatchDuration(duration);
+  String get label => labelFor('en');
 
-  String get tooltipText {
+  String labelFor(String language) =>
+      formatStopwatchDuration(duration, language: language);
+
+  String get tooltipText => tooltipTextFor('en');
+
+  String tooltipTextFor(String language) {
     final startLocal = startedAt.toLocal();
     final endLocal = completedAt.toLocal();
     final crossDay =
         startLocal.year != endLocal.year ||
         startLocal.month != endLocal.month ||
         startLocal.day != endLocal.day;
-    return 'Turn time (input → output): $label\n'
-        'Input: ${TaskElapsedTiming.formatClock(startedAt, includeDate: crossDay)}\n'
-        'Output: ${TaskElapsedTiming.formatClock(completedAt, includeDate: crossDay)}';
+    return '${translate(language, 'Turn time (input → output): {0}', [labelFor(language)])}\n'
+        '${translate(language, 'Input: {0}', [TaskElapsedTiming.formatClock(startedAt, includeDate: crossDay)])}\n'
+        '${translate(language, 'Output: {0}', [TaskElapsedTiming.formatClock(completedAt, includeDate: crossDay)])}';
   }
 
   static TurnElapsedTiming? forStep(Iterable<ChatStep> steps, int stepIndex) {

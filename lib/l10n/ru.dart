@@ -118,6 +118,16 @@ String? translateRussianPlural(String message, List<Object?> values) {
       if (n == null) return null;
       final word = russianPlural(n, one: 'разговор', few: 'разговора', many: 'разговоров');
       return '$n $word';
+    case 'Total worked ({0} turns): {1}':
+      final n = countAt(0);
+      if (n == null || values.length < 2) return null;
+      final word = russianPlural(n, one: 'ход', few: 'хода', many: 'ходов');
+      return 'Всего в работе ($n $word): ${values[1]}';
+    case 'Full turn ({0} LLM calls):':
+      final n = countAt(0);
+      if (n == null) return null;
+      final word = russianPlural(n, one: 'вызов', few: 'вызова', many: 'вызовов');
+      return 'Полный ход ($n $word LLM):';
     case '{0} conversations in this project':
       final n = countAt(0);
       if (n == null) return null;
@@ -1862,4 +1872,33 @@ const russian = <String, String>{
   'Hide task list': 'Скрыть список задач',
   'Show task list': 'Показать список задач',
   'Jump to bottom': 'В конец',
+  'Send now': 'Отправить сейчас',
+  'Open File (Ctrl+P)': 'Открыть файл (Ctrl+P)',
+  'Filter files…': 'Фильтр файлов…',
+  'Hide file sidebar': 'Скрыть боковую панель файлов',
+  'Show file sidebar': 'Показать боковую панель файлов',
+  'Disable line wrap': 'Отключить перенос строк',
+  'Wrap long lines': 'Переносить длинные строки',
+  'Stop task': 'Остановить задачу',
+  'Total worked ({0} turns): {1}': 'Всего в работе ({0} ходов): {1}',
+  'Worked time (input → now): {0}': 'Время работы (запрос → сейчас): {0}',
+  'Worked time (input → output): {0}': 'Время работы (запрос → ответ): {0}',
+  'Latest turn: {0}': 'Последний ход: {0}',
+  'Started: {0}': 'Начато: {0}',
+  'Last output: {0}': 'Последний ответ: {0}',
+  'Conversation tokens: {0}': 'Токены диалога: {0}',
+  'Turn time (input → output): {0}': 'Время хода (запрос → ответ): {0}',
+  'Input: {0}': 'Запрос: {0}',
+  'Output: {0}': 'Ответ: {0}',
+  'Full turn ({0} LLM calls):': 'Полный ход ({0} вызовов LLM):',
+  'LLM call:': 'Вызов LLM:',
+  'Input (new): {0} ({1})': 'Вход (новые): {0} ({1})',
+  'Input (cached): {0} ({1})': 'Вход (из кэша): {0} ({1})',
+  'Cache write: {0} ({1})': 'Запись в кэш: {0} ({1})',
+  'Output: {0} ({1})': 'Выход: {0} ({1})',
+  'Thinking: {0} ({1})': 'Размышления: {0} ({1})',
+  'Response: {0} ({1})': 'Ответ: {0} ({1})',
+  'Tool calls: {0} ({1})': 'Вызовы инструментов: {0} ({1})',
+  'Total (in + cached + out): {0} ({1})': 'Всего (вх + кэш + исх): {0} ({1})',
+  'Task elapsed time {0}': 'Время работы задачи {0}',
 };

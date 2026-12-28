@@ -219,6 +219,9 @@ mixin WorkspaceApi {
   Future<void> sendTerminalInput(String terminalId, String input) =>
       terminalController.sendTerminalInput(terminalId, input);
 
+  Future<void> resizeTerminal(String terminalId, int cols, int rows) =>
+      terminalController.resizeTerminal(terminalId, cols, rows);
+
   bool canSendTerminalInput(String terminalId) =>
       terminalController.canSendTerminalInput(terminalId);
 

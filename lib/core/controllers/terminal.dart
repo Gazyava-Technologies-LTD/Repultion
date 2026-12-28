@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 
 import '../agy_ffi.dart';
 import '../chat/state.dart';
@@ -30,6 +31,9 @@ class TerminalController {
   final Set<String> _terminalStreams = {};
   final Map<String, TerminalOutputBuffer> _terminalOutputs = {};
   final Map<String, Completer<void>> _closingTerminals = {};
+  final Map<String, (int, int)> _lastTerminalSizes = {};
+  final Map<String, ({String streamId, int offset})> _inputStreams = {};
+  int _inputStreamSeq = 0;
   final Map<
     String,
     ({(int, int, String?) context, Object owner, Future<void> tail})
@@ -57,13 +61,55 @@ class TerminalController {
     }
   }
 
+  String? get _effectiveWorkspaceUri {
+    final convUris = _state.activeConversationSummary?.workspaceUris;
+    if (convUris != null) {
+      for (final uri in convUris) {
+        final trimmed = uri.trim();
+        if (trimmed.isNotEmpty) return trimmed;
+      }
+    }
+    final draftUris = _state.draftProject?.workspaceUris;
+    if (draftUris != null) {
+      for (final uri in draftUris) {
+        final trimmed = uri.trim();
+        if (trimmed.isNotEmpty) return trimmed;
+      }
+    }
+    final ws = _session.settings.activeWorkspaceUri?.trim();
+    return (ws != null && ws.isNotEmpty) ? ws : null;
+  }
+
+  Map<String, dynamic> _terminalContextBody() {
+    final workspaceUri = _effectiveWorkspaceUri;
+    final cascadeId = _state.activeCascadeId;
+    final activeProjectId = _state.activeConversationSummary?.projectId ?? '';
+    final projectId = activeProjectId.isNotEmpty
+        ? activeProjectId
+        : (_state.draftProject?.id ?? '');
+    return {
+      if (workspaceUri != null && workspaceUri.isNotEmpty)
+        'workspaceUri': workspaceUri,
+      if (cascadeId != null && cascadeId.isNotEmpty)
+        'conversationId': cascadeId,
+      if (projectId.isNotEmpty) 'projectId': projectId,
+    };
+  }
+
+  int? _parseInt64(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value);
+    return null;
+  }
+
   Future<void> refreshTerminals() => _reconcileTerminals();
 
   Future<void> _reconcileTerminals({bool restartStreams = true}) async {
     if (!_session.serverStatus.isRunning) return;
     final request = ++_terminalListRequest;
     try {
-      final resp = await _rpc('ListTerminals');
+      final resp = await _rpc('ListTerminals', _terminalContextBody());
       if (_session.disposed || request != _terminalListRequest) return;
       final list = resp['terminals'] as List<dynamic>? ?? const [];
       final sessions = <String, TerminalSession>{};
@@ -128,7 +174,9 @@ class TerminalController {
 
   void _removeTerminal(String terminalId) {
     _inputChains.remove(terminalId);
+    _inputStreams.remove(terminalId);
     _terminalOutputs.remove(terminalId);
+    _lastTerminalSizes.remove(terminalId);
     _closingTerminals.remove(terminalId)?.complete();
     if (_terminalStreams.remove(terminalId)) {
       _backend.stopStream('term_$terminalId');
@@ -140,6 +188,7 @@ class TerminalController {
 
   void resetTerminals() {
     _inputChains.clear();
+    _inputStreams.clear();
     _terminalGeneration++;
     _terminalListRequest++;
     for (final id in sessionsById.keys.toList()) {
@@ -151,12 +200,7 @@ class TerminalController {
     if (!_session.serverStatus.isRunning) return;
     final generation = _terminalGeneration;
     try {
-      final resp = await _rpc('CreateTerminal', {
-        if (_session.settings.activeWorkspaceUri != null)
-          'workspaceUri': _session.settings.activeWorkspaceUri,
-        if (_state.activeCascadeId != null)
-          'conversationId': _state.activeCascadeId,
-      });
+      final resp = await _rpc('CreateTerminal', _terminalContextBody());
       if (_session.disposed || generation != _terminalGeneration) return;
       final info = resp['terminal'] as Map<String, dynamic>?;
       if (info != null) {
@@ -213,11 +257,31 @@ class TerminalController {
             await closing.future;
           }
           if (!isCurrent() || !_callCanSendTerminalInput(terminalId)) return;
+          final bytes = utf8.encode(input);
+          if (bytes.isEmpty) return;
+          final stream = _inputStreams.putIfAbsent(
+            terminalId,
+            () => (
+              streamId: 'term-in-$_terminalGeneration-${++_inputStreamSeq}',
+              offset: 0,
+            ),
+          );
           try {
-            await _rpc('SendTerminalInput', {
+            final resp = await _rpc('SendTerminalInput', {
               'terminalId': terminalId,
-              'input': input,
+              'input': base64Encode(bytes),
+              'inputStreamId': stream.streamId,
+              'inputOffset': stream.offset,
             });
+            if (!isCurrent()) return;
+            final acked = _parseInt64(resp['ackedOffset']);
+            final nextOffset = (acked != null && acked >= stream.offset)
+                ? acked
+                : stream.offset + bytes.length;
+            _inputStreams[terminalId] = (
+              streamId: stream.streamId,
+              offset: nextOffset,
+            );
           } catch (e) {
             // ignore-silent-catch: a retired terminal's failure is stale.
             if (!isCurrent()) return;
@@ -233,6 +297,28 @@ class TerminalController {
         });
     _inputChains[terminalId] = (context: context, owner: owner, tail: next);
     await next;
+  }
+
+  Future<void> resizeTerminal(String terminalId, int cols, int rows) async {
+    if (!_callCanSendTerminalInput(terminalId)) return;
+    final clampedCols = cols.clamp(20, 500);
+    final clampedRows = rows.clamp(5, 200);
+    final nextSize = (clampedCols, clampedRows);
+    if (_lastTerminalSizes[terminalId] == nextSize) return;
+    _lastTerminalSizes[terminalId] = nextSize;
+    final context = _inputContext;
+    try {
+      await _rpc('SendTerminalInput', {
+        'terminalId': terminalId,
+        'resize': {'cols': clampedCols, 'rows': clampedRows},
+      });
+    } catch (e) {
+      if (_session.disposed || context != _inputContext) return;
+      if (_lastTerminalSizes[terminalId] == nextSize) {
+        _lastTerminalSizes.remove(terminalId);
+      }
+      _reportCaught('TERMINAL_RESIZE', e, null, 'DEBUG');
+    }
   }
 
   bool canSendTerminalInput(String terminalId) {

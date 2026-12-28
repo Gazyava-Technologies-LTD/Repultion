@@ -325,7 +325,8 @@ class _TaskStopwatchPillState extends State<TaskStopwatchPill> {
 
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final formatted = formatStopwatchDuration(elapsed);
+    final lang = Localizations.localeOf(context).languageCode;
+    final formatted = formatStopwatchDuration(elapsed, language: lang);
     final bg = widget.isRunning
         ? scheme.secondaryContainer
         : scheme.surfaceContainerLow;
@@ -338,9 +339,10 @@ class _TaskStopwatchPillState extends State<TaskStopwatchPill> {
         now,
         isRunning: widget.isRunning,
         conversationUsage: widget.conversationUsage,
+        language: lang,
       ),
       child: Semantics(
-        label: 'Task elapsed time $formatted',
+        label: context.tr('Task elapsed time {0}', [formatted]),
         child: Material(
           color: bg,
           borderRadius: BorderRadius.circular(999),

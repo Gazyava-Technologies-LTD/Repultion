@@ -92,6 +92,11 @@ class InspectorTerminalTab extends StatelessWidget {
                           output: active.output,
                           fontSize: ctrl.settings.codeFontSize - 0.5,
                           onSendInput: (seq) => send(active.terminalId, seq),
+                          onResize: (cols, rows) {
+                            if (canSend(active.terminalId)) {
+                              ctrl.resizeTerminal(active.terminalId, cols, rows);
+                            }
+                          },
                         ),
                       ),
                       if (secondary != null) ...[
@@ -107,6 +112,15 @@ class InspectorTerminalTab extends StatelessWidget {
                             fontSize: ctrl.settings.codeFontSize - 0.5,
                             onSendInput: (seq) =>
                                 send(secondary.terminalId, seq),
+                            onResize: (cols, rows) {
+                              if (canSend(secondary.terminalId)) {
+                                ctrl.resizeTerminal(
+                                  secondary.terminalId,
+                                  cols,
+                                  rows,
+                                );
+                              }
+                            },
                           ),
                         ),
                       ],

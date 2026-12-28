@@ -88,7 +88,15 @@ Widget buildQueuedMessage(
                           icon: const Icon(Icons.refresh_rounded, size: 16),
                           onPressed: () => ctrl.retryQueuedMessage(message),
                         ),
-                      if (!message.sending) ...[
+                      if (!message.sending && !message.editing) ...[
+                        if (error == null)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            color: scheme.primary,
+                            tooltip: context.tr('Send now'),
+                            icon: const Icon(Icons.send_rounded, size: 16),
+                            onPressed: () => ctrl.sendQueuedMessageNow(message),
+                          ),
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           color: detailColor,

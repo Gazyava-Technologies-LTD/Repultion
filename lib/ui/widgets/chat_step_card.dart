@@ -815,7 +815,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
             _RelativeAgeLabel(timestamp: timestamp, style: captionStyle),
           if (turnTiming != null)
             Tooltip(
-              message: turnTiming.tooltipText,
+              message: turnTiming.tooltipTextFor(
+                Localizations.localeOf(context).languageCode,
+              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -826,7 +828,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   ),
                   const SizedBox(width: 3),
                   Text(
-                    turnTiming.label,
+                    turnTiming.labelFor(
+                      Localizations.localeOf(context).languageCode,
+                    ),
                     style: captionStyle?.copyWith(
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -838,9 +842,13 @@ class _ChatStepCardState extends State<ChatStepCard> {
             Text(step.modelLabel, style: captionStyle),
           if (usage != null && usage.hasData)
             Tooltip(
-              message: usage.tooltipText,
+              message: usage.tooltipTextFor(
+                Localizations.localeOf(context).languageCode,
+              ),
               child: Text(
-                usage.compactLabel,
+                usage.compactLabelFor(
+                  Localizations.localeOf(context).languageCode,
+                ),
                 style: captionStyle?.copyWith(
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),

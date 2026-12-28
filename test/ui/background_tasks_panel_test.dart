@@ -17,6 +17,13 @@ class _BgTaskController extends HermeticTestController {
   _BgTaskController() : super(backend: MockAgyCoreBackend());
 
   final Map<String, String> mockOutputs = {};
+  final List<String> stoppedTaskIds = [];
+
+  @override
+  Future<bool> stopBackgroundTask(BackgroundTaskItem task) async {
+    stoppedTaskIds.add(task.id);
+    return true;
+  }
 
   void setActiveChatState({
     required String cascadeId,
@@ -320,6 +327,55 @@ void main() {
 
         expect(openedTaskId, 't-ov');
         expect(find.byType(AlertDialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'InspectorBackgroundTasksTab renders ANSI colors and stops running task',
+      (tester) async {
+        final ctrl = _BgTaskController();
+        addTearDown(ctrl.dispose);
+        ctrl.mockOutputs['t-ansi'] = '\x1b[32mPASS\x1b[0m all checks\nline 2';
+        ctrl.setActiveChatState(
+          cascadeId: 'c1',
+          steps: const [],
+          runningTasks: const [
+            BackgroundTaskItem(
+              id: 't-ansi',
+              label: 'Run ANSI job',
+              command: 'pytest --color=yes',
+              stepIndex: 4,
+              isRunning: true,
+            ),
+          ],
+        );
+
+        tester.view.physicalSize = const Size(900, 600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          _wrap(
+            InspectorBackgroundTasksTab(
+              controller: ctrl,
+              focusedTaskId: 't-ansi',
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        expect(find.textContaining('PASS all checks'), findsOneWidget);
+        expect(find.textContaining('\x1b['), findsNothing);
+        expect(find.byTooltip('Stop task'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Stop task'));
+        await tester.pump();
+        expect(ctrl.stoppedTaskIds, ['t-ansi']);
+
+        // Unmount before timer repeats so test finishes cleanly.
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
   });

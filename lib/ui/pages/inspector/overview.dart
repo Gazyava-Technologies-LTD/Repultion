@@ -388,11 +388,12 @@ class InspectorOverviewTab extends StatelessWidget {
         !hidden.contains('pullRequests') && pullRequests.isNotEmpty;
     final showSubagents =
         !hidden.contains('subagents') && subagents.isNotEmpty;
-    final showSideQuestions = !hidden.contains('sideQuestions');
-    final showTasksOrGoals =
-        !hidden.contains('bgTasks') ||
-        !hidden.contains('goals') ||
-        (!hidden.contains('artifacts') && artifacts.isNotEmpty);
+    final showSideQuestions =
+        !hidden.contains('sideQuestions') && sideQuestions.isNotEmpty;
+    final showBgTasks = !hidden.contains('bgTasks') && bgTasks.isNotEmpty;
+    final showGoals = !hidden.contains('goals') && goals.isNotEmpty;
+    final showArtifacts = !hidden.contains('artifacts') && artifacts.isNotEmpty;
+    final showTasksOrGoals = showBgTasks || showGoals || showArtifacts;
 
     final divider = Divider(
       height: 10,
@@ -635,81 +636,96 @@ class InspectorOverviewTab extends StatelessWidget {
               color: scheme.outlineVariant.withValues(alpha: 0.35),
             ),
           if (hasStopwatch)
-            Tooltip(
-              message: taskTiming.tooltipText(
-                clock.now(),
-                isRunning: isRunning,
-                conversationUsage: conversationUsage,
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.timer_outlined,
-                    size: 13,
-                    color: isRunning ? scheme.primary : scheme.onSurfaceVariant,
+            Builder(
+              builder: (context) {
+                final lang = Localizations.localeOf(context).languageCode;
+                return Tooltip(
+                  message: taskTiming.tooltipText(
+                    clock.now(),
+                    isRunning: isRunning,
+                    conversationUsage: conversationUsage,
+                    language: lang,
                   ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      context.tr('Worked time'),
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.timer_outlined,
+                        size: 13,
+                        color: isRunning
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
                       ),
-                    ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          context.tr('Worked time'),
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      ElapsedDurationLabel(
+                        active: isRunning,
+                        label: () {
+                          final d = taskTiming.elapsed(
+                            clock.now(),
+                            isRunning: isRunning,
+                          );
+                          return d != null
+                              ? formatStopwatchDuration(d, language: lang)
+                              : '';
+                        },
+                        style: textTheme.labelSmall?.copyWith(
+                          color: isRunning ? scheme.primary : scheme.onSurface,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
                   ),
-                  ElapsedDurationLabel(
-                    active: isRunning,
-                    label: () {
-                      final d = taskTiming.elapsed(
-                        clock.now(),
-                        isRunning: isRunning,
-                      );
-                      return d != null ? formatStopwatchDuration(d) : '';
-                    },
-                    style: textTheme.labelSmall?.copyWith(
-                      color: isRunning ? scheme.primary : scheme.onSurface,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
+                );
+              },
             ),
           if (hasStopwatch && hasTokens) const SizedBox(height: 4),
           if (hasTokens)
-            Tooltip(
-              message: conversationUsage.tooltipText,
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.token_outlined,
-                    size: 13,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    context.tr('Tokens'),
-                    style: textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      conversationUsage.compactLabel,
-                      textAlign: TextAlign.end,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
+            Builder(
+              builder: (context) {
+                final lang = Localizations.localeOf(context).languageCode;
+                return Tooltip(
+                  message: conversationUsage.tooltipTextFor(lang),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.token_outlined,
+                        size: 13,
                         color: scheme.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
-                    ),
+                      const SizedBox(width: 5),
+                      Text(
+                        context.tr('Tokens'),
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          conversationUsage.compactLabelFor(lang),
+                          textAlign: TextAlign.end,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                );
+              },
             ),
         ],
       ),
@@ -722,7 +738,6 @@ class InspectorOverviewTab extends StatelessWidget {
     int totalRemoved,
     bool totalsPartial,
   ) {
-    final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -762,16 +777,23 @@ class InspectorOverviewTab extends StatelessWidget {
             onTap: () => state.onTabChanged(InspectorTab.terminal),
           ),
         ),
+        _navRow(
+          context,
+          icon: Icons.hub_outlined,
+          label: context.tr('Swarm'),
+          onTap: () => state.onTabChanged(InspectorTab.swarm),
+        ),
+        _navRow(
+          context,
+          icon: Icons.devices_other_rounded,
+          label: context.tr('Sidecars'),
+          onTap: () => state.onTabChanged(InspectorTab.sidecars),
+        ),
         if (state.onOpenPlugins != null)
           _navRow(
             context,
             icon: Icons.extension_outlined,
             label: context.tr('Plugins'),
-            trailing: Icon(
-              Icons.chevron_right_rounded,
-              size: 16,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-            ),
             onTap: () => state.onOpenPlugins!(),
           ),
       ],
@@ -871,27 +893,12 @@ class InspectorOverviewTab extends StatelessWidget {
           title: context.tr('Side Questions'),
           count: sideQuestions.length,
           expanded: state.sideQuestionsExpanded && sideQuestions.isNotEmpty,
-          showChevron: sideQuestions.isNotEmpty,
           onTap: sideQuestions.isEmpty
               ? null
               : () => state.updatePanel(
                     () => state.sideQuestionsExpanded =
                         !state.sideQuestionsExpanded,
                   ),
-          trailing: IconButton(
-            tooltip: context.tr('New side question (/btw)'),
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-            onPressed:
-                state.onNewSideQuestion ??
-                () => ctrl.askSideQuestion(''),
-            icon: Icon(
-              Icons.add_rounded,
-              size: 16,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
         ),
         AgyAnimatedSize(
           duration: ExpressiveMotion.durationFast,
@@ -1024,8 +1031,9 @@ class InspectorOverviewTab extends StatelessWidget {
       color: scheme.outlineVariant.withValues(alpha: 0.45),
     );
     final groups = <List<Widget>>[
-      if (!hidden.contains('bgTasks')) _backgroundTasks(context, bgTasks),
-      if (!hidden.contains('goals')) _goals(context, goals),
+      if (!hidden.contains('bgTasks') && bgTasks.isNotEmpty)
+        _backgroundTasks(context, bgTasks),
+      if (!hidden.contains('goals') && goals.isNotEmpty) _goals(context, goals),
       if (!hidden.contains('artifacts') && artifacts.isNotEmpty)
         _artifacts(context, artifacts),
     ];
@@ -1340,15 +1348,11 @@ class InspectorOverviewTab extends StatelessWidget {
     required String title,
     required int count,
     required bool expanded,
-    bool showChevron = true,
     VoidCallback? onTap,
     Widget? trailing,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
     return InkWell(
       borderRadius: BorderRadius.circular(6),
       onTap: onTap,
@@ -1372,19 +1376,6 @@ class InspectorOverviewTab extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   _countPill(context, count),
-                  if (showChevron) ...[
-                    const SizedBox(width: 4),
-                    AnimatedRotation(
-                      turns: expanded ? 0.25 : 0.0,
-                      duration: duration,
-                      curve: ExpressiveMotion.emphasizedDecelerate,
-                      child: Icon(
-                        Icons.keyboard_arrow_right_rounded,
-                        size: 15,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),

@@ -92,18 +92,21 @@ String? terminalBytesForKey(
 }
 
 /// Interactive ANSI PTY surface with 16-color, 256-color and truecolor SGR,
-/// VT100 carriage-return overwrite, clear-screen handling and keyboard input.
+/// VT100 cursor positioning, alternate screen buffer, carriage-return
+/// overwrite, clear-screen handling, PTY resize, and keyboard input.
 class AnsiTerminalView extends StatefulWidget {
   const AnsiTerminalView({
     super.key,
     required this.output,
     this.onSendInput,
+    this.onResize,
     this.fontSize = 12.0,
     this.scrollController,
   });
 
   final String output;
   final ValueChanged<String>? onSendInput;
+  final void Function(int cols, int rows)? onResize;
   final double fontSize;
   final ScrollController? scrollController;
 
@@ -124,6 +127,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   (TextStyle, TextScaler, TextDirection)? _metricsKey;
   double _lineHeight = 0;
   double _charWidth = 0;
+  (int, int)? _lastReportedSize;
   _AnsiLineBuffer? _buffer;
   String _parsedOutput = '';
   int _parsedCodeUnits = 0;
@@ -320,35 +324,6 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     );
 
     final parserStyle = (baseStyle, isDark, background);
-    final existing = _buffer;
-    if (existing == null || _parserStyle != parserStyle) {
-      _parserStyle = parserStyle;
-      _buffer = _AnsiLineBuffer(baseStyle, isDark, background);
-      _parsedOutput = '';
-    } else if (widget.output != _parsedOutput &&
-        !widget.output.startsWith(_parsedOutput)) {
-      final overlap = _findTrimmedSuffixOverlap(_parsedOutput, widget.output);
-      if (overlap != null) {
-        final appended = widget.output.substring(overlap);
-        if (appended.isNotEmpty) {
-          existing.append(appended);
-          _parsedCodeUnits += appended.length;
-        }
-        _parsedOutput = widget.output;
-      } else {
-        _buffer = _AnsiLineBuffer(baseStyle, isDark, background);
-        _parsedOutput = '';
-      }
-    }
-    final buffer = _buffer!;
-    if (widget.output != _parsedOutput) {
-      final appended = widget.output.substring(_parsedOutput.length);
-      buffer.append(appended);
-      _parsedCodeUnits += appended.length;
-      _parsedOutput = widget.output;
-    }
-    final tail = buffer.tail;
-    final lineCount = buffer.lines.length + 1;
     final interactive = widget.onSendInput != null;
     final pad = interactive ? 12.0 : 8.0;
     final hintStyle = baseStyle.copyWith(
@@ -370,10 +345,84 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final maxWidth = constraints.maxWidth - pad * 2;
+            final maxHeight = constraints.maxHeight - pad * 2;
+            int? measuredCols;
+            int? measuredRows;
+            if (_charWidth > 0 &&
+                _lineHeight > 0 &&
+                maxWidth.isFinite &&
+                maxWidth > 0 &&
+                maxHeight.isFinite &&
+                maxHeight > 0) {
+              measuredCols = (maxWidth / _charWidth).floor().clamp(20, 500);
+              measuredRows = (maxHeight / _lineHeight).floor().clamp(5, 200);
+              final nextSize = (measuredCols, measuredRows);
+              if (widget.onResize != null && _lastReportedSize != nextSize) {
+                _lastReportedSize = nextSize;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted || _lastReportedSize != nextSize) return;
+                  widget.onResize?.call(nextSize.$1, nextSize.$2);
+                });
+              }
+            }
+            final existing = _buffer;
+            if (existing == null || _parserStyle != parserStyle) {
+              _parserStyle = parserStyle;
+              _buffer = _AnsiLineBuffer(
+                baseStyle,
+                isDark,
+                background,
+                screenRows: measuredRows ?? 24,
+              );
+              _parsedOutput = '';
+            } else {
+              if (measuredRows != null) {
+                existing.setScreenRows(measuredRows);
+              }
+              if (widget.output != _parsedOutput &&
+                  !widget.output.startsWith(_parsedOutput)) {
+                final overlap = _findTrimmedSuffixOverlap(
+                  _parsedOutput,
+                  widget.output,
+                );
+                if (overlap != null) {
+                  final appended = widget.output.substring(overlap);
+                  if (appended.isNotEmpty) {
+                    existing.append(appended);
+                    _parsedCodeUnits += appended.length;
+                  }
+                  _parsedOutput = widget.output;
+                } else {
+                  _buffer = _AnsiLineBuffer(
+                    baseStyle,
+                    isDark,
+                    background,
+                    screenRows: measuredRows ?? existing.screenRows,
+                  );
+                  _parsedOutput = '';
+                }
+              }
+            }
+            final buffer = _buffer!;
+            if (measuredRows != null) {
+              buffer.setScreenRows(measuredRows);
+            }
+            if (widget.output != _parsedOutput) {
+              final appended = widget.output.substring(_parsedOutput.length);
+              buffer.append(appended);
+              _parsedCodeUnits += appended.length;
+              _parsedOutput = widget.output;
+            }
+            final useAltScreen = buffer.altScreenActive;
+            final lineCount = useAltScreen
+                ? buffer.altScreenLineCount
+                : buffer.mainLineCount;
+            final showCursor = interactive && _focused && buffer.cursorVisible;
             final showingEmptyHint =
-                buffer.lines.isEmpty && tail.isEmpty && interactive;
+                !useAltScreen && buffer.isMainEmpty && interactive;
             final canUseFixedExtent =
                 !showingEmptyHint &&
+                !useAltScreen &&
                 !buffer.hasNonAscii &&
                 _lineHeight > 0 &&
                 _charWidth > 0 &&
@@ -386,28 +435,86 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
               itemCount: lineCount,
               itemExtent: canUseFixedExtent ? _lineHeight : null,
               itemBuilder: (context, index) {
-                final spans = index < buffer.lines.length
-                    ? buffer.lines[index].spans
-                    : tail;
-                if (buffer.lines.isEmpty && spans.isEmpty && interactive) {
+                Widget buildLine(
+                  List<TextSpan> spans, {
+                  required bool trailingCursor,
+                  required bool selectableBreak,
+                }) {
+                  final textWidget = Text.rich(
+                    TextSpan(
+                      children: spans,
+                      text: spans.isEmpty ? '\u200b' : null,
+                    ),
+                    style: baseStyle,
+                  );
+                  final Widget row = trailingCursor
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Flexible(child: textWidget),
+                            SelectionContainer.disabled(
+                              child: Container(
+                                width: 7.5,
+                                height: (baseStyle.fontSize ?? 12.0) * 1.15,
+                                color: scheme.primary.withValues(alpha: 0.78),
+                              ),
+                            ),
+                          ],
+                        )
+                      : textWidget;
+                  return selectableBreak
+                      ? _TerminalSelectableLine(
+                          empty: spans.isEmpty,
+                          child: row,
+                        )
+                      : row;
+                }
+
+                if (useAltScreen) {
+                  final result = buffer.altLineSpans(
+                    index,
+                    cursorBg: showCursor ? scheme.primary : null,
+                    cursorFg: showCursor ? scheme.onPrimary : null,
+                  );
+                  return buildLine(
+                    result.spans,
+                    trailingCursor: result.trailingCursor,
+                    selectableBreak: index < lineCount - 1,
+                  );
+                }
+                if (buffer.isMainEmpty && !showCursor && interactive) {
                   return Text(
                     context.tr('Type directly. Ctrl+Shift+Tab moves focus out.'),
                     style: hintStyle,
                   );
                 }
+                final isHistory = index < buffer.lines.length;
+                final screenIndex = index - buffer.lines.length;
+                final ({List<TextSpan> spans, bool trailingCursor}) result =
+                    isHistory
+                    ? (spans: buffer.lines[index].spans, trailingCursor: false)
+                    : (showCursor && screenIndex == buffer.cursorRow
+                          ? buffer.mainLineSpansWithCursor(
+                              screenIndex,
+                              cursorBg: scheme.primary,
+                              cursorFg: scheme.onPrimary,
+                            )
+                          : (
+                              spans: buffer.mainLineSpans(screenIndex),
+                              trailingCursor: false,
+                            ));
                 if (!interactive && lineCount == 1) {
                   return SelectableText.rich(
-                    TextSpan(children: spans),
+                    TextSpan(children: result.spans),
                     style: baseStyle,
                   );
                 }
-                final row = Text.rich(
-                  TextSpan(children: spans, text: spans.isEmpty ? '\u200b' : null),
-                  style: baseStyle,
+                return buildLine(
+                  result.spans,
+                  trailingCursor: result.trailingCursor,
+                  selectableBreak: index < lineCount - 1,
                 );
-                return index < buffer.lines.length
-                    ? _TerminalSelectableLine(empty: spans.isEmpty, child: row)
-                    : row;
               },
             );
           },
@@ -676,13 +783,16 @@ List<TextSpan> parseAnsiToTextSpans(
   if (!liveTerminal && buffer.progressUpdate && buffer.column > 0) {
     buffer.eraseLine(0);
   }
-  return [
-    for (var i = 0; i < buffer.lines.length; i++) ...[
-      ...buffer.lines[i].spans,
-      TextSpan(text: '\n', style: buffer.lines[i].breakStyle),
-    ],
-    ...buffer.tail,
-  ];
+  return buffer.toAllTextSpans();
+}
+
+class _ScreenRow {
+  final cells = <({int rune, TextStyle style})>[];
+  TextStyle? breakStyle;
+  int paddingCells = 0;
+  List<TextSpan>? cachedSpans;
+
+  void invalidate() => cachedSpans = null;
 }
 
 class _AnsiLineBuffer {
@@ -691,8 +801,10 @@ class _AnsiLineBuffer {
     bool isDark,
     this.background, {
     this.maxColumn = _maxColumn,
+    int screenRows = 24,
   }) : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
-       bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight;
+       bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight,
+       _screenRows = screenRows.clamp(1, 200);
 
   static const _maxColumn = 4096;
   static const _maxPaddingCells = 256;
@@ -708,17 +820,38 @@ class _AnsiLineBuffer {
   final List<Color> bright;
   final lines =
       _IndexedLineBuffer<({List<TextSpan> spans, TextStyle breakStyle, int cells})>();
-  final _line = <({int rune, TextStyle style})>[];
+  final List<_ScreenRow> _screen = [_ScreenRow()];
+  int _row = 0;
+  int _screenRows;
   int _historyCells = 0;
   int _maxHistoryLineCells = 0;
   bool hasNonAscii = false;
-  int get maxVisibleCells => math.max(_maxHistoryLineCells, _line.length);
-  int _linePaddingCells = 0;
-  List<TextSpan>? _tail;
+  int get screenRows => _screenRows;
+  int get cursorRow => _row;
+  _ScreenRow get _activeRow => _screen[_row];
+  List<({int rune, TextStyle style})> get _activeCells => _activeRow.cells;
+
+  int get maxVisibleCells {
+    var maxCells = _maxHistoryLineCells;
+    for (final row in _screen) {
+      if (row.cells.length > maxCells) maxCells = row.cells.length;
+    }
+    return maxCells;
+  }
+
   TextStyle? _style;
   String _pendingEscape = '';
   int? _pendingOscBytes;
   int column = 0;
+  int _savedRow = 0;
+  int _savedColumn = 0;
+  bool cursorVisible = true;
+  bool altScreenActive = false;
+  final List<List<({int rune, TextStyle style})>> _altRows = [];
+  int _altRow = 0;
+  int _altCol = 0;
+  int _savedAltRow = 0;
+  int _savedAltCol = 0;
   bool progressUpdate = false;
   Color? fg;
   Color? bg;
@@ -728,6 +861,103 @@ class _AnsiLineBuffer {
   TextDecorationStyle? underline;
   Color? underlineColor;
   bool inverse = false;
+
+  void setScreenRows(int nextRows) {
+    final clamped = nextRows.clamp(1, 200);
+    if (clamped == _screenRows) return;
+    _screenRows = clamped;
+    while (_screen.length > _screenRows) {
+      if (_screen.length - 1 > _row && _screen.last.cells.isEmpty) {
+        _screen.removeLast();
+      } else {
+        _scrollTopToHistory();
+        if (_row > 0) _row--;
+      }
+    }
+    if (_row >= _screen.length) _row = _screen.length - 1;
+  }
+
+  int get _visibleScreenEnd {
+    var last = _row;
+    for (var i = _screen.length - 1; i > last; i--) {
+      if (_screen[i].cells.isNotEmpty) {
+        last = i;
+        break;
+      }
+    }
+    return last;
+  }
+
+  int get mainLineCount => lines.length + _visibleScreenEnd + 1;
+
+  bool get isMainEmpty =>
+      lines.isEmpty && _visibleScreenEnd == 0 && _screen[0].cells.isEmpty;
+
+  List<TextSpan> _rowSpans(_ScreenRow row) =>
+      row.cachedSpans ??= _buildCellsToSpans(row.cells).spans;
+
+  List<TextSpan> mainLineSpans(int screenIndex) =>
+      screenIndex < _screen.length ? _rowSpans(_screen[screenIndex]) : const [];
+
+  ({List<TextSpan> spans, bool trailingCursor}) mainLineSpansWithCursor(
+    int screenIndex, {
+    required Color cursorBg,
+    required Color cursorFg,
+  }) => _buildCellsToSpans(
+    screenIndex < _screen.length ? _screen[screenIndex].cells : const [],
+    cursorCol: column,
+    cursorBg: cursorBg,
+    cursorFg: cursorFg,
+  );
+
+  List<TextSpan> toAllTextSpans() {
+    final end = _visibleScreenEnd;
+    return [
+      for (var i = 0; i < lines.length; i++) ...[
+        ...lines[i].spans,
+        TextSpan(text: '\n', style: lines[i].breakStyle),
+      ],
+      for (var i = 0; i < end; i++) ...[
+        ..._rowSpans(_screen[i]),
+        TextSpan(text: '\n', style: _screen[i].breakStyle ?? baseStyle),
+      ],
+      ..._rowSpans(_screen[end]),
+    ];
+  }
+
+  void _ensureScreenRow(int targetRow) {
+    final clamped = targetRow.clamp(0, _screenRows - 1);
+    while (_screen.length <= clamped) {
+      _screen.add(_ScreenRow());
+    }
+  }
+
+  void _scrollTopToHistory() {
+    if (_screen.isEmpty) return;
+    final top = _screen.removeAt(0);
+    final spans = _rowSpans(top);
+    final cells = top.cells.length + 1; // Include the line break.
+    var screenHistoryCells = 0;
+    for (final row in _screen) {
+      screenHistoryCells += row.cells.length + 1;
+    }
+    final remainingScreenNewlines = _screen.length;
+    while (lines.isNotEmpty &&
+        (lines.length + remainingScreenNewlines >= _maxHistoryLines ||
+            _historyCells + screenHistoryCells + cells > _maxHistoryCells)) {
+      _historyCells -= lines.removeFirst().cells;
+    }
+    if (_historyCells < 0) _historyCells = 0;
+    if (top.cells.length > _maxHistoryLineCells) {
+      _maxHistoryLineCells = top.cells.length;
+    }
+    lines.addLast((
+      spans: spans,
+      breakStyle: top.breakStyle ?? baseStyle,
+      cells: cells,
+    ));
+    _historyCells += cells;
+  }
 
   TextStyle get _currentStyle => _style ??= currentStyle();
 
@@ -761,53 +991,156 @@ class _AnsiLineBuffer {
     );
   }
 
-  List<TextSpan> get tail => _tail ??= _buildLine();
+  int get altScreenLineCount => math.max(1, _altRows.length);
 
-  List<TextSpan> _buildLine() {
+  ({List<TextSpan> spans, bool trailingCursor}) altLineSpans(
+    int rowIndex, {
+    Color? cursorBg,
+    Color? cursorFg,
+  }) {
+    final cells = rowIndex < _altRows.length ? _altRows[rowIndex] : const <({int rune, TextStyle style})>[];
+    final showHere = cursorBg != null && cursorFg != null && rowIndex == _altRow;
+    return _buildCellsToSpans(
+      cells,
+      cursorCol: showHere ? _altCol : null,
+      cursorBg: cursorBg,
+      cursorFg: cursorFg,
+    );
+  }
+
+  ({List<TextSpan> spans, bool trailingCursor}) _buildCellsToSpans(
+    List<({int rune, TextStyle style})> cells, {
+    int? cursorCol,
+    Color? cursorBg,
+    Color? cursorFg,
+  }) {
     final spans = <TextSpan>[];
     TextStyle? style;
     final chunk = StringBuffer();
-    for (final cell in _line) {
-      if (cell.style != style) {
-        if (chunk.isNotEmpty) {
-          spans.add(TextSpan(text: chunk.toString(), style: style));
-          chunk.clear();
-        }
-        style = cell.style;
+    void flush() {
+      if (chunk.isNotEmpty) {
+        spans.add(TextSpan(text: chunk.toString(), style: style));
+        chunk.clear();
+      }
+    }
+
+    for (var i = 0; i < cells.length; i++) {
+      final cell = cells[i];
+      final cellStyle = (cursorCol == i && cursorBg != null && cursorFg != null)
+          ? cell.style.copyWith(color: cursorFg, backgroundColor: cursorBg)
+          : cell.style;
+      if (cellStyle != style) {
+        flush();
+        style = cellStyle;
       }
       chunk.writeCharCode(cell.rune);
     }
-    if (chunk.isNotEmpty) {
-      spans.add(TextSpan(text: chunk.toString(), style: style));
+    flush();
+
+    var trailingCursor = false;
+    if (cursorCol != null &&
+        cursorBg != null &&
+        cursorFg != null &&
+        cursorCol >= cells.length) {
+      final padSpaces = (cursorCol - cells.length).clamp(0, _maxPaddingCells);
+      if (padSpaces > 0) {
+        spans.add(TextSpan(text: ' ' * padSpaces, style: baseStyle));
+      }
+      trailingCursor = true;
     }
-    return spans;
+    return (spans: spans, trailingCursor: trailingCursor);
+  }
+
+  void _ensureAltRow(int row) {
+    final target = row.clamp(0, math.max(screenRows - 1, 199));
+    while (_altRows.length <= target) {
+      _altRows.add(<({int rune, TextStyle style})>[]);
+    }
+  }
+
+  void _writeTextAlt(String text) {
+    final style = _currentStyle;
+    final blank = (rune: 0x20, style: style);
+    final colLimit = maxColumn;
+    for (final rune in text.runes) {
+      switch (rune) {
+        case 0x0d:
+          _altCol = 0;
+        case 0x0a:
+          _altRow++;
+          if (_altRow >= screenRows) {
+            if (_altRows.isNotEmpty) _altRows.removeAt(0);
+            _altRow = screenRows - 1;
+          }
+          _ensureAltRow(_altRow);
+          _altCol = 0;
+        case 0x08:
+          if (_altCol > 0) _altCol--;
+        default:
+          if ((rune < 0x20 && rune != 0x09) ||
+              (colLimit != null && _altCol >= colLimit)) {
+            continue;
+          }
+          _ensureAltRow(_altRow);
+          final row = _altRows[_altRow];
+          _altCol = math.min(_altCol, row.length + _maxPaddingCells);
+          while (row.length < _altCol) {
+            row.add(blank);
+          }
+          final cell = (rune: rune, style: style);
+          if (_altCol == row.length) {
+            row.add(cell);
+          } else {
+            row[_altCol] = cell;
+          }
+          _altCol++;
+      }
+    }
   }
 
   void _writeText(String text) {
+    if (altScreenActive) {
+      _writeTextAlt(text);
+      return;
+    }
     final style = _currentStyle;
     final blank = (rune: 0x20, style: style);
     final colLimit = maxColumn;
     for (final rune in text.runes) {
       switch (rune) {
         case 0x0d: // Carriage return
-          progressUpdate = _line.isNotEmpty;
+          progressUpdate = _activeCells.isNotEmpty;
           column = 0;
         case 0x0a: // Line feed
-          final cells = _line.length + 1; // Include the line break.
-          while (lines.isNotEmpty &&
-              (lines.length >= _maxHistoryLines ||
-                  _historyCells + cells > _maxHistoryCells)) {
-            _historyCells -= lines.removeFirst().cells;
+          _activeRow.breakStyle = style;
+          if (_row > 0 || lines.isNotEmpty) {
+            final newCells = _activeRow.cells.length + 1;
+            var prevScreenCells = 0;
+            for (var i = 0; i < _row; i++) {
+              prevScreenCells += _screen[i].cells.length + 1;
+            }
+            while (lines.isNotEmpty &&
+                _historyCells + prevScreenCells + newCells > _maxHistoryCells) {
+              _historyCells -= lines.removeFirst().cells;
+            }
+            if (_historyCells < 0) _historyCells = 0;
+            while (_row > 0 &&
+                _historyCells + prevScreenCells + newCells > _maxHistoryCells) {
+              final dropped = _screen.removeAt(0);
+              prevScreenCells -= dropped.cells.length + 1;
+              _row--;
+            }
           }
-          if (_historyCells < 0) _historyCells = 0;
-          if (_line.length > _maxHistoryLineCells) {
-            _maxHistoryLineCells = _line.length;
+          if (_row + 1 < _screenRows) {
+            _row++;
+            if (_row == _screen.length) {
+              _screen.add(_ScreenRow());
+            }
+          } else {
+            _scrollTopToHistory();
+            _screen.add(_ScreenRow());
+            _row = _screen.length - 1;
           }
-          lines.addLast((spans: tail, breakStyle: style, cells: cells));
-          _historyCells += cells;
-          _line.clear();
-          _linePaddingCells = 0;
-          _tail = null;
           progressUpdate = false;
           column = 0;
         case 0x08: // Backspace
@@ -818,49 +1151,55 @@ class _AnsiLineBuffer {
             continue;
           }
           if (rune == 0x09 || rune >= 0x80) hasNonAscii = true;
+          final row = _activeRow;
+          final line = row.cells;
           // Limit the work that one cursor jump (or repeated jumps when
           // maxColumn is null) can cause on the active line.
           final maxPad = colLimit == null
               ? math.min(
                   _maxPaddingCells,
-                  math.max(0, _maxLinePaddingCells - _linePaddingCells),
+                  math.max(0, _maxLinePaddingCells - row.paddingCells),
                 )
               : _maxPaddingCells;
-          column = math.min(column, _line.length + maxPad);
-          while (_line.length < column) {
-            _line.add(blank);
-            _linePaddingCells++;
+          column = math.min(column, line.length + maxPad);
+          while (line.length < column) {
+            line.add(blank);
+            row.paddingCells++;
           }
           final cell = (rune: rune, style: style);
-          if (column == _line.length) {
-            _line.add(cell);
+          if (column == line.length) {
+            line.add(cell);
           } else {
-            _line[column] = cell;
+            line[column] = cell;
           }
-          _tail = null;
+          row.invalidate();
           column++;
       }
     }
   }
 
   void eraseLine(int mode) {
+    final row = _activeRow;
     switch (mode) {
       case 0:
-        if (column < _line.length) _line.length = column;
+        if (column < row.cells.length) row.cells.length = column;
       case 1:
         _eraseCells(0, column + 1);
       case 2:
-        _line.clear();
+        row.cells.clear();
+        row.paddingCells = 0;
     }
-    _tail = null;
+    row.invalidate();
   }
 
   void _eraseCells(int start, int end) {
+    final row = _activeRow;
+    final line = row.cells;
     final blank = (rune: 0x20, style: _currentStyle);
-    for (var i = start; i < end && i < _line.length; i++) {
-      _line[i] = blank;
+    for (var i = start; i < end && i < line.length; i++) {
+      line[i] = blank;
     }
-    _tail = null;
+    row.invalidate();
   }
 
   void _clearHistory() {
@@ -868,6 +1207,15 @@ class _AnsiLineBuffer {
     _historyCells = 0;
     _maxHistoryLineCells = 0;
     hasNonAscii = false;
+  }
+
+  void _clearMainScreen() {
+    _screen
+      ..clear()
+      ..add(_ScreenRow());
+    _row = 0;
+    column = 0;
+    progressUpdate = false;
   }
 
   void append(String appended) {
@@ -903,19 +1251,60 @@ class _AnsiLineBuffer {
   }
 
   void _control(String command, String paramsRaw) {
-    if (paramsRaw.isNotEmpty && '<=>?'.contains(paramsRaw[0])) return;
-    final param = int.tryParse(paramsRaw) ?? 0;
+    if (paramsRaw.isNotEmpty && paramsRaw[0] == '?') {
+      final modes = paramsRaw.substring(1).split(';');
+      for (final rawMode in modes) {
+        final mode = int.tryParse(rawMode);
+        if (mode == null) continue;
+        if (mode == 25) {
+          if (command == 'h') cursorVisible = true;
+          if (command == 'l') cursorVisible = false;
+        } else if (mode == 1049 || mode == 47 || mode == 1047) {
+          if (command == 'h' && !altScreenActive) {
+            altScreenActive = true;
+            _altRows
+              ..clear()
+              ..add(<({int rune, TextStyle style})>[]);
+            _altRow = 0;
+            _altCol = 0;
+          } else if (command == 'l' && altScreenActive) {
+            altScreenActive = false;
+            _altRows.clear();
+            _altRow = 0;
+            _altCol = 0;
+          }
+        }
+      }
+      return;
+    }
+    if (paramsRaw.isNotEmpty && '<=>'.contains(paramsRaw[0])) return;
+    if (command == 'm') {
+      _applySgr(paramsRaw);
+      return;
+    }
+    if (altScreenActive) {
+      _controlAlt(command, paramsRaw);
+      return;
+    }
+    final parts = paramsRaw.split(';');
+    final param = int.tryParse(parts.first) ?? 0;
     final distance = math.max(1, param);
     final colLimit = maxColumn;
     switch (command) {
+      case 'A':
+        _row = math.max(0, _row - distance);
+      case 'B':
+        _row = math.min(_screenRows - 1, _row + distance);
+        _ensureScreenRow(_row);
       case 'C':
       case 'a':
+        final row = _activeRow;
         if (colLimit == null) {
           final maxJump = math.min(
             _maxPaddingCells,
-            math.max(0, _maxLinePaddingCells - _linePaddingCells),
+            math.max(0, _maxLinePaddingCells - row.paddingCells),
           );
-          final maxColumnPos = _line.length + maxJump;
+          final maxColumnPos = row.cells.length + maxJump;
           if (column < maxColumnPos) {
             column += math.min(distance, maxColumnPos - column);
           }
@@ -927,40 +1316,220 @@ class _AnsiLineBuffer {
         }
       case 'D':
         column = math.max(0, column - distance);
+      case 'E':
+        _row = math.min(_screenRows - 1, _row + distance);
+        _ensureScreenRow(_row);
+        column = 0;
+      case 'F':
+        _row = math.max(0, _row - distance);
+        column = 0;
       case 'G':
       case '`':
+        final row = _activeRow;
         if (colLimit == null) {
           final maxJump = math.min(
             _maxPaddingCells,
-            math.max(0, _maxLinePaddingCells - _linePaddingCells),
+            math.max(0, _maxLinePaddingCells - row.paddingCells),
           );
-          column = math.min(distance - 1, _line.length + maxJump);
+          column = math.min(distance - 1, row.cells.length + maxJump);
         } else {
           column = math.min(colLimit - 1, distance - 1);
+        }
+      case 'd':
+        _row = math.min(_screenRows - 1, math.max(0, distance - 1));
+        _ensureScreenRow(_row);
+      case 'H':
+      case 'f':
+        final rowParam = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 1) : 1;
+        final colParam = parts.length > 1 ? (int.tryParse(parts[1]) ?? 1) : 1;
+        _row = math.min(_screenRows - 1, math.max(0, rowParam - 1));
+        _ensureScreenRow(_row);
+        final targetCol = math.max(0, colParam - 1);
+        column = colLimit == null
+            ? math.min(targetCol, _activeCells.length + _maxPaddingCells)
+            : math.min(colLimit - 1, targetCol);
+      case 's':
+        _savedRow = _row;
+        _savedColumn = column;
+      case 'u':
+        _row = _savedRow.clamp(0, _screenRows - 1);
+        _ensureScreenRow(_row);
+        column = _savedColumn;
+      case 'P':
+        final row = _activeRow;
+        if (column < row.cells.length) {
+          final end = math.min(row.cells.length, column + distance);
+          row.cells.removeRange(column, end);
+          row.invalidate();
+        }
+      case '@':
+        final row = _activeRow;
+        if (column <= row.cells.length) {
+          final insertCount = math.min(distance, _maxPaddingCells);
+          final blank = (rune: 0x20, style: _currentStyle);
+          row.cells.insertAll(column, List.filled(insertCount, blank));
+          if (colLimit != null && row.cells.length > colLimit) {
+            row.cells.length = colLimit;
+          }
+          row.invalidate();
+        }
+      case 'L':
+        _ensureScreenRow(_row);
+        final insertCount = math.min(distance, _screenRows);
+        for (var i = 0; i < insertCount; i++) {
+          _screen.insert(_row, _ScreenRow());
+          if (_screen.length > _screenRows) _screen.removeLast();
+        }
+      case 'M':
+        if (_row < _screen.length) {
+          final end = math.min(_screen.length, _row + distance);
+          _screen.removeRange(_row, end);
+          if (_screen.isEmpty) _screen.add(_ScreenRow());
+          if (_row >= _screen.length) _row = _screen.length - 1;
         }
       case 'K':
         eraseLine(param);
       case 'X':
-        _eraseCells(column, column + math.min(distance, _line.length));
+        _eraseCells(column, column + math.min(distance, _activeCells.length));
       case 'J':
         switch (param) {
           case 0:
             eraseLine(0);
+            for (var r = _row + 1; r < _screen.length; r++) {
+              _screen[r]
+                ..cells.clear()
+                ..paddingCells = 0
+                ..invalidate();
+            }
           case 1:
             _clearHistory();
+            for (var r = 0; r < _row && r < _screen.length; r++) {
+              _screen[r]
+                ..cells.clear()
+                ..paddingCells = 0
+                ..invalidate();
+            }
             eraseLine(1);
           case 2:
             _clearHistory();
-            _line.clear();
-            _linePaddingCells = 0;
-            _tail = null;
-            progressUpdate = false;
-            column = 0;
+            _clearMainScreen();
           case 3:
             _clearHistory();
         }
-      case 'm':
-        _applySgr(paramsRaw);
+    }
+  }
+
+  void _controlAlt(String command, String paramsRaw) {
+    final parts = paramsRaw.split(';');
+    final p1 = int.tryParse(parts.first) ?? 0;
+    final p2 = parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0;
+    final dist = math.max(1, p1);
+    final colLimit = maxColumn ?? _maxColumn;
+    switch (command) {
+      case 'A':
+        _altRow = math.max(0, _altRow - dist);
+      case 'B':
+        _altRow = math.min(screenRows - 1, _altRow + dist);
+        _ensureAltRow(_altRow);
+      case 'C':
+      case 'a':
+        _altCol = math.min(colLimit - 1, _altCol + dist);
+      case 'D':
+        _altCol = math.max(0, _altCol - dist);
+      case 'E':
+        _altRow = math.min(screenRows - 1, _altRow + dist);
+        _altCol = 0;
+        _ensureAltRow(_altRow);
+      case 'F':
+        _altRow = math.max(0, _altRow - dist);
+        _altCol = 0;
+      case 'G':
+      case '`':
+        _altCol = math.min(colLimit - 1, math.max(0, dist - 1));
+      case 'd':
+        _altRow = math.min(screenRows - 1, math.max(0, dist - 1));
+        _ensureAltRow(_altRow);
+      case 'H':
+      case 'f':
+        _altRow = math.min(screenRows - 1, math.max(0, math.max(1, p1) - 1));
+        _altCol = math.min(colLimit - 1, math.max(0, math.max(1, p2) - 1));
+        _ensureAltRow(_altRow);
+      case 's':
+        _savedAltRow = _altRow;
+        _savedAltCol = _altCol;
+      case 'u':
+        _altRow = _savedAltRow.clamp(0, screenRows - 1);
+        _altCol = _savedAltCol.clamp(0, colLimit - 1);
+      case 'K':
+        _ensureAltRow(_altRow);
+        final row = _altRows[_altRow];
+        switch (p1) {
+          case 0:
+            if (_altCol < row.length) row.length = _altCol;
+          case 1:
+            final blank = (rune: 0x20, style: _currentStyle);
+            for (var i = 0; i <= _altCol && i < row.length; i++) {
+              row[i] = blank;
+            }
+          case 2:
+            row.clear();
+        }
+      case 'J':
+        switch (p1) {
+          case 0:
+            if (_altRow < _altRows.length) {
+              final row = _altRows[_altRow];
+              if (_altCol < row.length) row.length = _altCol;
+              for (var r = _altRow + 1; r < _altRows.length; r++) {
+                _altRows[r].clear();
+              }
+            }
+          case 1:
+            for (var r = 0; r < _altRow && r < _altRows.length; r++) {
+              _altRows[r].clear();
+            }
+            if (_altRow < _altRows.length) {
+              final row = _altRows[_altRow];
+              final blank = (rune: 0x20, style: _currentStyle);
+              for (var i = 0; i <= _altCol && i < row.length; i++) {
+                row[i] = blank;
+              }
+            }
+          case 2:
+          case 3:
+            _altRows
+              ..clear()
+              ..add(<({int rune, TextStyle style})>[]);
+            _altRow = 0;
+            _altCol = 0;
+        }
+      case 'P':
+        if (_altRow < _altRows.length) {
+          final row = _altRows[_altRow];
+          if (_altCol < row.length) {
+            row.removeRange(_altCol, math.min(row.length, _altCol + dist));
+          }
+        }
+      case '@':
+        _ensureAltRow(_altRow);
+        final row = _altRows[_altRow];
+        if (_altCol <= row.length) {
+          final blank = (rune: 0x20, style: _currentStyle);
+          row.insertAll(_altCol, List.filled(math.min(dist, _maxPaddingCells), blank));
+          if (row.length > colLimit) row.length = colLimit;
+        }
+      case 'L':
+        _ensureAltRow(_altRow);
+        for (var i = 0; i < math.min(dist, screenRows); i++) {
+          _altRows.insert(_altRow, <({int rune, TextStyle style})>[]);
+          if (_altRows.length > screenRows) _altRows.removeLast();
+        }
+      case 'M':
+        if (_altRow < _altRows.length) {
+          final end = math.min(_altRows.length, _altRow + dist);
+          _altRows.removeRange(_altRow, end);
+          if (_altRows.isEmpty) _altRows.add(<({int rune, TextStyle style})>[]);
+        }
     }
   }
 

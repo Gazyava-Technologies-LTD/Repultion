@@ -1,3 +1,5 @@
+import '../../l10n/messages.dart';
+
 String formatTokenCount(int n) {
   if (n >= 999500) {
     return '${(n / 1000000).toStringAsFixed(1)}M';
@@ -89,36 +91,83 @@ class StepTokenUsage {
         llmCalls: llmCalls + other.llmCalls,
       );
 
-  String get compactLabel {
+  String get compactLabel => compactLabelFor('en');
+
+  String compactLabelFor(String language) {
+    final inUnit = switch (language) {
+      'ru' => 'вх',
+      'lv' => 'iev',
+      _ => 'in',
+    };
+    final outUnit = switch (language) {
+      'ru' => 'исх',
+      'lv' => 'izv',
+      _ => 'out',
+    };
     final parts = <String>[
-      if (totalInputTokens > 0) '${formatTokenCount(totalInputTokens)} in',
+      if (totalInputTokens > 0) '${formatTokenCount(totalInputTokens)} $inUnit',
       if (effectiveOutputTokens > 0)
-        '${formatTokenCount(effectiveOutputTokens)} out',
+        '${formatTokenCount(effectiveOutputTokens)} $outUnit',
     ];
     final base = parts.join(' · ');
     if (llmCalls > 1 && base.isNotEmpty) {
-      return '$base · $llmCalls calls';
+      final callsLabel = switch (language) {
+        'ru' =>
+          '$llmCalls ${russianPlural(llmCalls, one: 'вызов', few: 'вызова', many: 'вызовов')}',
+        'lv' => '$llmCalls izs.',
+        _ => '$llmCalls calls',
+      };
+      return '$base · $callsLabel';
     }
     return base;
   }
 
-  String get tooltipText {
+  String get tooltipText => tooltipTextFor('en');
+
+  String tooltipTextFor(String language) {
     final lines = <String>[
-      if (llmCalls > 1) 'Full turn ($llmCalls LLM calls):' else 'LLM call:',
-      'Input (new): ${formatTokenCount(inputTokens)} ($inputTokens)',
+      if (llmCalls > 1)
+        translate(language, 'Full turn ({0} LLM calls):', [llmCalls])
+      else
+        translate(language, 'LLM call:'),
+      translate(language, 'Input (new): {0} ({1})', [
+        formatTokenCount(inputTokens),
+        inputTokens,
+      ]),
       if (cacheReadTokens > 0)
-        'Input (cached): ${formatTokenCount(cacheReadTokens)} ($cacheReadTokens)',
+        translate(language, 'Input (cached): {0} ({1})', [
+          formatTokenCount(cacheReadTokens),
+          cacheReadTokens,
+        ]),
       if (cacheWriteTokens > 0)
-        'Cache write: ${formatTokenCount(cacheWriteTokens)} ($cacheWriteTokens)',
-      'Output: ${formatTokenCount(effectiveOutputTokens)} ($effectiveOutputTokens)',
+        translate(language, 'Cache write: {0} ({1})', [
+          formatTokenCount(cacheWriteTokens),
+          cacheWriteTokens,
+        ]),
+      translate(language, 'Output: {0} ({1})', [
+        formatTokenCount(effectiveOutputTokens),
+        effectiveOutputTokens,
+      ]),
       if (thinkingOutputTokens > 0)
-        'Thinking: ${formatTokenCount(thinkingOutputTokens)} ($thinkingOutputTokens)',
+        translate(language, 'Thinking: {0} ({1})', [
+          formatTokenCount(thinkingOutputTokens),
+          thinkingOutputTokens,
+        ]),
       if (responseOutputTokens > 0 &&
           responseOutputTokens != effectiveOutputTokens)
-        'Response: ${formatTokenCount(responseOutputTokens)} ($responseOutputTokens)',
+        translate(language, 'Response: {0} ({1})', [
+          formatTokenCount(responseOutputTokens),
+          responseOutputTokens,
+        ]),
       if (toolCallOutputTokens > 0)
-        'Tool calls: ${formatTokenCount(toolCallOutputTokens)} ($toolCallOutputTokens)',
-      'Total (in + cached + out): ${formatTokenCount(totalTokens)} ($totalTokens)',
+        translate(language, 'Tool calls: {0} ({1})', [
+          formatTokenCount(toolCallOutputTokens),
+          toolCallOutputTokens,
+        ]),
+      translate(language, 'Total (in + cached + out): {0} ({1})', [
+        formatTokenCount(totalTokens),
+        totalTokens,
+      ]),
     ];
     return lines.join('\n');
   }

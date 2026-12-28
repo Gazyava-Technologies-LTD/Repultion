@@ -60,6 +60,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
     this.onRevertHunk,
     this.scrollController,
     this.padding = EdgeInsets.zero,
+    this.wrapLines = false,
   });
 
   final List<ReviewDiffFile> files;
@@ -78,6 +79,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
   final void Function(String uri, int hunkIndex)? onRevertHunk;
   final ScrollController? scrollController;
   final EdgeInsets padding;
+  final bool wrapLines;
 
   @override
   State<VirtualizedReviewDiffList> createState() =>
@@ -724,7 +726,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       slivers.add(
         SliverPadding(
           padding: hPad,
-          sliver: hasActiveCommentInFile
+          sliver: hasActiveCommentInFile || widget.wrapLines
               ? SliverList.builder(
                   itemCount: visible.length,
                   addAutomaticKeepAlives: false,
@@ -842,6 +844,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       gutterStyle: gutterStyle,
       codeStyle: codeStyle,
       height: rowH,
+      wrapLines: widget.wrapLines,
       onToggleComment: lineNo != null
           ? () => setState(() {
               if (isCommenting) {

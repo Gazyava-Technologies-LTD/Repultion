@@ -181,9 +181,9 @@ Future<void> revealPathInFileManager(
       );
       if (ok == true) return;
     } on MissingPluginException {
-      // Fall back to explorer.exe when running without the Windows runner host.
+      // ignore-silent-catch: fall back to explorer.exe without Windows runner host.
     } on PlatformException {
-      // Fall back to explorer.exe on channel errors.
+      // ignore-silent-catch: fall back to explorer.exe on channel errors.
     }
   }
   await startDetachedProcess(cmd.executable, cmd.arguments, starter: starter);
@@ -360,10 +360,13 @@ class DesktopService {
     final volume = (_settings.geminiUserSettings.agentSoundVolume / 100.0)
         .clamp(0.0, 1.0);
     if (volume <= 0.0) return;
-    _backend.playNotificationSound(
+    final played = _backend.playNotificationSound(
       isPermission ? 'actionRequired' : 'cascadeDone',
       volume: volume,
     );
+    if (!played) {
+      unawaited(SystemSound.play(SystemSoundType.alert));
+    }
   }
 
   void triggerNotification({
