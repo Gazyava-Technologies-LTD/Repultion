@@ -370,6 +370,9 @@ class AgyController extends ControllerNotifications
     if (_session.disposed) return;
     clearBase64DecodeCache();
     pluginController.marketplace.clearCache();
+    if (includeLiveImages) {
+      conversationState.conversationCache.clear();
+    }
     try {
       final imageCache = PaintingBinding.instance.imageCache;
       imageCache.clear();

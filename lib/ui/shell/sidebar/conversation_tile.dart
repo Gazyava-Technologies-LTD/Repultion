@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import '../../../l10n/strings.dart';
 import '../../design/design.dart';
@@ -48,8 +50,46 @@ class SidebarConversationTile extends StatefulWidget {
 }
 
 class _SidebarConversationTileState extends State<SidebarConversationTile> {
+  static const Duration _prefetchDelay = Duration(milliseconds: 180);
+
   bool hovered = false;
   bool focused = false;
+  Timer? _prefetchTimer;
+
+  void _cancelPrefetch() {
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
+  }
+
+  void _schedulePrefetch() {
+    _cancelPrefetch();
+    if (widget.selected || !widget.controller.serverStatus.isRunning) return;
+    final cascadeId = widget.item.cascadeId;
+    if (cascadeId.isEmpty) return;
+    _prefetchTimer = Timer(_prefetchDelay, () {
+      _prefetchTimer = null;
+      if (!mounted || widget.selected || widget.item.cascadeId != cascadeId) {
+        return;
+      }
+      unawaited(widget.controller.prefetchConversation(cascadeId));
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant SidebarConversationTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selected ||
+        widget.item.cascadeId != oldWidget.item.cascadeId ||
+        !identical(widget.controller, oldWidget.controller)) {
+      _cancelPrefetch();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelPrefetch();
+    super.dispose();
+  }
 
   void _openMenuFromKeyboard() {
     final box = context.findRenderObject() as RenderBox?;
@@ -202,8 +242,10 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           child: MouseRegion(
             onEnter: (_) {
               if (!hovered) setState(() => hovered = true);
+              _schedulePrefetch();
             },
             onExit: (_) {
+              _cancelPrefetch();
               if (hovered) setState(() => hovered = false);
             },
             child: GestureDetector(

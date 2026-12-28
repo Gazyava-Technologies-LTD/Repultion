@@ -49,10 +49,20 @@ class SplitChatController {
     final context = _session.serverContext;
     final revision = ++_state.splitSelectionRevision;
     final switching = _state.splitCascadeId != cascadeId;
+    final hydratedSteps = switching && _state.activeCascadeId != cascadeId
+        ? _state.conversationCache
+              .get(cascadeId, serverContext: context)
+              ?.steps
+        : null;
+    final restoredFromCache =
+        hydratedSteps != null && hydratedSteps.isNotEmpty;
     _state.optimisticSplitStep = null;
     _state.splitCascadeId = cascadeId;
     _state.splitIsSideQuestion = isSideQuestion;
     _state.splitStepsByIndex.clear();
+    if (restoredFromCache) {
+      _state.splitStepsByIndex.addAll(hydratedSteps);
+    }
     _state.invalidateSteps(split: true);
     if (switching) _releaseInactiveCaches();
     _notify({ChangeSlice.splitConversation}, shellVisible: true);
@@ -64,21 +74,42 @@ class SplitChatController {
         !_session.disposed &&
         context == _session.serverContext &&
         _state.splitSelectionRevision == revision;
+    final preLoad = restoredFromCache
+        ? Map<int, ChatStep>.of(_state.splitStepsByIndex)
+        : null;
     try {
       final rawSteps = await _history.readTrajectoryHistory(
         cascadeId,
         isCurrent: isCurrent,
+        joinPrefetch: switching,
       );
       if (!isCurrent()) {
         return;
       }
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
-      final observedTurn = _history.mergeTrajectoryHistory(
-        _state.splitStepsByIndex,
-        rawSteps,
-        cascadeId: cascadeId,
-      );
+      final bool observedTurn;
+      if (preLoad != null) {
+        final allowPrune =
+            _state.stateFor(cascadeId).idle &&
+            _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty != true;
+        observedTurn = _history
+            .reconcileCachedTrajectoryHistory(
+              _state.splitStepsByIndex,
+              rawSteps,
+              cascadeId: cascadeId,
+              preLoad: preLoad,
+              isCloud: _state.isCloudConversation(cascadeId),
+              allowPruneTrailing: allowPrune,
+            )
+            .observedTurn;
+      } else {
+        observedTurn = _history.mergeTrajectoryHistory(
+          _state.splitStepsByIndex,
+          rawSteps,
+          cascadeId: cascadeId,
+        );
+      }
       if (observedTurn) {
         final observedTurns = _queue.observedPendingTurns(
           cascadeId,

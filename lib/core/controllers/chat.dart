@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../agy_ffi.dart' show kLanguageServerService;
+import '../chat/cache.dart';
 import '../chat/drafts.dart';
 import '../chat/history.dart';
 import '../chat/interaction_decision.dart';
@@ -410,10 +411,30 @@ class ChatController {
     };
   }
 
+  void _snapshotActiveConversation(String cascadeId) {
+    if (_state.activeStepsByIndex.isEmpty) return;
+    _state.conversationCache.put(
+      cascadeId,
+      ConversationSnapshot(
+        serverContext: _session.serverContext,
+        steps: _state.activeStepsByIndex,
+        stepTokenUsage: _state.stepTokenUsage,
+        genCallUsage: _state.genCallUsage,
+        contextUsage: _state.activeContextUsage,
+        diffs: _state.activeDiffs,
+        lastWaitingStepIndex: _state.lastWaitingStepIndex,
+      ),
+    );
+  }
+
+  Future<void> prefetchConversation(String cascadeId) =>
+      _history.prefetchConversation(cascadeId);
+
   Future<void> selectConversation(String cascadeId) async {
     if (!_session.serverStatus.isRunning) return;
     _recordBreadcrumb('select_conversation:$cascadeId');
     _trajectory.cancelCloudSync();
+    final context = _session.serverContext;
     final revision = ++_state.activeSelectionRevision;
     final prevId = _state.activeCascadeId;
     final prevIsCloud = _state.activeIsCloud;
@@ -421,24 +442,40 @@ class ChatController {
     final promotingDraft =
         prevId == null && _pendingDraftPromotionCascadeId == cascadeId;
     _pendingDraftPromotionCascadeId = null;
+    if (switching && prevId != null && _state.activeStepsByIndex.isNotEmpty) {
+      _snapshotActiveConversation(prevId);
+    }
+    final cached = switching
+        ? _state.conversationCache.get(cascadeId, serverContext: context)
+        : null;
+    final restoredFromCache = cached != null && cached.steps.isNotEmpty;
     _state.activeCascadeId = cascadeId;
     if (switching && !promotingDraft) {
       _state.localPermissionPreset = null;
     }
-    _state.loadingConversation = true;
+    _state.loadingConversation = !restoredFromCache;
     _state.activeStepsByIndex.clear();
+    if (restoredFromCache) {
+      _state.activeStepsByIndex.addAll(cached.steps);
+    }
     _state.invalidateSteps(split: false);
     _state.optimisticUserStep = null;
     _state.stepTokenUsage.clear();
     _state.genCallUsage.clear();
+    if (restoredFromCache) {
+      _state.stepTokenUsage.addAll(cached.stepTokenUsage);
+      _state.genCallUsage.addAll(cached.genCallUsage);
+    }
     _state.diffRequest++;
-    _state.activeDiffs = const [];
+    _state.activeDiffs = restoredFromCache ? cached.diffs : const [];
     _state.clearActiveBackgroundTasks();
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;
-    _state.activeContextUsage = null;
+    _state.activeContextUsage = restoredFromCache ? cached.contextUsage : null;
     _state.activeExecutionStatus = '';
-    _state.lastWaitingStepIndex = -1;
+    _state.lastWaitingStepIndex = restoredFromCache
+        ? cached.lastWaitingStepIndex
+        : -1;
     if (switching) {
       _onActiveConversationChanged?.call(cascadeId);
       _releaseInactiveCaches();
@@ -446,36 +483,64 @@ class ChatController {
     if (_state.activeIsCloud != prevIsCloud) {
       unawaited(_refreshSlashCommands());
     }
-    _notify({ChangeSlice.mainConversation}, shellVisible: true);
+    _notify({
+      ChangeSlice.mainConversation,
+      if (restoredFromCache && cached.diffs.isNotEmpty) ChangeSlice.workspace,
+    }, shellVisible: true);
     _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
-    final context = _session.serverContext;
     final startEpoch = _queue.agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId);
+    if (restoredFromCache) {
+      unawaited(_callRefreshActiveDiffs());
+      unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
+    }
 
     bool isCurrent() =>
         !_session.disposed &&
         context == _session.serverContext &&
         _state.activeSelectionRevision == revision;
+    final preLoad = restoredFromCache
+        ? Map<int, ChatStep>.of(_state.activeStepsByIndex)
+        : null;
     var observedTurn = false;
+    var reconciledChanged = false;
     try {
       final rawSteps = await _history.readTrajectoryHistory(
         cascadeId,
         isCurrent: isCurrent,
+        joinPrefetch: switching,
       );
       if (!isCurrent()) return;
-      observedTurn = _history.mergeTrajectoryHistory(
-        _state.activeStepsByIndex,
-        rawSteps,
-        cascadeId: cascadeId,
-      );
+      if (preLoad != null) {
+        final allowPrune =
+            _state.stateFor(cascadeId).idle &&
+            _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty != true;
+        final result = _history.reconcileCachedTrajectoryHistory(
+          _state.activeStepsByIndex,
+          rawSteps,
+          cascadeId: cascadeId,
+          preLoad: preLoad,
+          isCloud: _readActiveIsCloud(),
+          allowPruneTrailing: allowPrune,
+        );
+        reconciledChanged = result.changed;
+        observedTurn = result.observedTurn;
+      } else {
+        observedTurn = _history.mergeTrajectoryHistory(
+          _state.activeStepsByIndex,
+          rawSteps,
+          cascadeId: cascadeId,
+        );
+      }
+      var maxWaiting = -1;
       for (final entry in _state.activeStepsByIndex.entries) {
-        if (entry.value.waitingForInteraction &&
-            entry.key > _state.lastWaitingStepIndex) {
-          _state.lastWaitingStepIndex = entry.key;
+        if (entry.value.waitingForInteraction && entry.key > maxWaiting) {
+          maxWaiting = entry.key;
         }
       }
+      _state.lastWaitingStepIndex = maxWaiting;
       _state.failedHistoryLoads.remove(cascadeId);
     } catch (e) {
       _reportCaught('SELECT_CONVERSATION', e);
@@ -515,17 +580,25 @@ class ChatController {
     final pendingChanged =
         hadPendingTurns !=
         (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
-    unawaited(_callRefreshActiveDiffs());
-    unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
+    if (!restoredFromCache || reconciledChanged) {
+      unawaited(_callRefreshActiveDiffs());
+      unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
+    }
+    _snapshotActiveConversation(cascadeId);
     if (_readActiveIsCloud()) {
       _trajectory.ensureCloudSyncTimer(cascadeId);
     }
-    _notify({
-      ChangeSlice.mainConversation,
-      if (observedTurn && _state.splitCascadeId == cascadeId)
-        ChangeSlice.splitConversation,
-      if (pendingChanged) ChangeSlice.sidebar,
-    });
+    if (!restoredFromCache ||
+        reconciledChanged ||
+        observedTurn ||
+        pendingChanged) {
+      _notify({
+        ChangeSlice.mainConversation,
+        if (observedTurn && _state.splitCascadeId == cascadeId)
+          ChangeSlice.splitConversation,
+        if (pendingChanged) ChangeSlice.sidebar,
+      });
+    }
   }
 
   void dismissOpenElsewhereBanner() {
@@ -537,12 +610,17 @@ class ChatController {
   Future<void> reloadActiveConversation() async {
     final cid = _state.activeCascadeId;
     if (cid == null || !_session.serverStatus.isRunning) return;
+    _state.conversationCache.remove(cid);
     await _callSelectConversation(cid);
   }
 
   void startNewDraft({ProjectItem? project, bool preserveDraft = false}) {
     _stopWatch('agent_state');
     _trajectory.cancelCloudSync();
+    final prevId = _state.activeCascadeId;
+    if (prevId != null && _state.activeStepsByIndex.isNotEmpty) {
+      _snapshotActiveConversation(prevId);
+    }
     final currentKey = _drafts.draftKey(null);
     final hasUnsentDraft =
         _drafts.draftTexts.containsKey(currentKey) ||
@@ -737,6 +815,7 @@ class ChatController {
         return false;
       }
       _state.clearInteractionsFor(id, fromStepIndex: stepIndex);
+      _state.conversationCache.remove(id);
       _state.resetSummaryStepCount(id, 0);
       _queue.knownSteps.remove(id);
       final reloads = <Future<void>>[_callSelectConversation(id)];
@@ -1035,6 +1114,7 @@ class ChatController {
       await _rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
       if (!isCurrent()) return;
       _state.streamedSummaries.remove(cascadeId);
+      _state.conversationCache.remove(cascadeId);
       _state.sessionCloudConversations.remove(cascadeId);
       _state.trajectoryIdsByCascadeId.remove(cascadeId);
       _state.unresolvedTrajectoryIds.remove(cascadeId);
@@ -1061,6 +1141,7 @@ class ChatController {
       if (_state.splitCascadeId == cascadeId) _closeSplitConversation();
       if (_state.activeCascadeId == cascadeId) {
         _callStartNewDraft(preserveDraft: true);
+        _state.conversationCache.remove(cascadeId);
       }
       _notify({ChangeSlice.sidebar, ChangeSlice.conversation});
       if (isCurrent()) await _refreshConversations();
@@ -1450,6 +1531,8 @@ class ChatController {
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;
     _state.activeStepsByIndex.clear();
+    _state.conversationCache.clear();
+    _history.clearPrefetches();
     _state.invalidateSteps(split: false);
     _state.optimisticUserStep = null;
     _state.stepTokenUsage.clear();

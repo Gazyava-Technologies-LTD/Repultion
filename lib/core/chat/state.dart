@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import '../session.dart';
+import 'cache.dart';
 
 Object? _normalizeJson(Object? value) {
   if (value is Map) {
@@ -131,6 +132,31 @@ bool runStatusIsActive(String status) {
   return normalized.isNotEmpty &&
       normalized != 'UNSPECIFIED' &&
       !runStatusIsIdle(status);
+}
+
+/// Returns true when a Cloud snapshot step lags behind a fresher step already
+/// received via `StreamAgentStateUpdates`.
+bool isCloudStepRegression(ChatStep existing, ChatStep incoming) {
+  if (ChatStep.isTerminalStepStatus(existing.status) &&
+      !ChatStep.isTerminalStepStatus(incoming.status)) {
+    return true;
+  }
+  if (existing.kind != incoming.kind) return false;
+  if (existing.completedAt != null && incoming.completedAt == null) {
+    return true;
+  }
+  final existingText = existing.text.trim();
+  final incomingText = incoming.text.trim();
+  if (existingText.isNotEmpty && incomingText.length < existingText.length) {
+    return true;
+  }
+  final existingThinking = existing.thinking.trim();
+  final incomingThinking = incoming.thinking.trim();
+  if (existingThinking.isNotEmpty &&
+      incomingThinking.length < existingThinking.length) {
+    return true;
+  }
+  return false;
 }
 
 class ConversationState {
@@ -281,6 +307,9 @@ class ConversationState {
 
   final SplayTreeMap<int, ChatStep> activeStepsByIndex =
       SplayTreeMap<int, ChatStep>();
+
+  final ConversationSnapshotCache conversationCache =
+      ConversationSnapshotCache();
 
   ChatStep? optimisticUserStep;
 

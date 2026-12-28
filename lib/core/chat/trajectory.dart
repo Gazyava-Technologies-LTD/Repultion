@@ -122,29 +122,6 @@ class TrajectoryController {
     });
   }
 
-  static bool _isCloudStepRegression(ChatStep existing, ChatStep incoming) {
-    if (ChatStep.isTerminalStepStatus(existing.status) &&
-        !ChatStep.isTerminalStepStatus(incoming.status)) {
-      return true;
-    }
-    if (existing.kind != incoming.kind) return false;
-    if (existing.completedAt != null && incoming.completedAt == null) {
-      return true;
-    }
-    final existingText = existing.text.trim();
-    final incomingText = incoming.text.trim();
-    if (existingText.isNotEmpty && incomingText.length < existingText.length) {
-      return true;
-    }
-    final existingThinking = existing.thinking.trim();
-    final incomingThinking = incoming.thinking.trim();
-    if (existingThinking.isNotEmpty &&
-        incomingThinking.length < existingThinking.length) {
-      return true;
-    }
-    return false;
-  }
-
   Future<void> syncActiveTrajectory(
     String cascadeId, {
     bool force = false,
@@ -199,7 +176,7 @@ class TrajectoryController {
             final prevStep = previous[i];
             if (isCloud &&
                 prevStep != null &&
-                _isCloudStepRegression(prevStep, step)) {
+                isCloudStepRegression(prevStep, step)) {
               cloudSnapshotLagsStream = true;
               continue;
             }

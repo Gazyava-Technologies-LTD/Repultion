@@ -74,6 +74,9 @@ class AgentChecklistItem {
   int get hashCode => Object.hash(title, status);
 }
 
+final _kToolNameSepPattern = RegExp(r'[_-]');
+final _kCompactStepPattern = RegExp(r'[\s_-]+');
+
 String _normalizeToolName(String raw) {
   var name = raw.trim();
   final colon = name.lastIndexOf(':');
@@ -84,7 +87,7 @@ String _normalizeToolName(String raw) {
   if (dot >= 0 && dot + 1 < name.length) {
     name = name.substring(dot + 1);
   }
-  return name.toLowerCase().replaceAll(RegExp(r'[_-]'), '');
+  return name.toLowerCase().replaceAll(_kToolNameSepPattern, '');
 }
 
 bool _isStepsToolName(String normalized) => const {
@@ -144,7 +147,7 @@ String _normalizeChecklistStatus(Object? raw, {Map? item}) {
   }
   final text = raw?.toString().trim() ?? '';
   if (text.isNotEmpty) {
-    final compact = text.toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+    final compact = text.toLowerCase().replaceAll(_kCompactStepPattern, '');
     if (compact.contains('inprogress') ||
         compact.contains('running') ||
         compact.contains('active') ||

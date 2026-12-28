@@ -272,6 +272,9 @@ mixin ChatApi {
   Future<void> selectConversation(String cascadeId) =>
       chatController.selectConversation(cascadeId);
 
+  Future<void> prefetchConversation(String cascadeId) =>
+      chatController.prefetchConversation(cascadeId);
+
   void dismissOpenElsewhereBanner() =>
       chatController.dismissOpenElsewhereBanner();
 
