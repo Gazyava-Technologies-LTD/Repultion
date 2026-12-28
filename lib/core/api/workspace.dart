@@ -222,6 +222,9 @@ mixin WorkspaceApi {
   Future<void> resizeTerminal(String terminalId, int cols, int rows) =>
       terminalController.resizeTerminal(terminalId, cols, rows);
 
+  void clearTerminalOutput(String terminalId) =>
+      terminalController.clearTerminalOutput(terminalId);
+
   bool canSendTerminalInput(String terminalId) =>
       terminalController.canSendTerminalInput(terminalId);
 

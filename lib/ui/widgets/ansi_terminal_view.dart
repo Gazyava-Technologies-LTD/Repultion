@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart'
+    show GestureBinding, PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -102,6 +104,7 @@ class AnsiTerminalView extends StatefulWidget {
     this.onResize,
     this.fontSize = 12.0,
     this.scrollController,
+    this.searchRequests,
   });
 
   final String output;
@@ -109,6 +112,9 @@ class AnsiTerminalView extends StatefulWidget {
   final void Function(int cols, int rows)? onResize;
   final double fontSize;
   final ScrollController? scrollController;
+
+  /// Each notification opens the in-terminal find bar.
+  final Listenable? searchRequests;
 
   @override
   State<AnsiTerminalView> createState() => _AnsiTerminalViewState();
@@ -136,6 +142,117 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   bool _focused = false;
   int _focusRevision = 0;
   String? _selectedText;
+  final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
+  bool _searchOpen = false;
+  List<int> _matches = const [];
+  int _matchCursor = 0;
+  bool _pendingSearchScroll = false;
+  (int, int) _barState = (0, 0);
+
+  void _openSearch() {
+    if (!mounted) return;
+    setState(() {
+      _searchOpen = true;
+      _pendingSearchScroll = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_searchOpen) return;
+      _searchFocus.requestFocus();
+      _searchCtrl.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _searchCtrl.text.length,
+      );
+    });
+  }
+
+  void _closeSearch() {
+    setState(() {
+      _searchOpen = false;
+      _matches = const [];
+      _matchCursor = 0;
+      _barState = (0, 0);
+    });
+    if (widget.onSendInput != null) _focusNode.requestFocus();
+  }
+
+  void _stepMatch(int delta) {
+    if (_matches.isEmpty) return;
+    setState(() {
+      _matchCursor = (_matchCursor + delta) % _matches.length;
+      _pendingSearchScroll = true;
+    });
+  }
+
+  void _scrollToLine(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients || _lineHeight <= 0) return;
+      final position = _scrollCtrl.position;
+      _scrollRevision++;
+      final target = index * _lineHeight - position.viewportDimension / 2;
+      _scrollCtrl.jumpTo(
+        target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      );
+    });
+  }
+
+  List<int> _findMatches(_AnsiLineBuffer buffer, int lineCount) {
+    final query = _searchCtrl.text.toLowerCase();
+    if (query.isEmpty) return const [];
+    return [
+      for (var i = 0; i < lineCount; i++)
+        if (buffer.plainLineText(i).toLowerCase().contains(query)) i,
+    ];
+  }
+
+  /// Wraps a pasted block in bracketed-paste markers when the PTY app asked
+  /// for them (`CSI ? 2004 h`) so editors and shells do not run each line.
+  String _encodePaste(String text) {
+    final normalized = text.replaceAll('\r\n', '\r').replaceAll('\n', '\r');
+    if (_buffer?.bracketedPaste != true) return normalized;
+    final safe = normalized.replaceAll('\x1b[201~', '');
+    return '\x1b[200~$safe\x1b[201~';
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    final sendInput = widget.onSendInput;
+    final buffer = _buffer;
+    if (event is! PointerScrollEvent ||
+        sendInput == null ||
+        buffer == null ||
+        !buffer.altScreenActive) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (resolved) {
+      final scroll = resolved as PointerScrollEvent;
+      final dy = scroll.scrollDelta.dy;
+      if (dy == 0) return;
+      final up = dy < 0;
+      if (buffer.mouseReporting) {
+        final pad = 12.0;
+        final col = _charWidth > 0
+            ? ((scroll.localPosition.dx - pad) / _charWidth).floor() + 1
+            : 1;
+        final row = _lineHeight > 0
+            ? ((scroll.localPosition.dy - pad) / _lineHeight).floor() + 1
+            : 1;
+        final c = col.clamp(1, 223);
+        final r = row.clamp(1, 223);
+        final button = up ? 64 : 65;
+        sendInput(
+          buffer.sgrMouse
+              ? '\x1b[<$button;$c;${r}M'
+              : '\x1b[M${String.fromCharCodes([32 + button, 32 + c, 32 + r])}',
+        );
+      } else {
+        // Alternate-scroll: map the wheel to cursor keys like xterm does.
+        final key = buffer.applicationCursorKeys
+            ? (up ? '\x1bOA' : '\x1bOB')
+            : (up ? '\x1b[A' : '\x1b[B');
+        sendInput(key * 3);
+      }
+    });
+  }
 
   void _ensureLineMetrics(
     TextStyle baseStyle,
@@ -160,6 +277,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   @override
   void initState() {
     super.initState();
+    widget.searchRequests?.addListener(_openSearch);
     _focusNode.addListener(() {
       if (mounted && _focused != _focusNode.hasFocus) {
         _focusRevision++;
@@ -172,6 +290,10 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   @override
   void didUpdateWidget(covariant AnsiTerminalView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.searchRequests, oldWidget.searchRequests)) {
+      oldWidget.searchRequests?.removeListener(_openSearch);
+      widget.searchRequests?.addListener(_openSearch);
+    }
     if (widget.output != oldWidget.output) {
       _selectedText = null;
       if (!_scrollCtrl.hasClients ||
@@ -219,6 +341,9 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
 
   @override
   void dispose() {
+    widget.searchRequests?.removeListener(_openSearch);
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
     _focusNode.dispose();
     _ownedScrollController.dispose();
     super.dispose();
@@ -257,6 +382,10 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     final key = event.logicalKey;
 
     if (ctrl && !alt && !altGraph && !keyboard.isMetaPressed) {
+      if (shift && key == LogicalKeyboardKey.keyF) {
+        if (event is KeyDownEvent) _openSearch();
+        return KeyEventResult.handled;
+      }
       if (key == LogicalKeyboardKey.keyV) {
         _paste();
         return KeyEventResult.handled;
@@ -269,13 +398,24 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       }
     }
 
-    final bytes = terminalBytesForKey(
+    final rawBytes = terminalBytesForKey(
       event,
       ctrl: ctrl || altGraph,
       alt: alt || altGraph,
       shift: shift,
     );
-    if (bytes == null) return KeyEventResult.ignored;
+    if (rawBytes == null) return KeyEventResult.ignored;
+    final bytes = _buffer?.applicationCursorKeys == true
+        ? switch (rawBytes) {
+            '\x1b[A' => '\x1bOA',
+            '\x1b[B' => '\x1bOB',
+            '\x1b[C' => '\x1bOC',
+            '\x1b[D' => '\x1bOD',
+            '\x1b[H' => '\x1bOH',
+            '\x1b[F' => '\x1bOF',
+            _ => rawBytes,
+          }
+        : rawBytes;
     sendInput(bytes);
     return KeyEventResult.handled;
   }
@@ -305,17 +445,15 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     }
     if (!mounted || !_focusNode.hasFocus || revision != _focusRevision) return;
     if (text == null || text.isEmpty) return;
-    sendInput?.call(text.replaceAll('\r\n', '\r').replaceAll('\n', '\r'));
+    sendInput?.call(_encodePaste(text));
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final background = isDark
-        ? const Color(0xFF0E1116)
-        : scheme.surfaceContainerLowest;
-    final defaultFg = isDark ? const Color(0xFFE2E8F0) : scheme.onSurface;
+    final background = scheme.surfaceContainerLowest;
+    final defaultFg = scheme.onSurface;
     final baseStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
@@ -429,12 +567,32 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                 maxWidth.isFinite &&
                 maxWidth > 0 &&
                 buffer.maxVisibleCells * _charWidth * 1.15 <= maxWidth;
-            return ListView.builder(
-              controller: _scrollCtrl,
-              padding: EdgeInsets.all(pad),
-              itemCount: lineCount,
-              itemExtent: canUseFixedExtent ? _lineHeight : null,
-              itemBuilder: (context, index) {
+            final matches = _searchOpen
+                ? _findMatches(buffer, lineCount)
+                : const <int>[];
+            _matches = matches;
+            if (_matchCursor >= matches.length) _matchCursor = 0;
+            final shown = (
+              matches.length,
+              matches.isEmpty ? 0 : _matchCursor + 1,
+            );
+            if (_searchOpen && shown != _barState) {
+              // The bar is built before layout parses new output; refresh it
+              // once the counts for this frame are known.
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && _barState != shown) {
+                  setState(() => _barState = shown);
+                }
+              });
+            }
+            final matchSet = matches.toSet();
+            final currentMatch =
+                matches.isEmpty ? null : matches[_matchCursor];
+            if (_pendingSearchScroll && currentMatch != null) {
+              _pendingSearchScroll = false;
+              _scrollToLine(currentMatch);
+            }
+            Widget itemContent(BuildContext context, int index) {
                 Widget buildLine(
                   List<TextSpan> spans, {
                   required bool trailingCursor,
@@ -515,15 +673,59 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                   trailingCursor: result.trailingCursor,
                   selectableBreak: index < lineCount - 1,
                 );
+            }
+
+            return ListView.builder(
+              controller: _scrollCtrl,
+              padding: EdgeInsets.all(pad),
+              itemCount: lineCount,
+              itemExtent: canUseFixedExtent ? _lineHeight : null,
+              itemBuilder: (context, index) {
+                final child = itemContent(context, index);
+                if (!matchSet.contains(index)) return child;
+                return ColoredBox(
+                  color: index == currentMatch
+                      ? scheme.tertiaryContainer
+                      : scheme.tertiaryContainer.withValues(alpha: 0.4),
+                  child: child,
+                );
               },
             );
           },
         ),
       ),
     );
-    if (!interactive) return ColoredBox(color: background, child: output);
+    final searchBar = _searchOpen
+        ? Positioned(
+            right: 8,
+            top: 6,
+            child: _TerminalSearchBar(
+              controller: _searchCtrl,
+              focusNode: _searchFocus,
+              matchCount: _barState.$1,
+              matchIndex: _barState.$2,
+              onChanged: (_) => setState(() {
+                _matchCursor = 0;
+                _pendingSearchScroll = true;
+              }),
+              onNext: () => _stepMatch(1),
+              onPrevious: () => _stepMatch(-1),
+              onClose: _closeSearch,
+            ),
+          )
+        : null;
+    if (!interactive) {
+      return ColoredBox(
+        color: background,
+        child: searchBar == null
+            ? output
+            : Stack(children: [Positioned.fill(child: output), searchBar]),
+      );
+    }
 
-    return GestureDetector(
+    return Listener(
+      onPointerSignal: _handlePointerSignal,
+      child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _focusNode.requestFocus(),
       child: Focus(
@@ -542,7 +744,9 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
           child: Stack(
             children: [
               Positioned.fill(child: output),
-              if (_focused)
+              if (searchBar != null)
+                searchBar
+              else if (_focused)
                 Positioned(
                   right: 8,
                   top: 6,
@@ -568,6 +772,106 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                 ),
             ],
           ),
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+class _TerminalSearchBar extends StatelessWidget {
+  const _TerminalSearchBar({
+    required this.controller,
+    required this.focusNode,
+    required this.matchCount,
+    required this.matchIndex,
+    required this.onChanged,
+    required this.onNext,
+    required this.onPrevious,
+    required this.onClose,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final int matchCount;
+  final int matchIndex;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onNext;
+  final VoidCallback onPrevious;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasQuery = controller.text.isNotEmpty;
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      elevation: 2,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 2, 2, 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 180,
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape): onClose,
+                  const SingleActivator(LogicalKeyboardKey.enter): onNext,
+                  const SingleActivator(
+                    LogicalKeyboardKey.enter,
+                    shift: true,
+                  ): onPrevious,
+                },
+                child: TextField(
+                  key: const ValueKey('terminal_search_field'),
+                  controller: controller,
+                  focusNode: focusNode,
+                  onChanged: onChanged,
+                  style: theme.textTheme.bodySmall,
+                  decoration: InputDecoration(
+                    hintText: context.tr('Find in terminal'),
+                    border: InputBorder.none,
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ),
+            if (hasQuery)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  matchCount == 0
+                      ? context.tr('No results')
+                      : '$matchIndex/$matchCount',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: matchCount == 0
+                        ? scheme.error
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            IconButton(
+              tooltip: context.tr('Previous match'),
+              visualDensity: VisualDensity.compact,
+              onPressed: matchCount == 0 ? null : onPrevious,
+              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+            ),
+            IconButton(
+              tooltip: context.tr('Next match'),
+              visualDensity: VisualDensity.compact,
+              onPressed: matchCount == 0 ? null : onNext,
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+            ),
+            IconButton(
+              tooltip: context.tr('Close'),
+              visualDensity: VisualDensity.compact,
+              onPressed: onClose,
+              icon: const Icon(Icons.close_rounded, size: 16),
+            ),
+          ],
         ),
       ),
     );
@@ -847,6 +1151,116 @@ class _AnsiLineBuffer {
   int _savedColumn = 0;
   bool cursorVisible = true;
   bool altScreenActive = false;
+  bool bracketedPaste = false;
+  bool applicationCursorKeys = false;
+  bool mouseReporting = false;
+  bool sgrMouse = false;
+  int _scrollTop = 0;
+  int? _scrollBottom;
+
+  int get _regionTop => _scrollTop.clamp(0, screenRows - 1);
+  int get _regionBottom =>
+      (_scrollBottom ?? screenRows - 1).clamp(_regionTop, screenRows - 1);
+
+  /// Moves rows inside the alt-screen scroll region up by [count]
+  /// (content scrolls up, blank rows appear at the region bottom).
+  void _altScrollUp(int count) {
+    final top = _regionTop;
+    final bottom = _regionBottom;
+    _ensureAltRow(bottom);
+    for (var i = 0; i < math.min(count, bottom - top + 1); i++) {
+      _altRows
+        ..removeAt(top)
+        ..insert(bottom, <({int rune, TextStyle style})>[]);
+    }
+  }
+
+  /// Moves rows inside the alt-screen scroll region down by [count].
+  void _altScrollDown(int count) {
+    final top = _regionTop;
+    final bottom = _regionBottom;
+    _ensureAltRow(bottom);
+    for (var i = 0; i < math.min(count, bottom - top + 1); i++) {
+      _altRows
+        ..removeAt(bottom)
+        ..insert(top, <({int rune, TextStyle style})>[]);
+    }
+  }
+
+  void _altLineFeed() {
+    if (_altRow == _regionBottom) {
+      _altScrollUp(1);
+    } else if (_altRow < screenRows - 1) {
+      _altRow++;
+    }
+    _ensureAltRow(_altRow);
+  }
+
+  void _altReverseIndex() {
+    if (_altRow == _regionTop) {
+      _altScrollDown(1);
+    } else if (_altRow > 0) {
+      _altRow--;
+    }
+  }
+
+  void _escControl(String command) {
+    switch (command) {
+      case '7':
+        if (altScreenActive) {
+          _savedAltRow = _altRow;
+          _savedAltCol = _altCol;
+        } else {
+          _savedRow = _row;
+          _savedColumn = column;
+        }
+      case '8':
+        if (altScreenActive) {
+          _altRow = _savedAltRow.clamp(0, screenRows - 1);
+          _altCol = _savedAltCol;
+          _ensureAltRow(_altRow);
+        } else {
+          _row = _savedRow.clamp(0, _screenRows - 1);
+          _ensureScreenRow(_row);
+          column = _savedColumn;
+        }
+      case 'D':
+        if (altScreenActive) {
+          _altLineFeed();
+        } else {
+          _writeText('\n');
+        }
+      case 'E':
+        if (altScreenActive) {
+          _altLineFeed();
+          _altCol = 0;
+        } else {
+          _writeText('\r\n');
+        }
+      case 'M':
+        if (altScreenActive) {
+          _altReverseIndex();
+        } else if (_row > 0) {
+          _row--;
+        } else {
+          _screen.insert(0, _ScreenRow());
+          if (_screen.length > _screenRows) _screen.removeLast();
+        }
+      case 'c':
+        _scrollTop = 0;
+        _scrollBottom = null;
+        if (altScreenActive) {
+          _altRows
+            ..clear()
+            ..add(<({int rune, TextStyle style})>[]);
+          _altRow = 0;
+          _altCol = 0;
+        } else {
+          _clearHistory();
+          _clearMainScreen();
+        }
+    }
+  }
   final List<List<({int rune, TextStyle style})>> _altRows = [];
   int _altRow = 0;
   int _altCol = 0;
@@ -993,6 +1407,25 @@ class _AnsiLineBuffer {
 
   int get altScreenLineCount => math.max(1, _altRows.length);
 
+  /// Plain text of one visible line (alt screen when active, otherwise
+  /// history + screen) used by the find bar.
+  String plainLineText(int index) {
+    final List<TextSpan> spans;
+    if (altScreenActive) {
+      spans = altLineSpans(index).spans;
+    } else if (index < lines.length) {
+      spans = lines[index].spans;
+    } else {
+      spans = mainLineSpans(index - lines.length);
+    }
+    if (spans.length == 1) return spans.first.text ?? '';
+    final buf = StringBuffer();
+    for (final span in spans) {
+      buf.write(span.text ?? '');
+    }
+    return buf.toString();
+  }
+
   ({List<TextSpan> spans, bool trailingCursor}) altLineSpans(
     int rowIndex, {
     Color? cursorBg,
@@ -1067,12 +1500,7 @@ class _AnsiLineBuffer {
         case 0x0d:
           _altCol = 0;
         case 0x0a:
-          _altRow++;
-          if (_altRow >= screenRows) {
-            if (_altRows.isNotEmpty) _altRows.removeAt(0);
-            _altRow = screenRows - 1;
-          }
-          _ensureAltRow(_altRow);
+          _altLineFeed();
           _altCol = 0;
         case 0x08:
           if (_altCol > 0) _altCol--;
@@ -1251,17 +1679,32 @@ class _AnsiLineBuffer {
   }
 
   void _control(String command, String paramsRaw) {
+    if (command.length == 2 && command.codeUnitAt(0) == 0x1b) {
+      _escControl(command.substring(1));
+      return;
+    }
     if (paramsRaw.isNotEmpty && paramsRaw[0] == '?') {
       final modes = paramsRaw.substring(1).split(';');
       for (final rawMode in modes) {
         final mode = int.tryParse(rawMode);
         if (mode == null) continue;
+        if (command != 'h' && command != 'l') continue;
+        final enable = command == 'h';
         if (mode == 25) {
-          if (command == 'h') cursorVisible = true;
-          if (command == 'l') cursorVisible = false;
+          cursorVisible = enable;
+        } else if (mode == 1) {
+          applicationCursorKeys = enable;
+        } else if (mode == 2004) {
+          bracketedPaste = enable;
+        } else if (mode == 1000 || mode == 1002 || mode == 1003) {
+          mouseReporting = enable;
+        } else if (mode == 1006) {
+          sgrMouse = enable;
         } else if (mode == 1049 || mode == 47 || mode == 1047) {
           if (command == 'h' && !altScreenActive) {
             altScreenActive = true;
+            _scrollTop = 0;
+            _scrollBottom = null;
             _altRows
               ..clear()
               ..add(<({int rune, TextStyle style})>[]);
@@ -1269,6 +1712,8 @@ class _AnsiLineBuffer {
             _altCol = 0;
           } else if (command == 'l' && altScreenActive) {
             altScreenActive = false;
+            _scrollTop = 0;
+            _scrollBottom = null;
             _altRows.clear();
             _altRow = 0;
             _altCol = 0;
@@ -1280,6 +1725,25 @@ class _AnsiLineBuffer {
     if (paramsRaw.isNotEmpty && '<=>'.contains(paramsRaw[0])) return;
     if (command == 'm') {
       _applySgr(paramsRaw);
+      return;
+    }
+    if (command == 'r') {
+      final parts = paramsRaw.split(';');
+      final top = int.tryParse(parts.first) ?? 1;
+      final bottom = parts.length > 1 ? int.tryParse(parts[1]) : null;
+      _scrollTop = math.max(0, top - 1);
+      _scrollBottom = bottom == null || bottom <= 0 ? null : bottom - 1;
+      if (_scrollBottom case final b? when b <= _scrollTop) {
+        _scrollTop = 0;
+        _scrollBottom = null;
+      }
+      if (altScreenActive) {
+        _altRow = 0;
+        _altCol = 0;
+      } else {
+        _row = 0;
+        column = 0;
+      }
       return;
     }
     if (altScreenActive) {
@@ -1386,6 +1850,17 @@ class _AnsiLineBuffer {
           _screen.removeRange(_row, end);
           if (_screen.isEmpty) _screen.add(_ScreenRow());
           if (_row >= _screen.length) _row = _screen.length - 1;
+        }
+      case 'S':
+        for (var i = 0; i < math.min(distance, _screenRows); i++) {
+          _scrollTopToHistory();
+          _screen.add(_ScreenRow());
+        }
+        _ensureScreenRow(_row);
+      case 'T':
+        for (var i = 0; i < math.min(distance, _screenRows); i++) {
+          _screen.insert(0, _ScreenRow());
+          if (_screen.length > _screenRows) _screen.removeLast();
         }
       case 'K':
         eraseLine(param);
@@ -1519,16 +1994,31 @@ class _AnsiLineBuffer {
           if (row.length > colLimit) row.length = colLimit;
         }
       case 'L':
-        _ensureAltRow(_altRow);
-        for (var i = 0; i < math.min(dist, screenRows); i++) {
-          _altRows.insert(_altRow, <({int rune, TextStyle style})>[]);
-          if (_altRows.length > screenRows) _altRows.removeLast();
+        if (_altRow < _regionTop || _altRow > _regionBottom) break;
+        _ensureAltRow(_regionBottom);
+        for (var i = 0; i < math.min(dist, _regionBottom - _altRow + 1); i++) {
+          _altRows
+            ..removeAt(_regionBottom)
+            ..insert(_altRow, <({int rune, TextStyle style})>[]);
         }
       case 'M':
-        if (_altRow < _altRows.length) {
-          final end = math.min(_altRows.length, _altRow + dist);
-          _altRows.removeRange(_altRow, end);
-          if (_altRows.isEmpty) _altRows.add(<({int rune, TextStyle style})>[]);
+        if (_altRow < _regionTop || _altRow > _regionBottom) break;
+        _ensureAltRow(_regionBottom);
+        for (var i = 0; i < math.min(dist, _regionBottom - _altRow + 1); i++) {
+          _altRows
+            ..removeAt(_altRow)
+            ..insert(_regionBottom, <({int rune, TextStyle style})>[]);
+        }
+      case 'S':
+        _altScrollUp(dist);
+      case 'T':
+        _altScrollDown(dist);
+      case 'X':
+        _ensureAltRow(_altRow);
+        final row = _altRows[_altRow];
+        final blank = (rune: 0x20, style: _currentStyle);
+        for (var i = _altCol; i < math.min(row.length, _altCol + dist); i++) {
+          row[i] = blank;
         }
     }
   }

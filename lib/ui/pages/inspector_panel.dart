@@ -231,6 +231,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     findCtrl.dispose();
     findFocusNode.dispose();
     replaceCtrl.dispose();
+    terminalSearchRequests.dispose();
     git.dispose();
     diffScrollCtrl.dispose();
     super.dispose();

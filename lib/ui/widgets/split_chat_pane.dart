@@ -350,6 +350,7 @@ void _insertSideQuestionToMain(
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(context.tr('Inserted into main conversation')),
+        width: 320,
         duration: const Duration(seconds: 2),
       ),
     );

@@ -427,7 +427,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                                             top: 3,
                                           ),
                                           child: Tooltip(
-                                            message: 'Voice mode',
+                                            message: context.tr('Voice mode'),
                                             child: VoiceModeIcon(
                                               color: scheme.onSurfaceVariant,
                                               size: 16,

@@ -955,17 +955,18 @@ class InspectorOverviewTab extends StatelessWidget {
                                   child: InkWell(
                                     borderRadius: BorderRadius.circular(6),
                                     onTap: () {
-                                      ctrl.appendToChatDraft(
-                                        '@[Side question (conversation ${sq.cascadeId}): ${sq.title}] ',
+                                      final inserted = ctrl.appendToChatDraft(
+                                        '@[${sq.title.replaceAll(']', '')}](conversation://${sq.cascadeId}) ',
                                       );
-                                      if (context.mounted) {
+                                      if (inserted && context.mounted) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
                                           SnackBar(
                                             content: Text(
                                               context.tr('Inserted into main conversation'),
                                             ),
-                                            duration: Duration(seconds: 2),
+                                            width: 320,
+                                            duration: const Duration(seconds: 2),
                                           ),
                                         );
                                       }

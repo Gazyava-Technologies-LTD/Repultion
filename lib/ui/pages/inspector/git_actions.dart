@@ -531,7 +531,7 @@ class InspectorGitActions {
     final name = await showManagedDialog<String>(
       context: context,
       builder: (dCtx) => AlertDialog(
-        title: Text('Create Branch'),
+        title: Text(dCtx.tr('Create Branch')),
         content: TextField(
           controller: nameCtrl,
           autofocus: true,
@@ -541,11 +541,11 @@ class InspectorGitActions {
         actions: [
           TextButton(
             onPressed: () => popRouteOnce(dCtx),
-            child: Text('Cancel'),
+            child: Text(dCtx.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => popRouteOnce(dCtx, nameCtrl.text.trim()),
-            child: Text('Create'),
+            child: Text(dCtx.tr('Create')),
           ),
         ],
       ),

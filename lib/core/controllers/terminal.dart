@@ -399,6 +399,15 @@ class TerminalController {
     }
   }
 
+  /// Clears the locally rendered scrollback; the PTY itself keeps running.
+  void clearTerminalOutput(String terminalId) {
+    final existing = sessionsById[terminalId];
+    if (existing == null || existing.output.isEmpty) return;
+    _terminalOutputs[terminalId]?.clearDisplay();
+    sessionsById[terminalId] = existing.copyWith(output: '');
+    _notify({ChangeSlice.terminal});
+  }
+
   void onTerminalClosed(String streamId) {
     final terminalId = streamId.substring(5);
     if (_terminalStreams.remove(terminalId)) {

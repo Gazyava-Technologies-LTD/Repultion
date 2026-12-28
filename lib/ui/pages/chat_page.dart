@@ -207,12 +207,20 @@ class _ChatPageState extends State<_ChatPageContent> {
     super.dispose();
   }
 
-  Future<void> _sendMessage(String text, List<PendingAttachment> staged) async {
+  Future<void> _sendMessage(
+    String text,
+    List<PendingAttachment> staged, {
+    bool forceImmediate = false,
+  }) async {
     final ctrl = widget.controller;
     final conversation = _lastCascadeId;
     final selectionRevision = _conversationSelectionRevision;
     final userScrollRevision = _userScrollRevision;
-    await ctrl.sendMessage(text, attachments: staged);
+    await ctrl.sendMessage(
+      text,
+      attachments: staged,
+      forceImmediate: forceImmediate,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted &&
           ctrl.activeCascadeId == conversation &&
@@ -343,6 +351,8 @@ class _ChatPageState extends State<_ChatPageContent> {
                 key: _composer,
                 controller: ctrl,
                 onSend: _sendMessage,
+                onSendImmediately: (text, staged) =>
+                    _sendMessage(text, staged, forceImmediate: true),
                 onOpenPlugins: () => _page.onOpenPlugins?.call(),
                 onOpenBackgroundTask: _page.onOpenBackgroundTask,
                 hasInlineRunningTaskLink: hasInlineRunningTaskLink,

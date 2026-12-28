@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import '../../../l10n/strings.dart';
@@ -69,6 +70,110 @@ class _WorkspaceFileTree extends ChangeNotifier {
   List<_FileTreeRow>? _rows;
   bool refreshing = false;
   bool _disposed = false;
+  StreamSubscription<FileSystemEvent>? _watch;
+  String? _watchRoot;
+  Timer? _watchDebounce;
+  final _pendingChangedDirs = <String>{};
+
+  static String _normalizePath(String path) {
+    final normalized = p.normalize(path);
+    return Platform.isWindows || Platform.isMacOS
+        ? normalized.toLowerCase()
+        : normalized;
+  }
+
+  /// Watches a local workspace root so created, deleted and renamed entries
+  /// appear without the manual Refresh button. Remote (SSH/Cloud) roots keep
+  /// the manual refresh because the client has no local file system view.
+  void ensureWatching(AgyController ctrl) {
+    if (_disposed || _watch != null || !isCurrent(ctrl)) return;
+    if (ctrl.activeRemote != null || ctrl.isCloudMode) return;
+    if (!rootUri.startsWith('file:')) return;
+    final String rootPath;
+    try {
+      rootPath = fileUriToPath(rootUri);
+    } catch (_) {
+      return;
+    }
+    if (rootPath.isEmpty || _watchRoot == rootPath) return;
+    _watchRoot = rootPath;
+    unawaited(_startWatching(ctrl, rootPath));
+  }
+
+  Future<void> _startWatching(AgyController ctrl, String rootPath) async {
+    final dir = Directory(rootPath);
+    final exists = await dir.exists();
+    if (!exists || _disposed || _watch != null || _watchRoot != rootPath) {
+      return;
+    }
+    try {
+      _watch = dir
+          .watch(recursive: !Platform.isLinux)
+          .listen(
+            (event) => _onFsEvent(ctrl, event),
+            onError: (Object error, StackTrace stack) {
+              reportCaughtError('WORKSPACE_TREE_WATCH', error, stack, 'DEBUG');
+              _stopWatching();
+            },
+            cancelOnError: true,
+          );
+    } on FileSystemException catch (error, stack) {
+      reportCaughtError('WORKSPACE_TREE_WATCH', error, stack, 'DEBUG');
+    }
+  }
+
+  void stopWatching() {
+    _stopWatching();
+    _watchRoot = null;
+  }
+
+  void _stopWatching() {
+    _watchDebounce?.cancel();
+    _watchDebounce = null;
+    _pendingChangedDirs.clear();
+    unawaited(_watch?.cancel());
+    _watch = null;
+  }
+
+  void _onFsEvent(AgyController ctrl, FileSystemEvent event) {
+    if (_disposed) return;
+    // Content edits do not change the tree; only structure changes matter.
+    if (event is FileSystemModifyEvent) return;
+    final segments = p.split(event.path);
+    if (segments.contains('.git')) return;
+    _pendingChangedDirs.add(_normalizePath(p.dirname(event.path)));
+    if (event is FileSystemMoveEvent && event.destination != null) {
+      _pendingChangedDirs.add(
+        _normalizePath(p.dirname(event.destination!)),
+      );
+    }
+    _watchDebounce?.cancel();
+    _watchDebounce = Timer(const Duration(milliseconds: 400), () {
+      _watchDebounce = null;
+      _applyFsChanges(ctrl);
+    });
+  }
+
+  void _applyFsChanges(AgyController ctrl) {
+    final changed = Set<String>.of(_pendingChangedDirs);
+    _pendingChangedDirs.clear();
+    if (_disposed || !isCurrent(ctrl) || refreshing) return;
+    final loaded = <String>[rootUri, ..._children.keys];
+    for (final uri in loaded) {
+      final String path;
+      try {
+        path = _normalizePath(fileUriToPath(uri));
+      } catch (_) {
+        continue;
+      }
+      if (!changed.contains(path)) continue;
+      if (uri == rootUri && ctrl.currentDirUri == rootUri) {
+        unawaited(ctrl.loadDirectory(rootUri));
+      } else if (_children.containsKey(uri)) {
+        unawaited(load(ctrl, uri, force: true));
+      }
+    }
+  }
 
   void _clear() {
     _children.clear();
@@ -95,6 +200,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _stopWatching();
     _clear();
     super.dispose();
   }
@@ -198,11 +304,15 @@ class _WorkspaceFileTree extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> load(AgyController ctrl, String directory) async {
+  Future<void> load(
+    AgyController ctrl,
+    String directory, {
+    bool force = false,
+  }) async {
     if (!isCurrent(ctrl) ||
         ctrl.isInTray ||
         !ctrl.serverStatus.isRunning ||
-        _children.containsKey(directory) ||
+        (!force && _children.containsKey(directory)) ||
         isLoading(directory)) {
       return;
     }
@@ -293,7 +403,11 @@ class InspectorFilesTab extends StatelessWidget {
       }
       return ListenableBuilder(
         listenable: tree,
-        builder: (context, _) => _buildContent(context, tree),
+        builder: (context, _) => _TreeWatchScope(
+          tree: tree,
+          ctrl: ctrl,
+          child: _buildContent(context, tree),
+        ),
       );
     },
   );
@@ -1746,4 +1860,46 @@ class InspectorFilesTab extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Keeps the workspace file watcher alive only while the Files tab is shown.
+class _TreeWatchScope extends StatefulWidget {
+  const _TreeWatchScope({
+    required this.tree,
+    required this.ctrl,
+    required this.child,
+  });
+
+  final _WorkspaceFileTree tree;
+  final AgyController ctrl;
+  final Widget child;
+
+  @override
+  State<_TreeWatchScope> createState() => _TreeWatchScopeState();
+}
+
+class _TreeWatchScopeState extends State<_TreeWatchScope> {
+  @override
+  void initState() {
+    super.initState();
+    widget.tree.ensureWatching(widget.ctrl);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TreeWatchScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.tree, widget.tree)) {
+      oldWidget.tree.stopWatching();
+    }
+    widget.tree.ensureWatching(widget.ctrl);
+  }
+
+  @override
+  void dispose() {
+    widget.tree.stopWatching();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

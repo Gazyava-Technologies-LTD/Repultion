@@ -33,6 +33,7 @@ class ChatComposer extends StatefulWidget {
     required this.isEmptyDraft,
     required this.onOpenPlugins,
     required this.onSend,
+    this.onSendImmediately,
     this.onOpenSettings,
     this.onOpenBackgroundTask,
     this.hasInlineRunningTaskLink = false,
@@ -45,6 +46,11 @@ class ChatComposer extends StatefulWidget {
   final ValueChanged<String?>? onOpenBackgroundTask;
   final bool hasInlineRunningTaskLink;
   final Future<void> Function(String, List<PendingAttachment>) onSend;
+
+  /// Sends bypassing the queue while the agent is busy. Falls back to
+  /// `sendMessage(forceImmediate: true)` when not provided.
+  final Future<void> Function(String, List<PendingAttachment>)?
+  onSendImmediately;
 
   @override
   ChatComposerState createState() => ChatComposerState();
@@ -962,7 +968,7 @@ class ChatComposerState extends State<ChatComposer> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit({bool immediate = false}) async {
     final ctrl = widget.controller;
     if (!ctrl.serverStatus.isRunning ||
         ctrl.creatingConversation ||
@@ -987,6 +993,19 @@ class ChatComposerState extends State<ChatComposer> {
       final target = ctrl.captureChatDraft();
       if (!await ctrl.askSideQuestion(question)) {
         ctrl.appendToChatDraft(text, target: target);
+      }
+      return;
+    }
+    if (immediate) {
+      final sendNow = widget.onSendImmediately;
+      if (sendNow != null) {
+        await sendNow(text, staged);
+      } else {
+        await ctrl.sendMessage(
+          text,
+          attachments: staged,
+          forceImmediate: true,
+        );
       }
       return;
     }
@@ -1653,6 +1672,11 @@ class ChatComposerState extends State<ChatComposer> {
                                 !ctrl.creatingConversation
                             ? () => _submit()
                             : null,
+                        onSubmitImmediately:
+                            ctrl.serverStatus.isRunning &&
+                                !ctrl.creatingConversation
+                            ? () => _submit(immediate: true)
+                            : null,
                       ),
                     ),
                   ],
@@ -1666,7 +1690,6 @@ class ChatComposerState extends State<ChatComposer> {
   }
 
   Widget _buildDraftTargetBar(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
     final draftProj = ctrl.draftProject;
     final branch = ctrl.vcsState.currentRef;
 
@@ -1704,34 +1727,8 @@ class ChatComposerState extends State<ChatComposer> {
           onSelected: ctrl.setDraftProject,
           onCreateNewProject: _createProjectFromPicker,
         ),
-        if (draftProj != null && branch.isNotEmpty) ...[
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.account_tree_outlined,
-                size: 13.5,
-                color: scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 4),
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 144),
-                  child: Tooltip(
-                    message: branch,
-                    child: Text(
-                      branch,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
+        if (draftProj != null && branch.isNotEmpty)
+          DraftBranchPicker(controller: ctrl, branch: branch),
       ],
     );
   }
@@ -1844,6 +1841,140 @@ class ChatComposerState extends State<ChatComposer> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Compact branch label in the draft target bar that opens a menu to switch
+/// the current Git branch of the selected project.
+class DraftBranchPicker extends StatefulWidget {
+  const DraftBranchPicker({
+    super.key,
+    required this.controller,
+    required this.branch,
+  });
+
+  final AgyController controller;
+  final String branch;
+
+  @override
+  State<DraftBranchPicker> createState() => _DraftBranchPickerState();
+}
+
+class _DraftBranchPickerState extends State<DraftBranchPicker> {
+  List<({String name, bool isCurrent})> _branches = const [];
+  bool _loading = false;
+  bool _switching = false;
+  int _request = 0;
+
+  Future<void> _load() async {
+    final request = ++_request;
+    setState(() => _loading = true);
+    List<({String name, bool isCurrent})> branches = const [];
+    try {
+      branches = await widget.controller.gitListBranches();
+    } catch (error, stack) {
+      reportCaughtError('DRAFT_BRANCHES', error, stack);
+    }
+    if (!mounted || request != _request) return;
+    setState(() {
+      _branches = branches;
+      _loading = false;
+    });
+  }
+
+  Future<void> _checkout(String name) async {
+    if (_switching || name == widget.branch) return;
+    final ctrl = widget.controller;
+    setState(() => _switching = true);
+    ({bool ok, String output}) result = (ok: false, output: '');
+    try {
+      result = await ctrl.gitCheckoutBranch(name);
+    } catch (error, stack) {
+      reportCaughtError('DRAFT_BRANCH_CHECKOUT', error, stack);
+    }
+    if (!mounted) return;
+    setState(() => _switching = false);
+    if (!result.ok) {
+      final output = result.output.trim();
+      ctrl.setInAppNotice(
+        output.isEmpty ? context.tr('Could not switch branch') : output,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final labelStyle = Theme.of(context).textTheme.labelSmall
+        ?.copyWith(color: scheme.onSurfaceVariant);
+    return MenuAnchor(
+      onOpen: () => unawaited(_load()),
+      style: const MenuStyle(
+        maximumSize: WidgetStatePropertyAll(Size(280, 360)),
+      ),
+      menuChildren: [
+        if (_loading && _branches.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(12),
+            child: SizedBox.square(
+              dimension: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        else if (_branches.isEmpty)
+          MenuItemButton(child: Text(context.tr('No branches')))
+        else
+          for (final b in _branches)
+            MenuItemButton(
+              leadingIcon: Icon(
+                b.isCurrent ? Icons.check_rounded : Icons.account_tree_outlined,
+                size: 15,
+              ),
+              onPressed: b.isCurrent ? null : () => unawaited(_checkout(b.name)),
+              child: Text(b.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+      ],
+      builder: (context, menu, _) => Tooltip(
+        message: context.tr('Switch branch'),
+        child: InkWell(
+          key: const ValueKey('draft_branch_picker'),
+          borderRadius: BorderRadius.circular(6),
+          onTap: _switching
+              ? null
+              : () => menu.isOpen ? menu.close() : menu.open(),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.account_tree_outlined,
+                  size: 13.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 144),
+                    child: Text(
+                      widget.branch,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: labelStyle,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.arrow_drop_down_rounded,
+                  size: 16,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

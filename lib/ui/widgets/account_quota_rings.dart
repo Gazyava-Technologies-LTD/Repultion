@@ -107,6 +107,8 @@ class AccountQuotaRings extends StatelessWidget {
     final color = switch (fraction) {
       null => scheme.outline,
       < 0.12 => scheme.error,
+      // AgyStatusColors.warning stays under 3:1 on light containers, so the
+      // ring keeps its contrast-tuned amber pair.
       < 0.30 =>
         theme.brightness == Brightness.dark
             ? const Color(0xFFF9D382)

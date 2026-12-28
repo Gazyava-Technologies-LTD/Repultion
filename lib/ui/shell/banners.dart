@@ -289,7 +289,7 @@ class ShellNoticeToast extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 IconButton(
-                  tooltip: 'Dismiss',
+                  tooltip: context.tr('Dismiss'),
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.all(4),
                   constraints: const BoxConstraints(),

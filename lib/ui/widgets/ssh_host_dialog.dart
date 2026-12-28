@@ -487,7 +487,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                     width: 7,
                     height: 7,
                     decoration: BoxDecoration(
-                      color: Colors.green.shade400,
+                      color: AgyStatusColors.positive(context),
                       shape: BoxShape.circle,
                     ),
                   ),

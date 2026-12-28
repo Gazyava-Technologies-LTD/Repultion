@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/strings.dart';
+import '../design/design.dart';
 import '../../core/models.dart';
 import 'agy_search_field.dart';
 import 'popover_motion.dart';
@@ -357,7 +358,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                     width: 6,
                     height: 6,
                     decoration: BoxDecoration(
-                      color: Colors.green.shade400,
+                      color: AgyStatusColors.positive(context),
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -621,7 +622,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                   width: 6,
                   height: 6,
                   decoration: BoxDecoration(
-                    color: Colors.green.shade400,
+                    color: AgyStatusColors.positive(context),
                     shape: BoxShape.circle,
                   ),
                 ),

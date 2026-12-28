@@ -25,3 +25,13 @@ Color removedDiffBackground(ColorScheme scheme) =>
             scheme.surface,
           )
         : const Color(0xFFFEE2E2);
+
+Color diffAddedWordHighlight(Brightness brightness) =>
+    brightness == Brightness.dark
+        ? const Color(0xFF2EA043).withValues(alpha: 0.30)
+        : const Color(0xFF86EFAC).withValues(alpha: 0.72);
+
+Color diffRemovedWordHighlight(Brightness brightness) =>
+    brightness == Brightness.dark
+        ? const Color(0xFFF85149).withValues(alpha: 0.30)
+        : const Color(0xFFFCA5A5).withValues(alpha: 0.72);
