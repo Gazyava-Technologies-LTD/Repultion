@@ -166,6 +166,8 @@ class ConversationState {
     required this._readActiveAccount,
     required this._readSelectedModelOption,
     List<ModelOption> Function()? readModels,
+    List<ModelOption> Function({required bool isRemote})? readScopedModels,
+    ModelOption? Function({required bool isRemote})? readScopedDefaultModel,
     required this._readSplitSteps,
     required this._readActiveSteps,
     required this._readSettings,
@@ -173,11 +175,16 @@ class ConversationState {
     required this._readActiveConversationSummary,
     required this._readActiveRunStatus,
     required this._readIsCloudMode,
-  }) : _readModels = readModels ?? _emptyModels;
+  }) : _readModels = readModels ?? _emptyModels,
+       _scopedModelsReader = readScopedModels,
+       _scopedDefaultModelReader = readScopedDefaultModel;
 
   final AccountProfile Function() _readActiveAccount;
   final ModelOption? Function() _readSelectedModelOption;
   final List<ModelOption> Function() _readModels;
+  final List<ModelOption> Function({required bool isRemote})? _scopedModelsReader;
+  final ModelOption? Function({required bool isRemote})?
+  _scopedDefaultModelReader;
   final List<ChatStep> Function() _readSplitSteps;
   final List<ChatStep> Function() _readActiveSteps;
   final ClientSettings Function() _readSettings;
@@ -387,8 +394,27 @@ class ConversationState {
         upper != 'UNSPECIFIED';
   }
 
-  ModelOption? _resolveFreshModelOption(ModelOption option) {
-    final models = _readModels();
+  List<ModelOption> _modelsForCascade(String? cascadeId) {
+    final isRemote = cascadeId != null && cascadeId.isNotEmpty
+        ? isCloudConversation(cascadeId)
+        : activeIsCloud;
+    return _scopedModelsReader?.call(isRemote: isRemote) ?? _readModels();
+  }
+
+  ModelOption? _defaultModelForCascade(String? cascadeId) {
+    final isRemote = cascadeId != null && cascadeId.isNotEmpty
+        ? isCloudConversation(cascadeId)
+        : activeIsCloud;
+    return _scopedDefaultModelReader?.call(isRemote: isRemote) ??
+        _readSelectedModelOption();
+  }
+
+  ModelOption? _resolveFreshModelOption(
+    ModelOption option, {
+    List<ModelOption>? scopedModels,
+    bool requireMembership = false,
+  }) {
+    final models = scopedModels ?? _readModels();
     if (models.isEmpty) return option;
     for (final m in models) {
       if (m.id == option.id) return m;
@@ -413,7 +439,7 @@ class ConversationState {
     for (final m in models) {
       if (m.label == option.label) return m;
     }
-    return option;
+    return requireMembership ? null : option;
   }
 
   ModelOption? matchModelOption({
@@ -421,8 +447,9 @@ class ConversationState {
     Object? alias,
     String? modelName,
     String? displayLabel,
+    List<ModelOption>? scopedModels,
   }) {
-    final models = _readModels();
+    final models = scopedModels ?? _readModels();
     if (models.isEmpty) return null;
     if (_isValidModelValue(modelEnum)) {
       final enumStr = modelEnum.toString().trim();
@@ -469,9 +496,19 @@ class ConversationState {
     return null;
   }
 
-  ModelOption? _lookupConversationModel(String cascadeId) {
+  ModelOption? _lookupConversationModel(
+    String cascadeId, {
+    List<ModelOption>? scopedModels,
+    bool requireMembership = false,
+  }) {
     final stored = conversationModels[cascadeId];
-    if (stored != null) return _resolveFreshModelOption(stored);
+    if (stored != null) {
+      return _resolveFreshModelOption(
+        stored,
+        scopedModels: scopedModels,
+        requireMembership: requireMembership,
+      );
+    }
     final hint = conversationModelHints[cascadeId];
     if (hint != null) {
       final matched = matchModelOption(
@@ -479,6 +516,7 @@ class ConversationState {
         alias: hint.alias,
         modelName: hint.modelName,
         displayLabel: hint.label,
+        scopedModels: scopedModels,
       );
       if (matched != null) {
         conversationModels[cascadeId] = matched;
@@ -490,21 +528,35 @@ class ConversationState {
   }
 
   /// Resolves the model picker selection for [cascadeId], falling back to
-  /// [fallbackCascadeId] (e.g. a side-question's parent) and then to the global
-  /// default model.
+  /// [fallbackCascadeId] (e.g. a side-question's parent) and then to the
+  /// scope's default model (local or remote override).
   ModelOption? modelForConversation(
     String? cascadeId, {
     String? fallbackCascadeId,
   }) {
+    final scopedModels = _modelsForCascade(cascadeId);
+    final isRemoteScope =
+        (cascadeId != null && cascadeId.isNotEmpty
+            ? isCloudConversation(cascadeId)
+            : activeIsCloud) &&
+        scopedModels.isNotEmpty;
     if (cascadeId != null && cascadeId.isNotEmpty) {
-      final own = _lookupConversationModel(cascadeId);
+      final own = _lookupConversationModel(
+        cascadeId,
+        scopedModels: scopedModels,
+        requireMembership: isRemoteScope,
+      );
       if (own != null) return own;
     }
     if (fallbackCascadeId != null && fallbackCascadeId.isNotEmpty) {
-      final parent = _lookupConversationModel(fallbackCascadeId);
+      final parent = _lookupConversationModel(
+        fallbackCascadeId,
+        scopedModels: scopedModels,
+        requireMembership: isRemoteScope,
+      );
       if (parent != null) return parent;
     }
-    return _readSelectedModelOption();
+    return _defaultModelForCascade(cascadeId);
   }
 
   ModelOption? get activeSelectedModelOption =>
@@ -587,6 +639,7 @@ class ConversationState {
           alias: alias,
           modelName: modelName,
           displayLabel: label,
+          scopedModels: _modelsForCascade(cascadeId),
         );
     final effectiveLabel = (resolved?.label ?? label ?? modelName ?? '').trim();
     var changed = false;

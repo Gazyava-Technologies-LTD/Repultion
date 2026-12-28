@@ -38,6 +38,7 @@ class _ModelBackend extends FakeNativeBackend {
 
   final Map<String, List<Map<String, dynamic>>> stepsByCascade = {};
   final Map<String, List<Map<String, dynamic>>> genMetadataByCascade = {};
+  List<Map<String, dynamic>> remoteOverrideModels = const [];
   final List<({String method, Map<String, dynamic> body})> calls = [];
   int _nextCreatedId = 1;
 
@@ -62,6 +63,10 @@ class _ModelBackend extends FakeNativeBackend {
             'cascadeModelConfigData': {
               'clientModelConfigs': [_neonJson, _heliumJson, _opusJson],
             },
+            if (remoteOverrideModels.isNotEmpty)
+              'remoteCascadeModelConfigOverride': {
+                'clientModelConfigs': remoteOverrideModels,
+              },
           },
         };
       case 'GetCascadeModelConfigData':
@@ -501,4 +506,55 @@ void main() {
       );
     },
   );
+
+  test('remoteCascadeModelConfigOverride scopes Cloud drafts and Cloud chats separately from local', () async {
+    final backend = _ModelBackend();
+    backend.remoteOverrideModels = const [
+      {
+        'label': 'Cloud Gemini Pro',
+        'modelId': 'MODEL_CLOUD_PRO',
+        'modelOrAlias': {'model': 'MODEL_CLOUD_PRO'},
+        'isRecommended': true,
+      },
+      {
+        'label': 'Cloud Gemini Flash',
+        'modelId': 'MODEL_CLOUD_FLASH',
+        'modelOrAlias': {'model': 'MODEL_CLOUD_FLASH'},
+      },
+    ];
+    final ctrl = _TestCtrl(backend: backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await ctrl.refreshAuthAndProfile();
+    await ctrl.refreshModels();
+    await flush();
+
+    // Local draft uses local models and local default (Neon).
+    expect(ctrl.activeModels.map((m) => m.id), [
+      'MODEL_NEON_HIGH',
+      'MODEL_HELIUM_LOW',
+      'MODEL_CLAUDE_OPUS',
+    ]);
+    expect(ctrl.selectedModelOption?.id, 'MODEL_NEON_HIGH');
+
+    // Switch draft to Cloud mode -> switches to remote override models without touching local default.
+    ctrl.setExecutionMode('cloud');
+    expect(ctrl.activeModels.map((m) => m.id), [
+      'MODEL_CLOUD_PRO',
+      'MODEL_CLOUD_FLASH',
+    ]);
+    expect(ctrl.selectedModelOption?.id, 'MODEL_CLOUD_PRO');
+
+    // Pick Cloud Flash on the Cloud draft -> local default stays Neon!
+    ctrl.selectModel(
+      ctrl.activeModels.firstWhere((m) => m.id == 'MODEL_CLOUD_FLASH'),
+    );
+    expect(ctrl.selectedModelOption?.id, 'MODEL_CLOUD_FLASH');
+    expect(ctrl.defaultSelectedModelOption?.id, 'MODEL_NEON_HIGH');
+
+    // Switching back to local restores local models and Neon.
+    ctrl.setExecutionMode('local');
+    expect(ctrl.selectedModelOption?.id, 'MODEL_NEON_HIGH');
+    expect(ctrl.activeModels.map((m) => m.id), contains('MODEL_CLAUDE_OPUS'));
+  });
 }

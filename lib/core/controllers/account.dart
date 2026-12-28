@@ -113,7 +113,34 @@ class AccountController {
 
   bool get isLoggingOut => _loggingOutContext == _session.serverContext;
   List<ModelOption> models = const [];
+  List<ModelOption> remoteModels = const [];
   List<ModelModeOption> modelModes = const [];
+  String? _remoteSelectedModelId;
+
+  List<ModelOption> modelsForScope({required bool isRemote}) =>
+      (isRemote && remoteModels.isNotEmpty) ? remoteModels : models;
+
+  void selectRemoteDefaultModel(ModelOption option) {
+    _remoteSelectedModelId = option.id;
+  }
+
+  ModelOption? selectedModelOptionForScope({required bool isRemote}) {
+    final list = modelsForScope(isRemote: isRemote);
+    if (list.isEmpty) return null;
+    if (isRemote && remoteModels.isNotEmpty) {
+      final sel = _remoteSelectedModelId;
+      if (sel != null && sel.isNotEmpty) {
+        for (final m in list) {
+          if ((m.id == sel || m.label == sel) && !m.disabled) return m;
+        }
+      }
+      for (final m in list) {
+        if (m.isRecommended && !m.disabled) return m;
+      }
+      return list.firstWhere((m) => !m.disabled, orElse: () => list.first);
+    }
+    return selectedModelOption;
+  }
 
   ({List<AccountProfile> visible, List<AccountProfile> abandoned})
   _partitionAccounts() {
@@ -258,6 +285,7 @@ class AccountController {
       bool isPro = false;
       bool gotUserStatus = false;
       Map<String, dynamic>? embeddedModelConfig;
+      Map<String, dynamic>? remoteModelConfig;
       if (userResp != null) {
         final us = userResp['userStatus'] as Map<String, dynamic>?;
         gotUserStatus = us != null;
@@ -314,6 +342,10 @@ class AccountController {
         if (rawModelCfg is Map<String, dynamic>) {
           embeddedModelConfig = rawModelCfg;
         }
+        final rawRemoteModelCfg = us?['remoteCascadeModelConfigOverride'];
+        if (rawRemoteModelCfg is Map<String, dynamic>) {
+          remoteModelConfig = rawRemoteModelCfg;
+        }
       }
       final wasAuthValid = authStatus.hasValidAuth;
       if (!authValid ||
@@ -328,6 +360,11 @@ class AccountController {
         planName: plan,
         isPro: isPro,
       );
+      if (remoteModelConfig != null && modelsSeq == _modelsRequestSeq) {
+        if (_applyRemoteModelConfigData(remoteModelConfig)) {
+          _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+        }
+      }
       if (embeddedModelConfig != null &&
           models.isEmpty &&
           modelsSeq == _modelsRequestSeq) {
@@ -909,6 +946,17 @@ class AccountController {
     return true;
   }
 
+  bool _applyRemoteModelConfigData(Map<String, dynamic> payload) {
+    final list = payload['clientModelConfigs'] as List<dynamic>? ?? const [];
+    final parsed = list
+        .whereType<Map<String, dynamic>>()
+        .map(ModelOption.fromJson)
+        .toList();
+    if (parsed.isEmpty) return false;
+    remoteModels = parsed;
+    return true;
+  }
+
   void _scheduleModelsRetry(int context) {
     const delaysMs = [400, 1000, 2000, 4000];
     if (_modelsRetryAttempts >= delaysMs.length) return;
@@ -962,6 +1010,12 @@ class AccountController {
           loaded = _applyModelConfigData(embedded);
           if (loaded) _notify({ChangeSlice.settings});
         }
+        final remoteOverride = us?['remoteCascadeModelConfigOverride'];
+        if (remoteOverride is Map<String, dynamic>) {
+          if (_applyRemoteModelConfigData(remoteOverride)) {
+            _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+          }
+        }
       } catch (e) {
         _reportCaught('MODELS', e);
       }
@@ -1002,7 +1056,9 @@ class AccountController {
     loginUrl = null;
     loginInProgress = false;
     models = const [];
+    remoteModels = const [];
     modelModes = const [];
+    _remoteSelectedModelId = null;
   }
 
   void invalidateLogin() {

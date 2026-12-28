@@ -1216,7 +1216,7 @@ class _SplitComposerState extends State<_SplitComposer> {
                                       MediaQuery.textScalerOf(context)
                                           .scale(12) /
                                       12,
-                          models: ctrl.models,
+                          models: ctrl.splitModels,
                           selected: ctrl.splitSelectedModel,
                           quotaGroups: ctrl.quotaGroups,
                           planName: ctrl.authStatus.planName,

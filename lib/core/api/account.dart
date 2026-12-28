@@ -42,6 +42,8 @@ mixin AccountApi {
 
   List<ModelOption> get models => accountController.models;
 
+  List<ModelOption> get remoteModels => accountController.remoteModels;
+
   List<ModelModeOption> get modelModes => accountController.modelModes;
 
   /// Global default model used for new drafts and Settings → Models.

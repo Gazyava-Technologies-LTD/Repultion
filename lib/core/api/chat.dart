@@ -44,7 +44,7 @@ mixin ChatApi {
 
   bool get splitIsSideQuestion => conversationState.splitIsSideQuestion;
 
-  /// Selected model for the active conversation (or global default on a new draft).
+  /// Selected model for the active conversation (or global/remote default on a new draft).
   ModelOption? get selectedModelOption =>
       conversationState.activeSelectedModelOption;
 

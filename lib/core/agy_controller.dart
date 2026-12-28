@@ -416,6 +416,20 @@ class AgyController extends ControllerNotifications
 
   bool get isCloudMode => _session.settings.executionMode == 'cloud';
 
+  /// Models available for the active main composer (uses the account's
+  /// `remoteCascadeModelConfigOverride` when in Cloud mode or a Cloud chat).
+  List<ModelOption> get activeModels =>
+      (activeIsCloud && remoteModels.isNotEmpty) ? remoteModels : models;
+
+  /// Models available for the split / `/btw` composer.
+  List<ModelOption> get splitModels {
+    final cid = splitCascadeId;
+    final isRemote = cid != null && cid.isNotEmpty
+        ? conversationState.isCloudConversation(cid)
+        : activeIsCloud;
+    return (isRemote && remoteModels.isNotEmpty) ? remoteModels : models;
+  }
+
   bool get isKnowledgeLayout =>
       _session.settings.interfaceLayout == 'knowledge';
 
@@ -899,6 +913,10 @@ class AgyController extends ControllerNotifications
     readActiveAccount: () => activeAccount,
     readSelectedModelOption: () => accountController.selectedModelOption,
     readModels: () => models,
+    readScopedModels: ({required bool isRemote}) =>
+        accountController.modelsForScope(isRemote: isRemote),
+    readScopedDefaultModel: ({required bool isRemote}) =>
+        accountController.selectedModelOptionForScope(isRemote: isRemote),
     readSplitSteps: () => splitSteps,
     readActiveSteps: () => activeSteps,
     readSettings: () => settings,
@@ -922,6 +940,8 @@ class AgyController extends ControllerNotifications
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
     readSelectedModelOption: () => selectedModelOption,
+    hasRemoteModelOverride: () => accountController.remoteModels.isNotEmpty,
+    selectRemoteDefaultModel: accountController.selectRemoteDefaultModel,
     clearDraftProject: () => setDraftProject(null),
   );
 

@@ -1569,7 +1569,7 @@ class ChatComposerState extends State<ChatComposer> {
                           ),
                           ModelPickerButton(
                             compact: compact,
-                            models: ctrl.models,
+                            models: ctrl.activeModels,
                             selected: selectedModel,
                             quotaGroups: ctrl.quotaGroups,
                             planName: ctrl.authStatus.planName,
