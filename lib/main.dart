@@ -183,6 +183,7 @@ class _AgyClientAppState extends State<AgyClientApp>
   }
 
   void _clearRenderCaches() {
+    if (widget.controller.preserveBoundedRenderCaches) return;
     clearMarkdownBlockCache();
     clearSyntaxLineCache();
   }

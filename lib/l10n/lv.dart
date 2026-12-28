@@ -1563,6 +1563,24 @@ const latvian = <String, String>{
   'Switch branch': 'Pārslēgt zaru',
   'No branches': 'Nav zaru',
   'Could not switch branch': 'Neizdevās pārslēgt zaru',
+  'Delete all': 'Dzēst visas',
+  'Clean up': 'Notīrīt',
+  'Deleting…': 'Dzēš…',
+  'Delete v{0}': 'Dzēst v{0}',
+  'Delete language_server v{0}?': 'Dzēst language_server v{0}?',
+  'Delete old backend versions': 'Dzēst vecās aizmugursistēmas versijas',
+  '{0} old standalone version': '{0} veca atsevišķā versija',
+  '{0} old standalone versions': '{0} vecas atsevišķās versijas',
+  '{0} old standalone version ({1})': '{0} veca atsevišķā versija ({1})',
+  '{0} old standalone versions ({1})': '{0} vecas atsevišķās versijas ({1})',
+  'This removes the standalone files from disk and frees {0}.':
+      'Atsevišķie faili tiks dzēsti no diska, atbrīvojot {0}.',
+  'This removes the standalone files from disk.':
+      'Atsevišķie faili tiks dzēsti no diska.',
+  'This removes {0} unused standalone versions from disk and frees {1}:':
+      'Tiks dzēstas {0} neizmantotas atsevišķās versijas, atbrīvojot {1}:',
+  'This removes {0} unused standalone versions from disk:':
+      'Tiks dzēstas {0} neizmantotas atsevišķās versijas:',
   'Voice mode speed': 'Balss režīma ātrums',
   'Voice mode voice': 'Balss režīma balss',
   'Worked time': 'Darba laiks',

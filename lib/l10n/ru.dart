@@ -1869,6 +1869,24 @@ const russian = <String, String>{
   'Switch branch': 'Сменить ветку',
   'No branches': 'Нет веток',
   'Could not switch branch': 'Не удалось сменить ветку',
+  'Delete all': 'Удалить все',
+  'Clean up': 'Очистить',
+  'Deleting…': 'Удаление…',
+  'Delete v{0}': 'Удалить v{0}',
+  'Delete language_server v{0}?': 'Удалить language_server v{0}?',
+  'Delete old backend versions': 'Удалить старые версии бэкенда',
+  '{0} old standalone version': '{0} старая автономная версия',
+  '{0} old standalone versions': 'Старых автономных версий: {0}',
+  '{0} old standalone version ({1})': '{0} старая автономная версия ({1})',
+  '{0} old standalone versions ({1})': 'Старых автономных версий: {0} ({1})',
+  'This removes the standalone files from disk and frees {0}.':
+      'Автономные файлы будут удалены с диска, освободится {0}.',
+  'This removes the standalone files from disk.':
+      'Автономные файлы будут удалены с диска.',
+  'This removes {0} unused standalone versions from disk and frees {1}:':
+      'Будут удалены неиспользуемые автономные версии ({0}), освободится {1}:',
+  'This removes {0} unused standalone versions from disk:':
+      'Будут удалены неиспользуемые автономные версии ({0}):',
   'Voice mode speed': 'Скорость голосового режима',
   'Voice mode voice': 'Голос в голосовом режиме',
   'Worked time': 'Время работы',

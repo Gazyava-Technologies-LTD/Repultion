@@ -7,6 +7,7 @@ import '../diag_reporter.dart';
 import '../models.dart';
 import '../session.dart';
 import '../update_checker.dart';
+import 'releases.dart' show formatByteSize;
 
 typedef LocalBackends = ({
   String version,
@@ -54,6 +55,9 @@ Future<LocalBackends> _readLocalBackendsInIsolate(
 ) => Isolate.run(
   () => readLocalBackendFiles(activePath, discoveredPath, managedRoot),
 );
+
+Future<int> _deleteManagedBackendInIsolate(String rootPath, String version) =>
+    Isolate.run(() => deleteManagedBackendDir(Directory(rootPath), version));
 
 Future<Map<String, dynamic>> _readAlphaGateInIsolate() => Isolate.run(() {
   final backend = AgyCoreFfi.loadOrMock();
@@ -106,6 +110,8 @@ class BackendUpdates {
   String? switchingBackendPath;
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
+  String? _deletingBackendVersion;
+  bool _deletingUnusedBackends = false;
   String _backendInstallStage = '';
   double? _backendInstallProgress;
   String _alphaGateState = 'unknown';
@@ -113,6 +119,8 @@ class BackendUpdates {
   final Set<String> _failedManagedVerification = {};
   Future<void> Function(String path)? debugVerifyInstalledBackend;
   SignatureCommandRunner? debugSignatureCommandRunner;
+  Future<int> Function(Directory root, String version)?
+  debugDeleteManagedBackend;
   String? _alphaGateBinaryPath;
   int _alphaReadSequence = 0;
   int _alphaInstallationGeneration = 0;
@@ -133,6 +141,11 @@ class BackendUpdates {
   bool get applyingBackendUpdate => _applyingBackendUpdate;
 
   String? get installingBackendVersion => _installingBackendVersion;
+
+  String? get deletingBackendVersion => _deletingBackendVersion;
+
+  bool get isDeletingBackend =>
+      _deletingBackendVersion != null || _deletingUnusedBackends;
 
   String get backendInstallStage => _backendInstallStage;
 
@@ -399,6 +412,133 @@ class BackendUpdates {
 
   bool backendNeedsReinstall(InstalledBackendVersion installed) =>
       _reinstallPath(installed) != null;
+
+  bool canDeleteBackendVersion(InstalledBackendVersion installed) {
+    final path = _managedPath(installed);
+    if (path == null) return false;
+    final active = _readActiveBackendBinaryPath()?.trim() ?? '';
+    if (active.isNotEmpty && sameBackendPath(active, path)) return false;
+    final configured = _session.settings.languageServerPath?.trim() ?? '';
+    if (configured.isNotEmpty && sameBackendPath(configured, path)) {
+      return false;
+    }
+    final switching = switchingBackendPath?.trim() ?? '';
+    if (switching.isNotEmpty && sameBackendPath(switching, path)) return false;
+    if (_installingBackendVersion == installed.version) return false;
+    final currentVer = backendUpdateStatus.currentVersion.trim();
+    if (currentVer.isNotEmpty &&
+        installed.version.isNotEmpty &&
+        compareSemver(installed.version, currentVer) == 0) {
+      return false;
+    }
+    return true;
+  }
+
+  List<InstalledBackendVersion> get deletableManagedBackends =>
+      backendUpdateStatus.installedBackends
+          .where(canDeleteBackendVersion)
+          .toList(growable: false);
+
+  Future<bool> deleteManagedBackendVersion(String version) async {
+    if (_applyingBackendUpdate || isDeletingBackend || _session.disposed) {
+      return false;
+    }
+    final target = backendUpdateStatus.installedBackends
+        .where((b) => b.version == version && canDeleteBackendVersion(b))
+        .firstOrNull;
+    if (target == null) {
+      _session.lastError =
+          'Cannot delete v$version: version is active or not a standalone installation.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
+    final managedRoot = _managedRoot;
+    final managedPath = _managedPath(target);
+    _deletingBackendVersion = version;
+    _notify({ChangeSlice.server});
+    try {
+      final deleter = debugDeleteManagedBackend;
+      final freedBytes = deleter != null
+          ? await deleter(managedRoot, version)
+          : await _deleteManagedBackendInIsolate(managedRoot.path, version);
+      if (_session.disposed) return false;
+      if (managedPath != null) _failedManagedVerification.remove(managedPath);
+      await refreshLocalBackendsState();
+      if (_session.disposed) return false;
+      final sizeLabel = freedBytes > 0 ? ' (${formatByteSize(freedBytes)})' : '';
+      _setInAppNotice(
+        'Deleted standalone language_server v$version$sizeLabel.',
+      );
+      return true;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'Failed to delete language_server v$version: $e';
+        await refreshLocalBackendsState();
+        _notify({ChangeSlice.server});
+      }
+      return false;
+    } finally {
+      _deletingBackendVersion = null;
+      if (!_session.disposed) _notify({ChangeSlice.server});
+    }
+  }
+
+  Future<int> deleteUnusedManagedBackends() async {
+    if (_applyingBackendUpdate || isDeletingBackend || _session.disposed) {
+      return 0;
+    }
+    final targets = deletableManagedBackends;
+    if (targets.isEmpty) return 0;
+    final managedRoot = _managedRoot;
+    final deleter = debugDeleteManagedBackend;
+    _deletingUnusedBackends = true;
+    _notify({ChangeSlice.server});
+    var deletedCount = 0;
+    var freedBytes = 0;
+    final failed = <String>[];
+    try {
+      for (final target in targets) {
+        if (_session.disposed) break;
+        if (!canDeleteBackendVersion(target)) continue;
+        final managedPath = _managedPath(target);
+        try {
+          final freed = deleter != null
+              ? await deleter(managedRoot, target.version)
+              : await _deleteManagedBackendInIsolate(
+                  managedRoot.path,
+                  target.version,
+                );
+          deletedCount++;
+          freedBytes += freed;
+          if (managedPath != null) {
+            _failedManagedVerification.remove(managedPath);
+          }
+        } catch (e, stack) {
+          reportCaughtError('DELETE_BACKEND', e, stack);
+          failed.add('v${target.version}');
+        }
+      }
+      if (!_session.disposed) {
+        await refreshLocalBackendsState();
+        if (failed.isNotEmpty) {
+          _session.lastError =
+              'Failed to delete language_server ${failed.join(", ")}.';
+        }
+        if (deletedCount > 0) {
+          final sizeLabel = freedBytes > 0
+              ? ' (${formatByteSize(freedBytes)})'
+              : '';
+          _setInAppNotice(
+            'Deleted $deletedCount unused standalone backend ${deletedCount == 1 ? 'version' : 'versions'}$sizeLabel.',
+          );
+        }
+      }
+      return deletedCount;
+    } finally {
+      _deletingUnusedBackends = false;
+      if (!_session.disposed) _notify({ChangeSlice.server});
+    }
+  }
 
   String? _reinstallPath(InstalledBackendVersion installed) {
     final path = _managedPath(installed);

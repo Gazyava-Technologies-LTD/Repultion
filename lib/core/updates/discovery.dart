@@ -286,10 +286,14 @@ List<InstalledBackendVersion> scanInstalledBackends({
     final key = Platform.isWindows ? norm.toLowerCase() : norm;
     if (byPath.containsKey(key)) return;
     final version = detectInstalledAntigravityVersion(norm);
+    final sizeBytes = source == 'managed'
+        ? _directorySizeBytes(Directory(p.dirname(norm)))
+        : _safeFileLength(file);
     byPath[key] = InstalledBackendVersion(
       version: version,
       binaryPath: norm,
       source: source,
+      sizeBytes: sizeBytes,
     );
   }
 
@@ -323,6 +327,71 @@ List<InstalledBackendVersion> scanInstalledBackends({
     return a.source.compareTo(b.source);
   });
   return list;
+}
+
+int? _safeFileLength(File file) {
+  try {
+    return file.lengthSync();
+  } on FileSystemException {
+    return null;
+  }
+}
+
+int _directorySizeBytes(Directory dir) {
+  var total = 0;
+  try {
+    if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return 0;
+    }
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        try {
+          total += entity.lengthSync();
+        } on FileSystemException catch (e) {
+          reportCaughtError('SCAN_BACKENDS', e, null, 'DEBUG');
+        }
+      }
+    }
+  } on FileSystemException {
+    return total;
+  }
+  return total;
+}
+
+/// Safely removes a standalone managed backend directory `<managedRoot>/<version>`
+/// without following symlinks and returns the approximate number of bytes freed.
+int deleteManagedBackendDir(Directory managedRoot, String version) {
+  final trimmed = version.trim();
+  if (!_releaseVersion.hasMatch(trimmed)) {
+    throw ArgumentError('Invalid backend version: $version');
+  }
+  final rootPath = p.normalize(p.absolute(managedRoot.path));
+  if (p.equals(rootPath, p.rootPrefix(rootPath))) {
+    throw StateError('Refusing to delete inside filesystem root');
+  }
+  if (FileSystemEntity.typeSync(rootPath, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    throw FileSystemException('Managed backends directory not found', rootPath);
+  }
+  final targetPath = p.normalize(p.join(rootPath, trimmed));
+  if (!p.equals(p.dirname(targetPath), rootPath)) {
+    throw StateError('Resolved path escapes managed backends root');
+  }
+  final targetType = FileSystemEntity.typeSync(targetPath, followLinks: false);
+  if (targetType == FileSystemEntityType.notFound) {
+    return 0;
+  }
+  if (targetType != FileSystemEntityType.directory) {
+    throw FileSystemException(
+      'Refusing to delete non-directory backend entry',
+      targetPath,
+    );
+  }
+  final targetDir = Directory(targetPath);
+  final freedBytes = _directorySizeBytes(targetDir);
+  targetDir.deleteSync(recursive: true);
+  return freedBytes;
 }
 
 bool isManagedBackendReady(Directory dir) {

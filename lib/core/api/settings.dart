@@ -110,6 +110,22 @@ mixin SettingsApi {
   String? get installingBackendVersion =>
       backendUpdates.installingBackendVersion;
 
+  String? get deletingBackendVersion => backendUpdates.deletingBackendVersion;
+
+  bool get isDeletingBackend => backendUpdates.isDeletingBackend;
+
+  bool canDeleteBackendVersion(InstalledBackendVersion installed) =>
+      backendUpdates.canDeleteBackendVersion(installed);
+
+  List<InstalledBackendVersion> get deletableManagedBackends =>
+      backendUpdates.deletableManagedBackends;
+
+  Future<bool> deleteManagedBackendVersion(String version) =>
+      backendUpdates.deleteManagedBackendVersion(version);
+
+  Future<int> deleteUnusedManagedBackends() =>
+      backendUpdates.deleteUnusedManagedBackends();
+
   String get backendInstallStage => backendUpdates.backendInstallStage;
 
   double? get backendInstallProgress => backendUpdates.backendInstallProgress;

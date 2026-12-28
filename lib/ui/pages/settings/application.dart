@@ -1012,6 +1012,10 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
         if (versions.isNotEmpty && selected != null) ...[
           const SizedBox(height: 12),
           _buildVersionActions(context, versions, selected),
+          if (ctrl.deletableManagedBackends.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _buildUnusedCleanupRow(context, ctrl.deletableManagedBackends),
+          ],
           if (defaultTargetPlatform == TargetPlatform.linux &&
               !(upd.releaseByVersion(selected)?.hasPackageSha256 ?? false)) ...[
             const SizedBox(height: 6),
@@ -1023,7 +1027,9 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
         ],
         if (ctrl.lastError case final error?
             when error.startsWith('Cannot reinstall ') ||
-                error.startsWith('Failed to reinstall ')) ...[
+                error.startsWith('Failed to reinstall ') ||
+                error.startsWith('Cannot delete ') ||
+                error.startsWith('Failed to delete ')) ...[
           const SizedBox(height: 8),
           Text(error, style: textTheme.bodySmall?.copyWith(color: scheme.error)),
         ],
@@ -1061,6 +1067,10 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
     final isSelectedActive =
         upd.currentVersion.isNotEmpty &&
         compareSemver(selected, upd.currentVersion) == 0;
+    final busy = ctrl.applyingBackendUpdate || ctrl.isDeletingBackend;
+    final canDeleteSelected =
+        selectedInstalled != null &&
+        ctrl.canDeleteBackendVersion(selectedInstalled);
     return settingsActionRow(
       gap: 8,
       label: Container(
@@ -1093,8 +1103,14 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
                 tags.add(context.tr('Latest'));
               }
               if (inst != null) {
+                final sizeSuffix =
+                    inst.source == 'managed' && (inst.sizeBytes ?? 0) > 0
+                    ? ' · ${formatByteSize(inst.sizeBytes!)}'
+                    : '';
                 tags.add(
-                  inst.source == 'managed' ? context.tr('Standalone') : context.tr('Installed'),
+                  inst.source == 'managed'
+                      ? '${context.tr('Standalone')}$sizeSuffix'
+                      : context.tr('Installed'),
                 );
               }
               final dateSuffix = (rel != null && rel.date.isNotEmpty)
@@ -1111,7 +1127,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
                 ),
               );
             }).toList(),
-            onChanged: ctrl.applyingBackendUpdate
+            onChanged: busy
                 ? null
                 : (val) {
                     if (val != null) {
@@ -1128,7 +1144,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
         children: [
           if (needsReinstall)
             FilledButton.tonal(
-              onPressed: ctrl.applyingBackendUpdate
+              onPressed: busy
                   ? null
                   : () => ctrl.reinstallBackendVersion(selected),
               child: Text(context.tr('Reinstall v{0}', [selected])),
@@ -1137,14 +1153,14 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
             FilledButton.tonal(onPressed: null, child: Text(context.tr('Active')))
           else if (selectedInstalled != null)
             FilledButton.tonal(
-              onPressed: ctrl.applyingBackendUpdate
+              onPressed: busy
                   ? null
                   : () => ctrl.switchBackendBinary(selectedInstalled.binaryPath),
               child: Text(context.tr('Switch to v{0}', [selected])),
             )
           else if (selectedRelease != null && selectedRelease.canDirectInstall)
             FilledButton(
-              onPressed: ctrl.applyingBackendUpdate
+              onPressed: busy
                   ? null
                   : () => ctrl.installAndSwitchBackendVersion(selectedRelease),
               child: Text(
@@ -1156,14 +1172,168 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
             )
           else
             FilledButton.tonal(
-              onPressed: ctrl.checkingBackendUpdates
+              onPressed: ctrl.checkingBackendUpdates || busy
                   ? null
                   : () => ctrl.checkBackendUpdates(),
               child: Text(context.tr('Load packages')),
             ),
+          if (canDeleteSelected)
+            IconButton(
+              key: const ValueKey('btn_delete_backend_version'),
+              tooltip: context.tr('Delete v{0}', [selected]),
+              visualDensity: VisualDensity.compact,
+              onPressed: busy
+                  ? null
+                  : () => _confirmDeleteBackend(context, selectedInstalled),
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                size: 18,
+                color: busy ? null : scheme.error,
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  Widget _buildUnusedCleanupRow(
+    BuildContext context,
+    List<InstalledBackendVersion> unused,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final busy = ctrl.applyingBackendUpdate || ctrl.isDeletingBackend;
+    final totalBytes = unused.fold<int>(
+      0,
+      (sum, item) => sum + (item.sizeBytes ?? 0),
+    );
+    final label = totalBytes > 0
+        ? context.tr(
+            unused.length == 1
+                ? '{0} old standalone version ({1})'
+                : '{0} old standalone versions ({1})',
+            [unused.length, formatByteSize(totalBytes)],
+          )
+        : context.tr(
+            unused.length == 1
+                ? '{0} old standalone version'
+                : '{0} old standalone versions',
+            [unused.length],
+          );
+    return KeyedSubtree(
+      key: const ValueKey('row_cleanup_old_backends'),
+      child: settingsActionRow(
+        gap: 8,
+        label: Text(
+          label,
+          style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+        action: TextButton.icon(
+          key: const ValueKey('btn_cleanup_old_backends'),
+          onPressed: busy
+              ? null
+              : () => _confirmDeleteUnusedBackends(context, unused, totalBytes),
+          style: TextButton.styleFrom(
+            foregroundColor: scheme.error,
+            visualDensity: VisualDensity.compact,
+          ),
+          icon: const Icon(Icons.delete_sweep_outlined, size: 17),
+          label: Text(
+            ctrl.isDeletingBackend
+                ? context.tr('Deleting…')
+                : context.tr('Clean up'),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteBackend(
+    BuildContext context,
+    InstalledBackendVersion target,
+  ) async {
+    final scheme = Theme.of(context).colorScheme;
+    final sizeBytes = target.sizeBytes ?? 0;
+    final body = sizeBytes > 0
+        ? context.tr(
+            'This removes the standalone files from disk and frees {0}.',
+            [formatByteSize(sizeBytes)],
+          )
+        : context.tr('This removes the standalone files from disk.');
+    final confirmed = await showManagedDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text(dCtx.tr('Delete language_server v{0}?', [target.version])),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => popRouteOnce(dCtx, false),
+            child: Text(dCtx.tr('Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('btn_confirm_delete_backend'),
+            style: FilledButton.styleFrom(
+              backgroundColor: scheme.error,
+              foregroundColor: scheme.onError,
+            ),
+            onPressed: () => popRouteOnce(dCtx, true),
+            child: Text(dCtx.tr('Delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ctrl.deleteManagedBackendVersion(target.version);
+    }
+  }
+
+  Future<void> _confirmDeleteUnusedBackends(
+    BuildContext context,
+    List<InstalledBackendVersion> targets,
+    int totalBytes,
+  ) async {
+    final scheme = Theme.of(context).colorScheme;
+    final intro = totalBytes > 0
+        ? context.tr(
+            'This removes {0} unused standalone versions from disk and frees {1}:',
+            [targets.length, formatByteSize(totalBytes)],
+          )
+        : context.tr(
+            'This removes {0} unused standalone versions from disk:',
+            [targets.length],
+          );
+    final versionsList = targets
+        .map(
+          (b) => (b.sizeBytes ?? 0) > 0
+              ? 'v${b.version} (${formatByteSize(b.sizeBytes!)})'
+              : 'v${b.version}',
+        )
+        .join(', ');
+    final confirmed = await showManagedDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text(dCtx.tr('Delete old backend versions')),
+        content: Text('$intro\n\n$versionsList'),
+        actions: [
+          TextButton(
+            onPressed: () => popRouteOnce(dCtx, false),
+            child: Text(dCtx.tr('Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('btn_confirm_cleanup_backends'),
+            style: FilledButton.styleFrom(
+              backgroundColor: scheme.error,
+              foregroundColor: scheme.onError,
+            ),
+            onPressed: () => popRouteOnce(dCtx, true),
+            child: Text(dCtx.tr('Delete all')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ctrl.deleteUnusedManagedBackends();
+    }
   }
 
   List<Widget> _buildChangelog(BuildContext context, String selected) {

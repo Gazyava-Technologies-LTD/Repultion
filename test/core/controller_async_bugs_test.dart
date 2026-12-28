@@ -405,8 +405,8 @@ void main() {
     },
   );
 
-  test('poll decoder dispatches above 512 KiB of UTF-8 bytes', () async {
-    const threshold = 512 * 1024;
+  test('poll decoder dispatches above isolate threshold of UTF-8 bytes', () async {
+    const threshold = AgyCoreFfi.pollEventsIsolateThresholdBytes;
     final line = 'x' * (threshold - _payload('').length);
     final atLimit = _payload(line);
     final large = _payload('${line.substring(1)}é');

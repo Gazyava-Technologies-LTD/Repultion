@@ -366,21 +366,33 @@ class AgyController extends ControllerNotifications
     _events.scheduleNextPoll();
   }
 
+  bool _preserveBoundedRenderCaches = false;
+
+  /// True during a lightweight `cacheEvictionSignal` notification (such as
+  /// switching chats) so bounded global render caches (markdown blocks, syntax
+  /// highlighting) stay warm while conversation-scoped caches clear.
+  bool get preserveBoundedRenderCaches => _preserveBoundedRenderCaches;
+
   void releaseInactiveCaches({bool includeLiveImages = false}) {
     if (_session.disposed) return;
-    clearBase64DecodeCache();
-    pluginController.marketplace.clearCache();
     if (includeLiveImages) {
+      clearBase64DecodeCache();
+      pluginController.marketplace.clearCache();
       conversationState.conversationCache.clear();
+      try {
+        final imageCache = PaintingBinding.instance.imageCache;
+        imageCache.clear();
+        imageCache.clearLiveImages();
+      } catch (e) {
+        _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
+      }
     }
+    _preserveBoundedRenderCaches = !includeLiveImages;
     try {
-      final imageCache = PaintingBinding.instance.imageCache;
-      imageCache.clear();
-      if (includeLiveImages) imageCache.clearLiveImages();
-    } catch (e) {
-      _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
+      cacheEvictionSignal.notifyListeners();
+    } finally {
+      _preserveBoundedRenderCaches = false;
     }
-    cacheEvictionSignal.notifyListeners();
   }
 
   void handleMemoryPressure() => releaseInactiveCaches(includeLiveImages: true);

@@ -128,6 +128,43 @@ class ConversationHistory {
         'excludeSubtrajectories': true,
       });
       if (!current()) return;
+
+      // Launch the remaining independent discovery RPCs (disk search + local
+      // and cloud project listings) concurrently so slow cloud/disk calls
+      // overlap instead of stacking sequentially.
+      final searchFuture =
+          _rpc('SearchConversations', {'query': '', 'limit': 200}).then<
+            Map<String, dynamic>?
+          >(
+            (resp) => resp,
+            onError: (Object e) {
+              if (current()) _reportCaught('CLOUD_SUMMARIES', e, null, 'DEBUG');
+              return null;
+            },
+          );
+      final localProjectsFuture = _rpc('ListProjects').then<
+        Map<String, dynamic>?
+      >(
+        (resp) => resp,
+        onError: (Object e) {
+          if (current()) _reportCaught('PROJECTS', e);
+          return null;
+        },
+      );
+      final cloudProjectsFuture =
+          _rpc(
+            'ListProjects',
+            {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
+            kLanguageServerService,
+            const Duration(seconds: 8),
+          ).then<Map<String, dynamic>?>(
+            (resp) => resp,
+            onError: (Object e) {
+              if (current()) _reportCaught('CLOUD_PROJECTS', e, null, 'DEBUG');
+              return null;
+            },
+          );
+
       final summaries = resp['trajectorySummaries'];
       final hiddenIds = <String>{
         ..._state.hiddenConversationIds,
@@ -211,13 +248,15 @@ class ConversationHistory {
         });
       }
 
-      // Load full conversation index (all historical on-disk conversations + workspaceName).
-      try {
-        final searchResp = await _rpc('SearchConversations', {
-          'query': '',
-          'limit': 200,
-        });
-        if (!current()) return;
+      final (searchResp, localListResp, cloudListResp) = await (
+        searchFuture,
+        localProjectsFuture,
+        cloudProjectsFuture,
+      ).wait;
+      if (!current()) return;
+
+      // Merge full conversation index (historical on-disk chats + workspaceName).
+      if (searchResp != null) {
         final results = searchResp['results'] as List<dynamic>? ?? const [];
         for (final r in results.whereType<Map<String, dynamic>>()) {
           final item = ConversationSummary.fromSearchResult(r);
@@ -252,46 +291,28 @@ class ConversationHistory {
             );
           }
         }
-      } catch (e) {
-        _reportCaught('CLOUD_SUMMARIES', e, null, 'DEBUG');
       }
 
       // Also load projects from Antigravity 2.0 Hub (both local and Cloud)
       // and link conversations by project ID or exact workspace.
-      if (!current()) return;
       try {
         final localIds = <String>{};
         final cloudIds = <String>{};
-        var localListed = false;
-        var cloudListed = false;
-        try {
-          final listResp = await _rpc('ListProjects');
-          if (!current()) return;
+        final localListed = localListResp != null;
+        final cloudListed = cloudListResp != null;
+        if (localListResp != null) {
           for (final e
-              in (listResp['projectIds'] as List<dynamic>? ?? const [])) {
+              in (localListResp['projectIds'] as List<dynamic>? ?? const [])) {
             final s = e.toString();
             if (s.isNotEmpty) localIds.add(s);
           }
-          localListed = true;
-        } catch (e) {
-          _reportCaught('PROJECTS', e);
         }
-        try {
-          final cloudListResp = await _rpc(
-            'ListProjects',
-            {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
-            kLanguageServerService,
-            const Duration(seconds: 8),
-          );
-          if (!current()) return;
+        if (cloudListResp != null) {
           for (final e
               in (cloudListResp['projectIds'] as List<dynamic>? ?? const [])) {
             final s = e.toString();
             if (s.isNotEmpty) cloudIds.add(s);
           }
-          cloudListed = true;
-        } catch (e) {
-          _reportCaught('CLOUD_PROJECTS', e, null, 'DEBUG');
         }
 
         final ids = {...localIds, ...cloudIds}.toList();

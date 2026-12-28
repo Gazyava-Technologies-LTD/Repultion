@@ -445,7 +445,11 @@ async fn read_rpc_body(
     {
         return Err(too_large());
     }
-    let mut body = Vec::new();
+    const MAX_PREALLOC_BYTES: usize = 4 * 1024 * 1024;
+    let initial_cap = response
+        .content_length()
+        .map_or(0, |len| (len as usize).min(max_bytes).min(MAX_PREALLOC_BYTES));
+    let mut body = Vec::with_capacity(initial_cap);
     while let Some(chunk) = response
         .chunk()
         .await
