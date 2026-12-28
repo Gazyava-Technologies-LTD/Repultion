@@ -33,6 +33,10 @@ class ModelPickerButton extends StatefulWidget {
     this.lockedModelLabel,
     this.orchestratorExecutor,
     this.onSelectOrchestratorExecutor,
+    this.bestOfNEnabled = false,
+    this.bestOfNModels = const [],
+    this.onToggleBestOfN,
+    this.onToggleBestOfNModel,
   });
 
   final List<ModelOption> models;
@@ -51,6 +55,10 @@ class ModelPickerButton extends StatefulWidget {
   final String? lockedModelLabel;
   final ModelOption? orchestratorExecutor;
   final ValueChanged<ModelOption?>? onSelectOrchestratorExecutor;
+  final bool bestOfNEnabled;
+  final List<ModelOption> bestOfNModels;
+  final ValueChanged<bool>? onToggleBestOfN;
+  final ValueChanged<ModelOption>? onToggleBestOfNModel;
 
   final bool compact;
 
@@ -161,15 +169,20 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final sel = widget.selected;
     final locked = _isLocked;
     final lockedLabel = widget.lockedModelLabel?.trim() ?? '';
-    final family = locked && lockedLabel.isNotEmpty
-        ? lockedLabel
-        : (sel?.familyName ?? context.tr(widget.emptyLabel));
-    final variant = locked && lockedLabel.isNotEmpty
+    final bestOfNActive = !locked && widget.bestOfNEnabled;
+    final family = bestOfNActive
+        ? context.tr('Best of N ({0})', [widget.bestOfNModels.length])
+        : (locked && lockedLabel.isNotEmpty
+              ? lockedLabel
+              : (sel?.familyName ?? context.tr(widget.emptyLabel)));
+    final variant = (bestOfNActive || (locked && lockedLabel.isNotEmpty))
         ? ''
         : (sel?.variantLabel ?? '');
     final tooltipText = locked
         ? widget.lockReason!.trim()
-        : (sel?.label ?? family);
+        : (bestOfNActive
+              ? widget.bestOfNModels.map((m) => m.label).join(' · ')
+              : (sel?.label ?? family));
 
     Widget trigger = Material(
       color: _portalCtrl.isShowing
@@ -217,7 +230,14 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (sel != null) ...[
+                    if (bestOfNActive) ...[
+                      Icon(
+                        Icons.compare_arrows_rounded,
+                        size: 16,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                    ] else if (sel != null) ...[
                       ModelProviderGlyph(
                         familyName: sel.familyName,
                         provider: sel.provider,
@@ -497,7 +517,16 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (widget.modelModes.isNotEmpty &&
+                  if (widget.onToggleBestOfN != null &&
+                      widget.models.where((m) => !m.disabled).length >= 2) ...[
+                    _buildBestOfNToggleRow(context),
+                    Divider(
+                      height: 10,
+                      color: scheme.outlineVariant.withValues(alpha: 0.4),
+                    ),
+                  ],
+                  if (!widget.bestOfNEnabled &&
+                      widget.modelModes.isNotEmpty &&
                       widget.onSelectModelMode != null) ...[
                     _buildModelModesBar(context),
                     Divider(
@@ -506,7 +535,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                     ),
                   ],
                   for (final group in groups) _buildFamilyRow(context, group),
-                  if (widget.selected?.isOrchestrator == true &&
+                  if (!widget.bestOfNEnabled &&
+                      widget.selected?.isOrchestrator == true &&
                       widget.onSelectOrchestratorExecutor != null) ...[
                     Divider(
                       height: 12,
@@ -569,6 +599,68 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 ? SingleChildScrollView(child: content)
                 : content;
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBestOfNToggleRow(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final enabled = widget.bestOfNEnabled;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+      child: Material(
+        color: enabled
+            ? scheme.secondaryContainer.withValues(alpha: 0.65)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('best_of_n_toggle'),
+          onTap: () => widget.onToggleBestOfN?.call(!enabled),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.compare_arrows_rounded,
+                  size: 15,
+                  color: enabled
+                      ? scheme.onSecondaryContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Tooltip(
+                    message: context.tr('Compare responses from multiple models'),
+                    child: Text(
+                      enabled
+                          ? context.tr('Best of N ({0})', [
+                              widget.bestOfNModels.length,
+                            ])
+                          : context.tr('Best of N'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: enabled
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(
+                  enabled
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  size: 16,
+                  color: enabled ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -718,14 +810,23 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   Widget _buildFamilyRow(BuildContext context, ModelFamilyGroup group) {
     final scheme = Theme.of(context).colorScheme;
-    final isSelectedFamily = widget.selected?.familyName == group.familyName;
+    final bestOfN = widget.bestOfNEnabled && widget.onToggleBestOfNModel != null;
+    final bestOfNIds = bestOfN
+        ? {for (final m in widget.bestOfNModels) m.id}
+        : const <String>{};
+    final isSelectedFamily = bestOfN
+        ? group.variants.any((v) => bestOfNIds.contains(v.id))
+        : widget.selected?.familyName == group.familyName;
     final isExpanded =
         _expandedFamily == group.familyName && group.variants.length > 1;
     final disabled =
         group.variants.length == 1 && group.variants.first.disabled;
-    final activeVariant = isSelectedFamily
-        ? widget.selected!
-        : group.defaultVariant;
+    final activeVariant = bestOfN
+        ? (group.variants
+                  .where((v) => bestOfNIds.contains(v.id))
+                  .firstOrNull ??
+              group.defaultVariant)
+        : (isSelectedFamily ? widget.selected! : group.defaultVariant);
 
     return MouseRegion(
       onEnter: (_) {
@@ -753,8 +854,12 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       ? null
                       : () {
                           if (group.variants.length <= 1) {
-                            _closePopover();
-                            widget.onSelected(group.variants.first);
+                            if (bestOfN) {
+                              widget.onToggleBestOfNModel!(group.variants.first);
+                            } else {
+                              _closePopover();
+                              widget.onSelected(group.variants.first);
+                            }
                           } else {
                             setState(() {
                               _expandedFamily =
@@ -835,12 +940,18 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                               _effortPill(
                                 context,
                                 option: v,
-                                selected: widget.selected?.id == v.id,
+                                selected: bestOfN
+                                    ? bestOfNIds.contains(v.id)
+                                    : widget.selected?.id == v.id,
                                 onTap: v.disabled
                                     ? null
                                     : () {
-                                        _closePopover();
-                                        widget.onSelected(v);
+                                        if (bestOfN) {
+                                          widget.onToggleBestOfNModel!(v);
+                                        } else {
+                                          _closePopover();
+                                          widget.onSelected(v);
+                                        }
                                       },
                               ),
                           ],

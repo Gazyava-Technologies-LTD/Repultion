@@ -416,10 +416,16 @@ class AgyController extends ControllerNotifications
 
   bool get isCloudMode => _session.settings.executionMode == 'cloud';
 
+  List<ModelOption> get customModelOptions => [
+    for (final c in customModels) c.toModelOption(baseModels: models),
+  ];
+
   /// Models available for the active main composer (uses the account's
-  /// `remoteCascadeModelConfigOverride` when in Cloud mode or a Cloud chat).
-  List<ModelOption> get activeModels =>
-      (activeIsCloud && remoteModels.isNotEmpty) ? remoteModels : models;
+  /// `remoteCascadeModelConfigOverride` when in Cloud mode or a Cloud chat,
+  /// otherwise server models plus user-defined custom models).
+  List<ModelOption> get activeModels => (activeIsCloud && remoteModels.isNotEmpty)
+      ? remoteModels
+      : [...models, ...customModelOptions];
 
   /// Models available for the split / `/btw` composer.
   List<ModelOption> get splitModels {
@@ -427,7 +433,50 @@ class AgyController extends ControllerNotifications
     final isRemote = cid != null && cid.isNotEmpty
         ? conversationState.isCloudConversation(cid)
         : activeIsCloud;
-    return (isRemote && remoteModels.isNotEmpty) ? remoteModels : models;
+    return (isRemote && remoteModels.isNotEmpty)
+        ? remoteModels
+        : [...models, ...customModelOptions];
+  }
+
+  void saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
+    settingsController.saveCustomModel(config, oldLabel: oldLabel);
+    conversationState.handleCustomModelUpdated(
+      config.toModelOption(baseModels: models),
+      oldLabel: oldLabel,
+    );
+    chatController.notifyConversationSlices(split: false);
+  }
+
+  void removeCustomModel(String label) {
+    settingsController.removeCustomModel(label);
+    conversationState.handleCustomModelRemoved(label);
+    if (settings.selectedModel == 'custom:${label.trim()}' &&
+        models.isNotEmpty) {
+      selectDefaultModel(models.first);
+    }
+    chatController.notifyConversationSlices(split: false);
+  }
+
+  bool get activeBestOfNEnabled =>
+      conversationState.isBestOfNEnabledFor(activeCascadeId);
+
+  List<ModelOption> get activeBestOfNModels =>
+      conversationState.bestOfNModelsFor(activeCascadeId);
+
+  void setBestOfNEnabled(bool enabled) {
+    conversationState.setBestOfNEnabled(activeCascadeId, enabled, activeModels);
+    chatController.notifyConversationSlices(
+      split: false,
+      cascadeId: activeCascadeId,
+    );
+  }
+
+  void toggleBestOfNModel(ModelOption model) {
+    conversationState.toggleBestOfNModel(activeCascadeId, model);
+    chatController.notifyConversationSlices(
+      split: false,
+      cascadeId: activeCascadeId,
+    );
   }
 
   String? get activeModelModeId =>
@@ -945,9 +994,11 @@ class AgyController extends ControllerNotifications
   late final ConversationState conversationState = ConversationState(
     readActiveAccount: () => activeAccount,
     readSelectedModelOption: () => accountController.selectedModelOption,
-    readModels: () => models,
+    readModels: () => [...models, ...customModelOptions],
     readScopedModels: ({required bool isRemote}) =>
-        accountController.modelsForScope(isRemote: isRemote),
+        isRemote && remoteModels.isNotEmpty
+            ? remoteModels
+            : [...models, ...customModelOptions],
     readScopedDefaultModel: ({required bool isRemote}) =>
         accountController.selectedModelOptionForScope(isRemote: isRemote),
     readSplitSteps: () => splitSteps,

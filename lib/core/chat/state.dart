@@ -295,6 +295,12 @@ class ConversationState {
   /// Active model mode preset ID per conversation (or `''` for draft).
   final Map<String, String> conversationModelModes = {};
 
+  /// Per-conversation Best of N toggle (`''` key is the new draft).
+  final Set<String> bestOfNEnabledConversations = {};
+
+  /// Per-conversation selected models for Best of N comparison runs.
+  final Map<String, List<ModelOption>> bestOfNModelsByConversation = {};
+
   final List<({String cascadeId, String title})> sideQuestionEntries = [];
   final Map<String, String> sideQuestionParentIds = {};
   final Map<String, int> sideQuestionForkStepCounts = {};
@@ -907,6 +913,8 @@ class ConversationState {
     conversationOrchestratorExecutors.remove(cascadeId);
     modelSelectorLocks.remove(cascadeId);
     conversationModelModes.remove(cascadeId);
+    bestOfNEnabledConversations.remove(cascadeId);
+    bestOfNModelsByConversation.remove(cascadeId);
   }
 
   void clearAllConversationModelStates() {
@@ -917,7 +925,87 @@ class ConversationState {
     conversationOrchestratorExecutors.clear();
     modelSelectorLocks.clear();
     conversationModelModes.clear();
+    bestOfNEnabledConversations.clear();
+    bestOfNModelsByConversation.clear();
     splitModelOverride = null;
+  }
+
+  bool isBestOfNEnabledFor(String? cascadeId) =>
+      bestOfNEnabledConversations.contains((cascadeId ?? '').trim());
+
+  List<ModelOption> bestOfNModelsFor(String? cascadeId) {
+    final key = (cascadeId ?? '').trim();
+    final stored = bestOfNModelsByConversation[key];
+    if (stored == null || stored.isEmpty) return const [];
+    final scoped = _modelsForCascade(cascadeId);
+    return List<ModelOption>.unmodifiable([
+      for (final m in stored)
+        _resolveFreshModelOption(m, scopedModels: scoped) ?? m,
+    ]);
+  }
+
+  void setBestOfNEnabled(
+    String? cascadeId,
+    bool enabled,
+    List<ModelOption> availableModels,
+  ) {
+    final key = (cascadeId ?? '').trim();
+    if (!enabled) {
+      bestOfNEnabledConversations.remove(key);
+      return;
+    }
+    bestOfNEnabledConversations.add(key);
+    final existing = bestOfNModelsByConversation[key];
+    if (existing == null || existing.length < 2) {
+      final eligible = availableModels
+          .where((m) => !m.disabled)
+          .take(2)
+          .toList();
+      if (eligible.isNotEmpty) {
+        bestOfNModelsByConversation[key] = eligible;
+      }
+    }
+  }
+
+  void toggleBestOfNModel(String? cascadeId, ModelOption model) {
+    final key = (cascadeId ?? '').trim();
+    final current = List<ModelOption>.of(
+      bestOfNModelsByConversation[key] ?? const [],
+    );
+    final idx = current.indexWhere((m) => m.id == model.id);
+    if (idx >= 0) {
+      if (current.length > 1) {
+        current.removeAt(idx);
+      }
+    } else if (current.length < 4) {
+      current.add(model);
+    }
+    bestOfNModelsByConversation[key] = current;
+  }
+
+  void handleCustomModelUpdated(
+    ModelOption updated, {
+    String? oldLabel,
+  }) {
+    final oldId = oldLabel != null && oldLabel.trim().isNotEmpty
+        ? 'custom:${oldLabel.trim()}'
+        : updated.id;
+    for (final key in conversationModels.keys.toList()) {
+      final existing = conversationModels[key];
+      if (existing != null &&
+          (existing.id == oldId ||
+              existing.id == updated.id ||
+              (existing.isCustom && existing.label == oldLabel))) {
+        conversationModels[key] = updated;
+      }
+    }
+  }
+
+  void handleCustomModelRemoved(String label) {
+    final targetId = 'custom:${label.trim()}';
+    conversationModels.removeWhere(
+      (_, m) => m.id == targetId || (m.isCustom && m.label == label.trim()),
+    );
   }
 
   ModelOption? orchestratorExecutorFor(String? cascadeId) {

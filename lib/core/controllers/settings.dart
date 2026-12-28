@@ -702,6 +702,7 @@ class SettingsController {
 
   double? _inspectorWidth;
   int _homeGreetingNext = 0;
+  List<CustomModelConfig> _customModels = const [];
   File? _uiPreferencesFile;
   String? _uiPreferencesTrustedRoot;
   Future<void>? _uiPreferencesWrite;
@@ -709,6 +710,7 @@ class SettingsController {
 
   double? get inspectorWidth => _inspectorWidth;
   int get homeGreetingNext => _homeGreetingNext;
+  List<CustomModelConfig> get customModels => _customModels;
 
   @visibleForTesting
   Future<void> flushUiPreferences() => _uiPreferencesWrite ?? Future.value();
@@ -811,10 +813,11 @@ class SettingsController {
     _uiPreferencesTrustedRoot = trustedRoot;
     double? parsed;
     int parsedGreeting = 0;
+    var parsedCustomModels = const <CustomModelConfig>[];
     try {
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
-      if (fileType == FileSystemEntityType.file && file.lengthSync() <= 16384) {
+      if (fileType == FileSystemEntityType.file && file.lengthSync() <= 65536) {
         final decoded = jsonDecode(file.readAsStringSync());
         if (decoded is Map<String, dynamic>) {
           final raw = decoded['inspectorWidth'];
@@ -825,24 +828,43 @@ class SettingsController {
           if (rawGreeting is int && rawGreeting >= 0) {
             parsedGreeting = rawGreeting % kHomeGreetingCount;
           }
+          final rawCustom = decoded['customModels'];
+          if (rawCustom is List) {
+            parsedCustomModels = List<CustomModelConfig>.unmodifiable(
+              [
+                for (final item in rawCustom)
+                  if (item is Map<String, dynamic>)
+                    CustomModelConfig.fromJson(item),
+              ].where((c) => c.label.isNotEmpty && c.modelName.isNotEmpty),
+            );
+          }
         }
       }
     } catch (e, stack) {
       _reportCaught('UI_PREFS', e, stack, 'DEBUG');
       parsed = null;
       parsedGreeting = 0;
+      parsedCustomModels = const [];
     }
     if (_session.disposed) return;
     _homeGreetingNext = parsedGreeting;
-    if (_inspectorWidth == parsed) return;
+    final customChanged =
+        jsonEncode([for (final c in _customModels) c.toJson()]) !=
+        jsonEncode([for (final c in parsedCustomModels) c.toJson()]);
+    _customModels = parsedCustomModels;
+    if (_inspectorWidth == parsed && !customChanged) return;
     _inspectorWidth = parsed;
-    _notify({ChangeSlice.settings});
+    _notify({
+      ChangeSlice.settings,
+      if (customChanged) ChangeSlice.mainConversation,
+    });
   }
 
   static void _writeUiPreferencesSync(
     String filePath,
     double? normalized,
     int homeGreetingNext,
+    List<Map<String, dynamic>> customModelsJson,
     String? trustedRoot,
   ) {
     final file = File(filePath);
@@ -864,6 +886,7 @@ class SettingsController {
       final payload = jsonEncode({
         'inspectorWidth': ?normalized,
         if (homeGreetingNext != 0) 'homeGreetingNext': homeGreetingNext,
+        if (customModelsJson.isNotEmpty) 'customModels': customModelsJson,
       });
       staged.writeAsStringSync(payload, flush: true);
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
@@ -885,12 +908,14 @@ class SettingsController {
     String filePath,
     double? normalized,
     int homeGreetingNext,
+    List<Map<String, dynamic>> customModelsJson,
     String? trustedRoot,
   ) => Isolate.run(
     () => _writeUiPreferencesSync(
       filePath,
       normalized,
       homeGreetingNext,
+      customModelsJson,
       trustedRoot,
     ),
   );
@@ -903,6 +928,7 @@ class SettingsController {
     final epoch = _uiPreferencesEpoch;
     final widthSnapshot = _inspectorWidth;
     final greetingSnapshot = _homeGreetingNext;
+    final customSnapshot = [for (final c in _customModels) c.toJson()];
     final previous = _uiPreferencesWrite;
     Future<void> runWrite() async {
       if (_session.disposed || epoch != _uiPreferencesEpoch) return;
@@ -911,6 +937,7 @@ class SettingsController {
           filePath,
           widthSnapshot,
           greetingSnapshot,
+          customSnapshot,
           trustedRoot,
         );
       } catch (e, stack) {
@@ -937,6 +964,50 @@ class SettingsController {
     _homeGreetingNext = (current + 1) % kHomeGreetingCount;
     _enqueueUiPreferencesWrite();
     return current;
+  }
+
+  void saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
+    if (_session.disposed) return;
+    final label = config.label.trim();
+    final modelName = config.modelName.trim();
+    if (label.isEmpty || modelName.isEmpty) return;
+    final normalized = CustomModelConfig(
+      label: label,
+      modelName: modelName,
+      baseModelId: config.baseModelId.trim(),
+      thinkingLevel: config.thinkingLevel.trim(),
+    );
+    final next = <CustomModelConfig>[];
+    var replaced = false;
+    final prevKey = oldLabel?.trim();
+    for (final existing in _customModels) {
+      if (prevKey != null && prevKey.isNotEmpty && existing.label == prevKey) {
+        next.add(normalized);
+        replaced = true;
+      } else if (existing.label == label) {
+        if (!replaced) {
+          next.add(normalized);
+          replaced = true;
+        }
+      } else {
+        next.add(existing);
+      }
+    }
+    if (!replaced) next.add(normalized);
+    _customModels = List<CustomModelConfig>.unmodifiable(next);
+    _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+    _enqueueUiPreferencesWrite();
+  }
+
+  void removeCustomModel(String label) {
+    if (_session.disposed) return;
+    final trimmed = label.trim();
+    if (trimmed.isEmpty) return;
+    final next = _customModels.where((c) => c.label != trimmed).toList();
+    if (next.length == _customModels.length) return;
+    _customModels = List<CustomModelConfig>.unmodifiable(next);
+    _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+    _enqueueUiPreferencesWrite();
   }
 
   void setInspectorWidth(double? width) {

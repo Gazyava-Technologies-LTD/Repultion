@@ -404,9 +404,15 @@ class ChatController {
               _state.orchestratorExecutorFor(_state.activeCascadeId))
         : null;
     final execEnum = execModel?.validPlanModelEnum;
+    final customOverride = model?.customModelInfoOverride;
+    final customModelName = customOverride?['modelName']?.toString().trim();
     final plannerConfig = <String, dynamic>{
       'planModel': ?planModel,
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+      if (customModelName != null && customModelName.isNotEmpty)
+        'modelName': customModelName,
+      if (customOverride != null && customOverride.isNotEmpty)
+        'customModelInfoOverride': customOverride,
       if (execEnum != null)
         'planExecuteConfig': {'executionModel': execEnum},
       'supportsLatexRendering': true,

@@ -1585,6 +1585,10 @@ class ChatComposerState extends State<ChatComposer> {
                                 ctrl.activeOrchestratorExecutor,
                             onSelectOrchestratorExecutor: (exec) =>
                                 ctrl.selectOrchestratorExecutor(exec),
+                            bestOfNEnabled: ctrl.activeBestOfNEnabled,
+                            bestOfNModels: ctrl.activeBestOfNModels,
+                            onToggleBestOfN: ctrl.setBestOfNEnabled,
+                            onToggleBestOfNModel: ctrl.toggleBestOfNModel,
                             emptyLabel:
                                 (ctrl.serverStatus.isRunning &&
                                     ctrl.authChecked &&

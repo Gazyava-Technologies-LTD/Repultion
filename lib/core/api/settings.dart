@@ -70,6 +70,8 @@ mixin SettingsApi {
   int consumeHomeGreetingIndex() =>
       settingsController.consumeHomeGreetingIndex();
 
+  List<CustomModelConfig> get customModels => settingsController.customModels;
+
   String? get cloudUnavailableReason =>
       serverPreferences.cloudUnavailableReason;
 

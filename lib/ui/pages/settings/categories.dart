@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 import 'diagnostics.dart';
@@ -245,8 +246,169 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
               ),
           ],
         ),
+      ExpressiveSectionHeader(
+        context.tr('Custom Models'),
+        trailing: FilledButton.tonalIcon(
+          key: const ValueKey('add_custom_model_button'),
+          onPressed: () => _showCustomModelDialog(context, ctrl),
+          icon: const Icon(Icons.add_rounded, size: 16),
+          label: Text(context.tr('Add custom model')),
+        ),
+      ),
+      if (ctrl.customModels.isEmpty)
+        ExpressiveCard(
+          color: Colors.transparent,
+          corner: 10,
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            context.tr('No custom models configured yet.'),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        )
+      else
+        SettingsGroup(
+          children: [
+            for (final cm in ctrl.customModels)
+              SettingsTile(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            cm.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            cm.baseModelId.isNotEmpty
+                                ? '${cm.modelName} · ${cm.baseModelId}'
+                                : cm.modelName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: context.tr('Edit'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _showCustomModelDialog(
+                        context,
+                        ctrl,
+                        existing: cm,
+                      ),
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                    ),
+                    IconButton(
+                      tooltip: context.tr('Remove custom model'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => ctrl.removeCustomModel(cm.label),
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 16,
+                        color: scheme.error,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
     ],
   );
+}
+
+Future<void> _showCustomModelDialog(
+  BuildContext context,
+  AgyController ctrl, {
+  CustomModelConfig? existing,
+}) async {
+  final labelCtrl = TextEditingController(text: existing?.label ?? '');
+  final modelNameCtrl = TextEditingController(text: existing?.modelName ?? '');
+  final baseIdCtrl = TextEditingController(text: existing?.baseModelId ?? '');
+  try {
+    final saved = await showManagedDialog<CustomModelConfig>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(
+          existing == null
+              ? dialogCtx.tr('Add custom model')
+              : dialogCtx.tr('Edit custom model'),
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                key: const ValueKey('custom_model_label_field'),
+                controller: labelCtrl,
+                decoration: InputDecoration(
+                  labelText: dialogCtx.tr('Display name'),
+                  hintText: 'My Custom Model',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('custom_model_name_field'),
+                controller: modelNameCtrl,
+                decoration: InputDecoration(
+                  labelText: dialogCtx.tr('Model name'),
+                  hintText: 'gemini-custom-preview',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('custom_model_base_field'),
+                controller: baseIdCtrl,
+                decoration: InputDecoration(
+                  labelText: dialogCtx.tr('Base model (optional)'),
+                  hintText: ctrl.models.isNotEmpty ? ctrl.models.first.id : '',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: Text(dialogCtx.tr('Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('custom_model_save_button'),
+            onPressed: () {
+              final label = labelCtrl.text.trim();
+              final name = modelNameCtrl.text.trim();
+              if (label.isEmpty || name.isEmpty) return;
+              Navigator.of(dialogCtx).pop(
+                CustomModelConfig(
+                  label: label,
+                  modelName: name,
+                  baseModelId: baseIdCtrl.text.trim(),
+                ),
+              );
+            },
+            child: Text(dialogCtx.tr('Save')),
+          ),
+        ],
+      ),
+    );
+    if (saved != null) {
+      ctrl.saveCustomModel(saved, oldLabel: existing?.label);
+    }
+  } finally {
+    labelCtrl.dispose();
+    modelNameCtrl.dispose();
+    baseIdCtrl.dispose();
+  }
 }
 
 Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {

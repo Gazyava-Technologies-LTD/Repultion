@@ -419,6 +419,18 @@ const latvian = <String, String>{
   'Ctrl+Shift+Tab moves focus out of the editor':
       'Ctrl+Shift+Tab pārvieto fokusu ārpus redaktora',
   'Custom': 'Pielāgots',
+  'Custom Models': 'Pielāgotie modeļi',
+  'Add custom model': 'Pievienot pielāgotu modeli',
+  'Edit custom model': 'Rediģēt pielāgotu modeli',
+  'Remove custom model': 'Noņemt pielāgotu modeli',
+  'Display name': 'Parādāmais nosaukums',
+  'Model name': 'Modeļa nosaukums',
+  'Base model (optional)': 'Bāzes modelis (neobligāti)',
+  'No custom models configured yet.': 'Pielāgotie modeļi vēl nav pievienoti.',
+  'Best of N': 'Best of N',
+  'Best of N ({0})': 'Best of N ({0})',
+  'Compare responses from multiple models':
+      'Salīdzināt vairāku modeļu atbildes',
   'Custom Subagents': 'Pielāgoti palīgaģenti',
   'Custom binary path': 'Pielāgots izpildfaila ceļš',
   'Custom sherpa-onnx-offline path': 'Pielāgots sherpa-onnx-offline ceļš',

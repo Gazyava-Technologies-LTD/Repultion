@@ -694,6 +694,18 @@ const russian = <String, String>{
   'Ctrl+Shift+Tab moves focus out of the editor':
       'Ctrl+Shift+Tab выводит фокус из редактора',
   'Custom': 'Свой',
+  'Custom Models': 'Пользовательские модели',
+  'Add custom model': 'Добавить свою модель',
+  'Edit custom model': 'Изменить свою модель',
+  'Remove custom model': 'Удалить свою модель',
+  'Display name': 'Отображаемое имя',
+  'Model name': 'Имя модели',
+  'Base model (optional)': 'Базовая модель (необязательно)',
+  'No custom models configured yet.': 'Пользовательские модели пока не добавлены.',
+  'Best of N': 'Best of N',
+  'Best of N ({0})': 'Best of N ({0})',
+  'Compare responses from multiple models':
+      'Сравнить ответы нескольких моделей',
   'Custom Subagents': 'Пользовательские субагенты',
   'Custom binary path': 'Свой путь к бинарнику',
   'Custom sherpa-onnx-offline path': 'Свой путь к sherpa-onnx-offline',

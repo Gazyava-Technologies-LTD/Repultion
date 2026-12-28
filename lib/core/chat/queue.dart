@@ -1166,6 +1166,10 @@ class MessageQueue {
     final wasActivelyGenerating = selectedId != null && _readActiveGenerating();
     final isCloudConv = _readActiveIsCloud();
     final model = _readSelectedModelOption();
+    final battleEnabled = _state.isBestOfNEnabledFor(selectedId);
+    final battleModels = battleEnabled
+        ? _state.bestOfNModelsFor(selectedId)
+        : const <ModelOption>[];
     final request = _buildMessageRequest(isCloud: isCloudConv, model: model);
     final staged = List<PendingAttachment>.unmodifiable(validAttachments);
 
@@ -1210,6 +1214,18 @@ class MessageQueue {
       }
     }
     if (_retryUnconfirmedSend(cascadeId, trimmed, staged)) return;
+
+    if (battleEnabled && battleModels.length >= 2) {
+      await _sendBestOfNMessage(
+        cascadeId,
+        trimmed,
+        staged,
+        isCloud: isCloudConv,
+        models: battleModels,
+        recoveryDraft: selectedId == null ? null : sourceDraft,
+      );
+      return;
+    }
 
     final cached = _state.sessionCloudConversations[cascadeId];
     if (trimmed.isNotEmpty && cached?.title == 'Cloud Conversation') {
@@ -1296,6 +1312,58 @@ class MessageQueue {
       items.add({'text': text.substring(cursor)});
     }
     return items;
+  }
+
+  Future<void> _sendBestOfNMessage(
+    String cascadeId,
+    String text,
+    List<PendingAttachment> attachments, {
+    required bool isCloud,
+    required List<ModelOption> models,
+    ChatDraftTarget? recoveryDraft,
+  }) async {
+    final context = _session.serverContext;
+    final items = buildUserMessageItems(text);
+    final media = [
+      for (final attachment in attachments)
+        if (attachment.hasSendableMedia) attachment.toMediaJson(),
+    ];
+    final requests = [
+      for (final m in models)
+        {
+          ..._buildMessageRequest(isCloud: isCloud, model: m),
+          'cascadeId': cascadeId,
+          'items': items,
+          if (media.isNotEmpty) 'media': media,
+        },
+    ];
+    try {
+      await _rpc('StartBattleMode', {
+        'request': requests.first,
+        'requests': requests,
+        'numForks': models.length,
+        'models': [for (final m in models) m.toModelOrAliasJson()],
+      });
+      if (_session.disposed || context != _session.serverContext) return;
+      _state.bestOfNEnabledConversations.remove(cascadeId);
+      _state.bestOfNEnabledConversations.remove('');
+      _notify({
+        ..._state.conversationSlicesFor(cascadeId),
+        ChangeSlice.sidebar,
+      });
+      unawaited(_refreshConversations());
+    } catch (e, st) {
+      _reportCaught('BEST_OF_N', e, st);
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = 'Best of N failed: $e';
+      if (recoveryDraft != null &&
+          cascadeId == _state.activeCascadeId &&
+          _drafts.isCurrentDraft(recoveryDraft)) {
+        _setDraftText(cascadeId, text);
+        _setDraftAttachments(cascadeId, attachments);
+      }
+      _notify({ChangeSlice.server, ..._state.conversationSlicesFor(cascadeId)});
+    }
   }
 
   Future<void> _sendDirectMessage(

@@ -18,6 +18,8 @@ class ModelOption {
     this.supportsImages = false,
     this.quotaRemainingFraction,
     this.quotaResetTime,
+    this.isCustom = false,
+    this.customModelInfoOverride,
   });
 
   final String label;
@@ -34,6 +36,8 @@ class ModelOption {
   final bool supportsImages;
   final double? quotaRemainingFraction;
   final String? quotaResetTime;
+  final bool isCustom;
+  final Map<String, dynamic>? customModelInfoOverride;
 
   DateTime? get parsedQuotaResetTime => parseTimestamp(quotaResetTime);
 
@@ -253,4 +257,73 @@ class ModelModeOption {
         description: json['description']?.toString() ?? '',
         defaultModelId: json['defaultModelId']?.toString() ?? '',
       );
+}
+
+/// User-defined custom model entry persisted in `ui_preferences.json` and sent
+/// via `CascadePlannerConfig.customModelInfoOverride` (mirrors Antigravity 2.0
+/// `customModels` slice).
+class CustomModelConfig {
+  const CustomModelConfig({
+    required this.label,
+    required this.modelName,
+    this.baseModelId = '',
+    this.thinkingLevel = '',
+  });
+
+  final String label;
+  final String modelName;
+  final String baseModelId;
+  final String thinkingLevel;
+
+  String get optionId => 'custom:$label';
+
+  Map<String, dynamic> toJson() => {
+    'label': label,
+    'modelName': modelName,
+    if (baseModelId.isNotEmpty) 'baseModelId': baseModelId,
+    if (thinkingLevel.isNotEmpty) 'thinkingLevel': thinkingLevel,
+  };
+
+  factory CustomModelConfig.fromJson(Map<String, dynamic> json) =>
+      CustomModelConfig(
+        label: json['label']?.toString().trim() ?? '',
+        modelName: json['modelName']?.toString().trim() ?? '',
+        baseModelId: json['baseModelId']?.toString().trim() ?? '',
+        thinkingLevel: json['thinkingLevel']?.toString().trim() ?? '',
+      );
+
+  ModelOption toModelOption({List<ModelOption> baseModels = const []}) {
+    ModelOption? base;
+    if (baseModelId.isNotEmpty) {
+      for (final m in baseModels) {
+        if (m.id == baseModelId ||
+            m.modelEnum?.toString() == baseModelId ||
+            m.label == baseModelId) {
+          base = m;
+          break;
+        }
+      }
+    }
+    final resolvedEnum = base?.validPlanModelEnum ??
+        (baseModelId.isNotEmpty ? baseModelId : null);
+    final override = <String, dynamic>{
+      'displayName': label,
+      'chatModelName': modelName,
+      'modelName': modelName,
+      'modelId': ?resolvedEnum,
+      if (thinkingLevel.isNotEmpty) 'thinkingLevel': thinkingLevel,
+    };
+    return ModelOption(
+      label: label,
+      id: optionId,
+      modelEnum: resolvedEnum,
+      alias: base?.alias,
+      provider: 'custom',
+      description: modelName,
+      tagTitle: 'Custom',
+      supportsImages: base?.supportsImages ?? true,
+      isCustom: true,
+      customModelInfoOverride: override,
+    );
+  }
 }
